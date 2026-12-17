@@ -23,8 +23,10 @@ import { parseLocationFilterParams } from '@/lib/swiftpos-location-filter'
 // receipts. `dockets` stays the open-table list (backward compatible) and
 // `straightDockets` adds the table-0 tickets; `straight` reports the paid
 // source's availability/truncation/cleared cutoff, `dietary` maps normalised
-// inventory codes to local menu allergens, and each line carries its HHH-local
-// KVS status/statusAt/who. The shared ~4 s vendor cache
+// inventory codes to local menu allergens, `composition` maps normalised
+// inventory codes / PLU text to local parent/component option groups (#467
+// PR4 — cook totals are computed client-side from the same poll), and each
+// line carries its HHH-local KVS status/statusAt/who. The shared ~4 s vendor cache
 // (lib/swiftpos-dockets.server.ts) plus the additive `freshness` marker
 // (vendor /api/health `tabletracking` source) make a 5 s client poll safe;
 // line states are merged AFTER the cache. `?refresh=1` bypasses the cache.
@@ -125,6 +127,7 @@ export async function GET(req: NextRequest) {
       straightDockets: loaded.straightDockets,
       straight: loaded.straight,
       dietary: loaded.dietary,
+      composition: loaded.composition,
     },
     { headers: { 'Cache-Control': 'no-store' } },
   )

@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   loadDocketLineStates: vi.fn(),
   loadDocketTicketHolds: vi.fn(),
   loadDocketDietaryMap: vi.fn(),
+  loadKvsCompositionMap: vi.fn(),
 }))
 
 vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
@@ -26,6 +27,10 @@ vi.mock('@/lib/docket-kvs.server', () => ({
 
 vi.mock('@/lib/docket-dietary.server', () => ({
   loadDocketDietaryMap: mocks.loadDocketDietaryMap,
+}))
+
+vi.mock('@/lib/kvs-prep-totals.server', () => ({
+  loadKvsCompositionMap: mocks.loadKvsCompositionMap,
 }))
 
 import { loadKitchenDockets, resetSwiftPosDocketCache } from '@/lib/swiftpos-dockets.server'
@@ -81,6 +86,7 @@ beforeEach(() => {
   mocks.loadDocketLineStates.mockResolvedValue(new Map())
   mocks.loadDocketTicketHolds.mockResolvedValue(new Map())
   mocks.loadDocketDietaryMap.mockResolvedValue({})
+  mocks.loadKvsCompositionMap.mockResolvedValue({})
 })
 
 afterEach(() => {
@@ -611,5 +617,36 @@ describe('loadKitchenDockets dual feed (#396)', () => {
     expect(degraded.dockets).toHaveLength(1)
     expect(degraded.dockets[0].lines[0]).toMatchObject({ status: 'PENDING' })
     expect(degraded.dietary).toEqual({})
+  })
+
+  it('loads the composition map post-cache and tolerates local DB failures (#467 PR4)', async () => {
+    mocks.loadKvsCompositionMap.mockResolvedValue({
+      STEAK: {
+        role: 'PARENT',
+        productName: 'STEAK',
+        choiceName: null,
+        parent: null,
+      },
+    })
+
+    const first = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(mocks.loadKvsCompositionMap).toHaveBeenCalledWith('A')
+    expect(first.cached).toBe(false)
+    expect(first.composition).toMatchObject({
+      STEAK: { role: 'PARENT', productName: 'STEAK' },
+    })
+
+    // Re-read after the vendor cache so option edits land on the next poll.
+    advance(1_000)
+    const second = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(second.cached).toBe(true)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+    expect(mocks.loadKvsCompositionMap).toHaveBeenCalledTimes(2)
+
+    resetSwiftPosDocketCache()
+    mocks.loadKvsCompositionMap.mockRejectedValue(new Error('composition db down'))
+    const degraded = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(degraded.dockets).toHaveLength(1)
+    expect(degraded.composition).toEqual({})
   })
 })

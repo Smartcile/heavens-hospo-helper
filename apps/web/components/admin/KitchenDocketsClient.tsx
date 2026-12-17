@@ -31,6 +31,13 @@ import { getActiveVenueId } from '@/lib/active-venue'
 import { docketLineAllergens, type DocketDietaryMap } from '@/lib/docket-dietary'
 import { mergeDocketAllergenChips } from '@/lib/docket-instructions'
 import {
+  buildKvsCookTotals,
+  type KvsCompositionMap,
+  type KvsCookRow,
+  type KvsCookTotals,
+  type KvsUnmatchedModifier,
+} from '@/lib/kvs-prep-totals'
+import {
   isKitchenStatus,
   kitchenStatusLabel,
   kitchenStatusTone,
@@ -92,6 +99,7 @@ interface Payload {
   straightDockets?: KitchenDocket[]
   straight?: StraightInfo
   dietary?: DocketDietaryMap
+  composition?: KvsCompositionMap
   canUpdate?: boolean
 }
 
@@ -650,6 +658,14 @@ export function KitchenDocketsClient({
     (sum, docket) => sum + (docket.lines?.length ?? 0),
     0,
   )
+  // Cook totals are read-only and derived client-side from the same 5 s poll:
+  // open-table + in-window straight tickets, SERVED lines excluded, the
+  // STATION filter respected. Heuristic modifier attribution (#467 PR4).
+  const cookTotals = buildKvsCookTotals(
+    [...openDockets, ...straightDockets].map(withLocalStates),
+    data?.composition ?? {},
+    { station },
+  )
 
   return (
     <div className="space-y-3">
@@ -770,6 +786,8 @@ export function KitchenDocketsClient({
             <Stat label="LINES" value={String(lineCount)} />
             <Stat label="WINDOW" value={data.from ? `${data.from.slice(11)} → ${data.to.slice(11)}` : 'ALL LINES'} />
           </div>
+
+          <CookTotalsPanel totals={cookTotals} stationFiltered={!!station && station !== DOCKET_ALL_STATIONS} />
 
           {visibleTickets.length === 0 ? (
             <p className="font-mono text-xs text-grey-light border border-grey-mid p-3 uppercase">
@@ -1157,6 +1175,91 @@ function LineRow({
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+function CookTotalsPanel({
+  totals,
+  stationFiltered,
+}: {
+  totals: KvsCookTotals
+  stationFiltered: boolean
+}) {
+  const parents = totals.rows.filter((row) => row.role === 'PARENT')
+  const components = totals.rows.filter((row) => row.role === 'COMPONENT')
+  const empty = totals.rows.length === 0 && totals.unmatched.length === 0
+  return (
+    <section className="border border-grey-mid p-3 space-y-2" aria-label="COOK TOTALS">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-mono text-xs uppercase tracking-wider text-white">COOK TOTALS</h2>
+        <span className="font-mono text-2xs uppercase text-grey-light">
+          OPEN + PAID IN WINDOW · SERVED EXCLUDED
+          {totals.ticketCount > 0
+            ? ` · ${totals.ticketCount} TICKET${totals.ticketCount === 1 ? '' : 'S'}`
+            : ''}
+          {stationFiltered ? ' · STATION FILTER APPLIED' : ''}
+        </span>
+      </div>
+      {empty ? (
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          NOTHING LEFT TO COOK IN THIS WINDOW.
+        </p>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <CookTotalsSection title="DISHES" rows={parents} />
+          <CookTotalsSection title="MODIFIERS / PORTIONS" rows={components} />
+        </div>
+      )}
+      {totals.unmatched.length > 0 && (
+        <UnmatchedModifiers modifiers={totals.unmatched} />
+      )}
+    </section>
+  )
+}
+
+function CookTotalsSection({ title, rows }: { title: string; rows: KvsCookRow[] }) {
+  return (
+    <div className="space-y-1">
+      <h3 className="font-mono text-2xs uppercase tracking-wider text-grey-light">{title}</h3>
+      {rows.length === 0 ? (
+        <p className="font-mono text-2xs uppercase text-grey-light">—</p>
+      ) : (
+        <ul className="divide-y divide-grey-mid border border-grey-mid">
+          {rows.map((row) => (
+            <li key={row.key} className="px-2 py-1 flex items-baseline justify-between gap-2">
+              <span className="font-mono text-xs uppercase text-white">
+                {row.label} ×{fmtQty(row.quantity)}
+              </span>
+              <span className="font-mono text-2xs uppercase text-grey-light text-right">
+                {row.role === 'COMPONENT' && row.parents.length > 0
+                  ? `FOR ${row.parents.join(' · ')}`
+                  : `${row.ticketCount} TICKET${row.ticketCount === 1 ? '' : 'S'}`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function UnmatchedModifiers({ modifiers }: { modifiers: KvsUnmatchedModifier[] }) {
+  return (
+    <div className="border-t border-grey-mid pt-2 space-y-1">
+      <h3 className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+        UNMATCHED MODIFIERS
+      </h3>
+      <div className="flex flex-wrap gap-1.5">
+        {modifiers.map((mod) => (
+          <span
+            key={mod.label}
+            className="font-mono text-2xs uppercase text-grey-light border border-grey-mid px-1.5 py-0.5"
+          >
+            {mod.label} ×{fmtQty(mod.count)}
+          </span>
+        ))}
+      </div>
     </div>
   )
 }

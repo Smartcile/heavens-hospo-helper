@@ -784,6 +784,37 @@ shared cache keeps several browsers to roughly one vendor read per window.
   held lines are excluded from the waiting-age alert, and a held straight
   ticket stays visible even when every dish line is SERVED.
 
+### KVS cook totals — $0 modifiers and component portions (#467 PR4)
+
+`GET /api/admin/swiftpos/dockets` adds an additive `composition` map built
+post-cache from the local venue's live `MenuItem` option groups/choices/child
+products (`lib/kvs-prep-totals.ts` pure builder + `lib/kvs-prep-totals.server.ts`
+loader). Keys are the normalised parent `swiftPosId` (`role: 'PARENT'`), each
+choice's `swiftPosCode` ($0 PLU / instruction text) and each child product's
+`swiftPosId` (`role: 'COMPONENT'`, with `productName`, `choiceName`, `parent`,
+`componentQty`, `quantityBasis`, `choiceId`). A local DB error degrades to `{}`
+without blanking the pass; no schema change and nothing written to SwiftPOS.
+
+`buildKvsCookTotals` (pure) computes the **COOK TOTALS** panel client-side from
+the same 5 s poll — no printing, no new route:
+
+- It attaches instruction / `$0` component lines to the nearest preceding dish
+  in the same print group (blank instruction print group follows the dish above;
+  a different print group never attaches, mirroring #464 course sections),
+  matching choices by `swiftPosCode` against the line's PLU text / description /
+  code and child products by `swiftPosId`.
+- It aggregates **open-table + in-window straight tickets** (with local line
+  states applied) into parent dish rows and modifier/component portion rows;
+  a component contributes `parent line qty × componentQty` (`PER_COVER` = parent
+  sold qty, `PER_ITEM` = one per set sale). A component line with no preceding
+  dish counts as its own dish row. **SERVED lines are excluded** (a SERVED
+  parent excludes its attached instructions/component lines). The STATION
+  filter is respected (attached lines ride the parent's station).
+- Unrecognised instruction text is listed separately as **UNMATCHED
+  MODIFIERS** (count weighted by parent line qty); system rows are ignored.
+  Attribution is an HHH-local heuristic — SwiftPOS reports no vendor
+  parent-line id.
+
 ### Staff clocks in the Clocks tab (#397)
 
 `GET /api/admin/swiftpos/timeclock?venueId=&from=&to=` (guard `team.clocks.view`,

@@ -1272,3 +1272,174 @@ describe('KitchenDocketsClient courses, instructions, allergens and holds (#464)
     expect(screen.getByText('HELD')).toBeTruthy()
   })
 })
+
+describe('KitchenDocketsClient cook totals (#467 PR4)', () => {
+  const COMPOSITION = {
+    CATCH: {
+      role: 'PARENT',
+      productName: "TODAY'S CATCH",
+      choiceName: null,
+      parent: null,
+    },
+    'HALF-FRY': {
+      role: 'COMPONENT',
+      productName: 'HALF-FRY',
+      choiceName: 'HALF-FRY',
+      parent: { itemId: 'catch', productName: "TODAY'S CATCH" },
+      componentQty: 1,
+      quantityBasis: 'PER_COVER',
+    },
+  }
+
+  beforeEach(() => {
+    calls = 0
+    requestedUrls = []
+    setVisibility('visible')
+    vi.mocked(getActiveVenueId).mockReturnValue('v1')
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    setVisibility('visible')
+    vi.restoreAllMocks()
+  })
+
+  it('totals parent dishes and attached $0 modifier portions across open and paid tickets', async () => {
+    const open = kvsOpenTicket({
+      booking: 'CATCH GUEST',
+      lines: [
+        kvsLine({
+          detailId: 1,
+          lineKey: '1',
+          inventoryCode: 'CATCH',
+          description: "TODAY'S CATCH",
+          quantity: 3,
+          printGroup: 'GRILL',
+        }),
+        kvsLine({
+          detailId: 2,
+          lineKey: '2',
+          inventoryCode: '',
+          description: 'HALF-FRY',
+          quantity: 0,
+          printGroup: 'GRILL',
+          instruction: true,
+        }),
+      ],
+    })
+    const paid = straightTicket({
+      lines: [
+        kvsLine({
+          detailId: 1,
+          lineKey: '1',
+          inventoryCode: 'CATCH',
+          description: "TODAY'S CATCH",
+          quantity: 2,
+          printGroup: 'GRILL',
+        }),
+        kvsLine({
+          detailId: 2,
+          lineKey: '2',
+          inventoryCode: '',
+          description: 'HALF-FRY',
+          quantity: 1,
+          printGroup: 'GRILL',
+          instruction: true,
+        }),
+      ],
+    })
+    globalThis.fetch = mockFetch({
+      ...straightPayload({ straightDockets: [paid], dietary: {} }),
+      dockets: [open],
+      composition: COMPOSITION,
+    })
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('CATCH GUEST')).toBeTruthy())
+
+    const panel = screen.getByLabelText('COOK TOTALS')
+    expect(within(panel).getByText('COOK TOTALS')).toBeTruthy()
+    expect(within(panel).getByText("TODAY'S CATCH ×5")).toBeTruthy()
+    expect(within(panel).getByText('HALF-FRY ×5')).toBeTruthy()
+    expect(within(panel).getByText("FOR TODAY'S CATCH")).toBeTruthy()
+    expect(within(panel).queryByText('UNMATCHED MODIFIERS')).toBeNull()
+  })
+
+  it('excludes SERVED lines and respects the STATION filter', async () => {
+    const served = kvsOpenTicket({
+      booking: 'SERVED GUEST',
+      lines: [
+        kvsLine({
+          detailId: 1,
+          lineKey: '1',
+          description: 'STEAK',
+          inventoryCode: 'STEAK',
+          quantity: 2,
+          printGroup: 'GRILL',
+          status: 'SERVED',
+        }),
+        kvsLine({
+          detailId: 2,
+          lineKey: '2',
+          description: 'LAGER',
+          inventoryCode: 'LAGER',
+          quantity: 3,
+          printGroup: 'BAR',
+        }),
+      ],
+    })
+    globalThis.fetch = mockFetch({
+      ...straightPayload({ straightDockets: [], dietary: {}, composition: {} }),
+      dockets: [served],
+    })
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SERVED GUEST')).toBeTruthy())
+
+    const panel = screen.getByLabelText('COOK TOTALS')
+    expect(within(panel).queryByText('STEAK ×2')).toBeNull()
+    expect(within(panel).getByText('LAGER ×3')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('STATION'), { target: { value: 'GRILL' } })
+    expect(within(panel).queryByText('LAGER ×3')).toBeNull()
+    expect(within(panel).getByText('NOTHING LEFT TO COOK IN THIS WINDOW.')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('STATION'), { target: { value: 'BAR' } })
+    expect(within(panel).getByText('LAGER ×3')).toBeTruthy()
+  })
+
+  it('lists unmatched instruction text separately', async () => {
+    const ticket = kvsOpenTicket({
+      booking: 'MOD GUEST',
+      lines: [
+        kvsLine({
+          detailId: 1,
+          lineKey: '1',
+          description: 'STEAK',
+          inventoryCode: 'STEAK',
+          quantity: 2,
+          printGroup: 'GRILL',
+        }),
+        kvsLine({
+          detailId: 2,
+          lineKey: '2',
+          inventoryCode: '',
+          description: 'NO SAUCE',
+          quantity: 0,
+          printGroup: 'GRILL',
+          instruction: true,
+        }),
+      ],
+    })
+    globalThis.fetch = mockFetch({
+      ...straightPayload({ straightDockets: [], dietary: {}, composition: {} }),
+      dockets: [ticket],
+    })
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('MOD GUEST')).toBeTruthy())
+
+    const panel = screen.getByLabelText('COOK TOTALS')
+    expect(within(panel).getByText('UNMATCHED MODIFIERS')).toBeTruthy()
+    expect(within(panel).getByText('NO SAUCE ×2')).toBeTruthy()
+  })
+})
