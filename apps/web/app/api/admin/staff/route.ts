@@ -48,6 +48,7 @@ const STAFF_SELECT = {
   loadedReportsId: true,
   sortOrder: true,
   createdAt: true,
+  deletedAt: true,
   venue: { select: { id: true, name: true } },
   department: { select: { id: true, name: true } },
   sections: { select: { sectionId: true } },
@@ -72,13 +73,15 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url)
   const venueId = searchParams.get('venueId')
+  const deletedOnly = searchParams.get('deleted') === '1'
   const accessibleVenueIds = getAccessibleVenueIds(session)
   const sourceVenueIds = await staffShareSourceVenueIds()
 
   // #423: a venue-scoped list includes live shared staff (home venue shares
   // STAFF and a StaffVenue link points at the requested venue). One row per
   // person; `homeVenueId` / `shared` let the UI label borrowed records.
-  const where: Record<string, unknown> = { deletedAt: null }
+  // #485: `?deleted=1` shows only soft-deleted staff in the same venue scope.
+  const where: Record<string, unknown> = { deletedAt: deletedOnly ? { not: null } : null }
   if (session.user.role === 'MANAGER') {
     Object.assign(where, staffVenueAccessWhere(accessibleVenueIds, sourceVenueIds))
   } else if (venueId) {

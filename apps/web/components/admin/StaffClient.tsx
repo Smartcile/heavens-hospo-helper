@@ -12,11 +12,14 @@ import { StaffAccessDrawer } from '@/components/admin/StaffAccessDrawer'
 import { StaffLicencesModal } from '@/components/admin/StaffLicencesModal'
 import { AccessRolesPanel } from '@/components/admin/AccessRolesPanel'
 import { WorkerProfilesPanel } from '@/components/admin/WorkerProfilesPanel'
+import { InUseBlockersModal } from '@/components/ui/InUseBlockersModal'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { generateStaffPin } from '@/lib/secret-codes'
 import { normaliseWorkProfile, WORK_PROFILE_LABELS, workProfileBadgeLabel } from '@/lib/staff-profile'
 import { nearestIndex, type Rect } from '@/lib/reorder'
 import { reorderSubset } from '@/lib/staff-groups'
+import { formatDateDMY } from '@/lib/date-nav'
+import { summariseStaffBlockers, type StaffBlocker } from '@/lib/staff-usage'
 
 interface StaffMember {
   id: string
@@ -57,6 +60,8 @@ interface StaffMember {
   /** Home venue for a shared staff member (#423). */
   homeVenueId?: string | null
   shared?: boolean
+  /** Set on soft-deleted rows listed by SHOW DELETED (#485). */
+  deletedAt?: string | null
 }
 
 interface Venue { id: string; name: string }
@@ -197,6 +202,14 @@ export function StaffClient({
   const [generatedPin, setGeneratedPin] = useState('')
   const [revealBusy, setRevealBusy] = useState(false)
   const [profileFilter, setProfileFilter] = useState<ProfileFilter>('ALL')
+  // #485: SHOW DELETED — soft-deleted staff + restore / permanent delete.
+  const [showDeleted, setShowDeleted] = useState(false)
+  const [deletedStaff, setDeletedStaff] = useState<StaffMember[]>([])
+  const [deletedError, setDeletedError] = useState('')
+  const [deletedBusyId, setDeletedBusyId] = useState<string | null>(null)
+  const [purgeTarget, setPurgeTarget] = useState<StaffMember | null>(null)
+  const [purging, setPurging] = useState(false)
+  const [blockersFor, setBlockersFor] = useState<{ name: string; blockers: StaffBlocker[] } | null>(null)
   const [reorderError, setReorderError] = useState('')
   const [draggingId, setDraggingId] = useState<string | null>(null)
   const [overId, setOverId] = useState<string | null>(null)
@@ -227,6 +240,90 @@ export function StaffClient({
     setSections(sectionData)
     setPositions(Array.isArray(positionData) ? positionData : [])
     setLoading(false)
+  }
+
+  function deletedStaffUrl() {
+    const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+    const venuePart = isAdmin && activeVenueId ? `venueId=${encodeURIComponent(activeVenueId)}&` : ''
+    return `/api/admin/staff?${venuePart}deleted=1`
+  }
+
+  async function loadDeleted() {
+    try {
+      const r = await fetch(deletedStaffUrl())
+      const data = await r.json().catch(() => null)
+      if (!r.ok) {
+        setDeletedError((data?.error ?? 'COULD NOT LOAD DELETED STAFF').toUpperCase())
+        setDeletedStaff([])
+        return
+      }
+      setDeletedStaff(Array.isArray(data) ? data : [])
+    } catch {
+      setDeletedError('COULD NOT LOAD DELETED STAFF')
+      setDeletedStaff([])
+    }
+  }
+
+  function toggleShowDeleted() {
+    if (showDeleted) {
+      setShowDeleted(false)
+      setDeletedError('')
+      setDeletedStaff([])
+    } else {
+      setShowDeleted(true)
+      setDeletedError('')
+      void loadDeleted()
+    }
+  }
+
+  async function restoreStaff(s: StaffMember) {
+    if (!confirm(`RESTORE ${s.firstName} ${s.lastName} AS INACTIVE?`)) return
+    setDeletedError('')
+    setDeletedBusyId(s.id)
+    try {
+      const r = await fetch(`/api/admin/staff/${s.id}/restore`, { method: 'POST' })
+      if (!r.ok) {
+        const data = await r.json().catch(() => ({}))
+        setDeletedError((data.error ?? 'COULD NOT RESTORE STAFF').toUpperCase())
+        return
+      }
+      await Promise.all([load(), loadDeleted()])
+    } catch {
+      setDeletedError('COULD NOT RESTORE STAFF')
+    } finally {
+      setDeletedBusyId(null)
+    }
+  }
+
+  function openPurge(s: StaffMember) {
+    setDeletedError('')
+    setPurgeTarget(s)
+  }
+
+  async function purgeStaff() {
+    if (!purgeTarget) return
+    setPurging(true)
+    setDeletedError('')
+    try {
+      const r = await fetch(`/api/admin/staff/${purgeTarget.id}?permanent=1`, { method: 'DELETE' })
+      if (!r.ok) {
+        const data = await r.json().catch(() => ({}))
+        if (r.status === 409 && Array.isArray(data?.blockers) && data.blockers.length > 0) {
+          const name = `${purgeTarget.firstName} ${purgeTarget.lastName}`
+          setPurgeTarget(null)
+          setBlockersFor({ name, blockers: data.blockers as StaffBlocker[] })
+          return
+        }
+        setDeletedError((data.error ?? 'COULD NOT DELETE STAFF').toUpperCase())
+        return
+      }
+      setPurgeTarget(null)
+      await Promise.all([load(), loadDeleted()])
+    } catch {
+      setDeletedError('COULD NOT DELETE STAFF')
+    } finally {
+      setPurging(false)
+    }
   }
 
   useEffect(() => { load() }, [])
@@ -492,7 +589,7 @@ export function StaffClient({
   }
 
   async function handleDelete(id: string) {
-    if (!confirm('SOFT-DELETE THIS STAFF MEMBER?')) return
+    if (!confirm('SOFT-DELETE THIS STAFF MEMBER? THEY CAN BE RESTORED WITH SHOW DELETED.')) return
     await fetch(`/api/admin/staff/${id}`, { method: 'DELETE' })
     load()
   }
@@ -597,6 +694,9 @@ export function StaffClient({
               WORKER PROFILES
             </Button>
           )}
+          <Button onClick={toggleShowDeleted} size="sm" variant="ghost">
+            {showDeleted ? 'HIDE DELETED' : 'SHOW DELETED'}
+          </Button>
           <Button onClick={openCreate} size="sm" disabled={!getActiveVenueId(role, sessionVenueId, defaultVenueId)} title={!getActiveVenueId(role, sessionVenueId, defaultVenueId) ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW STAFF</Button>
         </div>
       </div>
@@ -759,6 +859,80 @@ export function StaffClient({
               )}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {showDeleted && (
+        <div className="border border-grey-mid">
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-grey-dark/30 border-b border-grey-mid">
+            <span className="font-mono text-xs uppercase text-grey-light tracking-wider">DELETED STAFF</span>
+            <span className="font-mono text-2xs uppercase text-grey-light">
+              {deletedStaff.length} DELETED
+            </span>
+          </div>
+          {deletedError && !purgeTarget && (
+            <p className="px-3 py-2 font-mono text-xs text-danger">{deletedError}</p>
+          )}
+          {deletedStaff.length === 0 ? (
+            <p className="px-3 py-4 font-mono text-xs text-grey-light">NO DELETED STAFF.</p>
+          ) : (
+            <div className="divide-y divide-grey-mid">
+              {deletedStaff.map((s) => {
+                const venueName = s.venue?.name ?? venues.find((v) => v.id === s.venueId)?.name ?? s.venueId
+                return (
+                  <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-white uppercase">
+                        {s.firstName} {s.lastName}
+                      </span>
+                      <Badge variant="danger">DELETED</Badge>
+                      {s.shared && (
+                        <span
+                          title={`SHARED FROM ${s.venue.name}`}
+                          className="font-mono text-2xs uppercase tracking-wider text-info border border-info px-1 py-0.5"
+                        >
+                          SHARED · {s.venue.name}
+                        </span>
+                      )}
+                      <Badge variant={s.role === 'ADMIN' ? 'warning' : 'default'}>{s.role}</Badge>
+                      <span className="font-mono text-xs text-grey-light">{venueName}</span>
+                      {s.deletedAt && (
+                        <span className="font-mono text-xs text-grey-light">
+                          DELETED {formatDateDMY(String(s.deletedAt).slice(0, 10))}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(isAdmin || !s.shared) ? (
+                        <button
+                          onClick={() => void restoreStaff(s)}
+                          disabled={deletedBusyId === s.id}
+                          className="font-mono text-xs uppercase text-success hover:text-white transition-colors border border-grey-mid px-1.5 py-0.5 disabled:opacity-40"
+                        >
+                          RESTORE
+                        </button>
+                      ) : (
+                        <span
+                          title={`SHARED FROM ${s.venue.name} - RESTORE AT THE HOME VENUE`}
+                          className="font-mono text-xs uppercase text-grey-light"
+                        >
+                          RESTORE AT HOME VENUE
+                        </span>
+                      )}
+                      {isAdmin && (
+                        <button
+                          onClick={() => openPurge(s)}
+                          className="font-mono text-xs uppercase text-danger hover:text-white transition-colors border border-grey-mid px-1.5 py-0.5"
+                        >
+                          PERMANENT DELETE
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -1232,6 +1406,59 @@ export function StaffClient({
           onClose={() => setWorkerProfilesOpen(false)}
         />
       )}
+
+      <Modal
+        isOpen={!!purgeTarget}
+        onClose={() => {
+          if (purging) return
+          setDeletedError('')
+          setPurgeTarget(null)
+        }}
+        title="PERMANENTLY DELETE STAFF"
+        size="md"
+      >
+        {purgeTarget && (() => {
+          const name = `${purgeTarget.firstName} ${purgeTarget.lastName}`
+          const venueName = purgeTarget.venue?.name ?? venues.find((v) => v.id === purgeTarget.venueId)?.name ?? purgeTarget.venueId
+          return (
+            <div className="space-y-4">
+              <div className="border border-danger/60 p-3 space-y-1">
+                <p className="font-mono text-xs uppercase text-white">{name}</p>
+                <p className="font-mono text-2xs uppercase text-grey-light">{purgeTarget.role} · {venueName}</p>
+                <p className="font-mono text-2xs uppercase text-grey-light">{purgeTarget.email ?? 'NO EMAIL'}</p>
+              </div>
+              <p className="font-mono text-xs uppercase text-danger leading-relaxed">
+                THIS PERMANENTLY DELETES {name}. IT CANNOT BE UNDONE. THEIR EMAIL BECOMES AVAILABLE AGAIN. IF ANY HISTORY RECORDS REFERENCE THEM (SHIFTS, CLOCKS, PAYROLL, TASKS, TRAINING, GUIDES, NOTICES, LICENCES, BREACHES, PARKING, MEETINGS, ETC.) THE DELETE IS BLOCKED AND NOTHING IS REMOVED.
+              </p>
+              {deletedError && <p className="font-mono text-xs text-danger">{deletedError}</p>}
+              <div className="flex gap-2">
+                <Button variant="danger" loading={purging} onClick={() => void purgeStaff()}>
+                  PERMANENT DELETE
+                </Button>
+                <Button
+                  variant="ghost"
+                  disabled={purging}
+                  onClick={() => {
+                    setDeletedError('')
+                    setPurgeTarget(null)
+                  }}
+                >
+                  CANCEL
+                </Button>
+              </div>
+            </div>
+          )
+        })()}
+      </Modal>
+
+      <InUseBlockersModal
+        open={!!blockersFor}
+        title="STAFF IS STILL IN USE"
+        name={blockersFor?.name ?? ''}
+        summary={blockersFor ? summariseStaffBlockers(blockersFor.blockers) : ''}
+        blockers={blockersFor?.blockers ?? []}
+        onClose={() => setBlockersFor(null)}
+      />
     </div>
   )
 }

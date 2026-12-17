@@ -383,6 +383,85 @@ describe('GET /api/admin/staff', () => {
       expect.objectContaining({ id: 's2', homeVenueId: 'v2', shared: true }),
     ])
   })
+
+  it('defaults to deletedAt null and includes deletedAt in the select (#485)', async () => {
+    staffVenueAccessWhere.mockReturnValueOnce({ OR: [{ venueId: { in: ['v1'] } }] })
+    prisma.staff.findMany.mockResolvedValue([])
+
+    await GET(new NextRequest('http://localhost/api/admin/staff?venueId=v1'))
+
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { deletedAt: null, OR: [{ venueId: { in: ['v1'] } }] },
+        select: expect.objectContaining({ deletedAt: true }),
+      }),
+    )
+  })
+
+  it('lists only soft-deleted staff with ?deleted=1 and keeps the same venue scope (#485)', async () => {
+    staffVenueAccessWhere.mockReturnValueOnce({ OR: [{ venueId: { in: ['v1'] } }] })
+    prisma.staff.findMany.mockResolvedValue([
+      {
+        id: 's3',
+        firstName: 'OLD',
+        lastName: 'STAFF',
+        pin: 'bcrypt-hash',
+        venueId: 'v1',
+        deletedAt: '2026-12-01T00:00:00.000Z',
+        venue: { id: 'v1', name: 'ONE' },
+      },
+    ])
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/staff?venueId=v1&deleted=1'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(staffVenueAccessWhere).toHaveBeenCalledWith(['v1'], [])
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { deletedAt: { not: null }, OR: [{ venueId: { in: ['v1'] } }] },
+        select: expect.objectContaining({ deletedAt: true }),
+      }),
+    )
+    expect(body[0]).toMatchObject({
+      id: 's3',
+      deletedAt: '2026-12-01T00:00:00.000Z',
+      homeVenueId: 'v1',
+      shared: false,
+      pinSet: true,
+    })
+    expect(body[0].pin).toBeUndefined()
+  })
+
+  it('manager ?deleted=1 keeps the manager venue scope (#485)', async () => {
+    getServerSession.mockResolvedValue(MANAGER)
+    staffVenueAccessWhere.mockReturnValueOnce({ OR: [{ venueId: { in: ['v1'] } }] })
+    prisma.staff.findMany.mockResolvedValue([])
+
+    await GET(new NextRequest('http://localhost/api/admin/staff?deleted=1'))
+
+    expect(staffVenueAccessWhere).toHaveBeenCalledWith(['v1'], [])
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { deletedAt: { not: null }, OR: [{ venueId: { in: ['v1'] } }] },
+      }),
+    )
+  })
+
+  it('admin all-venues ?deleted=1 keeps the demo venue filter (#485)', async () => {
+    prisma.staff.findMany.mockResolvedValue([])
+
+    await GET(new NextRequest('http://localhost/api/admin/staff?deleted=1'))
+
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          deletedAt: { not: null },
+          venue: { NOT: { isDemo: true, isActive: false } },
+        },
+      }),
+    )
+  })
 })
 
 describe('hidden pay on the staff list (#453)', () => {

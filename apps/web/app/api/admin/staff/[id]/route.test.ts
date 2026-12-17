@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server'
 
 const {
   prisma,
+  tx,
   getServerSession,
   guardAccess,
   dismissPendingSectionWorkForGrant,
@@ -13,22 +14,35 @@ const {
   staffShareSourceVenueIds,
   staffVenueAccessWhere,
   canViewHiddenPay,
-} = vi.hoisted(() => ({
-  prisma: {
-    staff: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
-    staffVenue: { deleteMany: vi.fn(), createMany: vi.fn() },
-  },
-  getServerSession: vi.fn(),
-  guardAccess: vi.fn(),
-  dismissPendingSectionWorkForGrant: vi.fn(),
-  bcrypt: { hash: vi.fn() },
-  validateStaffVenueAssignments: vi.fn(),
-  syncStaffVenueAssignments: vi.fn(),
-  auditStaffVenueChanges: vi.fn(),
-  staffShareSourceVenueIds: vi.fn(),
-  staffVenueAccessWhere: vi.fn(),
-  canViewHiddenPay: vi.fn(),
-}))
+  findStaffBlockers,
+} = vi.hoisted(() => {
+  const tx = {
+    staffSection: { count: vi.fn() },
+    staffPosition: { count: vi.fn() },
+    staffVenue: { count: vi.fn() },
+    staff: { delete: vi.fn() },
+    staffPurgeEvent: { create: vi.fn() },
+  }
+  return {
+    tx,
+    prisma: {
+      staff: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
+      staffVenue: { deleteMany: vi.fn(), createMany: vi.fn() },
+      $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
+    },
+    getServerSession: vi.fn(),
+    guardAccess: vi.fn(),
+    dismissPendingSectionWorkForGrant: vi.fn(),
+    bcrypt: { hash: vi.fn() },
+    validateStaffVenueAssignments: vi.fn(),
+    syncStaffVenueAssignments: vi.fn(),
+    auditStaffVenueChanges: vi.fn(),
+    staffShareSourceVenueIds: vi.fn(),
+    staffVenueAccessWhere: vi.fn(),
+    canViewHiddenPay: vi.fn(),
+    findStaffBlockers: vi.fn(),
+  }
+})
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
@@ -47,6 +61,7 @@ vi.mock('@/lib/staff-venues.server', () => ({
   staffShareSourceVenueIds,
   staffVenueAccessWhere,
 }))
+vi.mock('@/lib/staff-usage.server', () => ({ findStaffBlockers }))
 
 import { GET, PUT, DELETE } from '@/app/api/admin/staff/[id]/route'
 
@@ -67,7 +82,7 @@ function manager(availableVenueIds = ['v1']) {
 }
 
 function admin(availableVenueIds = ['v1', 'v2']) {
-  return { user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds } }
+  return { user: { id: 'a1', name: 'ADMIN', email: 'admin@example.com', role: 'ADMIN', venueId: 'v1', availableVenueIds } }
 }
 
 beforeEach(() => {
@@ -83,6 +98,12 @@ beforeEach(() => {
   staffShareSourceVenueIds.mockResolvedValue(['v1'])
   staffVenueAccessWhere.mockReturnValue({ OR: [{ venueId: { in: ['v1'] } }] })
   canViewHiddenPay.mockResolvedValue(false)
+  findStaffBlockers.mockResolvedValue([])
+  tx.staffSection.count.mockResolvedValue(0)
+  tx.staffPosition.count.mockResolvedValue(0)
+  tx.staffVenue.count.mockResolvedValue(0)
+  tx.staff.delete.mockResolvedValue({ id: 's1' })
+  tx.staffPurgeEvent.create.mockResolvedValue({ id: 'pe1' })
 })
 
 describe('PUT /api/admin/staff/[id]', () => {
@@ -508,6 +529,110 @@ describe('DELETE /api/admin/staff/[id]', () => {
     const res = await DELETE(request('DELETE'), params)
     expect(res.status).toBe(404)
     expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+})
+
+describe('DELETE /api/admin/staff/[id]?permanent=1 (#485)', () => {
+  const DELETED_TARGET = {
+    id: 's1',
+    firstName: 'JANE',
+    lastName: 'SMITH',
+    email: 'jane@example.com',
+    role: 'STAFF',
+    venueId: 'v1',
+    deletedAt: new Date('2026-12-01T00:00:00Z'),
+  }
+
+  function permanentReq() {
+    return new NextRequest('http://localhost/api/admin/staff/s1?permanent=1', { method: 'DELETE' })
+  }
+
+  it('refuses a non-ADMIN before any blocker or delete call', async () => {
+    const res = await DELETE(permanentReq(), params)
+    expect(res.status).toBe(403)
+    expect(prisma.staff.findFirst).not.toHaveBeenCalled()
+    expect(findStaffBlockers).not.toHaveBeenCalled()
+    expect(tx.staff.delete).not.toHaveBeenCalled()
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('refuses a live target with SOFT-DELETE THIS STAFF MEMBER FIRST and no blocker call', async () => {
+    getServerSession.mockResolvedValue(admin())
+    prisma.staff.findFirst.mockResolvedValue({ ...DELETED_TARGET, deletedAt: null })
+
+    const res = await DELETE(permanentReq(), params)
+    const body = await res.json()
+
+    expect(res.status).toBe(409)
+    expect(body.error).toBe('SOFT-DELETE THIS STAFF MEMBER FIRST')
+    expect(findStaffBlockers).not.toHaveBeenCalled()
+    expect(tx.staff.delete).not.toHaveBeenCalled()
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+    const where = (prisma.staff.findFirst.mock.calls[0][0] as { where: Record<string, unknown> }).where
+    expect(where.id).toBe('s1')
+    expect(where).not.toHaveProperty('deletedAt')
+  })
+
+  it('returns 409 IN USE with blockers and removes nothing', async () => {
+    getServerSession.mockResolvedValue(admin())
+    prisma.staff.findFirst.mockResolvedValue(DELETED_TARGET)
+    const blockers = [
+      { kind: 'SHIFTS', count: 2, label: 'Has 2 shift records', href: '/admin/team?tab=roster' },
+    ]
+    findStaffBlockers.mockResolvedValue(blockers)
+
+    const res = await DELETE(permanentReq(), params)
+    const body = await res.json()
+
+    expect(res.status).toBe(409)
+    expect(body).toEqual({ error: 'IN USE', blockers })
+    expect(findStaffBlockers).toHaveBeenCalledWith('s1')
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+    expect(tx.staff.delete).not.toHaveBeenCalled()
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('hard-deletes a clean soft-deleted row and writes the StaffPurgeEvent audit in one transaction', async () => {
+    getServerSession.mockResolvedValue(admin())
+    prisma.staff.findFirst.mockResolvedValue(DELETED_TARGET)
+    tx.staffSection.count.mockResolvedValue(1)
+    tx.staffPosition.count.mockResolvedValue(2)
+    tx.staffVenue.count.mockResolvedValue(3)
+
+    const res = await DELETE(permanentReq(), params)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true })
+    expect(findStaffBlockers).toHaveBeenCalledWith('s1')
+    expect(prisma.$transaction).toHaveBeenCalled()
+    expect(tx.staff.delete).toHaveBeenCalledWith({ where: { id: 's1' } })
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+    expect(tx.staffPurgeEvent.create).toHaveBeenCalledWith({
+      data: {
+        venueId: 'v1',
+        staffId: 's1',
+        staffName: 'JANE SMITH',
+        staffEmail: 'jane@example.com',
+        staffRole: 'STAFF',
+        actorId: 'a1',
+        actorName: 'ADMIN',
+        removed: { staffSections: 1, staffPositions: 2, staffVenues: 3 },
+      },
+    })
+  })
+
+  it('converts a P2003 race into 409 IN USE instead of a 500', async () => {
+    getServerSession.mockResolvedValue(admin())
+    prisma.staff.findFirst.mockResolvedValue(DELETED_TARGET)
+    tx.staff.delete.mockRejectedValueOnce(
+      Object.assign(new Error('Foreign key constraint violated'), { code: 'P2003' }),
+    )
+
+    const res = await DELETE(permanentReq(), params)
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'IN USE', blockers: [] })
+    expect(tx.staffPurgeEvent.create).not.toHaveBeenCalled()
   })
 })
 
