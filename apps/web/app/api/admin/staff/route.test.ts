@@ -257,6 +257,30 @@ describe('GET /api/admin/staff', () => {
     expect(body[0].pin).toBeUndefined()
   })
 
+  it('orders by custom sortOrder (nulls last) then first name, and returns sortOrder (#452)', async () => {
+    prisma.staff.findMany.mockResolvedValue([
+      { id: 's2', firstName: 'ZOE', lastName: 'ADAMS', pin: null, venueId: 'v1', sortOrder: 0 },
+      { id: 's1', firstName: 'AMY', lastName: 'SMITH', pin: null, venueId: 'v1', sortOrder: null },
+    ])
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: [
+          { sortOrder: { sort: 'asc', nulls: 'last' } },
+          { firstName: 'asc' },
+          { lastName: 'asc' },
+        ],
+        select: expect.objectContaining({ sortOrder: true }),
+      }),
+    )
+    expect(body[0]).toMatchObject({ id: 's2', sortOrder: 0 })
+    expect(body[1]).toMatchObject({ id: 's1', sortOrder: null })
+  })
+
   it('includes shared staff in a venue-scoped list with home venue + shared flag (#423)', async () => {
     prisma.staff.findMany.mockResolvedValue([
       { id: 's1', firstName: 'HOME', lastName: 'STAFF', pin: null, venueId: 'v1', venue: { id: 'v1', name: 'ONE' } },

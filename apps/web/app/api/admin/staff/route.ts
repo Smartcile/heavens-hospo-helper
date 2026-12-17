@@ -42,6 +42,7 @@ const STAFF_SELECT = {
   employeeNumber: true,
   myHrId: true,
   loadedReportsId: true,
+  sortOrder: true,
   createdAt: true,
   venue: { select: { id: true, name: true } },
   department: { select: { id: true, name: true } },
@@ -85,7 +86,12 @@ export async function GET(req: NextRequest) {
   const staff = await prisma.staff.findMany({
     where,
     select: { ...STAFF_SELECT, pin: true },
-    orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
+    // #452: custom order first (null = unranked, sorts last), then first name.
+    orderBy: [
+      { sortOrder: { sort: 'asc', nulls: 'last' } },
+      { firstName: 'asc' },
+      { lastName: 'asc' },
+    ],
   })
 
   const scopeVenueId = venueId ?? (session.user.role === 'MANAGER' ? session.user.venueId : null)

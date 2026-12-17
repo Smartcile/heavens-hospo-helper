@@ -55,7 +55,14 @@ describe('GET /api/admin/availability (off-range edit requests)', () => {
     await GET(new NextRequest('http://localhost/api/admin/availability?venueId=v1'))
 
     expect(db.staff.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ workProfile: 'OPERATIONAL' }) }),
+      expect.objectContaining({
+        where: expect.objectContaining({ workProfile: 'OPERATIONAL' }),
+        orderBy: [
+          { sortOrder: { sort: 'asc', nulls: 'last' } },
+          { firstName: 'asc' },
+          { lastName: 'asc' },
+        ],
+      }),
     )
   })
 

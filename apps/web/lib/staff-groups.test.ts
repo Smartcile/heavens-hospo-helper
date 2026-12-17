@@ -5,6 +5,7 @@ import {
   collectPositions,
   groupByPosition,
   insertSubset,
+  reorderSubset,
   sortByPinnedAvailability,
   topPositionId,
 } from '@/lib/staff-groups'
@@ -122,6 +123,28 @@ describe('insertSubset', () => {
   it('returns the original list on a stale (length mismatch) view', () => {
     const all = ['a', 'b', 'c']
     expect(insertSubset(all, ['a', 'b'], ['b'])).toBe(all)
+  })
+})
+
+describe('reorderSubset', () => {
+  it('moves one visible id over another and drops it into the full order', () => {
+    expect(reorderSubset(['a', 'b', 'c', 'd'], ['a', 'b', 'c', 'd'], 'a', 'c')).toEqual([
+      'b', 'c', 'a', 'd',
+    ])
+  })
+
+  it('keeps hidden ids in their slots (profile filter)', () => {
+    // Visible a, c; hidden b sits between them. Drag a below c.
+    expect(reorderSubset(['a', 'b', 'c', 'd'], ['a', 'c'], 'a', 'c')).toEqual([
+      'c', 'b', 'a', 'd',
+    ])
+  })
+
+  it('returns the original list when the ids are missing or equal', () => {
+    const all = ['a', 'b', 'c']
+    expect(reorderSubset(all, ['a', 'b'], 'a', 'a')).toBe(all)
+    expect(reorderSubset(all, ['a', 'b'], 'a', 'ghost')).toBe(all)
+    expect(reorderSubset(all, ['a'], 'a', 'b')).toBe(all)
   })
 })
 

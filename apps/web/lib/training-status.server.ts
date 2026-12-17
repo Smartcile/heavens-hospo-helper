@@ -61,7 +61,12 @@ export async function trainingStatusForVenue(venueId: string): Promise<VenueTrai
       },
       sections: { select: { sectionId: true } },
     },
-    orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
+    // #452: follow the Team → Staff custom order (then first name, last name).
+    orderBy: [
+      { sortOrder: { sort: 'asc', nulls: 'last' } },
+      { firstName: 'asc' },
+      { lastName: 'asc' },
+    ],
   })
   const staffIds = staff.map((s) => s.id)
 

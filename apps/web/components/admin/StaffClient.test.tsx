@@ -2,6 +2,36 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { StaffClient } from './StaffClient'
 
+function installPointerEvent() {
+  // jsdom has no PointerEvent; testing-library falls back to a plain Event and
+  // loses pointerId/pointerType/button. A minimal polyfill restores them.
+  class FakePointerEvent extends MouseEvent {
+    pointerId: number
+    pointerType: string
+    constructor(type: string, init: PointerEventInit = {}) {
+      super(type, init)
+      this.pointerId = init.pointerId ?? 0
+      this.pointerType = init.pointerType ?? ''
+    }
+  }
+  vi.stubGlobal('PointerEvent', FakePointerEvent)
+}
+
+function rowRect(index: number): DOMRect {
+  const top = index * 40
+  return {
+    left: 0,
+    top,
+    right: 800,
+    bottom: top + 40,
+    width: 800,
+    height: 40,
+    x: 0,
+    y: top,
+    toJSON: () => ({}),
+  } as DOMRect
+}
+
 const STAFF = {
   id: 's1',
   firstName: 'JANE',
@@ -54,7 +84,7 @@ describe('StaffClient — generated floor PIN', () => {
   it('shows the generated PIN in plain text so it can be read and written down', async () => {
     render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
 
-    await screen.findByText('SMITH, JANE')
+    await screen.findByText('JANE SMITH')
     fireEvent.click(screen.getByRole('button', { name: 'EDIT' }))
 
     const input = (await waitFor(() => screen.getByPlaceholderText('••••'))) as HTMLInputElement
@@ -92,22 +122,22 @@ describe('StaffClient — generated floor PIN', () => {
     })
 
     render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
-    await screen.findByText('SMITH, JANE')
+    await screen.findByText('JANE SMITH')
     // Filter button + the ADMIN_ONLY row badge.
     expect(screen.getAllByText('ADMIN ACCESS').length).toBeGreaterThanOrEqual(2)
     expect(screen.getByText('+ MAIN')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'ADMIN ACCESS' }))
-    expect(screen.queryByText('SMITH, JANE')).toBeNull()
-    expect(screen.getByText('HORAN, BEA')).toBeTruthy()
+    expect(screen.queryByText('JANE SMITH')).toBeNull()
+    expect(screen.getByText('BEA HORAN')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'OPERATIONAL' }))
-    expect(screen.getByText('SMITH, JANE')).toBeTruthy()
-    expect(screen.queryByText('HORAN, BEA')).toBeNull()
+    expect(screen.getByText('JANE SMITH')).toBeTruthy()
+    expect(screen.queryByText('BEA HORAN')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'ALL' }))
-    expect(screen.getByText('SMITH, JANE')).toBeTruthy()
-    expect(screen.getByText('HORAN, BEA')).toBeTruthy()
+    expect(screen.getByText('JANE SMITH')).toBeTruthy()
+    expect(screen.getByText('BEA HORAN')).toBeTruthy()
   })
 
   it('hides positions and sections in the NEW STAFF modal when Software Role is ADMIN (#449)', async () => {
@@ -125,7 +155,7 @@ describe('StaffClient — generated floor PIN', () => {
     })
 
     render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
-    await screen.findByText('SMITH, JANE')
+    await screen.findByText('JANE SMITH')
     fireEvent.click(screen.getByRole('button', { name: '+ NEW STAFF' }))
 
     expect(screen.getByText('Positions (optional)')).toBeTruthy()
@@ -162,7 +192,7 @@ describe('StaffClient — generated floor PIN', () => {
     })
 
     render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
-    await screen.findByText('OPS, ADA')
+    await screen.findByText('ADA OPS')
     fireEvent.click(screen.getByRole('button', { name: 'EDIT' }))
     await screen.findByDisplayValue('ADA')
 
@@ -180,7 +210,7 @@ describe('StaffClient — generated floor PIN', () => {
 
   it('hides operational fields in the NEW STAFF modal when ADMIN ACCESS ONLY is selected (#421)', async () => {
     render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
-    await screen.findByText('SMITH, JANE')
+    await screen.findByText('JANE SMITH')
     fireEvent.click(screen.getByRole('button', { name: '+ NEW STAFF' }))
 
     expect(screen.getByText('ROSTER HOURS PER WEEK')).toBeTruthy()
@@ -194,13 +224,13 @@ describe('StaffClient — generated floor PIN', () => {
 
   it('shows the ACCESS ROLES entry point to ADMIN only (#451)', async () => {
     render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
-    await screen.findByText('SMITH, JANE')
+    await screen.findByText('JANE SMITH')
     expect(screen.getByRole('button', { name: 'ACCESS ROLES' })).toBeTruthy()
   })
 
   it('hides the ACCESS ROLES entry point from a manager (#451)', async () => {
     render(<StaffClient role="MANAGER" sessionVenueId="v1" />)
-    await screen.findByText('SMITH, JANE')
+    await screen.findByText('JANE SMITH')
     expect(screen.queryByRole('button', { name: 'ACCESS ROLES' })).toBeNull()
   })
 
@@ -226,10 +256,128 @@ describe('StaffClient — generated floor PIN', () => {
     })
 
     render(<StaffClient role="MANAGER" sessionVenueId="v1" />)
-    await screen.findByText('HORAN, BEA')
+    await screen.findByText('BEA HORAN')
     expect(screen.getByText('SHARED · HOME VENUE')).toBeTruthy()
     expect(screen.getByText('EDIT AT HOME VENUE')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'EDIT' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'DELETE' })).toBeNull()
+  })
+})
+
+describe('StaffClient — custom staff order (#452)', () => {
+  const ALICE = { ...STAFF, id: 's1', firstName: 'ALICE', lastName: 'ADAMS', workProfile: 'OPERATIONAL', sortOrder: 0 }
+  const BOB = { ...STAFF, id: 's2', firstName: 'BOB', lastName: 'BROWN', workProfile: 'OPERATIONAL', sortOrder: 1 }
+  const CARA = { ...STAFF, id: 's3', firstName: 'CARA', lastName: 'CLARK', workProfile: 'OPERATIONAL', sortOrder: 2 }
+
+  function renderedNames(): (string | null)[] {
+    return screen.getAllByText(/^(ALICE ADAMS|BOB BROWN|CARA CLARK)$/).map((el) => el.textContent)
+  }
+
+  function mockRowRects(names: string[]) {
+    names.forEach((name, i) => {
+      const row = screen.getByLabelText(`DRAG TO REORDER ${name}`).closest('tr')
+      expect(row).toBeTruthy()
+      row!.getBoundingClientRect = () => rowRect(i)
+    })
+  }
+
+  function dragRow(fromName: string, fromY: number, toY: number) {
+    const handle = screen.getByLabelText(`DRAG TO REORDER ${fromName}`)
+    fireEvent.pointerDown(handle, { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 100, clientY: fromY })
+    fireEvent.pointerMove(handle, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: toY })
+    fireEvent.pointerUp(handle, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: toY })
+  }
+
+  beforeEach(() => {
+    installPointerEvent()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('renders FIRST LAST and drags a row to persist the full order', async () => {
+    const fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/admin/staff/reorder') return jsonResponse({ success: true })
+      if (url.startsWith('/api/admin/staff')) return jsonResponse([ALICE, BOB, CARA])
+      if (url.startsWith('/api/admin/venues')) return jsonResponse([{ id: 'v1', name: 'MAIN' }])
+      if (url.startsWith('/api/admin/positions')) return jsonResponse([])
+      return jsonResponse([])
+    })
+
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('ALICE ADAMS')
+    expect(screen.queryByText('ADAMS, ALICE')).toBeNull()
+    expect(renderedNames()).toEqual(['ALICE ADAMS', 'BOB BROWN', 'CARA CLARK'])
+
+    mockRowRects(['ALICE ADAMS', 'BOB BROWN', 'CARA CLARK'])
+    dragRow('ALICE ADAMS', 20, 100)
+
+    await waitFor(() => {
+      const call = fetchSpy.mock.calls.find(([url]) => String(url) === '/api/admin/staff/reorder')
+      expect(call).toBeTruthy()
+      const init = call![1] as RequestInit
+      expect(init.method).toBe('POST')
+      expect(JSON.parse(String(init.body))).toEqual({ venueId: 'v1', order: ['s2', 's3', 's1'] })
+    })
+    await waitFor(() => {
+      expect(renderedNames()).toEqual(['BOB BROWN', 'CARA CLARK', 'ALICE ADAMS'])
+    })
+  })
+
+  it('keeps rows hidden by the profile filter in their slots', async () => {
+    const hiddenBob = { ...BOB, workProfile: 'ADMIN_ONLY', role: 'MANAGER' }
+    const fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/admin/staff/reorder') return jsonResponse({ success: true })
+      if (url.startsWith('/api/admin/staff')) return jsonResponse([ALICE, hiddenBob, CARA])
+      if (url.startsWith('/api/admin/venues')) return jsonResponse([{ id: 'v1', name: 'MAIN' }])
+      if (url.startsWith('/api/admin/positions')) return jsonResponse([])
+      return jsonResponse([])
+    })
+
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('ALICE ADAMS')
+    fireEvent.click(screen.getByRole('button', { name: 'OPERATIONAL' }))
+    expect(renderedNames()).toEqual(['ALICE ADAMS', 'CARA CLARK'])
+
+    mockRowRects(['ALICE ADAMS', 'CARA CLARK'])
+    dragRow('ALICE ADAMS', 20, 60)
+
+    await waitFor(() => {
+      const call = fetchSpy.mock.calls.find(([url]) => String(url) === '/api/admin/staff/reorder')
+      expect(call).toBeTruthy()
+      const init = call![1] as RequestInit
+      expect(JSON.parse(String(init.body))).toEqual({ venueId: 'v1', order: ['s3', 's2', 's1'] })
+    })
+    await waitFor(() => {
+      expect(renderedNames()).toEqual(['CARA CLARK', 'ALICE ADAMS'])
+    })
+  })
+
+  it('reverts the order and shows the error when the reorder request fails', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/admin/staff/reorder') {
+        return Promise.resolve({ ok: false, json: async () => ({ error: 'NOPE' }) } as Response)
+      }
+      if (url.startsWith('/api/admin/staff')) return jsonResponse([ALICE, BOB])
+      if (url.startsWith('/api/admin/venues')) return jsonResponse([{ id: 'v1', name: 'MAIN' }])
+      if (url.startsWith('/api/admin/positions')) return jsonResponse([])
+      return jsonResponse([])
+    })
+
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('ALICE ADAMS')
+    mockRowRects(['ALICE ADAMS', 'BOB BROWN'])
+    dragRow('ALICE ADAMS', 20, 60)
+
+    await waitFor(() => {
+      expect(screen.getByText('NOPE')).toBeTruthy()
+    })
+    expect(renderedNames()).toEqual(['ALICE ADAMS', 'BOB BROWN'])
   })
 })

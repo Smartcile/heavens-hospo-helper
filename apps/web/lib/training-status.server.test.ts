@@ -44,4 +44,18 @@ describe('trainingStatusForVenue (#421)', () => {
       }),
     )
   })
+
+  it('follows the custom staff order (sortOrder nulls last, then first name) (#452)', async () => {
+    const out = await trainingStatusForVenue('v1')
+    expect(out).not.toBeNull()
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: [
+          { sortOrder: { sort: 'asc', nulls: 'last' } },
+          { firstName: 'asc' },
+          { lastName: 'asc' },
+        ],
+      }),
+    )
+  })
 })

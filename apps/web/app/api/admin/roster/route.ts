@@ -54,7 +54,12 @@ export async function GET(req: NextRequest) {
           },
         },
       },
-      orderBy: { firstName: 'asc' },
+      // #452: follow the Team → Staff custom order (then first name, last name).
+      orderBy: [
+        { sortOrder: { sort: 'asc', nulls: 'last' } },
+        { firstName: 'asc' },
+        { lastName: 'asc' },
+      ],
     }),
     prisma.staffAvailability.findMany({
       where: { venueId, deletedAt: null, date: { gte: start, lte: end } },

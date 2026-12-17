@@ -7,6 +7,8 @@
 // Prisma- and DOM-free, so the same rules can be unit-tested and the grids
 // cannot disagree about which group a person lands in.
 
+import { moveItem } from '@/lib/array'
+
 export const NO_POSITION_KEY = '__no_position__'
 
 export interface StaffGroupPosition {
@@ -123,6 +125,24 @@ export function insertSubset(all: string[], before: string[], after: string[]): 
     out[slot] = after[i]
   })
   return out
+}
+
+/**
+ * Move `fromId` over `toId` within the visible `subset` and merge that moved
+ * subset back into `all` via `insertSubset` — ids hidden by a filter keep their
+ * slots. Returns `all` unchanged when either id is missing/equal or the view is
+ * stale (subset length mismatch).
+ */
+export function reorderSubset(
+  all: string[],
+  visible: string[],
+  fromId: string,
+  toId: string,
+): string[] {
+  const from = visible.indexOf(fromId)
+  const to = visible.indexOf(toId)
+  if (from < 0 || to < 0 || from === to) return all
+  return insertSubset(all, visible, moveItem(visible, from, to))
 }
 
 /** Stable float of "available for the pinned day" staff to the front. */
