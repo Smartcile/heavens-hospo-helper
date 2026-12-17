@@ -4,8 +4,29 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useLiveRefresh } from '@/lib/use-live-refresh'
 import { progressScope } from '@/lib/progress-scope'
+import { ThemeToggle } from '@/components/ui/ThemeToggle'
+import {
+  DEFAULT_WORKER_DASHBOARD_LAYOUT,
+  readWorkerDashboardLayout,
+  toggleWorkerDashboardLayout,
+  writeWorkerDashboardLayout,
+  type WorkerDashboardLayout,
+} from '@/lib/worker-dashboard-layout'
 
 type Widget = 'dashboard' | 'notices' | 'tasks' | 'calendar' | 'availability' | 'shifts' | 'guides' | 'floorplan' | 'stocktake' | 'timeclock' | 'events' | 'deliveries' | 'kitchen' | 'food-safety' | 'giftcards' | 'parking' | 'breach-notices' | 'breaches' | 'training-status' | 'tips' | 'help'
+
+interface DashboardTile {
+  id: string
+  visible: boolean
+  title: string
+  shortLabel: string
+  subtitle: string
+  icon: JSX.Element
+  badge: string | null
+  badgeColor: string
+  borderColor: string
+  onClick: () => void
+}
 
 interface DashData {
   firstName: string
@@ -66,6 +87,19 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
   // allowed, keeps old payloads/tests working). A resolved map hides the tiles
   // and skips the fetches for screens the profile excludes.
   const [access, setAccess] = useState<WorkerAccessPayload | null>(null)
+  // #500 — optional compact squares layout (cards stay the default). Read the
+  // per-device preference after mount so SSR matches the first client render.
+  const [layout, setLayout] = useState<WorkerDashboardLayout>(DEFAULT_WORKER_DASHBOARD_LAYOUT)
+
+  useEffect(() => {
+    setLayout(readWorkerDashboardLayout())
+  }, [])
+
+  function toggleLayout() {
+    const next = toggleWorkerDashboardLayout(layout)
+    setLayout(next)
+    writeWorkerDashboardLayout(next)
+  }
 
   // The worker pages are rendered in an iframe. When one opens a full-screen
   // task / availability day / guide view it posts `worker-immersive`, so the
@@ -333,29 +367,45 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
   // Worker profile gate (#450): null = legacy default (all allowed today).
   const keyAllowed = (key: string) => !access || access.allowedKeys.includes(key)
 
-  const card = (
-    title: string,
-    subtitle: string,
-    icon: JSX.Element,
-    badge: string | null,
-    badgeColor: string,
-    borderColor: string,
-    onClick: () => void
-  ) => (
+  const card = (tile: DashboardTile) => (
     <button
-      onClick={onClick}
-      className={`bg-grey-dark border-2 p-5 text-left hover:border-white transition-colors active:bg-black flex flex-col gap-2 ${borderColor}`}
+      key={tile.id}
+      onClick={tile.onClick}
+      className={`bg-grey-dark border-2 p-5 text-left hover:border-white transition-colors active:bg-black flex flex-col gap-2 ${tile.borderColor}`}
     >
       <div className="flex items-center justify-between">
         <div className="w-9 h-9 border border-grey-mid flex items-center justify-center">
-          {icon}
+          {tile.icon}
         </div>
-        {badge && (
-          <span className={`font-mono text-xs font-bold ${badgeColor}`}>{badge}</span>
+        {tile.badge && (
+          <span className={`font-mono text-xs font-bold ${tile.badgeColor}`}>{tile.badge}</span>
         )}
       </div>
-      <span className="font-mono text-sm font-bold uppercase text-white">{title}</span>
-      <span className="font-mono text-xs text-grey-light">{subtitle}</span>
+      <span className="font-mono text-sm font-bold uppercase text-white">{tile.title}</span>
+      <span className="font-mono text-xs text-grey-light">{tile.subtitle}</span>
+    </button>
+  )
+
+  // Compact squares layout (#500): same tile data, icon + short label + corner
+  // badge so staff with many areas fit them on one screen.
+  const compactTile = (tile: DashboardTile) => (
+    <button
+      key={tile.id}
+      onClick={tile.onClick}
+      aria-label={tile.title}
+      className={`relative aspect-square bg-grey-dark border-2 p-2 flex flex-col items-center justify-center gap-1.5 text-center hover:border-white transition-colors active:bg-black ${tile.borderColor}`}
+    >
+      {tile.badge && (
+        <span
+          className={`absolute top-1 right-1 max-w-[calc(100%-0.5rem)] truncate font-mono text-2xs font-bold leading-none ${tile.badgeColor}`}
+        >
+          {tile.badge}
+        </span>
+      )}
+      <span className="w-8 h-8 border border-grey-mid flex items-center justify-center flex-shrink-0">
+        {tile.icon}
+      </span>
+      <span className="font-mono text-2xs font-bold uppercase text-white leading-tight">{tile.shortLabel}</span>
     </button>
   )
 
@@ -380,17 +430,401 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
     )
   }
 
+  // #500 — one ordered tile list so the card layout and the compact squares
+  // layout share the same access/payload gates, badges and actions.
+  const tiles: DashboardTile[] = [
+    {
+      id: 'notices',
+      visible: keyAllowed('worker.notices.view'),
+      title: 'NOTICES',
+      shortLabel: 'NOTICES',
+      subtitle:
+        data?.unackedNotices && data.unackedNotices > 0
+          ? `${data.unackedNotices} UNACKNOWLEDGED`
+          : data?.unreadNotices && data.unreadNotices > 0
+            ? `${data.unreadNotices} NOTICE${data.unreadNotices !== 1 ? 'S' : ''}`
+            : 'NO NEW NOTICES',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+        </svg>
+      ),
+      badge: (data?.unackedNotices ?? 0) > 0 ? `${data?.unackedNotices} NEW` : null,
+      badgeColor: 'text-danger',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('notices'),
+    },
+    {
+      id: 'tasks',
+      visible: keyAllowed('worker.tasks.view'),
+      title: 'TASKS',
+      shortLabel: 'TASKS',
+      subtitle:
+        tasksTotal > 0
+          ? `${tasksPending} PENDING · ${Math.round((tasksDone / tasksTotal) * 100)}% DONE`
+          : 'NO TASKS TODAY',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
+        </svg>
+      ),
+      badge: `${tasksDone}/${tasksTotal}`,
+      badgeColor: 'text-grey-light',
+      borderColor: allTasksDone ? 'border-success' : tasksPending > 0 ? 'border-danger' : 'border-grey-mid',
+      onClick: () => openView('tasks'),
+    },
+    {
+      id: 'kitchen',
+      visible: keyAllowed('worker.kitchen.view'),
+      title: 'KITCHEN',
+      shortLabel: 'KITCHEN',
+      subtitle: 'LIVE ORDER PASS',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+        </svg>
+      ),
+      badge: null,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('kitchen'),
+    },
+    {
+      id: 'calendar',
+      visible: keyAllowed('worker.calendar.view'),
+      title: 'MY SCHEDULE',
+      shortLabel: 'SCHEDULE',
+      subtitle:
+        data && data.upcomingShifts > 0
+          ? `${data.upcomingShifts} UPCOMING SHIFT${data.upcomingShifts !== 1 ? 'S' : ''}`
+          : 'NO SHIFTS ROSTERED',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+        </svg>
+      ),
+      badge: `${data?.upcomingShifts} SHIFTS`,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('calendar'),
+    },
+    {
+      id: 'availability',
+      visible: keyAllowed('worker.availability.view'),
+      title: 'MY AVAILABILITY',
+      shortLabel: 'AVAILABILITY',
+      subtitle: 'SET WHEN YOU CAN WORK',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+        </svg>
+      ),
+      badge: null,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('availability'),
+    },
+    {
+      id: 'shifts',
+      visible: keyAllowed('worker.shifts.view'),
+      title: 'AVAILABLE SHIFTS',
+      shortLabel: 'SHIFTS',
+      subtitle:
+        data && data.openShifts > 0
+          ? `${data.openShifts} SHIFT${data.openShifts !== 1 ? 'S' : ''} TO PICK UP`
+          : 'NO SHIFTS TO PICK UP',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M12 4v16m8-8H4" />
+        </svg>
+      ),
+      badge: (data?.openShifts ?? 0) > 0 ? `${data?.openShifts} NEW` : null,
+      badgeColor: 'text-accent',
+      borderColor: (data?.openShifts ?? 0) > 0 ? 'border-accent' : 'border-grey-mid',
+      onClick: () => openView('shifts'),
+    },
+    {
+      id: 'guides',
+      visible: keyAllowed('worker.guides.view'),
+      title: 'MY GUIDES',
+      shortLabel: 'GUIDES',
+      subtitle:
+        data && data.newTraining > 0
+          ? `${data.newTraining} GUIDE${data.newTraining !== 1 ? 'S' : ''} TO COMPLETE`
+          : data && data.trainingTotal > 0
+            ? `${Math.round((data!.trainingDone / data!.trainingTotal) * 100)}% COMPLETE`
+            : 'NO GUIDES ASSIGNED',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+        </svg>
+      ),
+      badge: `${data?.trainingDone}/${data?.trainingTotal}`,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('guides'),
+    },
+    {
+      id: 'training-status',
+      visible: keyAllowed('worker.training-status.view') && (role === 'ADMIN' || role === 'MANAGER'),
+      title: 'TRAINING STATUS',
+      shortLabel: 'TRAINING',
+      subtitle: 'STAFF TRAINING OVERVIEW',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M4 19V5m0 14h16M8 16v-4m4 4V8m4 8v-6" />
+        </svg>
+      ),
+      badge: null,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('training-status'),
+    },
+    {
+      id: 'tips',
+      visible: keyAllowed('worker.tips.view') && !!data?.tipsAllowed,
+      title: 'TIPS',
+      shortLabel: 'TIPS',
+      subtitle:
+        data && data.tipsTotal > 0
+          ? `${data.tipsIssued}/${data.tipsTotal} ISSUED · ${data.tipsPercent}%`
+          : 'NO TIP PERIOD',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M12 8c-2.21 0-4 1.343-4 3s1.79 3 4 3 4 1.343 4 3-1.79 3-4 3m0-15c1.657 0 3 .895 3 2m-3-2V3m0 18v-2m0-13v13" />
+        </svg>
+      ),
+      badge: data && data.tipsTotal > 0 ? `${data.tipsPercent}%` : null,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('tips'),
+    },
+    {
+      id: 'points',
+      visible: keyAllowed('worker.guides.view'),
+      title: 'MY POINTS',
+      shortLabel: 'POINTS',
+      subtitle:
+        data && data.sopCount > 0
+          ? `${data.sopCount} POINTS EARNED ON YOUR TREE`
+          : 'START YOUR TREE TO EARN POINTS',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+        </svg>
+      ),
+      badge: `${data?.sopCount} PTS`,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('guides'),
+    },
+    {
+      id: 'help',
+      visible: keyAllowed('worker.help.view'),
+      title: 'HEAVENLY HELP',
+      shortLabel: 'HELP',
+      subtitle: 'HOW TO USE THE APP',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M6 6l12 12M18 6L6 18" />
+        </svg>
+      ),
+      badge: null,
+      badgeColor: 'text-danger',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('help'),
+    },
+    {
+      id: 'floorplan',
+      visible: keyAllowed('worker.floorplan.view'),
+      title: 'FLOOR PLAN',
+      shortLabel: 'FLOOR PLAN',
+      subtitle: 'VENUE LAYOUT',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M4 5a1 1 0 011-1h14a1 1 0 011 1v2a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM4 13a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H5a1 1 0 01-1-1v-6zM16 13a1 1 0 011-1h2a1 1 0 011 1v6a1 1 0 01-1 1h-2a1 1 0 01-1-1v-6z" />
+        </svg>
+      ),
+      badge: null,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('floorplan'),
+    },
+    {
+      id: 'stocktake',
+      visible: keyAllowed('worker.stocktake.view'),
+      title: 'STOCKTAKE',
+      shortLabel: 'STOCKTAKE',
+      subtitle:
+        data && data.pendingStocktakes > 0
+          ? `${data.pendingStocktakes} STOCKTAKE${data.pendingStocktakes !== 1 ? 'S' : ''} TO COMPLETE`
+          : 'NO PENDING STOCKTAKES',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" />
+        </svg>
+      ),
+      badge: (data?.pendingStocktakes ?? 0) > 0 ? `${data?.pendingStocktakes} PENDING` : null,
+      badgeColor: 'text-accent',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('stocktake'),
+    },
+    {
+      id: 'deliveries',
+      visible: keyAllowed('worker.deliveries.view'),
+      title: 'DELIVERIES',
+      shortLabel: 'DELIVERIES',
+      subtitle: 'GOODS IN & TEMPERATURES',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M3 7l9-4 9 4v10l-9 4-9-4V7zM3 7l9 4 9-4M12 11v10" />
+        </svg>
+      ),
+      badge: null,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('deliveries'),
+    },
+    {
+      id: 'food-safety',
+      visible: keyAllowed('worker.food-safety.view') && !!data?.foodSafetyAllowed,
+      title: 'FOOD SAFETY',
+      shortLabel: 'FOOD SAFETY',
+      subtitle: 'TEMPERATURE & DAILY CHECKS',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M12 3v18M5 8h14M5 8l-2 6a2.5 2.5 0 005 0L6 8zm14 0l-2 6a2.5 2.5 0 005 0l-2-6zM9 3h6" />
+        </svg>
+      ),
+      badge: null,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('food-safety'),
+    },
+    {
+      id: 'parking',
+      visible: keyAllowed('worker.parking.view') && !!data?.parkingAllowed,
+      title: 'PARKING',
+      shortLabel: 'PARKING',
+      subtitle: data?.parkingWarning
+        ? 'SERVICE WARNING — LAST CHECK FAILED'
+        : data?.parkingGuestEnabled
+          ? 'REGISTER A GUEST PLATE'
+          : 'STAFF NUMBER PLATES',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M3 13l2-5a2 2 0 011.9-1.3h10.2A2 2 0 0119 8l2 5M3 13h18M3 13v5h2v-2h14v2h2v-5M7 16h.01M17 16h.01" />
+        </svg>
+      ),
+      badge: data?.parkingWarning ? 'WARNING' : null,
+      badgeColor: 'text-danger',
+      borderColor: data?.parkingWarning ? 'border-danger' : 'border-grey-mid',
+      onClick: () => openView('parking'),
+    },
+    {
+      id: 'breach-notices',
+      visible: keyAllowed('worker.breach-notices.view') && !!data?.breachesAllowed,
+      title: 'BREACH NOTICES',
+      shortLabel: 'BREACH',
+      subtitle: 'HAND IN A PARKING OR INFRINGEMENT NOTICE',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+        </svg>
+      ),
+      badge: null,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('breach-notices'),
+    },
+    {
+      id: 'breaches',
+      visible: keyAllowed('worker.breaches.view') && !!data?.staffBreachesAllowed,
+      title: 'STAFF BREACHES',
+      shortLabel: 'STAFF BREACH',
+      subtitle: data?.staffBreachesViewAll ? 'CONDUCT REGISTER' : 'BREACHES RECORDED AGAINST YOU',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+        </svg>
+      ),
+      badge: null,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('breaches'),
+    },
+    {
+      id: 'timeclock',
+      visible: keyAllowed('worker.timeclock.view'),
+      title: 'TIME CLOCK',
+      shortLabel: 'TIME CLOCK',
+      subtitle: data?.isClockedIn ? 'YOU ARE CLOCKED IN' : 'CLOCK IN / OUT',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+        </svg>
+      ),
+      badge: data?.isClockedIn ? 'ON DUTY' : null,
+      badgeColor: data?.isClockedIn ? 'text-success' : 'text-grey-light',
+      borderColor: data?.isClockedIn ? 'border-success' : 'border-grey-mid',
+      onClick: () => openView('timeclock'),
+    },
+    {
+      id: 'giftcards',
+      visible: keyAllowed('worker.giftcards.view') && !!data?.giftcardsAllowed,
+      title: 'GIFT CARDS',
+      shortLabel: 'GIFT CARDS',
+      subtitle: 'ISSUE A CARD',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M4 9h16v11H4V9zM2 5h20v4H2V5zM12 5v15M12 5c-1-2-3-3-4-2s0 3 4 2zm0 0c1-2 3-3 4-2s0 3-4 2z" />
+        </svg>
+      ),
+      badge: null,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('giftcards'),
+    },
+    {
+      id: 'events',
+      visible: keyAllowed('worker.events.view') && !!data?.eventsAllowed,
+      title: 'EVENTS',
+      shortLabel: 'EVENTS',
+      subtitle: 'BUILD & EDIT BEOS',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2zM9 16h6" />
+        </svg>
+      ),
+      badge: null,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('events'),
+    },
+  ]
+
+  const visibleTiles = tiles.filter((tile) => tile.visible)
+
   return (
     <div className="min-h-screen bg-black pb-16">
       <div className="px-4 pt-6 pb-4 border-b border-grey-mid">
-        <div className="flex items-start justify-between">
+        <div className="flex items-start justify-between gap-2">
           <div>
             <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">
               {getGreeting()}, {data?.firstName}
             </h1>
             <p className="font-mono text-xs text-grey-light mt-0.5 uppercase">TAP A SECTION TO OPEN</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={toggleLayout}
+              aria-label={layout === 'compact' ? 'Switch to card layout' : 'Switch to compact squares layout'}
+              className="font-mono text-xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white transition-colors tracking-wider"
+            >
+              {layout === 'compact' ? '▤ CARDS' : '▦ SQUARES'}
+            </button>
+            <ThemeToggle />
             {(role === 'ADMIN' || role === 'MANAGER') && (
               <a
                 href="/admin"
@@ -409,283 +843,15 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
         </div>
       </div>
 
-      <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {keyAllowed('worker.notices.view') && card(
-          'NOTICES',
-          data?.unackedNotices && data.unackedNotices > 0
-            ? `${data.unackedNotices} UNACKNOWLEDGED`
-            : data?.unreadNotices && data.unreadNotices > 0
-              ? `${data.unreadNotices} NOTICE${data.unreadNotices !== 1 ? 'S' : ''}`
-              : 'NO NEW NOTICES',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
-          </svg>,
-          (data?.unackedNotices ?? 0) > 0 ? `${data?.unackedNotices} NEW` : null,
-          'text-danger',
-          'border-grey-mid',
-          () => openView('notices')
-        )}
-
-        {keyAllowed('worker.tasks.view') && card(
-          'TASKS',
-          tasksTotal > 0
-            ? `${tasksPending} PENDING · ${Math.round((tasksDone / tasksTotal) * 100)}% DONE`
-            : 'NO TASKS TODAY',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
-          </svg>,
-          `${tasksDone}/${tasksTotal}`,
-          'text-grey-light',
-          allTasksDone ? 'border-success' : tasksPending > 0 ? 'border-danger' : 'border-grey-mid',
-          () => openView('tasks')
-        )}
-
-        {keyAllowed('worker.kitchen.view') && card(
-          'KITCHEN',
-          'LIVE ORDER PASS',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
-          </svg>,
-          null,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('kitchen')
-        )}
-
-        {keyAllowed('worker.calendar.view') && card(
-          'MY SCHEDULE',
-          data && data.upcomingShifts > 0
-            ? `${data.upcomingShifts} UPCOMING SHIFT${data.upcomingShifts !== 1 ? 'S' : ''}`
-            : 'NO SHIFTS ROSTERED',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-          </svg>,
-          `${data?.upcomingShifts} SHIFTS`,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('calendar')
-        )}
-
-        {keyAllowed('worker.availability.view') && card(
-          'MY AVAILABILITY',
-          'SET WHEN YOU CAN WORK',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>,
-          null,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('availability')
-        )}
-
-        {keyAllowed('worker.shifts.view') && card(
-          'AVAILABLE SHIFTS',
-          data && data.openShifts > 0
-            ? `${data.openShifts} SHIFT${data.openShifts !== 1 ? 'S' : ''} TO PICK UP`
-            : 'NO SHIFTS TO PICK UP',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M12 4v16m8-8H4" />
-          </svg>,
-          (data?.openShifts ?? 0) > 0 ? `${data?.openShifts} NEW` : null,
-          'text-accent',
-          (data?.openShifts ?? 0) > 0 ? 'border-accent' : 'border-grey-mid',
-          () => openView('shifts')
-        )}
-
-        {keyAllowed('worker.guides.view') && card(
-          'MY GUIDES',
-          data && data.newTraining > 0
-            ? `${data.newTraining} GUIDE${data.newTraining !== 1 ? 'S' : ''} TO COMPLETE`
-            : data && data.trainingTotal > 0
-              ? `${Math.round((data!.trainingDone / data!.trainingTotal) * 100)}% COMPLETE`
-              : 'NO GUIDES ASSIGNED',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
-          </svg>,
-          `${data?.trainingDone}/${data?.trainingTotal}`,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('guides')
-        )}
-
-        {keyAllowed('worker.training-status.view') && (role === 'ADMIN' || role === 'MANAGER') && card(
-          'TRAINING STATUS',
-          'STAFF TRAINING OVERVIEW',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M4 19V5m0 14h16M8 16v-4m4 4V8m4 8v-6" />
-          </svg>,
-          null,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('training-status')
-        )}
-
-        {keyAllowed('worker.tips.view') && data?.tipsAllowed && card(
-          'TIPS',
-          data && data.tipsTotal > 0
-            ? `${data.tipsIssued}/${data.tipsTotal} ISSUED · ${data.tipsPercent}%`
-            : 'NO TIP PERIOD',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M12 8c-2.21 0-4 1.343-4 3s1.79 3 4 3 4 1.343 4 3-1.79 3-4 3m0-15c1.657 0 3 .895 3 2m-3-2V3m0 18v-2m0-13v13" />
-          </svg>,
-          data && data.tipsTotal > 0 ? `${data.tipsPercent}%` : null,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('tips')
-        )}
-
-        {keyAllowed('worker.guides.view') && card(
-          'MY POINTS',
-          data && data.sopCount > 0
-            ? `${data.sopCount} POINTS EARNED ON YOUR TREE`
-            : 'START YOUR TREE TO EARN POINTS',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-          </svg>,
-          `${data?.sopCount} PTS`,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('guides')
-        )}
-
-        {keyAllowed('worker.help.view') && card(
-          'HEAVENLY HELP',
-          'HOW TO USE THE APP',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M6 6l12 12M18 6L6 18" />
-          </svg>,
-          null,
-          'text-danger',
-          'border-grey-mid',
-          () => openView('help')
-        )}
-
-        {keyAllowed('worker.floorplan.view') && card(
-          'FLOOR PLAN',
-          'VENUE LAYOUT',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M4 5a1 1 0 011-1h14a1 1 0 011 1v2a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM4 13a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H5a1 1 0 01-1-1v-6zM16 13a1 1 0 011-1h2a1 1 0 011 1v6a1 1 0 01-1 1h-2a1 1 0 01-1-1v-6z" />
-          </svg>,
-          null,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('floorplan')
-        )}
-
-        {keyAllowed('worker.stocktake.view') && card(
-          'STOCKTAKE',
-          data && data.pendingStocktakes > 0
-            ? `${data.pendingStocktakes} STOCKTAKE${data.pendingStocktakes !== 1 ? 'S' : ''} TO COMPLETE`
-            : 'NO PENDING STOCKTAKES',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" />
-          </svg>,
-          (data?.pendingStocktakes ?? 0) > 0 ? `${data?.pendingStocktakes} PENDING` : null,
-          'text-accent',
-          'border-grey-mid',
-          () => openView('stocktake')
-        )}
-
-        {keyAllowed('worker.deliveries.view') && card(
-          'DELIVERIES',
-          'GOODS IN & TEMPERATURES',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M3 7l9-4 9 4v10l-9 4-9-4V7zM3 7l9 4 9-4M12 11v10" />
-          </svg>,
-          null,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('deliveries')
-        )}
-
-        {keyAllowed('worker.food-safety.view') && data?.foodSafetyAllowed && card(
-          'FOOD SAFETY',
-          'TEMPERATURE & DAILY CHECKS',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M12 3v18M5 8h14M5 8l-2 6a2.5 2.5 0 005 0L6 8zm14 0l-2 6a2.5 2.5 0 005 0l-2-6zM9 3h6" />
-          </svg>,
-          null,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('food-safety')
-        )}
-
-        {keyAllowed('worker.parking.view') && data?.parkingAllowed && card(
-          'PARKING',
-          data.parkingWarning
-            ? 'SERVICE WARNING — LAST CHECK FAILED'
-            : data.parkingGuestEnabled
-              ? 'REGISTER A GUEST PLATE'
-              : 'STAFF NUMBER PLATES',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M3 13l2-5a2 2 0 011.9-1.3h10.2A2 2 0 0119 8l2 5M3 13h18M3 13v5h2v-2h14v2h2v-5M7 16h.01M17 16h.01" />
-          </svg>,
-          data.parkingWarning ? 'WARNING' : null,
-          'text-danger',
-          data.parkingWarning ? 'border-danger' : 'border-grey-mid',
-          () => openView('parking')
-        )}
-
-        {keyAllowed('worker.breach-notices.view') && data?.breachesAllowed && card(
-          'BREACH NOTICES',
-          'HAND IN A PARKING OR INFRINGEMENT NOTICE',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-          </svg>,
-          null,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('breach-notices')
-        )}
-
-        {keyAllowed('worker.breaches.view') && data?.staffBreachesAllowed && card(
-          'STAFF BREACHES',
-          data.staffBreachesViewAll ? 'CONDUCT REGISTER' : 'BREACHES RECORDED AGAINST YOU',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
-          </svg>,
-          null,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('breaches')
-        )}
-
-        {keyAllowed('worker.timeclock.view') && card(
-          'TIME CLOCK',
-          data?.isClockedIn ? 'YOU ARE CLOCKED IN' : 'CLOCK IN / OUT',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>,
-          data?.isClockedIn ? 'ON DUTY' : null,
-          data?.isClockedIn ? 'text-success' : 'text-grey-light',
-          data?.isClockedIn ? 'border-success' : 'border-grey-mid',
-          () => openView('timeclock')
-        )}
-
-        {keyAllowed('worker.giftcards.view') && data?.giftcardsAllowed && card(
-          'GIFT CARDS',
-          'ISSUE A CARD',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M4 9h16v11H4V9zM2 5h20v4H2V5zM12 5v15M12 5c-1-2-3-3-4-2s0 3 4 2zm0 0c1-2 3-3 4-2s0 3-4 2z" />
-          </svg>,
-          null,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('giftcards')
-        )}
-
-        {keyAllowed('worker.events.view') && data?.eventsAllowed && card(
-          'EVENTS',
-          'BUILD & EDIT BEOS',
-          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="square" strokeWidth={1.5} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2zM9 16h6" />
-          </svg>,
-          null,
-          'text-grey-light',
-          'border-grey-mid',
-          () => openView('events')
-        )}
-      </div>
+      {layout === 'compact' ? (
+        <div className="p-3 grid grid-cols-3 sm:grid-cols-4 gap-2">
+          {visibleTiles.map(compactTile)}
+        </div>
+      ) : (
+        <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {visibleTiles.map(card)}
+        </div>
+      )}
     </div>
   )
 }

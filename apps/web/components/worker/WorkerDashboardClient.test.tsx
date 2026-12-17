@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, fireEvent, waitFor, screen, act } from '@testing-library/react'
+import { render, fireEvent, waitFor, screen, act, within } from '@testing-library/react'
 
 const { replaceMock } = vi.hoisted(() => ({ replaceMock: vi.fn() }))
 
@@ -605,5 +605,134 @@ describe('WorkerDashboardClient worker profile tiles (#450)', () => {
     await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
     expect(screen.getByText('KITCHEN')).toBeDefined()
     expect(screen.getByText('DELIVERIES')).toBeDefined()
+  })
+})
+
+describe('WorkerDashboardClient compact layout and theme (#500)', () => {
+  beforeEach(() => {
+    replaceMock.mockClear()
+    localStorage.clear()
+    document.documentElement.setAttribute('data-theme', 'dark')
+    mockApi()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    localStorage.clear()
+    document.documentElement.setAttribute('data-theme', 'dark')
+  })
+
+  it('keeps the card layout as the default and shows the layout + theme controls', async () => {
+    render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+
+    expect(screen.getByText('▦ SQUARES')).toBeDefined()
+    expect(screen.getByText('LIGHT MODE')).toBeDefined()
+    expect(screen.getByText('NO TASKS TODAY')).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'TASKS' })).toBeNull()
+    expect(localStorage.getItem('hospo-worker-dashboard-layout')).toBeNull()
+  })
+
+  it('toggles to compact squares, persists the choice and rehydrates it on remount', async () => {
+    const { unmount } = render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+
+    fireEvent.click(screen.getByText('▦ SQUARES'))
+    await waitFor(() => expect(screen.getByText('▤ CARDS')).toBeDefined())
+    expect(localStorage.getItem('hospo-worker-dashboard-layout')).toBe('compact')
+
+    const tile = screen.getByRole('button', { name: 'TASKS' })
+    expect(tile.className).toContain('aspect-square')
+    expect(within(tile).getByText('TASKS')).toBeDefined()
+    expect(screen.queryByText('NO TASKS TODAY')).toBeNull()
+    unmount()
+
+    render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('▤ CARDS')).toBeDefined())
+    expect(screen.getByRole('button', { name: 'TASKS' }).className).toContain('aspect-square')
+
+    fireEvent.click(screen.getByText('▤ CARDS'))
+    await waitFor(() => expect(screen.getByText('▦ SQUARES')).toBeDefined())
+    expect(localStorage.getItem('hospo-worker-dashboard-layout')).toBe('cards')
+    expect(screen.getByText('TASKS').closest('button')?.className).not.toContain('aspect-square')
+  })
+
+  it('applies the same access gates, badges and iframe navigation in compact mode', async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/access') {
+        return json({
+          allowedKeys: ['worker.tasks.view', 'worker.notices.view'],
+          profileName: 'LIMITED',
+          isDefault: false,
+          isAdminOverride: false,
+          firstName: 'ALEX',
+        })
+      }
+      if (u === '/api/worker/tasks') {
+        return json({
+          tasks: [{ id: 't1', isDone: true, isSettled: true }],
+          checklists: [],
+          firstName: 'ALEX',
+        })
+      }
+      if (u === '/api/worker/notices') return json({ unackedRequired: 2, items: [{}, {}] })
+      return json({})
+    })
+    vi.spyOn(global, 'fetch').mockImplementation(fetchMock as unknown as typeof fetch)
+
+    render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+    fireEvent.click(screen.getByText('▦ SQUARES'))
+    await waitFor(() => expect(screen.getByText('▤ CARDS')).toBeDefined())
+
+    const tasksTile = screen.getByRole('button', { name: 'TASKS' })
+    expect(within(tasksTile).getByText('1/1')).toBeDefined()
+    const noticesTile = screen.getByRole('button', { name: 'NOTICES' })
+    expect(within(noticesTile).getByText('2 NEW')).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'KITCHEN' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'FOOD SAFETY' })).toBeNull()
+
+    fireEvent.click(tasksTile)
+    await waitFor(() => expect(screen.getByText(/BACK TO DASHBOARD/)).toBeDefined())
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('/w/tasks')
+  })
+
+  it('keeps immersive mode and BACK TO DASHBOARD working from a compact view', async () => {
+    render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+    fireEvent.click(screen.getByText('▦ SQUARES'))
+    await waitFor(() => expect(screen.getByText('▤ CARDS')).toBeDefined())
+
+    fireEvent.click(screen.getByRole('button', { name: 'TASKS' }))
+    await waitFor(() => expect(screen.getByText(/BACK TO DASHBOARD/)).toBeDefined())
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'worker-immersive', immersive: true } }))
+    })
+    await waitFor(() => expect(screen.queryByText(/BACK TO DASHBOARD/)).toBeNull())
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'worker-immersive', immersive: false } }))
+    })
+    await waitFor(() => expect(screen.getByText(/BACK TO DASHBOARD/)).toBeDefined())
+
+    fireEvent.click(screen.getByText(/BACK TO DASHBOARD/))
+    await waitFor(() => expect(screen.getByText('▤ CARDS')).toBeDefined())
+    expect(screen.getByRole('button', { name: 'TASKS' }).className).toContain('aspect-square')
+  })
+
+  it('renders the ThemeToggle in the header and flips data-theme + localStorage', async () => {
+    render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+
+    expect(screen.getByText('LIGHT MODE')).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to light mode' }))
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+    expect(localStorage.getItem('hospo-theme')).toBe('light')
+    expect(screen.getByText('DARK MODE')).toBeDefined()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to dark mode' }))
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+    expect(localStorage.getItem('hospo-theme')).toBe('dark')
   })
 })

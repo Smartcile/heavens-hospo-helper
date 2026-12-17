@@ -906,6 +906,7 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<h2>The worker app</h2>',
       '<p>Log in with the venue QR code or the worker link plus your PIN. The dashboard shows your shift, tasks, notices, stocktake, shifts to pick up and more.</p>',
       '<p><strong>Worker access profile.</strong> Your venue can assign a profile that limits which tiles and actions you see. If a tile is missing or a page says ACCESS DENIED, ask a manager to check your worker profile.</p>',
+      '<p><strong>Layout and appearance.</strong> The dashboard header has a <strong>▦ SQUARES</strong> / <strong>▤ CARDS</strong> button that switches between the standard cards and a compact grid of square tiles so more areas fit on one screen. Beside it, <strong>LIGHT MODE</strong> / <strong>DARK MODE</strong> switches the whole worker app between the dark (default) and light appearance, including open pages. Both choices are remembered on this device.</p>',
       '<h3>Everyday actions</h3>',
       '<ul><li>Tick off today’s tasks (one tick completes a job for the whole team).</li><li>Declare availability and request time off.</li><li>Clock in and out, and take breaks.</li><li>Read guides and your training pathway.</li><li>Count stock and claim open shifts.</li><li>Look up a gift card, check its balance and redeem it.</li></ul>',
       '<h3>Notices</h3>',

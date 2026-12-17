@@ -444,7 +444,7 @@ export function WorkerTipsClient({ canApprove, canIssue }: WorkerTipsClientProps
       </div>
 
       {bulkOpen && selected && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4">
           <div className="w-full max-w-md space-y-3 border border-grey-mid bg-grey-dark p-4">
             <div className="font-mono text-xs font-bold uppercase tracking-widest text-white">
               APPROVE ALL ({selected.progress.planned})?
@@ -480,7 +480,7 @@ export function WorkerTipsClient({ canApprove, canIssue }: WorkerTipsClientProps
       )}
 
       {revertShare && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4">
           <div className="w-full max-w-md space-y-3 border border-grey-mid bg-grey-dark p-4">
             <div className="font-mono text-xs font-bold uppercase tracking-widest text-white">
               REVERT {revertShare.name} · {money(revertShare.amount)}?
