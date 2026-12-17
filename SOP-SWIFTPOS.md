@@ -668,11 +668,23 @@ shared cache keeps several browsers to roughly one vendor read per window.
   `from`/`to`/`limit`/`page` — **never** `includeCleared`, `/clear` or
   `/restore`). Straight tickets are labelled `COUNTER / TAKEAWAY`. `minutes=0`
   caps paid receipts to a rolling 24 h (venue-local); open-table dockets stay
-  all open. The paid-dockets endpoint is not yet pinned in the SwiftDOSnet v1
-  contract (see Smartcile/SwiftDOSnet#63); the loader treats it tolerantly and
-  **fails soft** — paid 404/500/auth failures return the open dockets plus
-  `straight.available: false` / `straight.error`, and the board shows
-  `STRAIGHT SALES UNAVAILABLE`.
+  all open. `paid-dockets` is **live** in the SwiftDOSnet v1 contract (§5.6,
+  Smartcile/SwiftDOSnet#63): its rows are raw unfiltered `Receipt` records with
+  unordered `lines[]`, unqualified local ISO `T` timestamps and additive
+  `totalValue`. HHH reads the effective `pageSize`, additive `totalValue` (no
+  UI use), paging and a page beyond the last (`rows: []`, `total` intact), then
+  filters each raw line before rendering: `Ø`/`COMMENTS` system/comment rows,
+  cleared/void bookkeeping text (`[CLEARED]`, `Cleared…`, `Item moved…`,
+  `Transfer…`), zero-quantity cleared rows, discounts (named `…discount` or
+  zero-qty negative) and negative-quantity reversals are dropped (reversals
+  are still counted in `hiddenReversals`); genuine modifier rows (print group
+  0 / null / 20) are kept as indented `instruction` rows and the rest are
+  sorted by numeric `lineCounter`. A receipt left with no surviving rows is
+  dropped. `straight.clearedBefore` is shown on the board as a compact
+  `CLEARED BEFORE <time>` notice. The loader still treats the endpoint
+  tolerantly and **fails soft** — paid 404/500/auth failures return the open
+  dockets plus `straight.available: false` / `straight.error`, and the board
+  shows `STRAIGHT SALES UNAVAILABLE`.
 - **HHH-local KVS states.** SwiftDOSnet has no KVS data and nothing is posted
   back. Per-dish `COOKING` / `READY` / `SERVED` (buttons COOK / READY / SERVED)
   live in the additive `SwiftPosDocketLineState` table keyed by
@@ -702,9 +714,16 @@ shared cache keeps several browsers to roughly one vendor read per window.
 `GET /api/admin/swiftpos/timeclock?venueId=&from=&to=` (guard `team.clocks.view`,
 venue-scoped via `requireScopedVenueId`, connection + identity guard before the
 ~15 s fingerprint-keyed cache, `?refresh=1` bypass) reads SwiftDOSnet's
-`GET /api/timeclock` (paired **Smartcile/SwiftDOSnet#64**; the endpoint is not
-live yet, so HHH parses tolerantly and the Clocks UI fails soft with a POS
-status notice while local clocks still work):
+`GET /api/timeclock` (**live** in the v1 contract §5.7 since
+**Smartcile/SwiftDOSnet#64**). The parser is tolerant and the Clocks UI fails
+soft with a POS status notice while local clocks still work. Contract §5.7
+handling covers the `sources` wrapper (`sources.touch.state = live | snapshot |
+unavailable` plus note), space-separated venue-local timestamps, optional/null
+`clockingGuid`, and `truncated { live, committed }` (each list capped at 2,000
+rows). A Touch `unavailable` response is still a partial `200` (`live: []` +
+note) and committed rows still import; a committed source failure is a
+ProblemDetails `500`, surfaced as a `200` `UNAVAILABLE` envelope with the
+detail; an older build's `404` keeps the build-aware `NOT_AVAILABLE` copy.
 
 - **Live Touch clocks = read-only.** `ClerkTimeClockTable` rows with
   `ClockOff IS NULL` are matched to staff by `Staff.swiftPosId` (trim/uppercase;
@@ -768,7 +787,10 @@ status notice while local clocks still work):
   row with no clerk number is reported as `MISSING CLERK NUMBER` rather than
   dropped. Clerk codes ignored in STAFF SYNC (#444) are dropped from the
   unmatched list after the cached vendor read. `truncated.live` is surfaced
-  (`liveTruncated`) with a truncation note.
+  (`liveTruncated`) with a truncation note; `truncated.committed` shows the
+  dedicated `COMMITTED CLOCK LIST TRUNCATED — NARROW THE DATE RANGE TO FETCH
+  THE REST.` warning on the Clocks strip even when no rows were imported (no
+  auto-split — narrow `from`/`to`).
 - **Empty / error states.** The route returns the usual friendly 400 (not
   connected), 409 (identity blocked) and a 200 `AUTH_FAILED` / `NOT_AVAILABLE` /
   `UNAVAILABLE` envelope; a vendor 404 (older build without `/api/timeclock`)

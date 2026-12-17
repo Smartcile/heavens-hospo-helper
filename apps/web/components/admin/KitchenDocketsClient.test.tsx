@@ -676,6 +676,74 @@ describe('KitchenDocketsClient KVS (#396)', () => {
     await waitFor(() => expect(screen.getByText(/NO OPEN KITCHEN DOCKETS/)).toBeTruthy())
   })
 
+  it('shows a CLEARED BEFORE notice only when straight.clearedBefore is present', async () => {
+    globalThis.fetch = mockFetch(
+      straightPayload({
+        straight: {
+          available: true,
+          error: null,
+          truncated: false,
+          clearedBefore: '2026-10-27 17:00:00',
+          from: '2026-10-27 17:00',
+          to: '2026-10-27 18:00',
+        },
+      }),
+    )
+    const { unmount } = render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByText('CLEARED BEFORE 2026-10-27 17:00:00')).toBeTruthy(),
+    )
+    unmount()
+
+    globalThis.fetch = mockFetch(straightPayload())
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('COUNTER / TAKEAWAY')).toBeTruthy())
+    expect(screen.queryByText(/CLEARED BEFORE/)).toBeNull()
+  })
+
+  it('renders status buttons only on dish rows; instruction and system rows stay indented without buttons', async () => {
+    const line = (overrides: Record<string, unknown>) => ({
+      detailId: 1,
+      lineKey: '1',
+      addedAt: '2026-10-27 17:55:00',
+      inventoryCode: 'COFFEE',
+      description: 'FLAT WHITE',
+      quantity: 1,
+      value: 6,
+      seat: null,
+      clerk: 3,
+      printGroup: 'DRINKS',
+      pluText: '',
+      system: false,
+      instruction: false,
+      status: 'PENDING',
+      statusAt: null,
+      statusById: null,
+      statusByName: null,
+      ...overrides,
+    })
+    const ticket = straightTicket({
+      lines: [
+        line({ detailId: 1, lineKey: '1', description: 'FLAT WHITE' }),
+        line({ detailId: 2, lineKey: '2', description: 'OAT MILK', quantity: 0, value: 0, instruction: true }),
+        line({ detailId: 3, lineKey: '3', description: 'COMMENTS', inventoryCode: 'ØCOMMENTS', system: true }),
+      ],
+    })
+    globalThis.fetch = mockFetch(
+      straightPayload({ dockets: [], straightDockets: [ticket] }),
+    )
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FLAT WHITE')).toBeTruthy())
+    expect(screen.getByText('OAT MILK')).toBeTruthy()
+    expect(screen.getByText('COMMENTS')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: 'COOK' })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: 'READY' })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: 'SERVED' })).toHaveLength(1)
+    expect(screen.queryByRole('group', { name: 'STATUS OAT MILK' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'STATUS COMMENTS' })).toBeNull()
+  })
+
   it('hides status buttons when canUpdate is false', async () => {
     globalThis.fetch = mockFetch(straightPayload({ canUpdate: false }))
     render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)

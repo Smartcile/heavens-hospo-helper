@@ -264,6 +264,90 @@ describe('fetchPaidDockets (#396)', () => {
     expect(result.pages).toBe(1)
   })
 
+  it('stops paging on hasMore=false and accumulates rows across pages', async () => {
+    const calls: string[] = []
+    globalThis.fetch = vi.fn((url: string) => {
+      calls.push(String(url))
+      const page = Number(new URL(String(url)).searchParams.get('page'))
+      return Promise.resolve(
+        jsonResponse({
+          page,
+          pageSize: 100,
+          total: 2,
+          totalValue: 12,
+          totalPages: 2,
+          hasMore: page < 2,
+          clearedBefore: null,
+          rows: [
+            {
+              transactionNumber: 500 + page,
+              lines: [
+                {
+                  lineCounter: 1,
+                  inventoryCode: 'COFFEE',
+                  description: `ITEM ${page}`,
+                  quantity: 1,
+                  salesInc: 6,
+                  printGroupNumber: 4,
+                },
+              ],
+            },
+          ],
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const result = await fetchPaidDockets('http://swift:5080', '2026-12-16 09:00', '2026-12-16 10:00')
+    expect(calls).toHaveLength(2)
+    expect(calls.map((url) => new URL(url).searchParams.get('page'))).toEqual(['1', '2'])
+    expect(result.rows.map((row) => row.transactionKey)).toEqual(['501', '502'])
+    expect(result.total).toBe(2)
+    expect(result.pages).toBe(2)
+    expect(result.truncated).toBe(false)
+  })
+
+  it('stops on a page beyond the last (empty rows) while keeping total intact', async () => {
+    let calls = 0
+    globalThis.fetch = vi.fn(() => {
+      calls += 1
+      if (calls === 1) {
+        return Promise.resolve(
+          jsonResponse({
+            page: 1,
+            pageSize: 100,
+            total: 2,
+            totalPages: 2,
+            hasMore: true,
+            rows: [
+              {
+                transactionNumber: 501,
+                lines: [{ lineCounter: 1, description: 'COFFEE', quantity: 1, printGroupNumber: 4 }],
+              },
+            ],
+          }),
+        )
+      }
+      // Page beyond the last: empty rows, total intact, hasMore still true.
+      return Promise.resolve(
+        jsonResponse({
+          page: 2,
+          pageSize: 100,
+          total: 2,
+          totalPages: 2,
+          hasMore: true,
+          rows: [],
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const result = await fetchPaidDockets('http://swift:5080', '2026-12-16 09:00', '2026-12-16 10:00')
+    expect(calls).toBe(2)
+    expect(result.rows).toHaveLength(1)
+    expect(result.total).toBe(2)
+    expect(result.truncated).toBe(false)
+    expect(result.pages).toBe(2)
+  })
+
   it('pages while hasMore is true and reports truncation at the bounded cap', async () => {
     const calls: string[] = []
     globalThis.fetch = vi.fn((url: string) => {
