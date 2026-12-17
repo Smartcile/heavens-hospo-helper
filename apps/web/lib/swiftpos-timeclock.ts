@@ -1238,6 +1238,8 @@ export interface SwiftPosTimeClockImportSummary {
   created: number
   updated: number
   unchanged: number
+  /** Concurrent-create races (P2002) — another request created the row. */
+  raceSkipped: number
   skipped: SwiftPosImportSkippedRow[]
   /** Matched committed rows still awaiting ClockOff at the POS (not imported). */
   pending: SwiftPosPendingImportRow[]
