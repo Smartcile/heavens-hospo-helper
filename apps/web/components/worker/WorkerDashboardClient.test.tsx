@@ -735,4 +735,31 @@ describe('WorkerDashboardClient compact layout and theme (#500)', () => {
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
     expect(localStorage.getItem('hospo-theme')).toBe('dark')
   })
+
+  it('shows the Staff Directory tile only to managers with worker.team.view and opens /w/team', async () => {
+    const { unmount } = render(<WorkerDashboardClient role="MANAGER" />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+    expect(screen.getByText('STAFF DIRECTORY')).toBeDefined()
+    fireEvent.click(screen.getByText('STAFF DIRECTORY'))
+    await waitFor(() => expect(screen.getByText(/BACK TO DASHBOARD/)).toBeDefined())
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('/w/team')
+    unmount()
+
+    vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      if (u === '/api/worker/access') {
+        return json({ allowedKeys: ['worker.tasks.view'], firstName: 'ALEX' })
+      }
+      return json({})
+    })
+    const denied = render(<WorkerDashboardClient role="MANAGER" />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+    expect(screen.queryByText('STAFF DIRECTORY')).toBeNull()
+    denied.unmount()
+
+    render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+    expect(screen.queryByText('STAFF DIRECTORY')).toBeNull()
+  })
 })

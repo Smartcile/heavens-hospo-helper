@@ -52,7 +52,11 @@ export const EMPTY_WORKER_ACCESS: WorkerAccess = {
 }
 
 const TIPS_KEYS = ['worker.tips.view', 'worker.tips.approve', 'worker.tips.issue']
-const MANAGER_ONLY_STAFF_KEYS = [...TIPS_KEYS, 'worker.training-status.view']
+const MANAGER_ONLY_STAFF_KEYS = [
+  ...TIPS_KEYS,
+  'worker.training-status.view',
+  'worker.team.view',
+]
 
 /**
  * The legacy (no-profile) worker baseline for a role + effective grants.

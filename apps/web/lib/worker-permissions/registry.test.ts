@@ -52,6 +52,7 @@ describe('worker permission registry', () => {
       'breach-notices',
       'breaches',
       'training-status',
+      'team',
       'tips',
       'help',
     ]) {

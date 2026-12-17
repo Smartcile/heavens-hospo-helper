@@ -1183,13 +1183,49 @@ log and venue sharing stay restricted-manager blocked regardless of role keys.
 
 ---
 
+## STAFF DIRECTORY & SUMMARIES (WORKER & ADMIN)
+
+Managers get one per-person summary in two places that share the same builder and
+component: the manager-only worker page **`/w/team`** (dashboard **STAFF DIRECTORY**
+tile) and **Team > Roster & Pay > STAFF > SUMMARY** on the admin panel.
+
+- **Worker directory** — square tiles of the session venue's operational staff
+  (home + live shared-in; ADMIN_ONLY excluded), grouped by derived Position (same
+  grouping as roster/availability). Floor staff are redirected; access needs the
+  manager-only `worker.team.view` worker key (profiles only narrow).
+- **Summary boxes** — Training, Shifts (next 14 days + open-shift claims),
+  Availability (today + next 7 days; PARTIAL counts as available),
+  Activity (last 30 days: DONE tasks, guide completions, notice acks, approved
+  clock hours), Staff breaches, Parking (staff plate + pending requests),
+  Licences (`team.licences.view`) and Permissions & access (read-only role, work
+  profile, custom access role, effective permission areas, worker-app profile and
+  effective worker areas, venue access). Boxes are permission-stripped
+  server-side using the viewer's effective grants at the venue; a denied box is
+  rendered **NO ACCESS** (its query is skipped and its data omitted). ADMIN and
+  unrestricted managers see every box; number plates are ADMIN + unrestricted
+  manager only and resolve through the shared Free the Parking source (a broken
+  share fails closed).
+- **Routes** — worker-session `GET /api/worker/staff-directory`,
+  `GET /api/worker/staff-directory/[id]`, and admin `GET /api/admin/staff/[id]/summary`
+  (all read-only, `no-store`). No schema change. Worker deep links
+  `/w/training-status?staffId=` and `/w/breaches?staffId=` prefill the person;
+  admin box taps deep link with `?staffId=` (prefills the person on the training
+  status board, roster, availability, staff breaches, licences and reports).
+  The admin summary is read-only except ADMIN's **OPEN ACCESS CONTROLS** (the
+  existing editable access drawer).
+- **Known limitation:** `/w/training-status` still calls admin APIs, so a manager
+  logged in by PIN only (no admin cookie) may get a failed load there; the
+  summary itself is served by worker-session routes.
+
+---
+
 ## WORKER ACCESS PROFILES
 
 **Team > Roster & Pay > STAFF > WORKER PROFILES** lets a venue create and manage named
 allow-lists for the **worker app**: each profile is a set of `worker.<area>.<function>` keys
 covering the worker screens/tiles (tasks, notices, guides, schedule, availability, shifts,
 time clock, floor plan, stocktake, deliveries, kitchen, food safety, events, gift cards,
-parking, breach notices, staff breaches, training status, tips, help) and key actions (e.g. task/guide/event
+parking, breach notices, staff breaches, training status, staff directory, tips, help) and key actions (e.g. task/guide/event
 authoring, notice management, delivery recording, stocktake counting, clocking in, kitchen
 status, gift-card issue, tips approve/issue). Profiles are venue-owned, created from a preset
 or the grouped checklist, and editable/archived; deleting a profile still assigned to staff
@@ -1199,7 +1235,7 @@ Assign one profile per staff member per venue in the staff **ACCESS** drawer →
 **WORKER APP ACCESS** (`DEFAULT — ALL ALLOWED` + a profile selector/effective-keys preview).
 No assignment keeps the legacy default (everything the worker can see today). Profiles only
 **narrow** the existing role/grant baseline; they can never grant capabilities floor staff
-lack today (tips, the training-status board and the staff-breach register stay manager-only).
+lack today (tips, the training-status board, the staff directory and the staff-breach register stay manager-only).
 **ADMIN and unrestricted MANAGER accounts bypass worker profiles** (every worker function is
 always available); a restricted manager's worker access is the existing baseline **and** the
 assigned profile. Profile edits apply on the next request (no worker JWT change).

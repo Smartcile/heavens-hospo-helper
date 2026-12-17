@@ -521,4 +521,46 @@ describe('TrainingStatusClient section reviews', () => {
     )
     expect(spy).not.toHaveBeenCalled()
   })
+
+  it('prefilters the board + warnings with initialStaffId (?staffId= deep link) and can show all', async () => {
+    const grouped = {
+      ...payload,
+      positions: [
+        { id: 'p1', name: 'BARISTA', colour: '#4ADE80' },
+        { id: 'p2', name: 'DUTY MANAGER', colour: '#60A5FA' },
+      ],
+      staff: [
+        payload.staff[0],
+        {
+          ...payload.staff[0],
+          id: 's2',
+          name: 'LEE, ANN',
+          positions: ['DUTY MANAGER'],
+          positionIds: ['p2'],
+          onShift: false,
+          level: 'GREEN',
+        },
+      ],
+    }
+    vi.spyOn(global, 'fetch').mockImplementation(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u.includes('/api/admin/section-work')) {
+        return { ok: true, json: async () => ({ reviews: [] }) } as Response
+      }
+      return { ok: true, json: async () => grouped } as Response
+    })
+    const { getByText, queryByText } = render(
+      <TrainingStatusClient
+        role="ADMIN"
+        sessionVenueId="v1"
+        defaultVenueId="v1"
+        initialStaffId="s2"
+      />,
+    )
+    await waitFor(() => expect(getByText('FILTERED TO LEE, ANN')).toBeTruthy())
+    expect(getByText('DUTY MANAGER (1)')).toBeTruthy()
+    expect(queryByText('BARISTA (1)')).toBeNull()
+    fireEvent.click(getByText('SHOW ALL'))
+    await waitFor(() => expect(getByText('BARISTA (1)')).toBeTruthy())
+  })
 })

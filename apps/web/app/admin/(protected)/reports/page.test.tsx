@@ -31,12 +31,12 @@ describe('ReportsPage wiring (B2)', () => {
 
   it('passes the resolved active venue to the client', async () => {
     mocks.cookieValue = 'v2'
-    render(await ReportsPage())
+    render(await ReportsPage({ searchParams: {} }))
     expect(screen.getByTestId('reports').dataset.venue).toBe('v2')
   })
 
   it('passes an empty venue under ALL VENUES so the aggregate read renders', async () => {
-    render(await ReportsPage())
+    render(await ReportsPage({ searchParams: {} }))
     expect(screen.getByTestId('reports').dataset.venue).toBe('')
   })
 })

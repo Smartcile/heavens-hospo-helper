@@ -58,6 +58,8 @@ export interface StaffBreachesPanelProps {
   canView: boolean
   canCreate: boolean
   canResolve: boolean
+  /** Deep-link prefill (?staffId=) — pre-selects the person filter once. */
+  initialStaffId?: string
 }
 
 const SEVERITY_VARIANT: Record<string, 'default' | 'success' | 'warning' | 'danger'> = {
@@ -102,6 +104,7 @@ export function StaffBreachesPanel({
   canView,
   canCreate,
   canResolve,
+  initialStaffId,
 }: StaffBreachesPanelProps) {
   const [items, setItems] = useState<BreachRow[]>([])
   const [staffOptions, setStaffOptions] = useState<Option[]>([])
@@ -112,7 +115,10 @@ export function StaffBreachesPanel({
   /** Venue zone — ACK / RESOLVE instants are rendered in the venue's day. */
   const [timezone, setTimezone] = useState('')
 
-  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS)
+  const [filters, setFilters] = useState<Filters>(() => ({
+    ...EMPTY_FILTERS,
+    staffId: initialStaffId || 'ALL',
+  }))
   const [selected, setSelected] = useState<BreachRow | null>(null)
   const [creating, setCreating] = useState(false)
   const [form, setForm] = useState(emptyForm)

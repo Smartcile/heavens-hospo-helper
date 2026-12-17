@@ -258,7 +258,20 @@ function summariseSkipReasons(rows: { reason: string }[]): string {
   return [...counts.entries()].map(([reason, n]) => `${n} ${reason}`).join(', ')
 }
 
-export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday }: { role: string; sessionVenueId: string; defaultVenueId?: string; venueToday?: string }) {
+export function ClocksClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  venueToday,
+  initialStaffId,
+}: {
+  role: string
+  sessionVenueId: string
+  defaultVenueId?: string
+  venueToday?: string
+  /** Deep-link prefill (?staffId=) — focuses the list on one person. */
+  initialStaffId?: string
+}) {
   const router = useRouter()
   const [sessions, setSessions] = useState<ClockRow[]>([])
   const [staff, setStaff] = useState<StaffLite[]>([])
@@ -271,6 +284,7 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [sourceFilter, setSourceFilter] = useState<SwiftPosClockSourceFilter>('ALL')
+  const [focusStaffId, setFocusStaffId] = useState(initialStaffId ?? '')
   // SwiftPOS clocks (#397): live Touch strip + committed import summary. A POS
   // failure is a soft notice — the local clocks table below still works.
   const [posData, setPosData] = useState<SwiftPosTimeClockResponse | null>(null)
@@ -397,10 +411,12 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
   })
 
   const visibleSessions = useMemo(() => {
-    if (sourceFilter === 'SWIFTPOS') return sessions.filter((s) => s.source === 'SWIFTPOS')
-    if (sourceFilter === 'HOSPO') return sessions.filter((s) => s.source !== 'SWIFTPOS')
-    return sessions
-  }, [sessions, sourceFilter])
+    let list = sessions
+    if (sourceFilter === 'SWIFTPOS') list = list.filter((s) => s.source === 'SWIFTPOS')
+    else if (sourceFilter === 'HOSPO') list = list.filter((s) => s.source !== 'SWIFTPOS')
+    if (focusStaffId) list = list.filter((s) => s.staffId === focusStaffId)
+    return list
+  }, [sessions, sourceFilter, focusStaffId])
 
   // Position-grouped view (drag the headers to re-rank the roles; persisted on
   // Position.sortOrder). Falls back to the positions present on the rows when
@@ -704,6 +720,21 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
             </button>
           ))}
         </div>
+        {focusStaffId && (
+          <span className="flex items-center gap-1.5 font-mono text-2xs uppercase border border-info/60 px-2 py-1 text-info">
+            STAFF: {(() => {
+              const person = staff.find((s) => s.id === focusStaffId)
+              return person ? `${person.firstName} ${person.lastName}` : 'SELECTED'
+            })()}
+            <button
+              type="button"
+              onClick={() => setFocusStaffId('')}
+              className="uppercase text-grey-light hover:text-white"
+            >
+              SHOW ALL
+            </button>
+          </span>
+        )}
         <div className="ml-auto flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-2 font-mono text-xs uppercase text-grey-light cursor-pointer">
             <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} className="accent-white" />

@@ -113,7 +113,18 @@ function nowMinutes(): number {
   return n.getHours() * 60 + n.getMinutes()
 }
 
-export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string | null }) {
+export function RosterClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  initialStaffId,
+}: {
+  role: string
+  sessionVenueId: string
+  defaultVenueId?: string | null
+  /** Deep-link prefill (?staffId=) — focuses the grid on one person. */
+  initialStaffId?: string
+}) {
   const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
   const [venues, setVenues] = useState<Venue[]>([])
   const [positions, setPositions] = useState<{ id: string; name: string; colour: string | null }[]>([])
@@ -122,6 +133,7 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
   const [view, setView] = useState<'week' | 'day'>('week')
   const [search, setSearch] = useState('')
   const [roleFilter, setRoleFilter] = useState('')
+  const [focusStaffId, setFocusStaffId] = useState(initialStaffId ?? '')
   const [data, setData] = useState<RosterData | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -259,11 +271,12 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
   const filteredStaff = useMemo(() => {
     if (!data) return []
     return data.staff.filter((s) => {
+      if (focusStaffId && s.id !== focusStaffId) return false
       if (search && !`${s.firstName} ${s.lastName}`.toLowerCase().includes(search.toLowerCase())) return false
       if (roleFilter && !s.positions.some((p) => p.id === roleFilter)) return false
       return true
     })
-  }, [data, search, roleFilter])
+  }, [data, search, roleFilter, focusStaffId])
 
   // Position-grouped view (drag the headers to re-rank the roles; persisted on
   // Position.sortOrder). `NO POSITION` keeps any unassigned staff at the bottom.
@@ -915,6 +928,20 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
               options={[{ value: '', label: 'ALL ROLES' }, ...positions.map(p => ({ value: p.id, label: p.name }))]} />
           </div>
           <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="NAME..." className="w-40" />
+          {focusStaffId && (
+            <span className="flex items-center gap-1.5 font-mono text-2xs uppercase border border-info/60 px-2 py-1 text-info">
+              STAFF: {data?.staff.find((s) => s.id === focusStaffId)
+                ? `${data.staff.find((s) => s.id === focusStaffId)!.firstName} ${data.staff.find((s) => s.id === focusStaffId)!.lastName}`
+                : 'SELECTED'}
+              <button
+                type="button"
+                onClick={() => setFocusStaffId('')}
+                className="uppercase text-grey-light hover:text-white"
+              >
+                SHOW ALL
+              </button>
+            </span>
+          )}
           {tab === 'staff' && (
             <>
               <Button size="sm" variant="ghost" onClick={() => setShowTemplates(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>TEMPLATES</Button>

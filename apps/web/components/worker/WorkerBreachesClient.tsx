@@ -91,8 +91,10 @@ function emptyForm() {
  * acknowledge it. The tone is deliberately plain and non-punitive — the row is
  * a record, never a roster or pay action.
  */
-export function WorkerBreachesClient() {
+export function WorkerBreachesClient({ initialStaffId }: { initialStaffId?: string } = {}) {
   const router = useRouter()
+  /** Deep-link person filter (?staffId=) — managers only; the API enforces it too. */
+  const [staffFilter, setStaffFilter] = useState(initialStaffId ?? '')
   const [access, setAccess] = useState<Access>(DENIED)
   const [items, setItems] = useState<BreachRow[]>([])
   const [staffOptions, setStaffOptions] = useState<Option[]>([])
@@ -120,7 +122,8 @@ export function WorkerBreachesClient() {
   useWorkerImmersive(mode !== 'list')
 
   async function load() {
-    const r = await fetch('/api/worker/breaches')
+    const query = staffFilter ? `?staffId=${encodeURIComponent(staffFilter)}` : ''
+    const r = await fetch(`/api/worker/breaches${query}`)
     if (r.status === 401) {
       router.push('/w/login')
       return
@@ -143,9 +146,9 @@ export function WorkerBreachesClient() {
 
   useEffect(() => {
     void load()
-    // Load once per mount; actions reload explicitly.
+    // Reload when the manager changes or clears the person filter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [staffFilter])
 
   function openRow(row: BreachRow) {
     setSelected(row)
@@ -431,6 +434,21 @@ export function WorkerBreachesClient() {
 
       {notice && <p className="font-mono text-xs uppercase text-success">{notice}</p>}
       {error && <p className="font-mono text-xs uppercase text-danger">{error}</p>}
+
+      {access.canViewAll && staffFilter && (
+        <div className="border border-info/60 px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+          <span className="font-mono text-xs uppercase text-info">
+            FILTERED TO {(visible[0]?.staffName ?? items[0]?.staffName ?? 'ONE PERSON').toUpperCase()}
+          </span>
+          <button
+            type="button"
+            onClick={() => setStaffFilter('')}
+            className="font-mono text-xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white transition-colors"
+          >
+            SHOW ALL
+          </button>
+        </div>
+      )}
 
       <div className="flex gap-1">
         {(['ALL', 'OPEN'] as const).map((value) => (

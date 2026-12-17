@@ -36,7 +36,18 @@ function outcomeLabel(outcome: string): string {
   return OUTCOME_LABELS[outcome as TaskOutcome] ?? outcome.replace(/_/g, ' ')
 }
 
-export function ReportsClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string }) {
+export function ReportsClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  initialStaffId,
+}: {
+  role: string
+  sessionVenueId: string
+  defaultVenueId?: string
+  /** Deep-link prefill (?staffId=) — filters completions to one person. */
+  initialStaffId?: string
+}) {
   const [completions, setCompletions] = useState<Completion[]>([])
   const [total, setTotal] = useState(0)
   const [recordsTotal, setRecordsTotal] = useState(0)
@@ -48,6 +59,7 @@ export function ReportsClient({ role, sessionVenueId, defaultVenueId }: { role: 
   const [filterDept, setFilterDept] = useState('')
   const [filterFrom, setFilterFrom] = useState('')
   const [filterTo, setFilterTo] = useState('')
+  const [filterStaff, setFilterStaff] = useState(initialStaffId ?? '')
   const [exporting, setExporting] = useState(false)
 
   async function load(p: number = 1) {
@@ -55,6 +67,7 @@ export function ReportsClient({ role, sessionVenueId, defaultVenueId }: { role: 
     const params = new URLSearchParams()
     if (filterVenue) params.set('venueId', filterVenue)
     if (filterDept) params.set('departmentId', filterDept)
+    if (filterStaff) params.set('staffId', filterStaff)
     if (filterFrom) params.set('from', filterFrom)
     if (filterTo) params.set('to', filterTo)
     params.set('page', String(p))
@@ -77,13 +90,14 @@ export function ReportsClient({ role, sessionVenueId, defaultVenueId }: { role: 
   }
 
   useEffect(() => { loadMeta() }, [])
-  useEffect(() => { load(1) }, [filterVenue, filterDept, filterFrom, filterTo])
+  useEffect(() => { load(1) }, [filterVenue, filterDept, filterFrom, filterTo, filterStaff])
 
   async function handleExport() {
     setExporting(true)
     const params = new URLSearchParams()
     if (filterVenue) params.set('venueId', filterVenue)
     if (filterDept) params.set('departmentId', filterDept)
+    if (filterStaff) params.set('staffId', filterStaff)
     if (filterFrom) params.set('from', filterFrom)
     if (filterTo) params.set('to', filterTo)
     params.set('export', 'csv')
@@ -130,8 +144,20 @@ export function ReportsClient({ role, sessionVenueId, defaultVenueId }: { role: 
         </div>
         <DateInput value={filterFrom} onChange={(e) => setFilterFrom(e.target.value)} className="w-40" />
         <DateInput value={filterTo} onChange={(e) => setFilterTo(e.target.value)} className="w-40" />
+        {filterStaff && (
+          <span className="flex items-center gap-1.5 font-mono text-2xs uppercase border border-info/60 px-2 py-1.5 text-info">
+            ONE PERSON ONLY
+            <button
+              type="button"
+              onClick={() => setFilterStaff('')}
+              className="uppercase text-grey-light hover:text-white"
+            >
+              SHOW ALL
+            </button>
+          </span>
+        )}
         <button
-          onClick={() => { setFilterFrom(''); setFilterTo(''); setFilterDept('') }}
+          onClick={() => { setFilterFrom(''); setFilterTo(''); setFilterDept(''); setFilterStaff('') }}
           className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors"
         >
           CLEAR
