@@ -214,18 +214,21 @@ export async function POST(req: NextRequest) {
   }
 
   // Roles + optional per-role rates. `positions` (objects) supersedes `positionIds`.
+  // #449: an ADMIN holds no positions or sections — ignore relation payloads.
   const positionRows: { positionId: string; hourlyRate: number | null }[] = []
-  if (Array.isArray(positions)) {
-    const seen = new Set<string>()
-    for (const p of positions) {
-      const positionId = typeof p?.positionId === 'string' ? p.positionId : null
-      if (!positionId || seen.has(positionId)) continue
-      seen.add(positionId)
-      positionRows.push({ positionId, hourlyRate: typeof p?.hourlyRate === 'number' ? p.hourlyRate : null })
-    }
-  } else if (Array.isArray(positionIds)) {
-    for (const positionId of [...new Set(positionIds as string[])]) {
-      if (positionId) positionRows.push({ positionId, hourlyRate: null })
+  if (finalRole !== 'ADMIN') {
+    if (Array.isArray(positions)) {
+      const seen = new Set<string>()
+      for (const p of positions) {
+        const positionId = typeof p?.positionId === 'string' ? p.positionId : null
+        if (!positionId || seen.has(positionId)) continue
+        seen.add(positionId)
+        positionRows.push({ positionId, hourlyRate: typeof p?.hourlyRate === 'number' ? p.hourlyRate : null })
+      }
+    } else if (Array.isArray(positionIds)) {
+      for (const positionId of [...new Set(positionIds as string[])]) {
+        if (positionId) positionRows.push({ positionId, hourlyRate: null })
+      }
     }
   }
 
@@ -272,10 +275,10 @@ export async function POST(req: NextRequest) {
       employeeNumber: employeeNumber?.trim() || null,
       myHrId: myHrId?.trim() || null,
       loadedReportsId: loadedReportsId?.trim() || null,
-      sections: Array.isArray(sectionIds) && sectionIds.length
+      sections: finalRole !== 'ADMIN' && Array.isArray(sectionIds) && sectionIds.length
         ? { create: sectionIds.map((sectionId: string) => ({ sectionId })) }
         : undefined,
-      positions: positionRows.length ? { create: positionRows } : undefined,
+      positions: finalRole !== 'ADMIN' && positionRows.length ? { create: positionRows } : undefined,
     },
     select: STAFF_SELECT,
   })

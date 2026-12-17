@@ -263,6 +263,14 @@ export async function PUT(req: NextRequest, { params }: Params) {
     updates.workProfile = profileCheck.workProfile
   }
 
+  // #449: role ADMIN holds no positions or sections. Force-clear the relation
+  // sets on every save of an ADMIN target (also cleans legacy rows on their
+  // next save) and ignore any incoming relation payloads.
+  if (effectiveRole === 'ADMIN') {
+    updates.sections = { deleteMany: {}, create: [] }
+    updates.positions = { deleteMany: {}, create: [] }
+  }
+
   // Extra venue assignments are ADMIN-only and validated before anything is
   // written; a manager save leaves existing rows untouched (#317).
   let checkedVenueIds: string[] | null = null
@@ -308,8 +316,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
     },
   })
 
-  // A manual grant from the Staff modal supersedes a pending review.
-  if (body.sectionIds !== undefined) {
+  // A manual grant from the Staff modal supersedes a pending review. An ADMIN
+  // target is force-cleared instead of granted (#449).
+  if (body.sectionIds !== undefined && effectiveRole !== 'ADMIN') {
     const grantedIds: string[] = Array.isArray(body.sectionIds) ? body.sectionIds : []
     try {
       await dismissPendingSectionWorkForGrant(params.id, grantedIds, session.user.id)

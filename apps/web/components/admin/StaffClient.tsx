@@ -217,6 +217,8 @@ export function StaffClient({
 
   function openEdit(s: StaffMember) {
     setEditing(s)
+    // #449: an ADMIN holds no positions or sections — always start blank.
+    const isAdminTarget = s.role === 'ADMIN'
     setForm({
       firstName: s.firstName,
       lastName: s.lastName,
@@ -239,10 +241,10 @@ export function StaffClient({
       taxCode: s.taxCode ?? '',
       kiwiSaverRate: s.kiwiSaverRate != null ? String(s.kiwiSaverRate) : '',
       studentLoan: s.studentLoan ?? false,
-      sectionIds: (s.sections ?? []).map((x) => x.sectionId),
-      positionIds: (s.positions ?? []).map((x) => x.positionId),
+      sectionIds: isAdminTarget ? [] : (s.sections ?? []).map((x) => x.sectionId),
+      positionIds: isAdminTarget ? [] : (s.positions ?? []).map((x) => x.positionId),
       // Only an explicit per-role override is shown; the role default stays a placeholder.
-      positionRates: Object.fromEntries(
+      positionRates: isAdminTarget ? {} : Object.fromEntries(
         (s.positions ?? [])
           .filter((x) => x.hourlyRate != null)
           .map((x) => [x.positionId, String(x.hourlyRate)]),
@@ -275,6 +277,7 @@ export function StaffClient({
   async function handleSave() {
     const isWebUser = form.role === 'ADMIN' || form.role === 'MANAGER'
     const isAdminAccess = form.workProfile === 'ADMIN_ONLY'
+    const isSoftwareAdmin = form.role === 'ADMIN'
 
     if (isAdminAccess && !isWebUser) {
       setError('ADMIN ACCESS ONLY REQUIRES AN ADMIN OR MANAGER ROLE')
@@ -328,11 +331,14 @@ export function StaffClient({
       taxCode: form.taxCode || null,
       kiwiSaverRate: form.kiwiSaverRate ? Number(form.kiwiSaverRate) : null,
       studentLoan: form.studentLoan,
-      sectionIds: form.sectionIds,
-      positions: form.positionIds.map((positionId) => ({
+    }
+    // #449: an ADMIN holds no positions or sections — omit stale relation values.
+    if (!isSoftwareAdmin) {
+      body.sectionIds = form.sectionIds
+      body.positions = form.positionIds.map((positionId) => ({
         positionId,
         hourlyRate: form.positionRates[positionId]?.trim() ? Number(form.positionRates[positionId]) : null,
-      })),
+      }))
     }
     if (form.pin) body.pin = form.pin
     if (form.password) body.password = form.password
@@ -384,6 +390,7 @@ export function StaffClient({
   ]
   const formSections = sections.filter((s) => s.venueId === form.venueId)
   const isWebUser = form.role === 'ADMIN' || form.role === 'MANAGER'
+  const isSoftwareAdmin = form.role === 'ADMIN'
   const isAdminAccess = form.workProfile === 'ADMIN_ONLY'
   // Roles for the chosen venue + department. A department-less role (e.g. DUTY
   // MANAGER, which spans every section) stays available under any department.
@@ -392,6 +399,12 @@ export function StaffClient({
   const formPositions = positions.filter(
     (p) => p.venueId === form.venueId && positionInDept(p, form.departmentId || null),
   )
+
+  function setRole(nextRole: string) {
+    setForm((f) => (nextRole === 'ADMIN'
+      ? { ...f, role: nextRole, sectionIds: [], positionIds: [], positionRates: {} }
+      : { ...f, role: nextRole }))
+  }
 
   function toggleSection(id: string) {
     setForm((f) => ({
@@ -617,7 +630,7 @@ export function StaffClient({
             <Select
               label="Software Role"
               value={form.role}
-              onChange={(e) => setForm({ ...form, role: e.target.value })}
+              onChange={(e) => setRole(e.target.value)}
               options={ROLE_OPTIONS}
             />
           )}
@@ -689,7 +702,7 @@ export function StaffClient({
             />
           )}
 
-          {!isAdminAccess && formPositions.length > 0 && (
+          {!isAdminAccess && !isSoftwareAdmin && formPositions.length > 0 && (
             <div className="flex flex-col gap-1">
               <label className="font-mono text-xs uppercase text-grey-light tracking-wider">
                 Positions{form.departmentId ? ' in this department' : ''} (optional)
@@ -803,7 +816,7 @@ export function StaffClient({
           </div>
           )}
 
-          {!isAdminAccess && formSections.length > 0 && (
+          {!isAdminAccess && !isSoftwareAdmin && formSections.length > 0 && (
             <div className="flex flex-col gap-1">
               <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Sections worked (optional)</label>
               <div className="flex flex-wrap gap-1">

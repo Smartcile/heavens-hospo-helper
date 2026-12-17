@@ -253,6 +253,101 @@ describe('PUT /api/admin/staff/[id]', () => {
     expect(prisma.staff.update).not.toHaveBeenCalled()
     expect(prisma.staffVenue.createMany).not.toHaveBeenCalled()
   })
+
+  it('clears positions and sections when promoting staff to ADMIN, ignoring incoming relations (#449)', async () => {
+    getServerSession.mockResolvedValue(admin())
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'STAFF' })
+    const res = await PUT(
+      request('PUT', {
+        role: 'ADMIN',
+        sectionIds: ['sec1', 'sec2'],
+        positions: [{ positionId: 'p1', hourlyRate: 30 }],
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.staff.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          role: 'ADMIN',
+          sections: { deleteMany: {}, create: [] },
+          positions: { deleteMany: {}, create: [] },
+        }),
+      }),
+    )
+    expect(dismissPendingSectionWorkForGrant).not.toHaveBeenCalled()
+  })
+
+  it('clears legacy positions and sections when saving an existing ADMIN without relation fields (#449)', async () => {
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'ADMIN' })
+    const res = await PUT(request('PUT', { firstName: 'JANE' }), params)
+    expect(res.status).toBe(200)
+    expect(prisma.staff.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          sections: { deleteMany: {}, create: [] },
+          positions: { deleteMany: {}, create: [] },
+        }),
+      }),
+    )
+    expect(dismissPendingSectionWorkForGrant).not.toHaveBeenCalled()
+  })
+
+  it('starts an ADMIN moved back to STAFF with no relation changes when none are sent (#449)', async () => {
+    getServerSession.mockResolvedValue(admin())
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'ADMIN' })
+    const res = await PUT(request('PUT', { role: 'STAFF' }), params)
+    expect(res.status).toBe(200)
+    const data = (prisma.staff.update.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    expect(data.role).toBe('STAFF')
+    expect(data.sections).toBeUndefined()
+    expect(data.positions).toBeUndefined()
+  })
+
+  it('applies explicitly sent positions and sections when an ADMIN becomes a MANAGER (#449)', async () => {
+    getServerSession.mockResolvedValue(admin())
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'ADMIN' })
+    const res = await PUT(
+      request('PUT', {
+        role: 'MANAGER',
+        sectionIds: ['sec1'],
+        positions: [{ positionId: 'p1', hourlyRate: 20 }],
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.staff.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          role: 'MANAGER',
+          sections: { deleteMany: {}, create: [{ sectionId: 'sec1' }] },
+          positions: { deleteMany: {}, create: [{ positionId: 'p1', hourlyRate: 20 }] },
+        }),
+      }),
+    )
+    expect(dismissPendingSectionWorkForGrant).toHaveBeenCalledWith('s1', ['sec1'], 'a1')
+  })
+
+  it('keeps the existing positions and sections behaviour for a non-ADMIN role (#449 regression)', async () => {
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'STAFF' })
+    const res = await PUT(
+      request('PUT', {
+        sectionIds: ['sec1'],
+        positions: [{ positionId: 'p1', hourlyRate: 30 }],
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.staff.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          sections: { deleteMany: {}, create: [{ sectionId: 'sec1' }] },
+          positions: { deleteMany: {}, create: [{ positionId: 'p1', hourlyRate: 30 }] },
+        }),
+      }),
+    )
+    expect(dismissPendingSectionWorkForGrant).toHaveBeenCalledWith('s1', ['sec1'], 'm1')
+  })
 })
 
 describe('GET /api/admin/staff/[id]', () => {
