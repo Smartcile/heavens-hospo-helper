@@ -68,6 +68,76 @@ export function serviceWindowsForDate(services: ServiceWindowInput[], dateKey: s
   return merged
 }
 
+function isUsableWindow(w: ServiceWindow): boolean {
+  return Number.isFinite(w.startMins) && Number.isFinite(w.endMins) && w.endMins > w.startMins
+}
+
+function minutesToHHmm(minutes: number): string {
+  const clamped = Math.max(0, Math.round(minutes))
+  const h = Math.floor(clamped / 60)
+  const m = clamped % 60
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+}
+
+/** Total open minutes across the day's windows (0 for empty/malformed input). */
+export function openWindowMinutes(windows: readonly ServiceWindow[]): number {
+  return windows.reduce(
+    (total, w) => (isUsableWindow(w) ? total + (w.endMins - w.startMins) : total),
+    0,
+  )
+}
+
+/** Open minutes elapsed at `nowMinutes` (minutes since venue-local midnight). */
+export function openElapsedMinutes(
+  windows: readonly ServiceWindow[],
+  nowMinutes: number,
+): number {
+  if (!Number.isFinite(nowMinutes)) return 0
+  return windows.reduce((total, w) => {
+    if (!isUsableWindow(w)) return total
+    const length = w.endMins - w.startMins
+    return total + Math.min(Math.max(nowMinutes - w.startMins, 0), length)
+  }, 0)
+}
+
+/**
+ * Elapsed fraction of the day's opening windows at `nowMinutes`: 0 before the
+ * first open, frozen in gaps between services, 1 after the last close. Empty
+ * windows (a closed day) return 0 and malformed input clamps to [0, 1].
+ */
+export function openElapsedFraction(
+  windows: readonly ServiceWindow[],
+  nowMinutes: number,
+): number {
+  const total = openWindowMinutes(windows)
+  if (total <= 0) return 0
+  return Math.min(1, Math.max(0, openElapsedMinutes(windows, nowMinutes) / total))
+}
+
+/** Earliest opening time as `HH:mm`, or null when there are no usable windows. */
+export function firstOpenTime(windows: readonly ServiceWindow[]): string | null {
+  const usable = windows.filter(isUsableWindow)
+  if (usable.length === 0) return null
+  return minutesToHHmm(Math.min(...usable.map((w) => w.startMins)))
+}
+
+/** Latest closing time as `HH:mm`, or null when there are no usable windows. */
+export function lastCloseTime(windows: readonly ServiceWindow[]): string | null {
+  const usable = windows.filter(isUsableWindow)
+  if (usable.length === 0) return null
+  return minutesToHHmm(Math.max(...usable.map((w) => w.endMins)))
+}
+
+/** Plain caption for the day's windows: `11:30–14:30, 17:00–21:00`. */
+export function describeServiceWindows(windows: readonly ServiceWindow[]): string {
+  return windows
+    .filter(isUsableWindow)
+    .slice()
+    .sort((a, b) => a.startMins - b.startMins || a.endMins - b.endMins)
+    .map((w) => `${minutesToHHmm(w.startMins)}–${minutesToHHmm(w.endMins)}`)
+    .join(', ')
+}
+
 /** The whole booking window must sit inside a single service window. */
 export function bookingFitsWindows(windows: ServiceWindow[], startMins: number, endMins: number): boolean {
   return windows.some((w) => startMins >= w.startMins && endMins <= w.endMins)

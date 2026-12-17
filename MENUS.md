@@ -792,6 +792,33 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   venue's `swiftPosSalesRefreshMinutes` cadence (paused when hidden, manual
   REFRESH sends `?pace=1&refresh=1`, last-good data retained on failure) and
   hidden in the grid and CUSTOMIZE without `ops.inventory.view`.
+- **Service opening-hours pacing (#495, built 2026-12):** pure
+  `lib/service-windows.ts` adds `openWindowMinutes`, `openElapsedMinutes`,
+  `openElapsedFraction` (0 before first open, frozen between services, 1 after
+  last close), `firstOpenTime` / `lastCloseTime` and `describeServiceWindows`
+  (`11:30–14:30, 17:00–21:00`); `lib/service-windows.server.ts`
+  `loadVenueServiceWindows(venueId, dateKey)` loads active non-deleted
+  `Service` rows with slots + exceptions, sets `configured` only when a
+  service has a slot or exception, and unions windows via
+  `serviceWindowsForDate`. On `?pace=1` the summary route (fail-soft; services
+  read only on pace requests) adds `pace.openHours: { mode: SERVICES | CLOSED |
+  FALLBACK, configured, closed, windows, totalMinutes, elapsedOpenMinutes,
+  firstOpen, lastClose, caption }`: SERVICES paces `elapsedFraction` from open
+  windows, sets `tradingDayStart` to the first open and labels
+  `TRADING DAY <date> · SERVICES 11:30–14:30, 17:00–21:00` (plus
+  `· DAY BOUNDARY 06:00` when the first open differs from
+  `Venue.swiftPosTradingDayStart`); CLOSED returns `elapsedFraction: 0` with
+  label `NO SERVICE HOURS TODAY`; FALLBACK keeps the legacy 06:00 24-hour
+  pace. `pace.openHours` is parsed tolerantly (`null` for legacy payloads) and
+  `salesPaceAssumption` / `salesPaceElapsedCaption` select the wording.
+  `SalesPaceWidget` shows `LINEAR PACE — ASSUMES EVEN SALES ACROSS SERVICE
+  HOURS`, `% ELAPSED AS OF <time> (SERVICES <caption>)`,
+  `CLOSED — NO SERVICE HOURS TODAY — NO PACE` (no AHEAD/BEHIND badge; budget
+  achievement + month-to-date still render), a FALLBACK note linking to
+  `/admin/ops?tab=menu&sub=services`, and shades the opening windows on the
+  hourly chart with first-open / last-close axis labels. `tradingDay` date key
+  and scheduled pull boundary stay `Venue.swiftPosTradingDayStart`; vendor
+  `from`/`to` reads stay date-only (no schema change, no SwiftPOS writes).
 
 ### Built (dashboard covers vs bookings, 2026-12 — #371)
 

@@ -1054,7 +1054,7 @@ failure fills totals from the hourly vendor totals with `locationPartial: true`
 and empty rows. Only both failing returns the #315 `AUTH_FAILED` / `ERROR` /
 502 states. The payload adds `pace: { hourly, hourTruncated, hourPartial,
 hourOk, locationPartial, currentHour, nowClock, elapsedFraction,
-tradingDayStart, budgetAccess, budget, monthToDate }`.
+tradingDayStart, openHours, budgetAccess, budget, monthToDate }`.
 
 Today's budgeted `REVENUE` comes from local `BudgetDay` +
 `BudgetDayAllocation` rows, **scoped to the resolved venue**
@@ -1064,10 +1064,29 @@ gated separately by `canAccessAtVenue(session, venueId,
 `budget: null` and `monthToDate: null` (sales still shown), a missing day is
 `budget: null`, and a budget read error degrades to null without failing the
 route. Pace is a stated approximation: expected-to-date = budget × elapsed
-fraction of the 24 h venue trading day from `Venue.swiftPosTradingDayStart`
-(linear — it overstates expected revenue early when trade is evening-heavy);
-variance $/% compare GST-inclusive gross sales against expected-to-date with a
-±5% ON TRACK band. The widget's pace percentage is labelled **`BUDGET
+fraction. With active Services configured (#495) the fraction follows the union
+of the day's opening windows (`ServiceSlot` weekly rules + `ServiceException`
+closures/overrides via `serviceWindowsForDate`): 0 before the first open,
+frozen in gaps between services, 1 after the last close. A venue with no
+active service carrying a slot or exception (or a services-read failure) falls
+back to the linear 24-hour trading day from `Venue.swiftPosTradingDayStart`,
+and a configured day with zero windows is CLOSED. The additive
+`pace.openHours: { mode: 'SERVICES' | 'CLOSED' | 'FALLBACK', configured,
+closed, windows, totalMinutes, elapsedOpenMinutes, firstOpen, lastClose,
+caption }` block carries the mode; in SERVICES mode `elapsedFraction` comes
+from the open windows, `tradingDayStart` is the first open and
+`tradingDay.label` reads `TRADING DAY <date> · SERVICES 11:30–14:30, 17:00–21:00`
+(appending `· DAY BOUNDARY 06:00` when the first open differs from the venue's
+day-key boundary). CLOSED returns `elapsedFraction: 0` and the widget shows
+`CLOSED — NO SERVICE HOURS TODAY — NO PACE` with no pace badge while today's
+and month-to-date budget achievement still render; FALLBACK keeps the legacy
+behaviour plus a note linking to `/admin/ops?tab=menu&sub=services`.
+`Venue.swiftPosTradingDayStart` still drives the trading-day date key, sales
+pull and runs — Services only pace the widget; editing Services takes effect on
+the next request even while the vendor reads are cached (framing is computed
+outside the cache). Variance $/% compare GST-inclusive gross sales against
+expected-to-date with a ±5% ON TRACK band. The widget's pace percentage is
+labelled **`BUDGET
 ACHIEVED`** (#442), and alongside the pace block it shows **TODAY — BUDGET
 ACHIEVEMENT** (today's full budget, actual sales, signed variance, % achieved)
 and **MONTH TO DATE** (`1 DEC – 15 DEC` through today's trading day: budget to
@@ -1091,9 +1110,12 @@ so the response can carry a bucket after the venue clock (e.g. open tabs sold
 earlier and receipted today). A non-zero future-hour bucket is never charted
 and shows an amber note naming the hidden hours + amount (list capped,
 `+N MORE`) and stating the money remains in today's gross — never silently
-dropped; `currentHour: null` falls back to drawing all 24 bars. The hourly
-vendor query stays date-only here (an elapsed-window read belongs to #495). The
-widget shows COMPLETE/PARTIAL/TRUNCATED + LAST UPDATED, and runs on
+dropped; `currentHour: null` falls back to drawing all 24 bars. In SERVICES
+mode the chart shades each opening window as a band and its axis labels show
+the first open / last close times. The hourly vendor query stays date-only
+(#495 kept date-only bounds — an elapsed-window read remains unverified against
+SwiftDOSnet). The widget shows COMPLETE/PARTIAL/TRUNCATED + LAST UPDATED, and
+runs on
 the venue's `swiftPosSalesRefreshMinutes` cadence through the #374 coordinator
 (paused when hidden; manual REFRESH sends `?pace=1&refresh=1`; last good data
 kept on failure). Hidden in the grid and CUSTOMIZE without

@@ -256,6 +256,29 @@ export function swiftPosTradingDayCaption(
 }
 
 /**
+ * Services-mode trading-day caption (#495):
+ * `TRADING DAY 2026-12-15 · SERVICES 11:30–14:30, 17:00–21:00`. When the first
+ * opening time differs from the venue's day-key boundary
+ * (`Venue.swiftPosTradingDayStart`), appends `· DAY BOUNDARY 06:00` so both
+ * are shown clearly — the boundary still drives the pull/date key.
+ */
+export function swiftPosServiceTradingDayCaption(
+  dateKey: string,
+  firstOpen: string,
+  caption: string,
+  boundaryStart: string = DEFAULT_SWIFTPOS_TRADING_DAY_START,
+): string {
+  const boundary = resolveSwiftPosTradingDayStart(boundaryStart)
+  const base = `TRADING DAY ${dateKey} · SERVICES ${caption}`
+  return firstOpen === boundary ? base : `${base} · DAY BOUNDARY ${boundary}`
+}
+
+/** Services are configured but have no opening windows on the date (#495). */
+export function swiftPosClosedTradingDayCaption(dateKey: string): string {
+  return `TRADING DAY ${dateKey} · NO SERVICE HOURS TODAY`
+}
+
+/**
  * Newest missing trading day within the catch-up window (offsets 0..maxDays-1
  * back from `lastCompletedKey`), else null. Any existing row — COMPLETE, PARTIAL,
  * FAILED or RUNNING — counts as present; FAILED is never auto-retried.

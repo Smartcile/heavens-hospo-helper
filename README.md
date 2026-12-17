@@ -848,6 +848,19 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   Settings → SWIFT POS (default 5, 1–60 minutes); manual REFRESH bypasses the
   ~60 s server cache and the widget shows PARTIAL/TRUNCATED honestly. Hidden
   without `ops.inventory.view`; ADMIN on ALL VENUES sees SELECT A VENUE.
+- **Dashboard SALES VS BUDGET / service opening hours** — the pace widget
+  (`GET /api/admin/swiftpos/sales/summary?pace=1`) paces today's budgeted
+  revenue across the union of the day's active **Services** windows
+  (`ServiceSlot` weekly rules + `ServiceException` closures/overrides):
+  0% before the first open, frozen between services, 100% after the last
+  close. It returns an additive `pace.openHours` block (`SERVICES` / `CLOSED` /
+  `FALLBACK`); a configured closed day shows **CLOSED — NO SERVICE HOURS TODAY
+  — NO PACE** (budget achievement still shown), and a venue with no services
+  falls back to the 24-hour trading day with a link to Ops → Menu & Services →
+  SERVICES. The trading-day date key/scheduled pull boundary stays
+  `Venue.swiftPosTradingDayStart` (shown alongside services when they differ),
+  the hourly chart shades the open hours, and vendor `from`/`to` reads stay
+  date-only. No schema change.
 - **Master group attribution** — Settings → SWIFT POS → SALES → **VENUE
   LOCATIONS** also has a **MASTER GROUP ATTRIBUTION** block: map SwiftPOS
   master groups (from the product master via `GET /api/admin/swiftpos/master-groups`)

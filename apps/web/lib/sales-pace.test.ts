@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
   SALES_PACE_ASSUMPTION,
+  SALES_PACE_SERVICE_ASSUMPTION,
   buildHourlySalesSeries,
   computeBudgetAchievement,
   computeSalesPace,
   monthToDateCaption,
   parseHourBucket,
   parseSalesPacePayload,
+  salesPaceAssumption,
+  salesPaceElapsedCaption,
   summariseFutureHours,
   tradingDayElapsedFraction,
+  type SalesPaceOpenHours,
 } from './sales-pace'
 
 const TZ = 'Pacific/Auckland' // NZDT (+13) in December
@@ -482,5 +486,137 @@ describe('parseSalesPacePayload', () => {
       actualGross: null,
       salesOk: false,
     })
+  })
+})
+
+describe('open-hours pacing payload + helpers (#495)', () => {
+  const serviceHours: SalesPaceOpenHours = {
+    mode: 'SERVICES',
+    configured: true,
+    closed: false,
+    windows: [
+      { startMins: 690, endMins: 870, names: ['LUNCH'] },
+      { startMins: 1020, endMins: 1260, names: ['DINNER'] },
+    ],
+    totalMinutes: 420,
+    elapsedOpenMinutes: 60,
+    firstOpen: '11:30',
+    lastClose: '21:00',
+    caption: '11:30–14:30, 17:00–21:00',
+  }
+
+  it('parses the additive openHours block and tolerates legacy payloads', () => {
+    const parsed = parseSalesPacePayload({
+      hourly: [],
+      elapsedFraction: 0.25,
+      tradingDayStart: '11:30',
+      openHours: serviceHours,
+      budgetAccess: true,
+    })
+    expect(parsed?.openHours).toEqual(serviceHours)
+
+    const legacy = parseSalesPacePayload({
+      hourly: [],
+      elapsedFraction: 0.5,
+      tradingDayStart: '06:00',
+    })
+    expect(legacy?.openHours).toBeNull()
+    expect(parseSalesPacePayload({ hourly: [], openHours: 'nope' })?.openHours).toBeNull()
+    expect(parseSalesPacePayload({ hourly: [], openHours: { mode: 'WAT' } })?.openHours).toBeNull()
+  })
+
+  it('normalises malformed openHours windows and clamps values', () => {
+    const parsed = parseSalesPacePayload({
+      hourly: [],
+      openHours: {
+        mode: 'services',
+        configured: true,
+        closed: false,
+        windows: [
+          null,
+          { startMins: -1, endMins: 60 },
+          { startMins: 60, endMins: 60 },
+          { startMins: '1020', endMins: '1260', names: ['DINNER', '', 5] },
+        ],
+        totalMinutes: -10,
+        elapsedOpenMinutes: 30.6,
+        firstOpen: 'bad',
+        lastClose: '21:00',
+        caption: ' DINNER ',
+      },
+    })
+    expect(parsed?.openHours).toEqual({
+      mode: 'SERVICES',
+      configured: true,
+      closed: false,
+      windows: [{ startMins: 1020, endMins: 1260, names: ['DINNER'] }],
+      totalMinutes: 0,
+      elapsedOpenMinutes: 31,
+      firstOpen: null,
+      lastClose: '21:00',
+      caption: 'DINNER',
+    })
+  })
+
+  it('drops windows for CLOSED/FALLBACK and defaults missing fields', () => {
+    const closed = parseSalesPacePayload({
+      hourly: [],
+      openHours: {
+        mode: 'CLOSED',
+        configured: true,
+        closed: true,
+        windows: [{ startMins: 0, endMins: 60 }],
+      },
+    })
+    expect(closed?.openHours?.windows).toEqual([])
+    expect(closed?.openHours?.mode).toBe('CLOSED')
+    expect(closed?.openHours?.closed).toBe(true)
+
+    const fallback = parseSalesPacePayload({ hourly: [], openHours: { mode: 'FALLBACK' } })
+    expect(fallback?.openHours).toEqual({
+      mode: 'FALLBACK',
+      configured: false,
+      closed: false,
+      windows: [],
+      totalMinutes: 0,
+      elapsedOpenMinutes: 0,
+      firstOpen: null,
+      lastClose: null,
+      caption: '',
+    })
+  })
+
+  it('picks the assumption + elapsed caption from the open-hours mode', () => {
+    expect(SALES_PACE_SERVICE_ASSUMPTION).toContain('SERVICE HOURS')
+    expect(salesPaceAssumption(serviceHours)).toBe(SALES_PACE_SERVICE_ASSUMPTION)
+    expect(salesPaceAssumption(null)).toBe(SALES_PACE_ASSUMPTION)
+    expect(salesPaceAssumption({ ...serviceHours, mode: 'CLOSED', closed: true })).toBe(
+      SALES_PACE_ASSUMPTION,
+    )
+    expect(
+      salesPaceElapsedCaption({
+        openHours: serviceHours,
+        elapsedFraction: 0.5,
+        nowClock: '15:00',
+        tradingDayStart: '11:30',
+      }),
+    ).toBe('50% ELAPSED AS OF 15:00 (SERVICES 11:30–14:30, 17:00–21:00)')
+    expect(
+      salesPaceElapsedCaption({
+        openHours: null,
+        elapsedFraction: 0.25,
+        nowClock: '',
+        tradingDayStart: '06:00',
+      }),
+    ).toBe('25% ELAPSED AS OF — (06:00 START)')
+    // A SERVICES block without a caption falls back to the trading-day start wording.
+    expect(
+      salesPaceElapsedCaption({
+        openHours: { ...serviceHours, caption: '' },
+        elapsedFraction: 0.1,
+        nowClock: '11:40',
+        tradingDayStart: '11:30',
+      }),
+    ).toBe('10% ELAPSED AS OF 11:40 (11:30 START)')
   })
 })

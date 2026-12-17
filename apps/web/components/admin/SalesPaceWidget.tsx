@@ -22,11 +22,12 @@ import { Panel } from '@/components/ui/Panel'
 import { formatVenueClock } from '@/lib/data-health'
 import { formatClockTime, formatRefreshFailed } from '@/lib/dashboard-refresh'
 import {
-  SALES_PACE_ASSUMPTION,
   buildHourlySalesSeries,
   computeBudgetAchievement,
   computeSalesPace,
   monthToDateCaption,
+  salesPaceAssumption,
+  salesPaceElapsedCaption,
   summariseFutureHours,
   type SalesFutureHourSummary,
   type SalesPaceStatus,
@@ -38,6 +39,8 @@ import {
 } from '@/lib/swiftpos-sales-summary'
 
 const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
+/** Services editor — where opening hours are configured (#495). */
+const SERVICES_HREF = '/admin/ops?tab=menu&sub=services'
 /** Max future-hour buckets named individually in the out-of-elapsed note (#496). */
 const FUTURE_HOURS_SHOWN = 4
 
@@ -268,6 +271,10 @@ export function SalesPaceWidget({
 
   const view = result.view
   const pace = view.pace
+  const openHours = pace?.openHours ?? null
+  const serviceHours = openHours?.mode === 'SERVICES' ? openHours : null
+  const closedToday = openHours?.mode === 'CLOSED'
+  const fallbackPace = openHours?.mode === 'FALLBACK'
   const status = widgetStatus(view)
   const updated = view.fetchedAt
     ? formatVenueClock(view.fetchedAt, view.timezone)
@@ -285,7 +292,7 @@ export function SalesPaceWidget({
   )
   const futureNote = futureHoursNote(summariseFutureHours(hourly), pace?.currentHour ?? null)
   const paceResult =
-    pace && pace.budgetAccess && pace.budget
+    pace && !closedToday && pace.budgetAccess && pace.budget
       ? computeSalesPace({
           actualGross: view.totals.gross,
           budgetAmount: pace.budget.amount,
@@ -310,7 +317,15 @@ export function SalesPaceWidget({
           budgetAmount: monthToDate.budgetAmount,
         })
       : null
-  const elapsedPercent = pace ? Math.round(pace.elapsedFraction * 100) : 0
+  const elapsedCaption =
+    pace && !closedToday
+      ? salesPaceElapsedCaption({
+          openHours,
+          elapsedFraction: pace.elapsedFraction,
+          nowClock: pace.nowClock,
+          tradingDayStart: pace.tradingDayStart,
+        })
+      : null
 
   return (
     <Panel padding="lg" className="h-full space-y-4">
@@ -331,12 +346,20 @@ export function SalesPaceWidget({
             SALES: {locationLabel} · BUDGET: VENUE-WIDE (NO PER-LOCATION BUDGET)
           </p>
         )}
-        <p className="font-mono text-2xs uppercase text-grey-light">
-          {SALES_PACE_ASSUMPTION}
-          {pace
-            ? ` — ${elapsedPercent}% ELAPSED AS OF ${pace.nowClock || '—'} (${pace.tradingDayStart} START)`
-            : ''}
-        </p>
+        {!closedToday && (
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            {salesPaceAssumption(openHours)}
+            {elapsedCaption ? ` — ${elapsedCaption}` : ''}
+          </p>
+        )}
+        {fallbackPace && (
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            NO SERVICES CONFIGURED — USING THE 24-HOUR TRADING DAY.{' '}
+            <Link href={SERVICES_HREF} className="underline hover:text-white">
+              SET UP SERVICES →
+            </Link>
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -377,7 +400,7 @@ export function SalesPaceWidget({
             <span className="font-mono text-2xs uppercase tracking-wider text-grey-light">
               BUDGET vs PACE
             </span>
-            {paceResult && (
+            {paceResult && !closedToday && (
               <span
                 className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${paceBadgeClass(paceResult.status)}`}
               >
@@ -388,6 +411,10 @@ export function SalesPaceWidget({
           {!pace.budgetAccess ? (
             <p className="font-mono text-2xs uppercase text-grey-light">
               NO BUDGET ACCESS — NEEDS THE BUDGET VIEW PERMISSION.
+            </p>
+          ) : closedToday ? (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              CLOSED — NO SERVICE HOURS TODAY — NO PACE
             </p>
           ) : !pace.budget || !paceResult ? (
             <p className="font-mono text-2xs uppercase text-grey-light">
@@ -572,7 +599,21 @@ export function SalesPaceWidget({
                 viewBox="0 0 240 48"
                 className="w-full h-24 block"
                 preserveAspectRatio="none"
+                data-chart-framing={serviceHours ? 'SERVICE_HOURS' : 'TRADING_DAY'}
               >
+                {serviceHours?.windows.map((window, index) => (
+                  <rect
+                    key={`service-window-${index}`}
+                    data-service-window={index}
+                    x={window.startMins / 6}
+                    y={0}
+                    width={Math.max(0, (window.endMins - window.startMins) / 6)}
+                    height={48}
+                    fill="currentColor"
+                    fillOpacity={0.08}
+                    className="text-white"
+                  />
+                ))}
                 {hourly.map((bucket) => {
                   const height = maxHourlyGross > 0 ? (bucket.gross / maxHourlyGross) * 44 : 0
                   const drawnHeight =
@@ -595,13 +636,25 @@ export function SalesPaceWidget({
                   )
                 })}
               </svg>
-              <div className="flex justify-between font-mono text-2xs uppercase text-grey-light">
-                <span>00:00</span>
-                <span>06:00</span>
-                <span>12:00</span>
-                <span>18:00</span>
-                <span>23:00</span>
-              </div>
+              {serviceHours && serviceHours.firstOpen && serviceHours.lastClose ? (
+                <div
+                  className="flex justify-between font-mono text-2xs uppercase text-grey-light"
+                  data-axis="service-hours"
+                >
+                  <span>00:00</span>
+                  <span data-axis-first-open>{serviceHours.firstOpen}</span>
+                  <span data-axis-last-close>{serviceHours.lastClose}</span>
+                  <span>23:00</span>
+                </div>
+              ) : (
+                <div className="flex justify-between font-mono text-2xs uppercase text-grey-light">
+                  <span>00:00</span>
+                  <span>06:00</span>
+                  <span>12:00</span>
+                  <span>18:00</span>
+                  <span>23:00</span>
+                </div>
+              )}
               {futureNote && (
                 <p role="note" className="font-mono text-2xs uppercase text-warning">
                   {futureNote}

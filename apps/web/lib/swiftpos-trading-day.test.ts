@@ -17,6 +17,8 @@ import {
   resolveSwiftPosTradingDayStart,
   salesPullHealthWindow,
   swiftPosTimeToMinutes,
+  swiftPosClosedTradingDayCaption,
+  swiftPosServiceTradingDayCaption,
   swiftPosTradingDayCaption,
   tradingDayKey,
   tradingDayKeyToDate,
@@ -237,6 +239,19 @@ describe('caption + missing-day planner', () => {
     )
     expect(swiftPosTradingDayCaption('2026-12-15', '04:30')).toBe(
       'TRADING DAY 2026-12-15 · 04:30–04:30',
+    )
+  })
+
+  it('builds services-mode + closed-day captions (#495)', () => {
+    expect(
+      swiftPosServiceTradingDayCaption('2026-12-15', '11:30', '11:30–14:30, 17:00–21:00', '06:00'),
+    ).toBe('TRADING DAY 2026-12-15 · SERVICES 11:30–14:30, 17:00–21:00 · DAY BOUNDARY 06:00')
+    // Same first-open as the boundary: no redundant DAY BOUNDARY suffix.
+    expect(swiftPosServiceTradingDayCaption('2026-12-15', '06:00', '06:00–21:00', '06:00')).toBe(
+      'TRADING DAY 2026-12-15 · SERVICES 06:00–21:00',
+    )
+    expect(swiftPosClosedTradingDayCaption('2026-12-15')).toBe(
+      'TRADING DAY 2026-12-15 · NO SERVICE HOURS TODAY',
     )
   })
 
