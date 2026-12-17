@@ -2690,7 +2690,7 @@ export function WorkerTasksClient({
 
       {/* Bulk group confirmation — MARK NOT REQUIRED / REOPEN GROUP */}
       {bulkGroup && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-scrim flex items-center justify-center p-4">
           <div className={`w-full max-w-md bg-grey-dark border p-4 space-y-3 ${bulkGroup.mode === 'REOPEN' ? 'border-grey-mid' : 'border-warning/60'}`}>
             <div className={`font-mono text-xs font-bold uppercase tracking-widest ${bulkGroup.mode === 'REOPEN' ? 'text-white' : 'text-warning'}`}>
               {bulkGroup.mode === 'REOPEN' ? 'REOPEN GROUP?' : 'MARK GROUP NOT REQUIRED?'}
