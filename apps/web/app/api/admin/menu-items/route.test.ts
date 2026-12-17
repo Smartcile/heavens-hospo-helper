@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server'
 const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
     menuItem: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() },
+    menuItemInventoryItem: { findMany: vi.fn() },
     menuItemVenue: { findMany: vi.fn(), createMany: vi.fn(), upsert: vi.fn() },
     venue: { findMany: vi.fn(), findFirst: vi.fn() },
     venueShareEvent: { create: vi.fn() },
@@ -40,6 +41,7 @@ describe('/api/admin/menu-items POST', () => {
     guardAccess.mockResolvedValue(null)
     prisma.menuItem.findFirst.mockResolvedValue(null)
     prisma.menuItem.findMany.mockResolvedValue([])
+    prisma.menuItemInventoryItem.findMany.mockResolvedValue([])
     prisma.menuItemVenue.findMany.mockResolvedValue([])
     prisma.menuItemVenue.upsert.mockResolvedValue({})
     prisma.venue.findMany.mockResolvedValue([])
@@ -82,6 +84,49 @@ describe('/api/admin/menu-items POST', () => {
     expect(body[0].recipeAllergens).toEqual([
       { allergen: 'GLUTEN', source: 'WHEAT FLOUR', inherited: true },
     ])
+  })
+
+  it('attaches local product equipment links for the BEO builder (#463)', async () => {
+    prisma.menuItem.findMany.mockResolvedValue([
+      { id: 'm1', name: 'ROAST LAMB', venueId: 'v1', wooCategoryId: null, recipeId: null, price: 40, recipe: null },
+    ])
+    prisma.venue.findMany.mockResolvedValue([{ id: 'v1', giftCardWooCategoryId: null }])
+    prisma.menuItemInventoryItem.findMany.mockResolvedValue([
+      {
+        menuItemId: 'm1',
+        inventoryItemId: 'i1',
+        qty: 1,
+        note: 'PER GUEST',
+        qtyBasis: 'FIXED',
+        inventoryItem: { name: 'SERVING BOARD', unit: 'EA' },
+      },
+    ])
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/menu-items?venueId=v1'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body[0].equipment).toEqual([
+      {
+        inventoryItemId: 'i1',
+        name: 'SERVING BOARD',
+        unit: 'EA',
+        qty: 1,
+        note: 'PER GUEST',
+        qtyBasis: 'FIXED',
+      },
+    ])
+    // One batched query, constrained to the venue's own products + stock.
+    expect(prisma.menuItemInventoryItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          menuItemId: { in: ['m1'] },
+          deletedAt: null,
+          menuItem: { venueId: 'v1', deletedAt: null },
+          inventoryItem: { venueId: 'v1', deletedAt: null },
+        }),
+      }),
+    )
   })
 
   it('returns sharedToVenueIds for local items only (#351)', async () => {

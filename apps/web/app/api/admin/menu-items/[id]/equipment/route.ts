@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { normaliseEquipmentQtyBasis } from '@/lib/event-equipment'
 
 interface Params {
   params: { id: string }
@@ -59,12 +60,15 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const body = await req.json()
   const raw = Array.isArray(body.links) ? body.links : []
   const clean = raw
-    .filter((l: unknown): l is { inventoryItemId: string; qty?: unknown; note?: unknown } =>
+    .filter((l: unknown): l is { inventoryItemId: string; qty?: unknown; note?: unknown; qtyBasis?: unknown } =>
       !!l && typeof l === 'object' && typeof (l as { inventoryItemId?: unknown }).inventoryItemId === 'string' && !!(l as { inventoryItemId: string }).inventoryItemId)
-    .map((l: { inventoryItemId: string; qty?: unknown; note?: unknown }) => ({
+    .map((l: { inventoryItemId: string; qty?: unknown; note?: unknown; qtyBasis?: unknown }) => ({
       inventoryItemId: l.inventoryItemId,
       qty: l.qty == null || l.qty === '' ? null : Math.max(1, parseInt(String(l.qty), 10) || 1),
       note: typeof l.note === 'string' && l.note.trim() ? l.note.trim() : null,
+      // PER_UNIT scales by the ordered dish quantity on a BEO; FIXED is a
+      // once-per-event count (e.g. one serving board).
+      qtyBasis: normaliseEquipmentQtyBasis(l.qtyBasis),
     }))
 
   // Dedupe by target (the unique key would reject duplicates).
@@ -91,8 +95,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
     for (const l of deduped) {
       await tx.menuItemInventoryItem.upsert({
         where: { menuItemId_inventoryItemId: { menuItemId: params.id, inventoryItemId: l.inventoryItemId } },
-        update: { qty: l.qty, note: l.note, deletedAt: null },
-        create: { menuItemId: params.id, inventoryItemId: l.inventoryItemId, qty: l.qty, note: l.note },
+        update: { qty: l.qty, note: l.note, qtyBasis: l.qtyBasis, deletedAt: null },
+        create: { menuItemId: params.id, inventoryItemId: l.inventoryItemId, qty: l.qty, note: l.note, qtyBasis: l.qtyBasis },
       })
     }
   })

@@ -13,6 +13,7 @@ import {
   type BlockLibrary,
 } from '@/lib/beo-blocks'
 import { computeEventTotals, type EventBlockLike, type EventPricingOptions, type MenuPrice } from '@/lib/event-pricing'
+import { loadEventEquipment } from '@/lib/event-equipment.server'
 import { loadPricedMenuItemsForVenue } from '@/lib/venue-sharing.server'
 import { findSetupForVenue } from '@/lib/floorplan-scope.server'
 // Type-only — keeps jspdf out of every route that imports this module.
@@ -485,12 +486,21 @@ export async function buildBeoPdfData(eventId: string, venueId: string): Promise
 
   const menuItems = await loadPricedMenuItemsForVenue(venueId)
   const pricing = await buildEventPricing(event, menuItems)
+  const blocks = event.blocks as unknown as EventBlockLike[]
   const totals = computeEventTotals(
-    event.blocks as unknown as EventBlockLike[],
+    blocks,
     pricing.menuItems,
     event.depositAmount,
     { ...pricing.options, guestCount: event.guestCount, eventDate: event.eventDate.toISOString().slice(0, 10) },
   )
+  // Equipment / packing rows (#463) — derived from the ordered dishes' links.
+  const equipment = await loadEventEquipment({
+    venueId,
+    blocks,
+    menuItems: pricing.menuItems,
+    guestCount: event.guestCount,
+    package: pricing.options.package ?? null,
+  })
 
   return {
     venueName: event.venue.name,
@@ -518,6 +528,7 @@ export async function buildBeoPdfData(eventId: string, venueId: string): Promise
       ...pricing.menuItems.map((m) => ({ id: m.id, name: m.name })),
       ...(pricing.options.packages ?? []).map((p) => ({ id: p.id, name: p.name })),
     ],
+    equipment,
     totals: {
       subtotal: totals.subtotal,
       deposit: totals.deposit,

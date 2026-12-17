@@ -6,16 +6,19 @@ import {
   beoPdfShowsMoney,
   blocksForVariant,
   pdfBlockConfig,
+  packingRows,
   summaryRows,
   type BeoPdfBlock,
   type BeoPdfData,
   type BeoPdfLine,
 } from '@/lib/beo-pdf'
+import type { EventEquipmentRow } from '@/lib/event-equipment'
 
 const BLOCKS: BeoPdfBlock[] = [
   { type: 'CUSTOMER_DETAILS', title: null, config: {} },
   { type: 'MENU_SELECTION', title: null, config: { items: [{ menuItemId: 'm1', qty: 2 }] } },
   { type: 'DRINKS_SELECTION', title: null, config: { items: [{ menuItemId: 'm3', qty: 4 }] } },
+  { type: 'PACKING_LIST', title: null, config: {} },
   { type: 'DIETARY', title: null, config: { rows: [{ name: 'GUEST 1', requirement: 'GLUTEN FREE', count: 2 }] } },
   { type: 'TIMELINE', title: 'RUN SHEET', config: { rows: [{ time: '18:00', label: 'MAINS' }] } },
   { type: 'STAFFING', title: null, config: { rows: [{ role: 'FOH', count: 6 }] } },
@@ -46,6 +49,15 @@ const DATA: BeoPdfData = {
     { id: 'm1', name: 'ROAST LAMB' },
     { id: 'm3', name: 'HOUSE RED' },
   ],
+  equipment: [
+    {
+      inventoryItemId: 'i1',
+      name: 'NAPKIN',
+      unit: 'EA',
+      totalQty: 96,
+      sources: [{ menuItemId: 'm1', menuItemName: 'ROAST LAMB', qty: 96, note: null }],
+    },
+  ],
   totals: {
     subtotal: 133,
     deposit: 50,
@@ -61,23 +73,33 @@ describe('blocksForVariant', () => {
   it('FULL prints everything except the activity log', () => {
     const types = blocksForVariant(BLOCKS, 'FULL').map((b) => b.type)
     expect(types).not.toContain('HISTORY')
+    expect(types).toContain('PACKING_LIST')
     expect(types).toContain('STAFFING')
     expect(types).toContain('NOTES')
     expect(types).toContain('PAYMENT')
   })
 
-  it('CLIENT hides staffing, working notes and history', () => {
+  it('CLIENT hides staffing, working notes, history and the packing list', () => {
     const types = blocksForVariant(BLOCKS, 'CLIENT').map((b) => b.type)
     expect(types).not.toContain('STAFFING')
     expect(types).not.toContain('NOTES')
     expect(types).not.toContain('HISTORY')
+    expect(types).not.toContain('PACKING_LIST')
     expect(types).toContain('MENU_SELECTION')
     expect(types).toContain('PAYMENT')
   })
 
   it('KITCHEN leads with dietary and keeps the dish blocks but not money', () => {
     const types = blocksForVariant(BLOCKS, 'KITCHEN').map((b) => b.type)
-    expect(types).toEqual(['DIETARY', 'TIMELINE', 'MENU_SELECTION', 'DRINKS_SELECTION', 'NOTES', 'STAFFING'])
+    expect(types).toEqual([
+      'DIETARY',
+      'TIMELINE',
+      'MENU_SELECTION',
+      'DRINKS_SELECTION',
+      'PACKING_LIST',
+      'NOTES',
+      'STAFFING',
+    ])
     expect(types).not.toContain('PAYMENT')
     expect(types).not.toContain('CUSTOMER_DETAILS')
   })
@@ -136,6 +158,12 @@ describe('generateBeoPdf', () => {
     expect(beoPdfToBuffer(doc).byteLength).toBeGreaterThan(100)
   })
 
+  it('renders the packing list rows on FULL + KITCHEN without throwing', () => {
+    for (const variant of ['FULL', 'KITCHEN'] as const) {
+      expect(beoPdfToBuffer(generateBeoPdf(DATA, variant)).byteLength).toBeGreaterThan(100)
+    }
+  })
+
   it('renders mixed units and grouped subtotals for every variant', () => {
     const totals: BeoPdfData['totals'] = {
       subtotal: 3650,
@@ -151,6 +179,38 @@ describe('generateBeoPdf', () => {
     for (const variant of ['FULL', 'CLIENT', 'KITCHEN'] as const) {
       expect(beoPdfToBuffer(generateBeoPdf({ ...DATA, totals }, variant)).byteLength).toBeGreaterThan(100)
     }
+  })
+})
+
+describe('packingRows (#463)', () => {
+  const EQUIPMENT: EventEquipmentRow[] = [
+    {
+      inventoryItemId: 'i1',
+      name: 'NAPKIN',
+      unit: 'EA',
+      totalQty: 96,
+      sources: [
+        { menuItemId: 'm1', menuItemName: 'ROAST LAMB', qty: 96, note: 'PER GUEST' },
+        { menuItemId: 'm2', menuItemName: 'CANAPE', qty: 4, note: null },
+      ],
+    },
+  ]
+
+  it('maps equipment rows to display rows with total qty and per-dish sources', () => {
+    expect(packingRows(EQUIPMENT)).toEqual([
+      {
+        name: 'NAPKIN',
+        total: 96,
+        qtyText: '× 96',
+        sourceText: 'ROAST LAMB × 96 — PER GUEST · CANAPE × 4',
+      },
+    ])
+  })
+
+  it('returns an empty list when there is no equipment', () => {
+    expect(packingRows(undefined)).toEqual([])
+    expect(packingRows(null)).toEqual([])
+    expect(packingRows([])).toEqual([])
   })
 })
 

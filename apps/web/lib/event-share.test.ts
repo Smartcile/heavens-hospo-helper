@@ -37,6 +37,7 @@ describe('isPublicBlock', () => {
     expect(isPublicBlock('STAFFING')).toBe(false)
     expect(isPublicBlock('NOTES')).toBe(false)
     expect(isPublicBlock('HISTORY')).toBe(false)
+    expect(isPublicBlock('PACKING_LIST')).toBe(false)
   })
 
   it('shows customer-relevant block types', () => {
@@ -51,6 +52,17 @@ describe('buildPublicEventView', () => {
   it('drops internal blocks and orders the rest by sortOrder', () => {
     const view = buildPublicEventView(BASE)
     expect(view.blocks.map((b) => b.id)).toEqual(['b1', 'b2'])
+  })
+
+  it('never exposes the equipment / packing list to the customer share', () => {
+    const view = buildPublicEventView({
+      ...BASE,
+      blocks: [
+        ...BASE.blocks,
+        { id: 'b6', type: 'PACKING_LIST', title: null, config: {}, sortOrder: 5 },
+      ],
+    })
+    expect(view.blocks.map((b) => b.type)).not.toContain('PACKING_LIST')
   })
 
   it('never exposes the Event internalNotes (absent from the input by design)', () => {

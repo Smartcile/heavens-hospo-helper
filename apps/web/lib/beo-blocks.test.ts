@@ -334,3 +334,22 @@ describe('AWAITING block', () => {
     expect(summariseBlock({ type: 'AWAITING', config: { rows: [{ label: 'DEPOSIT' }] } })).toBe('1 ROW')
   })
 })
+
+describe('PACKING_LIST block (#463)', () => {
+  it('is a built-in read-only block with an empty config', () => {
+    const def = blockDef('PACKING_LIST')
+    expect(def?.label).toBe('EQUIPMENT / PACKING')
+    expect(def?.group).toBe('LOGISTICS')
+    expect(def?.readOnly).toBe(true)
+    expect(def?.defaultConfig).toEqual({})
+    expect(def?.fields).toEqual([])
+    expect(BEO_BLOCK_TYPES).toContain('PACKING_LIST')
+    expect(isBuiltInType('PACKING_LIST')).toBe(true)
+  })
+
+  it('makes a marker block with empty config and falls back to its description', () => {
+    const block = makeBlock('PACKING_LIST', 0, { id: 'p1' })
+    expect(block.config).toEqual({})
+    expect(summariseBlock(block)).toContain('READ-ONLY')
+  })
+})
