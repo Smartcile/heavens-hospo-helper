@@ -19,9 +19,27 @@ export interface DrawdownChoice {
   uom?: UomLike | null
   /** Density / unit-weight bridge used for gram-aware canonicalisation. */
   item?: ItemLike | null
+  /** Optional component-target identifiers (loaded by the server half). */
+  menuItemId?: string | null
+  recipeId?: string | null
+  /** Component multiplier for a MENU_ITEM / RECIPE target (default 1). */
+  componentQty?: number | null
+  /**
+   * Resolved drawdown for ONE unit of a MENU_ITEM / RECIPE target (the server
+   * loader explodes the target recipe / child product's serves). Scales by
+   * `componentQty` and the sold multiplier.
+   */
+  resolved?: ReadonlyMap<string, number> | null
+  /** Why a MENU_ITEM / RECIPE target could not be resolved (reported in previews). */
+  warning?: string | null
 }
 
 const BASE_UOM: UomLike = { id: '', name: '', baseUnit: '', conversionRatio: 1 }
+
+function positiveScale(raw: unknown): number {
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? n : 1
+}
 
 /** The canonical base quantity a single choice contributes (0 when unmapped). */
 export function choiceDrawdownQty(choice: DrawdownChoice, multiplier = 1): number {
@@ -30,6 +48,32 @@ export function choiceDrawdownQty(choice: DrawdownChoice, multiplier = 1): numbe
   if (!Number.isFinite(qty) || qty <= 0) return 0
   const base = canonicalQty(qty * multiplier, choice.uom ?? BASE_UOM, choice.item ?? null)
   return Number.isFinite(base) && base > 0 ? base : 0
+}
+
+/**
+ * The drawdown map a single choice contributes for one sold parent unit:
+ *  - INVENTORY_ITEM / legacy: `qty` × `uom` (gram-aware),
+ *  - MENU_ITEM / RECIPE: the pre-resolved component map × `componentQty`.
+ */
+export function choiceDrawdownMap(
+  choice: DrawdownChoice,
+  multiplier = 1,
+): Map<string, number> {
+  const out = new Map<string, number>()
+
+  if (choice.resolved && choice.resolved.size > 0) {
+    const scale = positiveScale(choice.componentQty) * multiplier
+    for (const [id, qty] of choice.resolved) {
+      const n = Number(qty)
+      if (!Number.isFinite(n) || n === 0) continue
+      out.set(id, (out.get(id) ?? 0) + n * scale)
+    }
+    return out
+  }
+
+  const qty = choiceDrawdownQty(choice, multiplier)
+  if (qty > 0 && choice.inventoryItemId) out.set(choice.inventoryItemId, qty)
+  return out
 }
 
 /**
@@ -44,10 +88,10 @@ export function mergeDrawdown(
   const out = new Map(base)
 
   for (const choice of choices) {
-    if (!choice.inventoryItemId) continue
-    const qty = choiceDrawdownQty(choice, multiplier)
-    if (qty <= 0) continue
-    out.set(choice.inventoryItemId, (out.get(choice.inventoryItemId) ?? 0) + qty)
+    const drawn = choiceDrawdownMap(choice, multiplier)
+    for (const [id, qty] of drawn) {
+      out.set(id, (out.get(id) ?? 0) + qty)
+    }
   }
 
   return out

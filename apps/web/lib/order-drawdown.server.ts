@@ -1,12 +1,61 @@
-// Server half of the order drawdown (#118). Resolves each selected choice's
-// optional stock drawdown from the live `MenuItemOptionChoice` rows so the
-// reconcile path can add it to the recipe explosion. Read-only — nothing here
-// mutates stock (posting a deduction belongs to #116).
+// Server half of the order drawdown (#118, extended #461/#467). Resolves each
+// selected choice's stock drawdown from the live `MenuItemOptionChoice` rows:
+//   - INVENTORY_ITEM: the direct `inventoryItemId` + `qty` + `uom` target,
+//   - RECIPE: the modifier recipe exploded × componentQty,
+//   - MENU_ITEM: the child product's own recipe / single serve (component).
+// A component that has no serves/recipe is a reported warning, never guessed.
+// Read-only — nothing here mutates stock (posting a deduction belongs to #116).
 
 import { prisma } from '@hospo-ops/db'
+import { explodeRecipe } from './inventory-engine'
+import { canonicalQty, type ItemLike, type UomLike } from './unit-convert'
 import type { DrawdownChoice } from './order-drawdown'
 
-/** Load the drawdown mapping for the given choice ids in one query. */
+type ServeRow = {
+  recipeId: string | null
+  inventoryItemId: string | null
+  qty: number | null
+  uom: { id: string; name: string; baseUnit: string; conversionRatio: number; kind: unknown } | null
+  inventoryItem: { densityGramsPerMl: number | null; weightPerUnitGrams: number | null } | null
+}
+
+const UOM_SELECT = { id: true, name: true, baseUnit: true, conversionRatio: true, kind: true } as const
+
+/** Explode a recipe for one unit, caching per id; returns null on failure. */
+function recipeLoader() {
+  const cache = new Map<string, Promise<Map<string, number> | null>>()
+  return (recipeId: string): Promise<Map<string, number> | null> => {
+    let hit = cache.get(recipeId)
+    if (!hit) {
+      hit = explodeRecipe(recipeId, 1, prisma).catch(() => null)
+      cache.set(recipeId, hit)
+    }
+    return hit
+  }
+}
+
+function addServe(
+  tally: Map<string, number>,
+  serve: ServeRow,
+  multiplier = 1,
+): boolean {
+  const draws = multiplier * (Number(serve.qty) || 1)
+  if (serve.inventoryItemId) {
+    const base = canonicalQty(
+      draws,
+      (serve.uom ?? { id: '', name: '', baseUnit: '', conversionRatio: 1, kind: 'COUNT' }) as unknown as UomLike,
+      (serve.inventoryItem ?? null) as ItemLike | null,
+    )
+    if (Number.isFinite(base) && base > 0) {
+      tally.set(serve.inventoryItemId, (tally.get(serve.inventoryItemId) ?? 0) + base)
+      return true
+    }
+    return false
+  }
+  return false
+}
+
+/** Load the drawdown mapping for the given choice ids. */
 export async function loadChoiceDrawdowns(
   choiceIds: readonly string[],
 ): Promise<Map<string, DrawdownChoice>> {
@@ -19,19 +68,80 @@ export async function loadChoiceDrawdowns(
       id: true,
       inventoryItemId: true,
       qty: true,
-      uom: { select: { id: true, name: true, baseUnit: true, conversionRatio: true, kind: true } },
+      uom: { select: UOM_SELECT },
       inventoryItem: { select: { densityGramsPerMl: true, weightPerUnitGrams: true } },
+      recipeId: true,
+      menuItemId: true,
+      componentQty: true,
+      menuItem: {
+        select: {
+          id: true,
+          name: true,
+          recipeId: true,
+          deletedAt: true,
+          serves: {
+            where: { deletedAt: null },
+            select: {
+              recipeId: true,
+              inventoryItemId: true,
+              qty: true,
+              uom: { select: UOM_SELECT },
+              inventoryItem: { select: { densityGramsPerMl: true, weightPerUnitGrams: true } },
+            },
+          },
+        },
+      },
     },
   })
 
+  const explode = recipeLoader()
   const map = new Map<string, DrawdownChoice>()
   for (const row of rows) {
-    map.set(row.id, {
+    const base: DrawdownChoice = {
       inventoryItemId: row.inventoryItemId,
       qty: row.qty,
-      uom: row.uom,
+      uom: row.uom as DrawdownChoice['uom'],
       item: row.inventoryItem,
-    })
+    }
+    if (row.componentQty != null) base.componentQty = row.componentQty
+
+    if (row.menuItemId) {
+      const child = row.menuItem
+      if (!child || child.deletedAt) {
+        base.warning = 'THE LINKED COMPONENT PRODUCT NO LONGER EXISTS — NOTHING TO DRAW'
+      } else if (child.recipeId) {
+        const resolved = await explode(child.recipeId)
+        if (!resolved) {
+          base.warning = `${child.name} — RECIPE COULD NOT BE EXPLODED`
+        } else {
+          base.resolved = resolved
+        }
+      } else {
+        const usable = child.serves.filter((s) => !!s.recipeId || !!s.inventoryItemId)
+        if (usable.length === 0) {
+          base.warning = `${child.name} — NO RECIPE AND NO STOCK SERVE — NOTHING TO DRAW`
+        } else if (usable.length > 1) {
+          base.warning = `${child.name} — ${usable.length} SERVES AND NO RECIPE — A RECIPE-LESS PRODUCT WITH SEVERAL SERVES IS NEVER GUESSED`
+        } else {
+          const serve = usable[0]
+          if (serve.recipeId) {
+            const resolved = await explode(serve.recipeId)
+            if (!resolved) base.warning = `${child.name} — RECIPE COULD NOT BE EXPLODED`
+            else base.resolved = resolved
+          } else {
+            const tally = new Map<string, number>()
+            if (addServe(tally, serve)) base.resolved = tally
+            else base.warning = `${child.name} — A SERVE HAS NO USABLE TARGET`
+          }
+        }
+      }
+    } else if (row.recipeId) {
+      const resolved = await explode(row.recipeId)
+      if (!resolved) base.warning = 'THE LINKED MODIFIER RECIPE COULD NOT BE EXPLODED'
+      else base.resolved = resolved
+    }
+
+    map.set(row.id, base)
   }
   return map
 }

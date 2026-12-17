@@ -4718,6 +4718,7 @@ model Recipe {
   parentOf  RecipeLineItem[] @relation("ChildRecipe")
   menuItems MenuItem[]
   serves    MenuItemServe[]
+  optionChoices MenuItemOptionChoice[]
   foodSafetyMethods FoodSafetyMethod[]
 
   @@index([venueId])
@@ -4837,6 +4838,7 @@ model MenuItem {
   inventoryLinks MenuItemInventoryItem[]
   serves         MenuItemServe[]
   optionGroups   MenuItemOptionGroup[]
+  optionChildChoices MenuItemOptionChoice[]
   foodSafetyRecords FoodSafetyRecord[]
   foodSafetyMethods FoodSafetyMethod[]
 
@@ -4921,15 +4923,19 @@ model MenuItemServe {
 // (0/1 = optional single choice, 1/1 = required single choice, 1/3 = choose up
 // to three). Upcharges are additive only (`priceDelta >= 0`).
 model MenuItemOptionGroup {
-  id         String    @id @default(uuid())
-  menuItemId String
-  name       String
-  minSelect  Int       @default(0)
-  maxSelect  Int       @default(1)
-  sortOrder  Int       @default(0)
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
-  deletedAt  DateTime?
+  id            String    @id @default(uuid())
+  menuItemId    String
+  name          String
+  minSelect     Int       @default(0)
+  maxSelect     Int       @default(1)
+  // Component quantity basis (#461/#467): PER_ITEM (default) | PER_COVER.
+  // PER_COVER scales the chosen component by the parent sold qty (POS) / line
+  // qty (local orders); PER_ITEM is per parent item sold. Null = PER_ITEM.
+  quantityBasis String?
+  sortOrder     Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
 
   menuItem MenuItem               @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
   choices  MenuItemOptionChoice[]
@@ -4938,11 +4944,15 @@ model MenuItemOptionGroup {
   @@index([menuItemId])
 }
 
-// One choice inside a product option group, with its upcharge.
-// `inventoryItemId` / `qty` / `uomId` are the optional stock drawdown for the
-// choice (mirrors MenuItemServe) — selecting it additively draws the linked
-// stock item. A choice with no target is a no-op for stock. Computed only in
-// #118; nothing posts a deduction yet (that is #116).
+// One choice inside a product option group, with its upcharge and an optional
+// single component target (#461/#467 — product XOR recipe XOR stock item):
+//   - `menuItemId`  a child product (set-menu component — carries its own
+//                   swiftPosId / serves / recipe),
+//   - `recipeId`    a modifier recipe (exploded × componentQty),
+//   - `inventoryItemId` + `qty` + `uomId` a direct stock drawdown (as #118).
+// `componentQty` is the multiplier (default 1); `swiftPosCode` is the $0 PLU /
+// instruction key SwiftPOS rings the component through. A choice with no
+// target is a no-op for stock. Computed only; nothing posts a deduction yet (#116).
 model MenuItemOptionChoice {
   id              String   @id @default(uuid())
   groupId         String
@@ -4950,19 +4960,27 @@ model MenuItemOptionChoice {
   priceDelta      Float    @default(0)
   isDefault       Boolean  @default(false)
   sortOrder       Int      @default(0)
+  menuItemId      String?
+  recipeId        String?
   inventoryItemId String?
   qty             Float?
   uomId           String?
+  componentQty    Float?
+  swiftPosCode    String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
   deletedAt       DateTime?
 
   group         MenuItemOptionGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  menuItem      MenuItem?           @relation(fields: [menuItemId], references: [id])
+  recipe        Recipe?             @relation(fields: [recipeId], references: [id])
   inventoryItem InventoryItem?      @relation(fields: [inventoryItemId], references: [id])
   uom           UnitOfMeasure?      @relation(fields: [uomId], references: [id])
 
   @@unique([groupId, name])
   @@index([groupId])
+  @@index([menuItemId])
+  @@index([recipeId])
   @@index([inventoryItemId])
   @@index([uomId])
 }

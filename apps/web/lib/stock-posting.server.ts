@@ -285,6 +285,17 @@ export async function previewOrderPosting({ venueId, date }: OrderPreviewArgs): 
       const choices = normaliseOrderOptions(line.options)
         .map((option) => drawdownByChoice.get(option.choiceId))
         .filter((choice): choice is DrawdownChoice => !!choice)
+      for (const choice of choices) {
+        if (choice.warning) {
+          warnings.push(
+            unresolvedRecipeWarning({
+              productName: product.name,
+              reason: `OPTION — ${choice.warning}`,
+              ref,
+            }),
+          )
+        }
+      }
 
       const merged = mergeDrawdown(base, choices, qty)
       if (merged.size === 0) continue

@@ -17,6 +17,7 @@ import {
 } from '@/lib/swiftpos-source.server'
 import { matchSalesToItems, salesRangeWarning } from '@/lib/swiftpos'
 import { rollupSalesByLedgerCategory } from '@/lib/swiftpos-category-rollup'
+import { rollupSalesComposition } from '@/lib/swiftpos-composition'
 import { computeSwiftPosConsumption } from '@/lib/swiftpos-consumption.server'
 import { summariseServes } from '@/lib/menu-serves'
 import {
@@ -237,6 +238,30 @@ export async function buildSalesReportPayload(options: {
           inventoryItem: { select: { name: true } },
         },
       },
+      // Composition targets for the set-menu rollup (#461) — same item read,
+      // no extra vendor call.
+      optionGroups: {
+        where: { deletedAt: null },
+        orderBy: { sortOrder: 'asc' },
+        select: {
+          id: true,
+          name: true,
+          minSelect: true,
+          maxSelect: true,
+          quantityBasis: true,
+          choices: {
+            where: { deletedAt: null },
+            orderBy: { sortOrder: 'asc' },
+            select: {
+              id: true,
+              name: true,
+              menuItemId: true,
+              swiftPosCode: true,
+              componentQty: true,
+            },
+          },
+        },
+      },
     },
   })
 
@@ -252,6 +277,22 @@ export async function buildSalesReportPayload(options: {
     match.ambiguous,
     categoryByItemId,
     { partial: combined.partial, truncated: combined.truncated },
+  )
+  // Set-menu / modifier composition from the same matched sales set (#461) —
+  // parent revenue stays untouched; component rows are nested, never summed in.
+  const compositionRollups = rollupSalesComposition(
+    match.matched,
+    items.map((item) => ({
+      id: item.id,
+      name: item.name,
+      swiftPosId: item.swiftPosId,
+      optionGroups: item.optionGroups ?? [],
+    })),
+    {
+      partial: combined.partial,
+      truncated: combined.truncated,
+      ambiguousCodes: match.ambiguous.map((entry) => entry.sale.inventoryCode),
+    },
   )
 
   // Per-call rows stay separate for the UI; only the merged set feeds the match
@@ -310,6 +351,8 @@ export async function buildSalesReportPayload(options: {
     ambiguous: match.ambiguous,
     // Sales grouped by the local products' ledger category (#465).
     categoryRollups,
+    // Set-menu / composition rollups (#461) — computed on request, no schema.
+    compositionRollups,
     // Multi-location detail (PR 3). `complete` is false whenever a combination
     // failed or a call was truncated, so the total is never presented as whole.
     filter: { locations, terminals },

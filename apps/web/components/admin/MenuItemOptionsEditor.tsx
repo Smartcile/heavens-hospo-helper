@@ -3,17 +3,25 @@
 // Product-level option groups — "SIDE: FRIES / SALAD / FRIES + SALAD (+$3)".
 // Options live on the product, so every menu the product appears on shows the
 // same choices. Opened from a product menu line's OPTIONS button. See MENUS.md.
+//
+// #461/#467: a choice can also target ONE component — a child product (set
+// menu), a modifier recipe, or a stock item — with a multiplier and the $0
+// POS PLU/instruction code it is rung through. The group's quantity basis
+// (PER ITEM / PER COVER) says how the component scales.
 
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
+import { SearchSelect } from '@/components/ui/SearchSelect'
 import { pushToast } from '@/components/ui/Toast'
 import {
   normaliseOptionGroups,
   validateOptionGroups,
   describeOptionGroup,
+  describeQuantityBasis,
   formatPriceDelta,
   type MenuOptionGroup,
+  type OptionQuantityBasis,
 } from '@/lib/menu-options'
 
 interface DraftChoice {
@@ -22,6 +30,13 @@ interface DraftChoice {
   name: string
   priceDelta: string
   isDefault: boolean
+  menuItemId: string
+  recipeId: string
+  inventoryItemId: string
+  qty: string
+  uomId: string
+  componentQty: string
+  swiftPosCode: string
 }
 
 interface DraftGroup {
@@ -30,17 +45,46 @@ interface DraftGroup {
   name: string
   minSelect: string
   maxSelect: string
+  quantityBasis: OptionQuantityBasis
   choices: DraftChoice[]
 }
+
+interface TargetOptions {
+  menuItems: { id: string; name: string; swiftPosId: string | null }[]
+  recipes: { id: string; name: string }[]
+  inventoryItems: { id: string; name: string; unit: string }[]
+  uoms: { id: string; name: string; kind: string }[]
+}
+
+const EMPTY_TARGETS: TargetOptions = { menuItems: [], recipes: [], inventoryItems: [], uoms: [] }
 
 const uid = () => (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `k${Math.random().toString(36).slice(2)}`)
 
 function emptyChoice(): DraftChoice {
-  return { key: uid(), name: '', priceDelta: '0', isDefault: false }
+  return {
+    key: uid(),
+    name: '',
+    priceDelta: '0',
+    isDefault: false,
+    menuItemId: '',
+    recipeId: '',
+    inventoryItemId: '',
+    qty: '',
+    uomId: '',
+    componentQty: '',
+    swiftPosCode: '',
+  }
 }
 
 function emptyGroup(): DraftGroup {
-  return { key: uid(), name: '', minSelect: '0', maxSelect: '1', choices: [emptyChoice()] }
+  return {
+    key: uid(),
+    name: '',
+    minSelect: '0',
+    maxSelect: '1',
+    quantityBasis: 'PER_ITEM',
+    choices: [emptyChoice()],
+  }
 }
 
 function toDraft(groups: MenuOptionGroup[]): DraftGroup[] {
@@ -50,14 +94,41 @@ function toDraft(groups: MenuOptionGroup[]): DraftGroup[] {
     name: g.name,
     minSelect: String(g.minSelect),
     maxSelect: String(g.maxSelect),
+    quantityBasis: g.quantityBasis === 'PER_COVER' ? 'PER_COVER' : 'PER_ITEM',
     choices: g.choices.map((c) => ({
       key: c.id ?? uid(),
       id: c.id,
       name: c.name,
       priceDelta: String(c.priceDelta),
       isDefault: c.isDefault,
+      menuItemId: c.menuItemId ?? '',
+      recipeId: c.recipeId ?? '',
+      inventoryItemId: c.inventoryItemId ?? '',
+      qty: c.qty != null ? String(c.qty) : '',
+      uomId: c.uomId ?? '',
+      componentQty: c.componentQty != null ? String(c.componentQty) : '',
+      swiftPosCode: c.swiftPosCode ?? '',
     })),
   }))
+}
+
+function parseTargetOptions(data: unknown): TargetOptions {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return EMPTY_TARGETS
+  const o = data as Record<string, unknown>
+  const list = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : [])
+  return {
+    menuItems: list<TargetOptions['menuItems'][number]>(o.menuItems),
+    recipes: list<TargetOptions['recipes'][number]>(o.recipes),
+    inventoryItems: list<TargetOptions['inventoryItems'][number]>(o.inventoryItems),
+    uoms: list<TargetOptions['uoms'][number]>(o.uoms),
+  }
+}
+
+function targetValue(c: DraftChoice): string {
+  if (c.inventoryItemId) return `stock:${c.inventoryItemId}`
+  if (c.recipeId) return `recipe:${c.recipeId}`
+  if (c.menuItemId) return `product:${c.menuItemId}`
+  return ''
 }
 
 export function MenuItemOptionsEditor({
@@ -72,6 +143,7 @@ export function MenuItemOptionsEditor({
   onSaved?: (groups: MenuOptionGroup[]) => void
 }) {
   const [groups, setGroups] = useState<DraftGroup[]>(() => toDraft(initialOptions ?? []))
+  const [targets, setTargets] = useState<TargetOptions>(EMPTY_TARGETS)
   const [loading, setLoading] = useState(initialOptions === undefined)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
@@ -100,6 +172,29 @@ export function MenuItemOptionsEditor({
     return () => { cancelled = true }
   }, [menuItemId, initialOptions])
 
+  // Target picker options are best-effort: a failed load leaves blank pickers
+  // (existing target ids still round-trip untouched).
+  useEffect(() => {
+    let cancelled = false
+    async function loadTargets() {
+      try {
+        const res = await fetch(`/api/admin/menu-items/${menuItemId}/options/targets`)
+        if (!res.ok) return
+        const parsed = parseTargetOptions(await res.json())
+        const hasTargets =
+          parsed.menuItems.length > 0 ||
+          parsed.recipes.length > 0 ||
+          parsed.inventoryItems.length > 0 ||
+          parsed.uoms.length > 0
+        if (!cancelled && hasTargets) setTargets(parsed)
+      } catch {
+        // ignore — picker stays empty
+      }
+    }
+    loadTargets()
+    return () => { cancelled = true }
+  }, [menuItemId])
+
   function patchGroup(gi: number, patch: Partial<DraftGroup>) {
     setGroups((prev) => prev.map((g, i) => (i === gi ? { ...g, ...patch } : g)))
   }
@@ -110,6 +205,18 @@ export function MenuItemOptionsEditor({
         i === gi ? { ...g, choices: g.choices.map((c, j) => (j === ci ? { ...c, ...patch } : c)) } : g,
       ),
     )
+  }
+
+  function applyTarget(gi: number, ci: number, value: string) {
+    if (value.startsWith('stock:')) {
+      patchChoice(gi, ci, { inventoryItemId: value.slice(6), menuItemId: '', recipeId: '' })
+    } else if (value.startsWith('recipe:')) {
+      patchChoice(gi, ci, { recipeId: value.slice(7), inventoryItemId: '', menuItemId: '' })
+    } else if (value.startsWith('product:')) {
+      patchChoice(gi, ci, { menuItemId: value.slice(8), inventoryItemId: '', recipeId: '' })
+    } else {
+      patchChoice(gi, ci, { menuItemId: '', recipeId: '', inventoryItemId: '' })
+    }
   }
 
   function toggleDefault(gi: number, ci: number, checked: boolean) {
@@ -160,11 +267,25 @@ export function MenuItemOptionsEditor({
         name: g.name,
         minSelect: g.minSelect === '' ? 0 : parseInt(g.minSelect, 10),
         maxSelect: g.maxSelect === '' ? 1 : parseInt(g.maxSelect, 10),
+        quantityBasis: g.quantityBasis,
         choices: g.choices.map((c) => ({
           id: c.id,
           name: c.name,
           priceDelta: c.priceDelta === '' ? 0 : parseFloat(c.priceDelta),
           isDefault: c.isDefault,
+          ...(c.menuItemId ? { menuItemId: c.menuItemId } : {}),
+          ...(c.recipeId ? { recipeId: c.recipeId } : {}),
+          ...(c.inventoryItemId ? { inventoryItemId: c.inventoryItemId } : {}),
+          ...(c.inventoryItemId
+            ? {
+                qty: c.qty === '' ? 1 : parseFloat(c.qty),
+                ...(c.uomId ? { uomId: c.uomId } : {}),
+              }
+            : {}),
+          ...(c.menuItemId || c.recipeId
+            ? { componentQty: c.componentQty === '' ? 1 : parseFloat(c.componentQty) }
+            : {}),
+          ...(c.swiftPosCode.trim() ? { swiftPosCode: c.swiftPosCode.trim().toUpperCase() } : {}),
         })),
       })),
     )
@@ -202,11 +323,35 @@ export function MenuItemOptionsEditor({
     return <p className="font-mono text-xs text-grey-light loading-cursor">LOADING OPTIONS</p>
   }
 
+  const componentGroups = [
+    {
+      label: 'STOCK ITEM',
+      options: targets.inventoryItems.map((i) => ({
+        value: `stock:${i.id}`,
+        label: `${i.name}${i.unit ? ` (${i.unit})` : ''}`,
+      })),
+    },
+    {
+      label: 'RECIPE',
+      options: targets.recipes.map((r) => ({ value: `recipe:${r.id}`, label: r.name })),
+    },
+    {
+      label: 'PRODUCT',
+      options: targets.menuItems
+        .filter((m) => m.id !== menuItemId)
+        .map((m) => ({
+          value: `product:${m.id}`,
+          label: `${m.name}${m.swiftPosId ? ` (${m.swiftPosId})` : ''}`,
+        })),
+    },
+  ].filter((g) => g.options.length > 0)
+
   return (
     <div className="space-y-4">
       <p className="font-mono text-xs text-grey-light uppercase leading-tight">
-        CUSTOMER CHOICES UNDER ONE PRODUCT — E.G. SIDE: FRIES / SALAD / FRIES + SALAD (+$3). OPTIONS ARE SHARED ON{' '}
-        {menuItemName.toUpperCase()} ACROSS EVERY MENU IT APPEARS ON. UPCHARGES ARE ADDITIVE ONLY.
+        CUSTOMER CHOICES UNDER ONE PRODUCT — E.G. SIDE: FRIES / SALAD / FRIES + SALAD (+$3), OR A SET MENU&apos;S
+        CHOICES LINKED TO $0 COMPONENT POS BUTTONS. OPTIONS ARE SHARED ON {menuItemName.toUpperCase()} ACROSS EVERY
+        MENU IT APPEARS ON. UPCHARGES ARE ADDITIVE ONLY.
       </p>
 
       {groups.length === 0 && (
@@ -266,6 +411,30 @@ export function MenuItemOptionsEditor({
             </Button>
           </div>
 
+          <div className="flex items-end gap-2 flex-wrap">
+            <div className="flex items-center gap-1" role="group" aria-label="QUANTITY BASIS">
+              <span className="font-mono text-2xs uppercase text-grey-light mr-1">QTY BASIS</span>
+              {(['PER_ITEM', 'PER_COVER'] as const).map((basis) => (
+                <button
+                  key={basis}
+                  type="button"
+                  aria-pressed={group.quantityBasis === basis}
+                  onClick={() => patchGroup(gi, { quantityBasis: basis })}
+                  className={`border px-2 py-1 font-mono text-2xs uppercase tracking-wider ${
+                    group.quantityBasis === basis
+                      ? 'border-white bg-white text-black'
+                      : 'border-grey-mid text-white hover:border-white'
+                  }`}
+                >
+                  {basis === 'PER_ITEM' ? 'PER ITEM' : 'PER COVER'}
+                </button>
+              ))}
+            </div>
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              {describeQuantityBasis(group.quantityBasis)}
+            </p>
+          </div>
+
           <p className="font-mono text-2xs uppercase text-grey-light">
             {describeOptionGroup({
               name: group.name || 'UNTITLED',
@@ -276,61 +445,131 @@ export function MenuItemOptionsEditor({
 
           <div className="space-y-2">
             {group.choices.map((choice, ci) => (
-              <div key={choice.key} className="flex items-center gap-2 flex-wrap">
-                <input
-                  value={choice.name}
-                  onChange={(e) => patchChoice(gi, ci, { name: e.target.value.toUpperCase() })}
-                  placeholder="CHOICE NAME"
-                  className="flex-1 min-w-[10rem] bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white placeholder:text-grey-light uppercase"
-                />
-                <span className="font-mono text-xs text-grey-light">+$</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={choice.priceDelta}
-                  onChange={(e) => patchChoice(gi, ci, { priceDelta: e.target.value })}
-                  aria-label="UPCHARGE"
-                  className="w-24 bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white text-right"
-                />
-                <label className="font-mono text-2xs uppercase text-grey-light flex items-center gap-1">
+              <div key={choice.key} className="space-y-2 border-b border-grey-mid pb-2 last:border-b-0 last:pb-0">
+                <div className="flex items-center gap-2 flex-wrap">
                   <input
-                    type="checkbox"
-                    checked={choice.isDefault}
-                    onChange={(e) => toggleDefault(gi, ci, e.target.checked)}
+                    value={choice.name}
+                    onChange={(e) => patchChoice(gi, ci, { name: e.target.value.toUpperCase() })}
+                    placeholder="CHOICE NAME"
+                    className="flex-1 min-w-[10rem] bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white placeholder:text-grey-light uppercase"
                   />
-                  DEFAULT
-                </label>
-                <button
-                  type="button"
-                  onClick={() => moveChoice(gi, ci, -1)}
-                  className="font-mono text-xs text-grey-light hover:text-white"
-                  aria-label="MOVE CHOICE UP"
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  onClick={() => moveChoice(gi, ci, 1)}
-                  className="font-mono text-xs text-grey-light hover:text-white"
-                  aria-label="MOVE CHOICE DOWN"
-                >
-                  ↓
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setGroups((prev) =>
-                      prev.map((g, i) =>
-                        i === gi ? { ...g, choices: g.choices.filter((_, j) => j !== ci) } : g,
-                      ),
-                    )
-                  }
-                  className="font-mono text-xs text-grey-light hover:text-danger"
-                  aria-label="REMOVE CHOICE"
-                >
-                  ✕
-                </button>
+                  <span className="font-mono text-xs text-grey-light">+$</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={choice.priceDelta}
+                    onChange={(e) => patchChoice(gi, ci, { priceDelta: e.target.value })}
+                    aria-label="UPCHARGE"
+                    className="w-24 bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white text-right"
+                  />
+                  <label className="font-mono text-2xs uppercase text-grey-light flex items-center gap-1">
+                    <input
+                      type="checkbox"
+                      checked={choice.isDefault}
+                      onChange={(e) => toggleDefault(gi, ci, e.target.checked)}
+                    />
+                    DEFAULT
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => moveChoice(gi, ci, -1)}
+                    className="font-mono text-xs text-grey-light hover:text-white"
+                    aria-label="MOVE CHOICE UP"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => moveChoice(gi, ci, 1)}
+                    className="font-mono text-xs text-grey-light hover:text-white"
+                    aria-label="MOVE CHOICE DOWN"
+                  >
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGroups((prev) =>
+                        prev.map((g, i) =>
+                          i === gi ? { ...g, choices: g.choices.filter((_, j) => j !== ci) } : g,
+                        ),
+                      )
+                    }
+                    className="font-mono text-xs text-grey-light hover:text-danger"
+                    aria-label="REMOVE CHOICE"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="ml-2 pl-3 border-l border-grey-mid space-y-2">
+                  <div className="flex items-end gap-2 flex-wrap">
+                    <div className="flex-1 min-w-[14rem]">
+                      <SearchSelect
+                        label="COMPONENT TARGET"
+                        aria-label="COMPONENT TARGET"
+                        groups={componentGroups}
+                        value={targetValue(choice)}
+                        onChange={(value) => applyTarget(gi, ci, value)}
+                        placeholder="NONE — NO COMPONENT"
+                        emptyLabel="NO TARGETS"
+                      />
+                    </div>
+                    {choice.inventoryItemId ? (
+                      <>
+                        <div className="w-24">
+                          <Input
+                            label="QTY"
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={choice.qty}
+                            onChange={(e) => patchChoice(gi, ci, { qty: e.target.value })}
+                            placeholder="1"
+                          />
+                        </div>
+                        <div className="w-28">
+                          <label className="label" htmlFor={`uom-${choice.key}`}>UNIT</label>
+                          <select
+                            id={`uom-${choice.key}`}
+                            aria-label="COMPONENT UNIT"
+                            value={choice.uomId}
+                            onChange={(e) => patchChoice(gi, ci, { uomId: e.target.value })}
+                            className="w-full bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
+                          >
+                            <option value="">NO UNIT</option>
+                            {targets.uoms.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </>
+                    ) : choice.menuItemId || choice.recipeId ? (
+                      <div className="w-24">
+                        <Input
+                          label="QTY"
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={choice.componentQty}
+                          onChange={(e) => patchChoice(gi, ci, { componentQty: e.target.value })}
+                          placeholder="1"
+                        />
+                      </div>
+                    ) : null}
+                    <div className="w-40">
+                      <Input
+                        label="$0 POS CODE"
+                        value={choice.swiftPosCode}
+                        onChange={(e) => patchChoice(gi, ci, { swiftPosCode: e.target.value.toUpperCase() })}
+                        placeholder="PLU / INSTRUCTION"
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
             ))}
           </div>

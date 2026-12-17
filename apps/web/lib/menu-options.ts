@@ -8,12 +8,25 @@
 // 1/3 = choose up to three). At most one default choice is allowed when the
 // group is single-select (`maxSelect === 1`).
 
+export type OptionQuantityBasis = 'PER_ITEM' | 'PER_COVER'
+
 export interface MenuOptionChoice {
   id?: string
   name: string
   priceDelta: number
   isDefault: boolean
   sortOrder?: number
+  // Optional component target (#461/#467): one of menuItemId / recipeId /
+  // inventoryItemId (at most one). `qty` + `uomId` are the stock-item drawdown;
+  // `componentQty` multiplies a product/recipe target; `swiftPosCode` is the
+  // $0 PLU / instruction key the component is rung through.
+  menuItemId?: string
+  recipeId?: string
+  inventoryItemId?: string
+  qty?: number
+  uomId?: string
+  componentQty?: number
+  swiftPosCode?: string
 }
 
 export interface MenuOptionGroup {
@@ -21,6 +34,7 @@ export interface MenuOptionGroup {
   name: string
   minSelect: number
   maxSelect: number
+  quantityBasis?: OptionQuantityBasis
   sortOrder?: number
   choices: MenuOptionChoice[]
 }
@@ -53,6 +67,37 @@ export function normalisePriceDelta(raw: unknown): number {
   return Math.round(n * 100) / 100
 }
 
+/** PER_ITEM (default) or PER_COVER; anything else falls back to PER_ITEM. */
+export function normaliseQuantityBasis(raw: unknown): OptionQuantityBasis {
+  return String(raw ?? '').trim().toUpperCase() === 'PER_COVER' ? 'PER_COVER' : 'PER_ITEM'
+}
+
+/** Plain-English label for a group's quantity basis. */
+export function describeQuantityBasis(raw: unknown): string {
+  return normaliseQuantityBasis(raw) === 'PER_COVER'
+    ? 'PER COVER — MULTIPLIES BY THE PARENT SOLD QTY (POS) / LINE QTY (LOCAL ORDERS)'
+    : 'PER ITEM — ONE PER SET SALE'
+}
+
+function cleanId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const s = raw.trim()
+  return s ? s : undefined
+}
+
+function cleanPosCode(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const s = raw.trim().toUpperCase()
+  return s ? s : undefined
+}
+
+/** Optional positive number; blank = unset, unusable input = NaN so validation catches it. */
+function optionalQty(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined
+  const n = toNumber(raw)
+  return n == null ? Number.NaN : n
+}
+
 function normaliseChoice(raw: unknown): MenuOptionChoice | null {
   if (!raw || typeof raw !== 'object') return null
   const c = raw as {
@@ -62,14 +107,35 @@ function normaliseChoice(raw: unknown): MenuOptionChoice | null {
     delta?: unknown
     upcharge?: unknown
     isDefault?: unknown
+    menuItemId?: unknown
+    recipeId?: unknown
+    inventoryItemId?: unknown
+    qty?: unknown
+    uomId?: unknown
+    componentQty?: unknown
+    swiftPosCode?: unknown
   }
   const name = normaliseOptionName(c.name)
   if (!name) return null
+  const menuItemId = cleanId(c.menuItemId)
+  const recipeId = cleanId(c.recipeId)
+  const inventoryItemId = cleanId(c.inventoryItemId)
+  const uomId = cleanId(c.uomId)
+  const qty = optionalQty(c.qty)
+  const componentQty = optionalQty(c.componentQty)
+  const swiftPosCode = cleanPosCode(c.swiftPosCode)
   return {
     ...(typeof c.id === 'string' && c.id ? { id: c.id } : {}),
     name,
     priceDelta: normalisePriceDelta(c.priceDelta ?? c.delta ?? c.upcharge),
     isDefault: c.isDefault === true,
+    ...(menuItemId ? { menuItemId } : {}),
+    ...(recipeId ? { recipeId } : {}),
+    ...(inventoryItemId ? { inventoryItemId } : {}),
+    ...(qty !== undefined ? { qty } : {}),
+    ...(uomId ? { uomId } : {}),
+    ...(componentQty !== undefined ? { componentQty } : {}),
+    ...(swiftPosCode ? { swiftPosCode } : {}),
   }
 }
 
@@ -92,6 +158,7 @@ export function normaliseOptionGroups(raw: unknown): MenuOptionGroup[] {
       min?: unknown
       maxSelect?: unknown
       max?: unknown
+      quantityBasis?: unknown
       choices?: unknown
     }
     const name = normaliseOptionName(g.name)
@@ -111,11 +178,13 @@ export function normaliseOptionGroups(raw: unknown): MenuOptionGroup[] {
 
     const min = toInteger(g.minSelect ?? g.min)
     const max = toInteger(g.maxSelect ?? g.max)
+    const hasBasis = g.quantityBasis !== undefined && g.quantityBasis !== null && String(g.quantityBasis).trim() !== ''
     groups.push({
       ...(typeof g.id === 'string' && g.id ? { id: g.id } : {}),
       name,
       minSelect: min ?? 0,
       maxSelect: max ?? 1,
+      ...(hasBasis ? { quantityBasis: normaliseQuantityBasis(g.quantityBasis) } : {}),
       sortOrder: groups.length,
       choices,
     })
@@ -144,10 +213,30 @@ export function validateOptionGroup(group: MenuOptionGroup): string[] {
   } else if (group.maxSelect > group.choices.length) {
     errors.push(`${label} — MAX SELECT CANNOT EXCEED THE NUMBER OF CHOICES`)
   }
+  if (
+    group.quantityBasis !== undefined &&
+    group.quantityBasis !== 'PER_ITEM' &&
+    group.quantityBasis !== 'PER_COVER'
+  ) {
+    errors.push(`${label} — QUANTITY BASIS MUST BE PER ITEM OR PER COVER`)
+  }
   for (const choice of group.choices) {
     if (!choice.name) errors.push(`${label} — EVERY CHOICE NEEDS A NAME`)
     if (!Number.isFinite(choice.priceDelta) || choice.priceDelta < 0) {
       errors.push(`${label} — UPCHARGES CANNOT BE NEGATIVE`)
+    }
+    const targets = [choice.menuItemId, choice.recipeId, choice.inventoryItemId].filter(Boolean)
+    if (targets.length > 1) {
+      errors.push(`${label} — ${choice.name} CAN ONLY HAVE ONE COMPONENT TARGET (PRODUCT, RECIPE OR STOCK ITEM)`)
+    }
+    if (choice.qty !== undefined && (!Number.isFinite(choice.qty) || choice.qty <= 0)) {
+      errors.push(`${label} — ${choice.name} QTY MUST BE GREATER THAN 0`)
+    }
+    if (
+      choice.componentQty !== undefined &&
+      (!Number.isFinite(choice.componentQty) || choice.componentQty <= 0)
+    ) {
+      errors.push(`${label} — ${choice.name} COMPONENT QTY MUST BE GREATER THAN 0`)
     }
   }
   if (group.maxSelect === 1 && group.choices.filter((c) => c.isDefault).length > 1) {

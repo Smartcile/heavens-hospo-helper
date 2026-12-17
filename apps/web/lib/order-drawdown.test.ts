@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { choiceDrawdownQty, mergeDrawdown, type DrawdownChoice } from './order-drawdown'
+import { choiceDrawdownMap, choiceDrawdownQty, mergeDrawdown, type DrawdownChoice } from './order-drawdown'
 import type { UomLike } from './unit-convert'
 
 const ML: UomLike = { id: 'u-ml', name: 'ML', baseUnit: 'ml', conversionRatio: 1, kind: 'VOLUME' }
@@ -80,5 +80,44 @@ describe('mergeDrawdown', () => {
   it('handles an empty choice list', () => {
     const base = new Map([['i1', 10]])
     expect(mergeDrawdown(base, [])).toEqual(base)
+  })
+})
+
+describe('component targets (#461/#467)', () => {
+  it('merges a pre-resolved recipe / child-product choice scaled by componentQty', () => {
+    const out = mergeDrawdown(
+      new Map([['i1', 10]]),
+      [
+        {
+          recipeId: 'r1',
+          componentQty: 2,
+          resolved: new Map([
+            ['i1', 50],
+            ['i2', 20],
+          ]),
+        },
+      ],
+      3,
+    )
+    expect(out.get('i1')).toBe(10 + 300)
+    expect(out.get('i2')).toBe(120)
+  })
+
+  it('defaults componentQty to 1 when omitted or invalid', () => {
+    const out = mergeDrawdown(new Map(), [
+      { menuItemId: 'child', resolved: new Map([['i1', 4]]), componentQty: null },
+      { menuItemId: 'child', resolved: new Map([['i2', 5]]), componentQty: -2 },
+    ])
+    expect(out.get('i1')).toBe(4)
+    expect(out.get('i2')).toBe(5)
+  })
+
+  it('keeps the stock-item target on qty/uom and ignores componentQty for it', () => {
+    const out = choiceDrawdownMap(choice({ inventoryItemId: 'i1', qty: 2, uom: EA, componentQty: 5 }), 4)
+    expect(out.get('i1')).toBe(8)
+  })
+
+  it('returns an empty map for an unresolved component', () => {
+    expect(choiceDrawdownMap({ recipeId: 'missing', resolved: null }, 2).size).toBe(0)
   })
 })

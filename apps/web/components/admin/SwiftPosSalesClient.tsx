@@ -29,6 +29,7 @@ import {
   parseSwiftPosRefreshMinutes,
 } from '@/lib/dashboard-refresh'
 import { salesRangeWarning } from '@/lib/swiftpos'
+import type { SalesCompositionRollup } from '@/lib/swiftpos-composition'
 import {
   DOCKET_REFRESH_MAX_SECONDS,
   DOCKET_REFRESH_MIN_SECONDS,
@@ -208,6 +209,8 @@ interface Report {
     totals: { qty: number; gross: number; net: number; productCount: number }
     complete: boolean
   }
+  /** Additive set-menu / modifier composition rollup (#461); absent on old reports. */
+  compositionRollups?: SalesCompositionRollup
   filter?: { locations: number[]; terminals: number[] }
   calls?: number
   durationMs?: number
@@ -1578,9 +1581,14 @@ export function SwiftPosSalesClient({
             )}
           </Section>
 
-          {/* Sales by ledger category (#465) — computed on request, never stored. */}
+          {/* Sales by ledger category (#465) - computed on request, never stored. */}
           {report.categoryRollups && (
             <CategoryRollupSection rollup={report.categoryRollups} />
+          )}
+
+          {/* Set-menu / composition rollup (#461) — hidden when no groups exist. */}
+          {report.compositionRollups && report.compositionRollups.groups.length > 0 && (
+            <CompositionSection rollup={report.compositionRollups} />
           )}
 
           {/* Drawdown */}
@@ -1734,6 +1742,79 @@ function CategoryRollupSection({
             ])}
           />
         </>
+      )}
+    </Section>
+  )
+}
+
+function CompositionSection({ rollup }: { rollup: SalesCompositionRollup }) {
+  return (
+    <Section
+      title="SET MENU / COMPOSITION"
+      hint="Parent set-menu sales with their $0 component rows nested underneath. Parent revenue/qty stay unchanged; component qty is never added to the parent total."
+    >
+      {rollup.complete === false && (
+        <p className="font-mono text-xs uppercase text-danger px-3 py-2 border-b border-grey-mid">
+          INCOMPLETE — COMPONENT QUANTITIES EXCLUDE FAILED OR TRUNCATED CALLS AND ARE NOT THE WHOLE TOTAL.
+        </p>
+      )}
+      {rollup.caveats.length > 0 && (
+        <div className="px-3 py-2 border-b border-grey-mid space-y-1">
+          {rollup.caveats.map((c, i) => (
+            <p key={i} className="font-mono text-2xs uppercase text-warning">{c}</p>
+          ))}
+        </div>
+      )}
+      {rollup.groups.map((parent) => (
+        <div key={parent.parentItemId} className="border-b border-grey-mid last:border-b-0">
+          <div className="flex items-center gap-3 flex-wrap px-3 py-2 bg-grey-dark/30">
+            <span className="font-mono text-xs uppercase text-white">{parent.parentName}</span>
+            {parent.parentSwiftPosId && (
+              <span className="font-mono text-2xs uppercase text-grey-light">{parent.parentSwiftPosId}</span>
+            )}
+            <span className="font-mono text-2xs uppercase text-grey-light">
+              SOLD {fmt(parent.parentQty)} · {money(parent.parentGross)} GROSS · {money(parent.parentNet)} NET
+            </span>
+          </div>
+          {parent.caveats.length > 0 && (
+            <div className="px-3 py-1.5 space-y-0.5 border-b border-grey-mid">
+              {parent.caveats.map((c, i) => (
+                <p key={i} className="font-mono text-2xs uppercase text-warning">{c}</p>
+              ))}
+            </div>
+          )}
+          {parent.groups.map((group) => (
+            <div key={group.groupId} className="border-t border-grey-mid first:border-t-0">
+              <div className="px-3 py-1.5 font-mono text-2xs uppercase text-grey-light">
+                {group.groupName} · {group.basis === 'PER_COVER' ? 'PER COVER' : 'PER ITEM'} · CHOOSE {group.minSelect}–{group.maxSelect}
+              </div>
+              <Table
+                head={['COMPONENT', 'TARGET', 'CODE', 'RUNG', 'EXPECTED', 'ATTRIBUTED', 'STANDALONE', 'GROSS']}
+                rows={group.choices.map((c) => [
+                  c.choiceName,
+                  c.targetName ?? '—',
+                  c.targetCode ?? '—',
+                  fmt(c.rungQty),
+                  fmt(c.expectedQty),
+                  fmt(c.attributedQty),
+                  c.standalone ? `${fmt(c.standaloneQty)} STANDALONE` : '—',
+                  money(c.gross),
+                ])}
+                danger={group.choices.map((c) => c.standalone || c.shared || c.ambiguous)}
+              />
+            </div>
+          ))}
+        </div>
+      ))}
+      {rollup.unmatchedComponents.length > 0 && (
+        <div className="px-3 py-2 space-y-1">
+          <div className="font-mono text-2xs uppercase text-grey-light">UNMATCHED COMPONENTS</div>
+          {rollup.unmatchedComponents.map((u, i) => (
+            <p key={i} className="font-mono text-2xs uppercase text-warning">
+              {u.parentName} — {u.choiceName} HAS NO SWIFTPOS CODE
+            </p>
+          ))}
+        </div>
       )}
     </Section>
   )

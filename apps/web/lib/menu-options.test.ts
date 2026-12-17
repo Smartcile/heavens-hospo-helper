@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest'
 import {
   normaliseOptionName,
   normalisePriceDelta,
+  normaliseQuantityBasis,
+  describeQuantityBasis,
   normaliseOptionGroups,
   validateOptionGroup,
   validateOptionGroups,
@@ -77,6 +79,44 @@ describe('normaliseOptionGroups', () => {
     expect(group.minSelect).toBe(0)
     expect(group.maxSelect).toBe(1)
   })
+
+  it('keeps component target fields, quantityBasis and the $0 POS code', () => {
+    const [group] = normaliseOptionGroups([
+      {
+        name: 'MAIN',
+        minSelect: 1,
+        maxSelect: 1,
+        quantityBasis: 'per_cover',
+        choices: [
+          { name: 'STEAK', menuItemId: 'child-1', componentQty: '2', swiftPosCode: ' plu steak ' },
+          { name: 'SAUCE', recipeId: 'r1', componentQty: 0.5 },
+          { name: 'FRIES', inventoryItemId: 'i1', qty: '150', uomId: 'u1' },
+        ],
+      },
+    ])
+    expect(group.quantityBasis).toBe('PER_COVER')
+    expect(group.choices[0]).toMatchObject({
+      name: 'STEAK',
+      menuItemId: 'child-1',
+      componentQty: 2,
+      swiftPosCode: 'PLU STEAK',
+    })
+    expect(group.choices[1]).toMatchObject({ recipeId: 'r1', componentQty: 0.5 })
+    expect(group.choices[2]).toMatchObject({ inventoryItemId: 'i1', qty: 150, uomId: 'u1' })
+    // Unset optional fields stay omitted so legacy rows keep their exact shape.
+    expect(group.choices[0]).not.toHaveProperty('recipeId')
+    expect(group.choices[0]).not.toHaveProperty('inventoryItemId')
+  })
+
+  it('omits quantityBasis when absent and normalises unknown values', () => {
+    const [plain] = normaliseOptionGroups([{ name: 'SIDE', choices: [{ name: 'FRIES' }] }])
+    expect(plain).not.toHaveProperty('quantityBasis')
+    expect(normaliseQuantityBasis('PER_COVER')).toBe('PER_COVER')
+    expect(normaliseQuantityBasis('nonsense')).toBe('PER_ITEM')
+    expect(normaliseQuantityBasis(null)).toBe('PER_ITEM')
+    expect(describeQuantityBasis('PER_COVER')).toMatch(/PER COVER/)
+    expect(describeQuantityBasis('PER_ITEM')).toMatch(/PER ITEM/)
+  })
 })
 
 describe('validateOptionGroup', () => {
@@ -122,6 +162,46 @@ describe('validateOptionGroup', () => {
 
   it('flattens errors across groups', () => {
     expect(validateOptionGroups([base(), base({ name: 'COOKING', choices: [] })])).toHaveLength(1)
+  })
+
+  it('allows at most one component target per choice', () => {
+    const both = base({
+      choices: [
+        {
+          name: 'STEAK',
+          priceDelta: 0,
+          isDefault: true,
+          menuItemId: 'child-1',
+          recipeId: 'r1',
+        },
+      ],
+    })
+    expect(validateOptionGroup(both).join(' ')).toMatch(/ONE COMPONENT TARGET/)
+    const stockAndRecipe = base({
+      choices: [
+        { name: 'FRIES', priceDelta: 0, isDefault: true, inventoryItemId: 'i1', recipeId: 'r1' },
+      ],
+    })
+    expect(validateOptionGroup(stockAndRecipe).join(' ')).toMatch(/ONE COMPONENT TARGET/)
+    const one = base({
+      choices: [{ name: 'STEAK', priceDelta: 0, isDefault: true, menuItemId: 'child-1', componentQty: 2 }],
+    })
+    expect(validateOptionGroup(one)).toEqual([])
+  })
+
+  it('rejects non-positive component qty and stock qty', () => {
+    const zeroComponent = base({
+      choices: [{ name: 'STEAK', priceDelta: 0, isDefault: true, menuItemId: 'child-1', componentQty: 0 }],
+    })
+    expect(validateOptionGroup(zeroComponent).join(' ')).toMatch(/COMPONENT QTY MUST BE GREATER THAN 0/)
+    const zeroStock = base({
+      choices: [{ name: 'FRIES', priceDelta: 0, isDefault: true, inventoryItemId: 'i1', qty: -1 }],
+    })
+    expect(validateOptionGroup(zeroStock).join(' ')).toMatch(/QTY MUST BE GREATER THAN 0/)
+    const nan = base({
+      choices: [{ name: 'STEAK', priceDelta: 0, isDefault: true, recipeId: 'r1', componentQty: Number.NaN }],
+    })
+    expect(validateOptionGroup(nan).join(' ')).toMatch(/COMPONENT QTY MUST BE GREATER THAN 0/)
   })
 })
 

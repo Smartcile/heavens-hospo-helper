@@ -242,3 +242,82 @@ describe('buildSalesReportPayload — ledger category rollup (#465)', () => {
     expect(payload.categoryRollups.complete).toBe(false)
   })
 })
+
+describe('buildSalesReportPayload - composition rollup (#461)', () => {
+  it('adds compositionRollups from the existing item read without another vendor call', async () => {
+    mocks.prisma.menuItem.findMany.mockResolvedValue([
+      {
+        id: 'set',
+        name: '3 COURSE SET MENU',
+        swiftPosId: 'SET65',
+        ledgerCategory: null,
+        serves: [],
+        optionGroups: [
+          {
+            id: 'g1',
+            name: 'MAIN',
+            minSelect: 1,
+            maxSelect: 1,
+            quantityBasis: 'PER_COVER',
+            choices: [
+              {
+                id: 'c1',
+                name: 'STEAK',
+                menuItemId: 'steak',
+                swiftPosCode: null,
+                componentQty: 1,
+              },
+            ],
+          },
+        ],
+      },
+      { id: 'steak', name: 'STEAK', swiftPosId: 'SET-STEAK', ledgerCategory: null, serves: [], optionGroups: [] },
+    ])
+    const payload = await buildSalesReportPayload({
+      venueId: 'v1',
+      from: '2026-12-01',
+      to: '2026-12-01',
+      report: reportSuccess({ sales: [sale('SET65', 2), sale('SET-STEAK', 2)] }),
+    })
+
+    expect(mocks.fetchProductSales).not.toHaveBeenCalled()
+    expect(mocks.prisma.menuItem.findMany).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.menuItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ optionGroups: expect.any(Object) }),
+      }),
+    )
+    const rollup = payload.compositionRollups
+    expect(rollup.complete).toBe(true)
+    expect(rollup.groups).toHaveLength(1)
+    expect(rollup.groups[0]).toMatchObject({
+      parentItemId: 'set',
+      parentQty: 2,
+      parentGross: 20,
+      parentNet: 18,
+    })
+    expect(rollup.groups[0].groups[0].choices[0]).toMatchObject({
+      choiceId: 'c1',
+      targetItemId: 'steak',
+      targetCode: 'SET-STEAK',
+      rungQty: 2,
+      expectedQty: 2,
+      attributedQty: 2,
+      standalone: false,
+    })
+  })
+
+  it('returns empty groups when products have no composition targets', async () => {
+    mocks.prisma.menuItem.findMany.mockResolvedValue([
+      { id: 'm1', name: 'PLAIN', swiftPosId: 'PLAIN', ledgerCategory: null, serves: [] },
+    ])
+    const payload = await buildSalesReportPayload({
+      venueId: 'v1',
+      from: '2026-12-01',
+      to: '2026-12-01',
+      report: reportSuccess({ sales: [sale('PLAIN', 1)] }),
+    })
+    expect(payload.compositionRollups.groups).toEqual([])
+    expect(payload.compositionRollups.complete).toBe(true)
+  })
+})
