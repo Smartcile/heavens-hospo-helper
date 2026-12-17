@@ -6818,3 +6818,738 @@ docs/help/README/NAVIGATION updated.
 - **New-key review prompt:** `lib/worker-permission-review.ts` computes `unreviewed = WORKER_PERMISSION_KEYS \ reviewedKeys`; `GET/POST /api/admin/worker-profiles/review` (`team.staff.access` + venue lock) returns/marks the per-venue state; `MARK REVIEWED` persists the full current key set. `WorkerProfilesPanel` shows the review strip (new keys, missing profiles, legacy-default reminder); `/api/admin/dashboard/widgets` adds `workerPermissionReview` (gated by `team.staff.access` at the venue) and Dashboard ATTENTION shows a yellow line until reviewed. Note: default reviewed list is `[]`, so existing venues see the initial key set as unreviewed until marked (no backfill by design).
 - **Docs/help:** README “WORKER ACCESS PROFILES”, NAVIGATION Team row + Worker App note, new help article `worker-access-profiles` (ADMIN/TEAM) and `worker-app` worker note; required slug list updated.
 - **Deploy:** additive `prisma db push` only; no backfill/seed. No `WorkerSession` JWT shape change; ADMIN/unrestricted managers unaffected; existing workers with no profile assignment keep today's access.
+
+## 2026-12-17/18 BATCH — DASHBOARD, SWIFTPOS, STAFF + WORKER POLISH (PR #490–#534)
+
+Thirty-six feature PRs (#490–#534, excluding release PR #491) merged on
+2026-12-17/18, covering 37 issues. Every schema addition in this batch is
+additive `prisma db push` only, no backfill or migration script. No SwiftPOS
+writes and no stock posting anywhere in the batch. Release PR #491
+(develop → main) was merged early in the session, promoting the 2026-12-16/17
+batches (PRs #425–#490) to main; it is not part of the feature set below.
+
+### Resolve recipe links in food safety import (#413 — PR #490)
+
+- Pure food-safety importer (`lib/import/food-safety.ts`) adds `recipeName` to
+  `FoodSafetyImportValues` and `recipes: { id, name }[]` to
+  `FoodSafetyImportRefs`; METHOD rows resolve `recipe ?? recipeName` to the
+  existing nullable `FoodSafetyMethod.recipeId` (`null` when no recipe).
+- Unknown/ambiguous recipe names fail as `UNKNOWN_REF`
+  (`RECIPE "…" NOT FOUND - ROW SKIPPED`) and default to SKIP; `GET
+  /api/admin/import/food-safety` returns additive venue live recipes (cap
+  1000); RECORD rows untouched; CREATE/SKIP-only and duplicate keys unchanged.
+- Help `food-safety-records` import paragraph updated. Tests:
+  `lib/import/food-safety.test.ts` and the import route test (known recipe,
+  unknown/ambiguous, `recipeName` alias, prompt/meta, POST `recipeId`). No
+  schema change.
+
+### Searchable recipe and inventory pickers (#466 — PR #492)
+
+- Upgrades the shared `SearchSelect` in place: additive
+  `label`/`aria-label`/`aria-describedby`, combobox/listbox/option ARIA,
+  Home/End/Tab keyboard handling, named `CLEAR` button, active-option scrolling
+  (16 tests).
+- Converts the P1 pickers to `SearchSelect`: `SwiftPosCreateRecipeModal`,
+  `MenuItemServesEditor`, `MenuItemsClient`, `SwiftPosCreateProductModal`,
+  `InventoryClient`, `SwiftPosMenuLinks`/`SwiftPosBulkLinkModal`,
+  `SupplierPurchasingPanel`, `PurchaseOrdersClient`, `ElementInventoryPanel`,
+  `SwiftPosImportModal` and `RecipesClient`.
+- Native 2–5 option selects and `Combobox` untouched; P2 long-tail pickers
+  deferred; no schema/API/auth/dependency changes. Tests: new
+  `ElementInventoryPanel.test.tsx` and `SupplierPurchasingPanel.test.tsx` plus
+  rewritten native-select assertions.
+
+### Supplier certificates in file usage (#407 — PR #493)
+
+- `lib/file-usage.ts` adds `FileUsage['kind'] = 'supplier-certificate'`; both
+  single and batch lookups query live `SupplierCertificate` rows by `filePath`
+  (supplier-name ref, `SUPPLIER REMOVED` fallback). Soft-deleted certificates
+  don't count; a live certificate whose supplier is soft-deleted still blocks.
+- `FileBrowser` shows a `CERT` chip; `DELETE /api/admin/files` returns 409
+  `FILE IS LINKED — REMOVE OR RE-LINK IT FIRST` for files referenced by a live
+  certificate.
+- Tests: `file-usage.test.ts`, `FileBrowser.test.tsx`, new
+  `app/api/admin/files/route.test.ts` (403 / 409 / unlinked delete). No schema
+  change.
+
+### CRITICAL escalation for food safety record failures (#409 — PR #501)
+
+- Pure `lib/food-safety-records.ts` adds `recordAlertSeverity(type, data)` →
+  `CRITICAL` only when the verdict is FAIL past the danger limit (chilled fridge
+  > 10 °C or freezer outside −30…−12 °C; cook/doner/reheat/hot-smoke below
+  60 °C; sous-vide below the food-type minimum; delivery note frozen > 0 °C or
+  chilled > 10 °C; any thermometer-calibration FAIL). Everything else,
+  PASS/NA and missing/unparseable data stays `WARNING`; evaluators and stored
+  verdicts untouched.
+- `raiseRecordFailEscalation` in `lib/food-safety-records.server.ts`
+  (best-effort, never throws) creates the `HsAlert(kind: RECORD_FAIL)` at the
+  computed severity and, when CRITICAL, also a venue-wide pinned URGENT
+  `Notice` (`departmentId: null`, `requiresAck: false`, alert inserted first).
+- Admin record POST and PUT (non-FAIL → FAIL transition only) call the shared
+  helper; import stays alert/notice-free; response shapes unchanged. Tests:
+  `food-safety-records.test.ts`, `.server.test.ts`, both records route tests.
+  No schema change.
+
+### CSV and JSON export for food safety reports (#408 — PR #503)
+
+- New read-only `GET /api/admin/food-safety/report/export?format=csv|json&scope=full|category|type|methods|suppliers`
+  (+ `category`, `type`, `from`, `to`, `venueId`) with the same
+  `compliance.records.view` guard, venue scoping, 90-day default / 366-day cap
+  and `ops.inventory.view` supplier gating as the PDF route; missing/unknown
+  format 400; `private, no-store`; always attachment. CSV is `text/csv` with a
+  UTF-8 BOM, JSON pretty-printed 2-space without BOM; `guardCsvFormula`
+  prefixes formula-leading string cells with `'`.
+- Shared request resolution extracted to `lib/food-safety-report-request.server.ts`
+  (the PDF route is now a thin caller); pure `lib/food-safety-report-export.ts`
+  builds scope-driven CSV flat tables / JSON model; additive report model
+  fields `FoodSafetyReportModel.timezone` and raw ISO
+  `ReportCertificateRow.issuedOn`/`expiresOn`; 250-row per-section cap kept.
+- UI: CSV / JSON download anchors on Compliance → RECORDS, PROVEN METHODS and
+  supplier certificates; docs/help updated. Tests: new export lib (11) and
+  route (7) tests plus report/component additions.
+
+### Curated Food Standards Code guidance (#411 — PR #504)
+
+- New pure `lib/food-standards-guidance.ts`: curated FSANZ topics (labels =
+  page titles, rules-free descriptions, centralised verified URLs, no runtime
+  fetch), `GUIDANCE_BY_CATEGORY` for all 9 record categories, type overrides,
+  `guidanceForRecordType` / `guidanceForCategory` / `codeGuidanceTopics` and
+  the `GUIDANCE ONLY` disclaimer.
+- `FoodSafetyRecordFormModal` shows a compact FOOD STANDARDS CODE GUIDANCE
+  block (up to 3 links + disclaimer); `FoodSafetyRecordsClient` RESOURCES adds
+  the guidance-only group beside the existing flat Code button; help
+  `food-safety-records`, README and NAVIGATION updated.
+- Tests: new `food-standards-guidance.test.ts` (8) and client guidance
+  assertions. No schema/API/permission/network change.
+
+### Worker food safety records screen (#406 — PR #506)
+
+- Additive `Venue.workerFoodSafetyEnabled Boolean @default(false)` (`prisma db push`
+  only, no backfill) with a Settings → GENERAL → WORKER FOOD SAFETY toggle;
+  when off the tile is hidden and the worker API returns 403; existing records
+  are kept.
+- New `GET/POST /api/worker/food-safety/records` and
+  `GET /api/worker/food-safety/access`: session venue + staff authoritative,
+  fixed 8-type floor allow-list enforced on GET and POST (non-allow-listed 403),
+  create + read only, verdict computed server-side, FAIL calls the shared
+  CRITICAL escalation helper; GET returns `types`, `today`, `options` and a
+  100-record cap.
+- Worker dashboard `FOOD SAFETY` tile opens `/w/food-safety`
+  (`WorkerFoodSafetyClient`: allow-listed picker, schema-driven form with live
+  verdict, recent records); new worker keys `worker.food-safety.view` /
+  `.record` added to FLOOR ESSENTIALS and KITCHEN CREW presets (they show in
+  the #450 unreviewed-key prompt until marked). Docs/help updated. Tests:
+  worker routes, client, page gate, registry, settings/venues route.
+
+### Quick temperature picker on worker food-safety log (#498 — PR #510)
+
+- New pure `lib/food-safety-temperature.ts`: chilled band defaults (4.5 °C
+  default, 0–10, step 0.5) and fixed freezer band (−18 default, −25…−15),
+  tolerant venue resolver, `quickTemperatureValues`, and opt-in `picker`
+  metadata on `FRIDGE_TEMP` only.
+- `WorkerFoodSafetyClient` adds quick-value chips and minus/plus steppers while
+  keeping the numeric input; a new FRIDGE_TEMP record opens with the chilled
+  default preselected, choosing FREEZER swaps band only while the value is
+  still the previous default; admin modal untouched.
+- Additive `Venue.foodSafetyTemperaturePicker Json?` (`prisma db push` only, no
+  backfill) validated in `PUT /api/admin/venues/[id]` (422 on malformed /
+  out-of-range), round-tripped in venues GET and edited in Settings → GENERAL →
+  FOOD SAFETY TEMPERATURE; worker GET adds `temperaturePicker`. Tests: new lib
+  test + route/settings/client updates. Docs updated.
+
+### Harden MPI recalls matching and register lookup (#410 — PR #512)
+
+- New trimmed live fixtures in `lib/__fixtures__/mpi-pages.ts` (both register
+  forms, result/empty/changed-markup pages, the real Incapsula challenge page,
+  recalls list/empty); `classifyRecallPage` (`OK | EMPTY | UNEXPECTED`) makes
+  `fetchMpiRecalls` report layout-changed warnings and cache healthy parses
+  only (10-min cache); register `classifyRegisterResponse` flags unexpected
+  markup and is not cached.
+- Recalls matching normalises diacritics/possessives/`&`/punctuation,
+  distinguishes brand vs generic product tokens and handles brand variants;
+  `RecallMatch` gains additive `reason` (`BRAND | PRODUCT`) and `confidence`
+  (`HIGH | LOW`); generic single-word matches stay listed but low-confidence.
+- Register lookup gains additive `status`/`fetchedAt`/`cached` plus in-memory
+  per-register `diagnostics` (last success/failure/status/count);
+  `RecallWatchPanel` shows an amber warning instead of green `NO MATCHES`;
+  `MpiRegisterLookupModal` shows status/diagnostics and never renders
+  `NO MATCHES` for unexpected markup.
+- New help article `mpi-recalls-register` + `food-safety-records`/README
+  updates. Tests: new server/client test files and expanded lib/route/component
+  fixtures. No schema change, no DB writes.
+
+### Food safety records help screenshots (#412 — PR #530)
+
+- Adds six 1440×900 screenshots under `apps/web/public/help/`
+  (`food-safety-records-tab.png`, `-add-modal.png`, `-methods.png`,
+  `-certs.png`, `-mpi-lookup.png`, `-import-preview.png`) and embeds them in
+  the `food-safety-records` help article at the matching sections (no prose
+  rewritten).
+- Guard tests in `lib/help.test.ts` assert every `/help/*.png` referenced by
+  `HELP_ARTICLES` exists with non-empty alt text, and that `food-safety-records`
+  references all six; captured from demo data only. No schema/code change.
+
+### Serving days and hours on menus (#470 — PR #505)
+
+- Additive new `MenuServingWindow` (`menuId`, `dayOfWeek` 0–6, `fromTime`,
+  nullable `toTime`, unique `[menuId, dayOfWeek, fromTime]`, index `menuId`;
+  rows replaced wholesale — a deliberate no-`deletedAt` exception like
+  `ServiceSlot`); `prisma db push` only, no backfill. Zero windows = always
+  available; no overnight windows (`toTime <= fromTime` rejected).
+- Pure `lib/menu-availability.ts` (`validateServingWindows`, `isMenuServedAt`,
+  `describeMenuServing`, `describeNextMenuServing`, `menuServingViolation`) +
+  `OUTSIDE_SERVING_HOURS` violation kind; `POST/PUT /api/admin/menus` accept
+  `servingWindows` (omitted untouched, `[]` clears, array replaces); menu GETs
+  return ordered `servingWindows`.
+- UI: menu list summary + amber `CLOSED NOW · OPENS …` badge; `MenuBuilder`
+  SERVING HOURS editor with live availability; `NewOrderModal` shows the rule
+  and disables CREATE when out of hours.
+- Orders hard-block: `POST /api/admin/orders` and reschedule/retime `PATCH
+  /api/admin/orders/[id]` return 422 `OUTSIDE_SERVING_HOURS`; events/BEO/worker
+  events/templates/guides are advisory warnings only. Docs (`MENUS.md`, README,
+  NAVIGATION, `ops-menu` help) updated. Tests: new `lib/menu-availability.test.ts`
+  + menu/order routes + menu/event components.
+
+### Attach menus to services as availability restrictions (#471 — PR #507)
+
+- Additive new `ServiceMenu` junction (`serviceId`, `menuId`, `sortOrder`,
+  timestamps, `deletedAt`, unique `[serviceId, menuId]`, index `menuId`) with
+  `Service.menus` / `Menu.services`; re-add revives in place; `prisma db push`
+  only, no backfill.
+- Rule: a menu attached to ≥1 live active service is offered only while one of
+  those services runs on the date (union, `ServiceSlot` + `ServiceException`
+  honoured); unattached menus stay unrestricted. Pure `lib/service-menus.ts` +
+  `.server.ts`.
+- `PUT /api/admin/services/[id]` accepts optional `menuIds` (omitted untouched,
+  `[]` clears, array replaces; same-venue live validation 400); service GETs
+  include `menus`; menu GETs add `services`; `/api/public/config` and
+  `/api/public/availability` add per-service `menus` (inactive/deleted/
+  cross-venue excluded; closed date returns `[]`).
+- `ServicesClient` adds MENUS checklist and cards show the menu list; order/
+  event/worker-event/guide pickers badge restricted menus and `NewOrderModal`
+  adds an advisory warning (no 422). Docs `MENUS.md` / `ops-menu` updated.
+  Tests: `service-menus.test.ts` (20), route tests, `ServicesClient`,
+  `NewOrderModal`.
+
+### Product composition model + SwiftPOS sales composition rollup (#461, #467 foundation — PR #511)
+
+- Additive schema (`prisma db push` only, no backfill):
+  `MenuItemOptionGroup.quantityBasis String?` (`PER_ITEM` default |
+  `PER_COVER`); `MenuItemOptionChoice` gains `menuItemId`, `recipeId`,
+  `componentQty`, `swiftPosCode` (+ FKs/indexes). Existing
+  `inventoryItemId`/`qty`/`uomId` stock target unchanged.
+- Pure `lib/menu-options.ts` normalises/validates one component target per
+  choice (product XOR recipe XOR stock item), positive quantities, quantity
+  basis and the `$0` POS code; `PUT /api/admin/menu-items/[id]/options`
+  persists and venue-validates targets; new `GET …/options/targets` feeds the
+  grouped searchable picker; `MenuItemOptionsEditor` adds QTY BASIS +
+  COMPONENT TARGET / QTY / `$0 POS CODE` (menu-line entry only for v1).
+- Local stock drawdown (`lib/order-drawdown.ts` / `.server.ts`) resolves
+  `MENU_ITEM`, `RECIPE` (× `componentQty`) and `INVENTORY_ITEM` choices through
+  one loader; stock-posting preview reports unresolved child targets; reconcile
+  uses the resolved path. SwiftPOS consumption stays serves-only (parent option
+  groups never expanded there).
+- Pure `lib/swiftpos-composition.ts` builds request-time `compositionRollups`
+  on the sales report (no extra vendor call, nothing persisted): parent
+  qty/gross/net unchanged, nested component rows with rung / expected /
+  attributed / standalone and caveats; `SwiftPosSalesClient` renders SET MENU /
+  COMPOSITION. Docs `MENUS.md` §8/§12, `SOP-SWIFTPOS.md`, help updated. Tests:
+  menu-options, order-drawdown(.server), swiftpos-composition, sales
+  server/client, options/targets route.
+
+### KVS cook totals from $0 modifiers and component portions (#467 — PR #520)
+
+- Additive `composition` map on `GET /api/admin/swiftpos/dockets` built
+  post-cache from live local `MenuItem` option groups
+  (`lib/kvs-prep-totals.ts` + `.server.ts`): parent `swiftPosId` → `PARENT`;
+  choice `swiftPosCode` / child product `swiftPosId` → `COMPONENT` with names,
+  qty and basis; a local DB error degrades to `{}`.
+- `buildKvsCookTotals` attaches instruction / `$0` component lines to the
+  nearest preceding dish in the same print group, matches choices by
+  `swiftPosCode` (PLU text/description/code) and child products by
+  `swiftPosId`, aggregates open + in-window straight tickets into parent dish
+  and modifier/portion rows (component qty = parent line qty × `componentQty`;
+  standalone component lines count as their own dish); excludes SERVED lines,
+  respects the station filter, lists unmatched instruction text separately.
+- `KitchenDocketsClient` adds read-only COOK TOTALS (`DISHES` + `MODIFIERS /
+  PORTIONS` + `UNMATCHED MODIFIERS`) computed from the same 5 s poll. Docs/help
+  updated. Tests: new `kvs-prep-totals.test.ts` (10) + `.server.test.ts` (2),
+  dockets route/server/client updates. No schema change, no new route, no
+  SwiftPOS writes.
+
+### Menu item equipment and consumables in BEOs (#463 — PR #509)
+
+- Additive `MenuItemInventoryItem.qtyBasis String?` (`PER_UNIT`/null scales by
+  ordered dish qty; `FIXED` counts once per event) (`prisma db push` only, no
+  backfill), edited in `MenuItemEquipmentEditor` and saved by the equipment
+  route.
+- New pure `lib/event-equipment.ts` + `.server.ts` derives aggregated EQUIPMENT
+  / PACKING rows from MENU_SELECTION / DRINKS_SELECTION lines + bound
+  PER_PERSON package picks using the same effective quantities as
+  `computeEventTotals`, batched per venue, own live products only, skips
+  purged items and tolerates malformed config.
+- New read-only built-in BEO block `PACKING_LIST` (`EQUIPMENT / PACKING`,
+  group LOGISTICS, empty config) renders `BeoPackingList` in admin and worker
+  BEO views; `BeoPdfData.equipment` + `packingRows` printed in FULL + KITCHEN
+  only; CLIENT share hides it via `INTERNAL_BLOCK_TYPES`. Counts are advisory,
+  no stock deduction.
+- Tests: new `event-equipment(.server).test.ts`, `BeoPackingList.test.tsx`,
+  updated beo-blocks/pdf/share/events/EventBuilder/WorkerEventsClient/equipment
+  editor tests; help `events` / `ops-menu` updated.
+
+### ADMIN-only room ownership transfer (#458 — PR #508)
+
+- Settings → ROOMS edit modal gains **TRANSFER OWNERSHIP →** for ADMIN only;
+  `GET/POST /api/admin/areas/[id]/transfer` (MANAGER always 403), pure
+  `lib/room-transfer.ts` planner + `lib/room-transfer.server.ts` executor in
+  one transaction + audit, plus `RoomTransferModal` (target venue,
+  keep-source-as-share and clear-iVvy-mapping flags, warnings, blockers).
+- Moves `Area.venueId` + owner `AreaVenue` link (reviving a muted/deleted
+  receiver row); source-owned calendars/imported events and weather rules move
+  with the room; iVvy mapping kept unless told; a live target room on the same
+  `(venueId, ivvySpaceId)` 409s naming it; foreign-owned table plans clear;
+  source-owned bookings, BEO events and MANUAL calendar events are detached
+  (never moved), combination links dropped when the other room is not visible
+  to the target.
+- Audit writes one `VenueShareEvent` `scope: 'ROOMS'`, `action: 'TRANSFER'`,
+  reason `ROOM TRANSFERRED: <NAME> — FROM <SOURCE> TO <TARGET>` after the
+  transaction; shared-in rows stay read-only. Tests: room-transfer (18), server
+  (10), route (16), RoomsPanel (+5). No schema change.
+
+### Per-room SHARE button on the ROOMS list (#457 — PR #524)
+
+- Owner room rows in `RoomsPanel` gain a `SHARE` / `SHARED (n)` button beside
+  COMBINE/EDIT/⋮ (hidden with no other live venues or on shared-in rows)
+  opening a shared `RoomShareModal` / `RoomSharePicker` (extracted from the
+  edit modal, same confirm copy and `shareOptionsFor` exclusion).
+- Saving sends only `{ sharedVenueIds }` to the existing partial `PUT
+  /api/admin/areas/[id]` (no new endpoint), shows server errors inline
+  uppercased, closes + reloads on success; `RoomEditorModal` keeps its full
+  save and `useDirty` behaviour; shared-in rows stay read-only. Help
+  `rooms-plans` updated. Tests: `RoomsPanel.test.tsx` (+5). No schema/API
+  change.
+
+### Richer POS product create, retail ledger and edit link (#465 — PR #502)
+
+- Linked rows in `SwiftPosMenuLinks` gain per-item PRODUCT INFO
+  (`MenuItemDetailsModal`) and OPEN IN MENU ITEMS deep link
+  (`/admin/ops?tab=inventory&sub=menu-items&product=<id>`);
+  `MenuItemDetailsModal` honours read-only without `ops.menus.edit` and adds a
+  ledger-category datalist; `OpsClient` forwards `?product=`.
+- Batch import gains a `RETAIL` target = new stock item + recipe-less product +
+  1:1 EACH `MenuItemServe` (`OTHER`, qty 1) so retail sales draw stock (STOCK
+  remains serve-less); per-row editable localName/price/category; requires
+  `ops.menus.create` + `ops.inventory.create` + `ops.menus.edit`
+  (`import.canCreateRetail`); response adds `created.serves` / `serveId`.
+  Per-row retail create is deferred.
+- Additive nullable `MenuItem.ledgerCategory` (free text, trimmed/UPPERCASE,
+  ≤80; `prisma db push` only, no backfill), accepted by menu-item POST/PUT,
+  returned on local + shared items and editable in `MenuItemsClient` / PRODUCT
+  INFO; source-owned for shared products.
+- New `lib/swiftpos-category-rollup.ts` `rollupSalesByLedgerCategory` (ledger
+  categories + UNCATEGORISED / UNMATCHED / AMBIGUOUS buckets, totals, share %,
+  complete flag) added to the sales report as `categoryRollups` (no extra
+  vendor call, nothing stored); Settings → SWIFT POS → SALES shows SALES BY
+  LEDGER CATEGORY with incomplete notice. Docs/help updated. Tests: new
+  ledger-category + rollup tests and route/client/modal updates.
+
+### Verify dockets and clocks against the v1 contract (#414 — PR #513)
+
+- `lib/swiftpos-dockets.ts` paid-line classifier drops raw system (`Ø`/COMMENTS),
+  cleared/void text, zero-qty cleared, discounts and negative-qty reversals
+  (still counted in `hiddenReversals`) before building `DocketLine[]`; keeps
+  genuine modifiers as indented `instruction` rows and sorts by numeric
+  `lineCounter`; receipts left with no lines are dropped; additive `totalValue`
+  parsed on `PaidDocketsPage`; open-table parser untouched.
+- `KitchenDocketsClient` renders a compact `CLEARED BEFORE <time>` notice when
+  `straight.clearedBefore` is set; `ClocksClient` shows `COMMITTED CLOCK LIST
+  TRUNCATED — NARROW THE DATE RANGE TO FETCH THE REST.` whenever
+  `import.truncated` is true, even with no committed rows.
+- Timeclock §5.7 needed no parser change: fixtures/tests lock Touch
+  `unavailable` partial 200 still importing committed rows, committed
+  ProblemDetails 500 → 200 `UNAVAILABLE` with detail + `no-store`,
+  `truncated.committed`, §5.7 example shape (`clockingGuid: null` live) and
+  lowercase/zero/fallback `clockingKey`. Docs `SOP-SWIFTPOS.md`, `MENUS.md`
+  updated. Tests: dockets parser/pager/route/client, timeclock route/lib and
+  `ClocksClient`. No schema change, no SwiftPOS writes.
+
+### Harden live dockets KVS board and status route (#415 — PR #515)
+
+- Docket server reads open dockets, paid paging and `/api/health` concurrently
+  via `Promise.allSettled`; open rejection still throws (never cached), paid
+  fails soft, health failure → `UNKNOWN`; `fetchPaidDockets` gets an optional
+  deadline signal and capped paid pages (5, ~9 s deadline); receipts dedupe by
+  `transactionKey` and paging stops when a page yields no new keys.
+- `parseKitchenDockets` keeps the exact raw vendor id string (64-bit safe past
+  2^53) while `transactionId` stays numeric; status PATCH caps `transactionId`
+  at 64 and `lineKey` at 32 (400), retries P2002 once as an update then 409;
+  stale `SwiftPosDocketLineState` rows (>7 days) are soft-deleted by a daily
+  08:00 internal-cron job (`pruneDocketLineStates`).
+- Straight-ticket DONE/undo: server keeps completed straight tickets; client
+  hides a ticket only when confirmed served and lists completed ones under DONE
+  where tapping SERVED posts `PENDING` to undo; open + straight tickets merge
+  oldest-first by wall-clock anchor (invalid last, stable tiebreak).
+- Docs/help updated. Tests across dockets parser/server/route, status route
+  caps/P2002, prune helper + cron, `KitchenDocketsClient` in-flight/failed/
+  undo/ordering. No schema change, no vendor writes.
+
+### SwiftPOS clocks import edge-state polish (#416 — PR #516)
+
+- `GET /api/admin/swiftpos/timeclock` 400 bodies gain additive `code`
+  (`NOT_CONNECTED`, `VENUE_REQUIRED`, `INVALID_RANGE`);
+  `ClocksClient` `posErrorFrom()` reads `code` first (legacy message-prefix
+  fallback) and maps other 400s to a new `BAD_REQUEST` → warning `REQUEST
+  REJECTED` badge.
+- `SwiftPosTimeClockImportSummary` adds `raceSkipped` (import summary separates
+  P2002 concurrent-create skips from `unchanged`); the Clocks tab reloads
+  local clocks when `created + updated + raceSkipped > 0`.
+- Per-row skipped list collapses behind `SHOW SKIPPED (n)` / `HIDE SKIPPED`
+  (only when skipped rows exist; summary counts stay visible; resets on
+  venue/date change). Pending (awaiting ClockOff) list unchanged.
+- Tests: timeclock route (29) and `ClocksClient` (38) updated. No schema change.
+
+### KVS courses, holds, instructions and allergens (#464 — PR #518)
+
+- Additive schema (`prisma db push` only, no backfill):
+  `SwiftPosDocketLineState.heldAt` / `heldById` (line holds independent of
+  status) and new `SwiftPosDocketHold` (`venueId`, `source`, `transactionId`,
+  `heldAt`, `heldById`, soft delete; unique `[venueId, source, transactionId]`
+  spanning deleted rows) for whole-ticket holds.
+- Pure `lib/swiftpos-dockets.ts`: `docketCourseSections` groups tickets into
+  ordered print-group sections (headers shown only when >1), `docketSplitHints`
+  flags same-table/booking tickets sharing a print group;
+  `docketStationMatches` keeps ticket inclusion and `KitchenDocketsClient` dims
+  other-station lines with `OTHER STATION`.
+- New `lib/docket-instructions.ts` conservatively parses plate counts
+  (`N PLATES` / `PLATES N` / `N X PLATES`), `HOLD` scope (LINE / TICKET) and
+  exact ALLERGENS lexicon (incl. `ALLERGEN:` / `ALLERGY` forms; generic diet
+  words stay `GENERIC`); annotates lines with additive fields;
+  `mergeDocketAllergenChips` merges attached-instruction allergens onto dish
+  chips (local menu allergens gold, POS-instruction warning-styled).
+- Status PATCH accepts `action: 'HOLD' | 'UNHOLD'` with `target: 'LINE' |
+  'TICKET'` (same guard/caps, no-op keeps stamp, P2002 retry); status writes
+  never touch holds, PENDING undo keeps a held row live and UNHOLD on a
+  hold-only PENDING row soft-deletes it; loaders keep held PENDING rows,
+  resolve `heldByName`, merge after the 4 s cache; prune also cleans stale
+  `SwiftPosDocketHold` rows.
+- UI: course headers with dish counts, PLATES ×N + HOLD / HOLD · WHOLE DOCKET
+  chips on instructions, dish HOLD/UNHOLD + header HOLD ALL/UNHOLD ALL, dimmed
+  held lines, held tickets `ON HOLD` excluded from the waiting alert and kept
+  visible until unheld. Vendor companion filed Smartcile/SwiftDOSnet#83.
+  Tests/docs (SOP §6, MENUS §8, help).
+
+### Map master groups to venue locations (#482 Phase 1 — PR #523)
+
+- Additive `Venue.swiftPosMasterGroupLocationMap Json?`
+  (`{ "<locationId>": ["<masterGroupKey>", ...] }`, consumer-scoped like
+  `swiftPosLocationIds`, never written to a shared source; `prisma db push`
+  only, no backfill). Mapping screen + storage only — no sales numbers change
+  yet.
+- New pure `lib/swiftpos-master-groups.ts`: master-group key identity (numeric
+  `MasterGroup` id else uppercased name), tolerant map reader, strict validator
+  (one location per group, 422 on invalid/duplicate/blank), editor row builder,
+  reverse lookup and a tested Phase-2 attribution planner
+  (`planMasterGroupAttribution`).
+- New `GET /api/admin/swiftpos/master-groups` (session + `ops.inventory.view`,
+  venue-scoped, identity guard, ~5 min cache, `?refresh=1`; structured
+  `NOT_CONFIGURED` / `AUTH_FAILED` / `ERROR`, never a fake OK);
+  `PUT /api/admin/venues/[id]` accepts the map (clear with `null` / `{}`);
+  `lib/swiftpos-products.ts` also parses numeric `masterGroup`.
+- Settings → SWIFT POS → SALES → VENUE LOCATIONS gains MASTER GROUP
+  ATTRIBUTION (one row per location, saved rows for removed locations, add
+  picker/chips, unknown-key label) with copy that covers/clocks/dockets stay
+  POS-location; docs/help updated. Tests: new master-groups lib + route tests,
+  products/venues route, sales client.
+
+### Clock location ownership + shared-family attribution (#483 — PR #525)
+
+- Additive `TimeClock.swiftPosLocationId String?` / `swiftPosLocationName
+  String?` stamped on import (`prisma db push` only, no backfill; no global
+  unique on `swiftPosClockId`).
+- New pure `lib/swiftpos-venue-locations.ts` (+ server half) reuses
+  `Venue.swiftPosLocationIds` as the shared-family location→venue ownership
+  map (`OWN | OTHER | AMBIGUOUS | UNMAPPED | NO_LOCATION`); strict in SHARED
+  mode (owner + live receivers 2+), single-venue behaves as before.
+  `classifyTimeClockReport` filters live/committed/finished rows before clerk
+  matching and reports `outOfLocation` / `unmappedLocation` (capped samples),
+  adding `importedElsewhere` / `import.importedElsewhere`;
+  `loadSwiftPosTimeClock` looks up `swiftPosClockId` across family venues
+  (never moves/deletes); LIVE STAFF clocks carry the same scope counts,
+  `hospoRateForSwiftPos` filters candidates to own positions; payroll includes
+  shared staff.
+- `PUT /api/admin/venues/[id]` returns 409 `SWIFT POS LOCATION CONFLICT —
+  LOCATION n ALREADY CLAIMED BY <venue>` with `conflicts`; existing conflicts
+  are treated AMBIGUOUS (no import) and warn.
+- `ClocksClient` gains read-only `SKIPPED — OTHER LOCATIONS (n)` / `UNMAPPED
+  LOCATION (n)` strips, config/conflict warnings, `ALREADY IMPORTED AT ANOTHER
+  VENUE` and stamped location sub-label; `LiveStaffWidget` skipped note; sales
+  client ownership copy. Tests: new `swiftpos-venue-locations.test.ts` +
+  timeclock/live-staff/payroll/venues route/ClocksClient updates. Docs updated.
+
+### Fix clerk security groups and allow multiple per location (#484 — PR #526)
+
+- `Venue.swiftPosClerkGroupMap` JSON becomes
+  `{ "<locationId>": ["<groupKey>", ...] }`; legacy single-string entries load
+  as one-item arrays and upgrade on save; arrays trimmed/deduped/sorted, empty
+  locations dropped. No schema change (column already `Json?`).
+- `filterClerksForLocations` keeps a clerk whose group matches ANY mapped group
+  of the selected locations; any selected location unmapped → all groups;
+  suggestions skip already-mapped locations.
+- `parseClerks` keeps flat #80 `groupId`/`groupName` and also tolerates nested
+  `group`/`clerkGroup` objects; `GET /api/admin/swiftpos/staff` returns arrays,
+  POST `SAVE_CLERK_GROUP_MAP` accepts arrays or legacy strings.
+- `SwiftPosStaffSync` mapping uses inline per-location chip toggles
+  (`aria-pressed`) with an `UNMAPPED — SHOW ALL GROUPS` reset and all-row group
+  options; when rows load with no group data, an inline notice names
+  Smartcile/SwiftDOSnet#80 and disables the mapping controls (rows stay
+  visible). Docs updated. Tests: staff lib/server/route, live-staff route,
+  `SwiftPosStaffSync`.
+
+### ADMIN staff hold no positions or sections (#449 — PR #514)
+
+- Server invariant: `PUT /api/admin/staff/[id]` force-clears `StaffPosition` /
+  `StaffSection` when the post-save role is `ADMIN` (ignores incoming relation
+  payloads, cleans legacy ADMIN rows on next save); `POST /api/admin/staff`
+  ignores relation payloads for role ADMIN. Response shapes unchanged; no
+  schema change.
+- `reconcileSectionWork` skips role-ADMIN staff, `reviewSectionWork` CONFIRM
+  returns 409 for role-ADMIN, `reconcileVenueSectionWork` excludes role ADMIN.
+- Both staff edit forms (`StaffClient`, shared `StaffEditModal`) load ADMIN
+  with blank relation state, hide positions/sections controls, clear state on
+  switching to ADMIN and omit stale values from save bodies; ADMIN_ONLY
+  work-profile semantics (#421) unchanged. Tests: staff route tests,
+  `section-work.server.test.ts`, both client suites.
+
+### Order staff by first name + custom staff order (#452 — PR #517)
+
+- Additive nullable `Staff.sortOrder Int?` (one global slot per person, shared
+  staff included; `prisma db push` only, no backfill); new/unranked staff stay
+  null and sort after ranked staff.
+- Default ordering is now `[{ sortOrder: asc, nulls: last }, { firstName: asc },
+  { lastName: asc }]` across `GET /api/admin/staff`, `/api/admin/availability`,
+  `/api/admin/roster` and `lib/training-status.server.ts`; the Clocks filter
+  inherits via the staff list; `lib/training-status.ts` `sortTrainingRows` is
+  now a stable sort on `onShift` then urgency level (no name tiebreak) to keep
+  custom order.
+- New `POST /api/admin/staff/reorder` (`{ venueId?, order: string[] }`,
+  `team.staff.edit`; MANAGER venue-locked to active venue, ADMIN venue-access
+  checked; 400 empty order; foreign/stale ids ignored; compact sequential
+  `sortOrder` in one transaction); staff GET returns `sortOrder`.
+- `StaffClient` shows FIRST LAST and adds a `⠿` pointer-drag handle
+  (visible-list drag + `insertSubset` merge via pure `reorderSubset`,
+  optimistic, one reorder in flight, revert + inline error). Trade-off
+  documented: reordering a shared person changes their global slot. Tests:
+  staff-groups, training-status(.server), staff/reorder route, StaffClient,
+  order assertions in availability/roster route tests.
+
+### Hide a staff member's pay from view but keep it in totals (#453 — PR #519)
+
+- Additive `Staff.payHidden Boolean @default(false)` (person-level across
+  venues; `prisma db push` only, no backfill) and a new elevated
+  `team.payroll.viewhidden` (`VIEW HIDDEN PAY`) key, kept out of non-OWNER
+  presets.
+- Dedicated `lib/pay-visibility.server.ts` checks ADMIN or an explicit live
+  `StaffPermission` / live `AccessRole` carrying the key at that venue (not
+  normal grant resolution; an unrestricted manager can be granted the key with
+  RESTRICTED off). Toggle authority = ADMIN + key holders via the staff editor,
+  still under `team.staff.edit` / shared-staff rules; PUT preserves stored
+  base/position rates when an unauthorised editor saves a hidden staff member
+  (PUT-wipe guard).
+- Unauthorised viewers lose per-person pay figures across staff list/detail,
+  roster week + roster PDF (hours only), clocks meta, LIVE STAFF (`PAY
+  HIDDEN`) and payroll (amounts/payslips/rates blanked or dashed; CSV/HTML
+  blanked) while server-computed roster summaries, position totals, payroll
+  period/grand totals and aggregate totals (labour cost, SPLH, labour %,
+  staffing ratio, meeting metrics) keep real rates. Role default pay rates stay
+  visible as configuration.
+- UI: `HIDE PAY` toggle + `PAY HIDDEN` placeholders in `StaffClient` /
+  `StaffEditModal` and display updates across roster/payroll/live-staff.
+  Docs/help updated. Tests across pay-visibility helpers, staff/roster/payroll/
+  export/live-staff routes, PDF and components.
+
+### Duplicate staff email handled as 409 (#454 — PR #521)
+
+- `Staff.email` stays globally unique (spanning soft-deleted rows); `POST
+  /api/admin/staff` and `PUT /api/admin/staff/[id]` pre-check the email without
+  `deletedAt: null` so a soft-deleted holder returns a clean 409 instead of a
+  raw Prisma P2002 500, and catch structural P2002 on create/update as the same
+  409.
+- 409 bodies gain additive `code` (`EMAIL_TAKEN` / `EMAIL_TAKEN_DELETED`) and
+  clearer copy; ADMIN responses for a live clash include additive
+  `existingStaff: { id, name, venueId, venueName }` (MANAGERs get generic copy
+  only); soft-deleted emails remain blocked (no auto-revive; #485 permanent
+  delete is the escape hatch).
+- New pure `lib/staff-email.ts` (`staffEmailClashBody`,
+  `isPrismaUniqueViolation`); `StaffClient` create modal shows the inline 409
+  plus an ADMIN-only `OPEN EXISTING STAFF` button opening the existing record in
+  `StaffEditModal` to add the venue. Tests: `staff-email.test.ts`, both staff
+  route tests, `StaffClient`. No schema change.
+
+### Show deleted staff with restore and permanent delete (#485 — PR #527)
+
+- Additive new audit table `StaffPurgeEvent` (`venueId`, `staffId`,
+  `staffName`, `staffEmail?`, `staffRole`, `actorId`, `actorName`,
+  `removed Json?`, timestamps, soft delete; indexes `(venueId, createdAt)` /
+  `(staffId)`; no FK to Staff) + `Venue.staffPurgeEvents`; `prisma db push`
+  only, no backfill.
+- `GET /api/admin/staff?deleted=1` lists only soft-deleted staff in the
+  venue/shared scope (default GET unchanged; rows add `deletedAt`; shared
+  deleted staff appear flagged `SHARED`); new `lib/staff-scope.server.ts`;
+  `POST /api/admin/staff/[id]/restore` (`team.staff.edit`) clears `deletedAt`
+  only (returns INACTIVE), 404 out of scope, 409 `STAFF MEMBER IS NOT DELETED`
+  if live; non-ADMINs cannot restore ADMIN/MANAGER or shared staff at a
+  receiving venue.
+- `DELETE /api/admin/staff/[id]?permanent=1` is ADMIN-only, requires an already
+  soft-deleted target (409 `SOFT-DELETE THIS STAFF MEMBER FIRST`), refuses with
+  409 `{ error: 'IN USE', blockers }` while any physical Staff history row
+  exists (`lib/staff-usage(.server).ts` exhaustive catalogue; cascade tables
+  excluded and counted in the audit `removed`), hard-deletes + writes
+  `StaffPurgeEvent` in one transaction, catches P2003 races as 409 and frees
+  the unique email.
+- `StaffClient` gets `SHOW DELETED` / `HIDE DELETED`, a DELETED STAFF panel
+  (`DELETED` badge, shared chip, day-first date, RESTORE / RESTORE AT HOME
+  VENUE, ADMIN-only PERMANENT DELETE with warning modal) and
+  `InUseBlockersModal`. Docs/help (`staff-profiles`) updated. Tests: staff
+  routes, new restore route test, staff-usage(.server), StaffClient.
+
+### Shared-with-us visibility + notice on new venue shares (#455 — PR #522)
+
+- Settings → SHARING gains a **SHARED WITH US** panel grouped by source venue
+  (live ACTIVE scope/item counts, muted/disabled scopes on a secondary line,
+  last action/actor) and a session-dismissible **NEW SHARES** call-out naming
+  recent incoming cross-venue grants (`TWO SHARED 2 ROOMS WITH YOU — 10-12-2026
+  · BY ADMIN`), keyed by venue + newest grant id so a newer grant re-shows.
+- `buildVenueShareSummary` adds additive `incomingGrants` (last 10 incoming
+  cross-venue GRANT events via pure `incomingGrantEvents`); new pure helpers
+  `groupIncomingShares`, `describeShareGrant` in `lib/venue-sharing.ts`.
+- `recordVenueShareEvent` best-effort calls `notifyVenueShareGrant` for
+  cross-venue real-scope GRANT events: recipient-only `INFO`, unpinned,
+  `requiresAck: false` Notice to the target venue's ADMINs + unrestricted
+  MANAGERs (restricted via live roles excluded), acting staff excluded, empty
+  recipients skipped, notice failure never blocks the share write. Revokes,
+  mutes, unmutes and MASTER/SCOPE events do not notify. Docs/help updated.
+  Tests: venue-sharing(.server), VenueSharingClient. No schema change.
+
+### Sales-vs-budget pace from service opening hours (#495 — PR #531)
+
+- Pace now follows the union of the day's active `Service` opening windows
+  (`ServiceSlot` weekly + `ServiceException` closures/overrides via
+  `serviceWindowsForDate`): 0% before first open, frozen between services, 100%
+  after last close.
+- Sales summary `?pace=1` adds additive `pace.openHours` (`mode: SERVICES |
+  CLOSED | FALLBACK`, `configured`, `closed`, `windows`, `totalMinutes`,
+  `elapsedOpenMinutes`, `firstOpen`, `lastClose`, `caption`); the 06:00 24h
+  LINEAR fallback is retained when no service windows exist (with note/link);
+  `CLOSED` (services configured, zero windows today) shows `CLOSED — NO SERVICE
+  HOURS TODAY — NO PACE` with no pace badge while today's/MTD budget
+  achievement still renders; `Venue.swiftPosTradingDayStart` remains the
+  pull/day-key boundary (day boundary shown when it differs).
+- `SalesPaceWidget` shows `LINEAR PACE — ASSUMES EVEN SALES ACROSS SERVICE
+  HOURS`, the service caption, shaded opening windows and first-open/last-close
+  axis labels; legacy payloads render unchanged; service edits apply next
+  request while vendor caches hold. Tests: sales-pace, service-windows(.server),
+  sales summary route, swiftpos-trading-day, `SalesPaceWidget`. No schema
+  change, no SwiftPOS writes.
+
+### Hide future-hour bars on the hourly sales chart (#496 — PR #528)
+
+- Pure `lib/sales-pace.ts` `buildHourlySalesSeries` flags buckets after
+  `currentHour` as `isFuture` (none when `currentHour: null`); new
+  `summariseFutureHours(series)` returns non-zero future buckets (`hours`,
+  `gross`, `receipts`) ignoring zero/elapsed hours.
+- `SalesPaceWidget` renders future-hour buckets zero-height (`data-future="true"`,
+  24 slots kept), scales elapsed bars against elapsed hours only, and shows an
+  amber note naming up to 4 hidden future hours + amounts (`+N MORE`) with `$N
+  REMAINS IN TODAY'S GROSS`; zero future buckets add nothing; `currentHour:
+  null` still draws all 24 bars. Root cause: vendor hourly buckets by sold time
+  while the range filter is receipt time/date-only, so later buckets can hold
+  earlier-sold lines; the vendor query stays date-only (#495 owns window
+  framing).
+- Docs updated (`SOP-SWIFTPOS.md`, `MENUS.md` §8, `NAVIGATION.md`). Tests:
+  `sales-pace.test.ts` (24), `SalesPaceWidget.test.tsx` (30). No schema/API/
+  vendor change.
+
+### Plain-English explanations on widget metrics (#497 — PR #533)
+
+- New shared copy dictionary `lib/widget-help.ts` (typed `{ id, term, body }`
+  for `SALES_PACE.*`, `COVERS.*`, `LIVE_STAFF.*`; band wording derived from
+  `SALES_PACE_ON_TRACK_BAND_PCT`; pace copy covers service hours + trading-day
+  fallback).
+- New shared `components/ui/InfoTip.tsx`: `InfoTip({ helpId })` (`?` button,
+  `aria-label`, `aria-expanded`, `aria-controls`, `role="tooltip"`,
+  hover/focus/click open, Escape/blur/outside close, viewport-aware alignment)
+  + `MetricLabel`.
+- Wired all four SwiftPOS widgets (`SalesPaceWidget`, `SwiftPosSalesWidget`,
+  `CoversWidget`, `LiveStaffWidget`) with explanations beside metric labels;
+  existing captions preserved; `dashboard` help updated. Tests:
+  `widget-help.test.ts` (4), `InfoTip.test.tsx` (9), widget explanation tests
+  (+7). No schema/API/route/seed change.
+
+### ALL VENUES dashboard breakdown (#494 — PR #534)
+
+- Four SwiftPOS dashboard feeds (`GET /api/admin/swiftpos/sales/summary` incl.
+  `?pace=1`, `GET /api/admin/dashboard/covers`, `GET
+  /api/admin/dashboard/live-staff`) add additive `state: 'ALL_VENUES'` for
+  ADMIN ALL VENUES (no explicit `venueId`), reusing single-venue logic, caches
+  and venue-scoped grants per accessible venue with bounded concurrency and
+  isolated row failures (`NO_ACCESS`, `NOT_CONFIGURED`, `AUTH_FAILED`,
+  `ERROR`), always HTTP 200 in ALL mode; single-venue contracts unchanged.
+- Combined totals include only OK non-shared venues; shared-SwiftPOS receiver
+  rows render `SHARED FROM <venue>` and are excluded from totals (pending
+  #482/#483 ownership); aggregate status `TRUNCATED` > `PARTIAL` > `COMPLETE`
+  (`PARTIAL TOTAL — n VENUE(S) UNAVAILABLE`), oldest `fetchedAt`, smallest
+  positive `refreshMinutes`; `GET /api/admin/dashboard/widgets` unions
+  `swiftPosLocationOptions` across accessible venues under ALL.
+- All four widgets (`SwiftPosSalesWidget`, `SalesPaceWidget`, `CoversWidget`,
+  `LiveStaffWidget`) render per-venue rows + total strips, denied/failed rows,
+  shared badges, per-venue hourly omission note (no combined hourly chart;
+  budget stays venue-wide) and compact LIVE STAFF rows with combined wage
+  fields only when every contributing venue grants payroll;
+  `DashboardClient` honours ALL refresh cadence. Docs/help (`dashboard`,
+  README, NAVIGATION, MENUS, SOP) updated. Tests: dashboard-all-venues(.server),
+  parsers, four route tests, four widget tests, DashboardClient. No schema
+  change, no SwiftPOS writes.
+
+### Worker dashboard compact squares layout + light/dark toggle (#500 — PR #529)
+
+- `WorkerDashboardClient` tile rendering refactored to one ordered
+  `DashboardTile[]` descriptor shared by the card grid and a new compact
+  squares layout (3 cols / 4 on `sm+`, square tiles with icon, short label,
+  corner badge, `aria-label` full title); SQUARES / CARDS toggle persisted in
+  `localStorage['hospo-worker-dashboard-layout']`
+  (`lib/worker-dashboard-layout.ts`, read after mount, cards default, falls
+  back to cards without storage).
+- Existing `ThemeToggle` rendered in the worker dashboard header (flips
+  `data-theme`, persists `hospo-theme`; iframe pages inherit via the root
+  layout script); worker modal scrims in `WorkerTipsClient` / `WorkerTasksClient`
+  use the theme-safe `bg-scrim`.
+- Access/payload gates, badges, colours, iframe actions, `worker-immersive`
+  bar hiding, back guard and TASKS live refresh unchanged; admin UI unchanged;
+  `worker-app` help notes the toggles. Tests:
+  `worker-dashboard-layout.test.ts` (4), `WorkerDashboardClient.test.tsx`
+  (+5). No schema/route change.
+
+### Worker staff directory + per-person summary tiles (#499 — PR #532)
+
+- Manager-only worker **STAFF DIRECTORY** tile → `/w/team` (square tiles of
+  session venue operational staff: home + live shared-in, ADMIN_ONLY excluded,
+  grouped by derived Position), tap a person → full-screen summary
+  (`useWorkerImmersive`); the identical shared `StaffSummaryPanel` shows on
+  admin Team → Staff via the SUMMARY action/drawer.
+- Summary boxes: Training, Shifts (next 14 days + open-shift claims),
+  Availability (today + next 7 days), Activity (last 30 days DONE tasks/guide
+  completions/notice acks/approved clock hours), Staff breaches, Parking (via
+  `resolveFtpContext`, fail-closed; ADMIN + unrestricted managers only),
+  Licences (`team.licences.view`) and Permissions & access (read-only
+  role/profile/effective areas + ADMIN `OPEN ACCESS CONTROLS`); denied boxes
+  skip their query server-side and render `NO ACCESS` (never CSS-hidden).
+- New manager-only worker key `worker.team.view` added to
+  `MANAGER_ONLY_STAFF_KEYS` (floor STAFF never get it; `full` inherits; profiles
+  only narrow). Read-only `no-store` routes: `GET /api/worker/staff-directory`,
+  `GET /api/worker/staff-directory/[id]`, `GET /api/admin/staff/[id]/summary`.
+- Deep links `?staffId=` prefill Training STATUS, ROSTER, AVAILABILITY, CLOCKS,
+  STAFF BREACHES, LICENCES and REPORTS (worker + admin); new help article
+  `staff-directory` + `worker-app` note, README/NAVIGATION. Tests: new
+  summary/directory route tests, `StaffSummaryPanel.test.tsx` and others. No
+  schema change. Known limitation: `/w/training-status` still calls admin APIs,
+  so a PIN-only manager may see a failed load there.
