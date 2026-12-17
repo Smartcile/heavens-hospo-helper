@@ -49,6 +49,7 @@ interface Venue {
   availabilityPresets: unknown
   workerSessionTimeoutMinutes: number | null
   staffCanDeleteAvailabilityComments: boolean
+  workerFoodSafetyEnabled?: boolean
   dlcNotificationEmail?: string | null
   policeNotificationEmail?: string | null
   sellsAlcohol?: boolean
@@ -134,6 +135,11 @@ export function SettingsClient({
   const [workerSessionMinutes, setWorkerSessionMinutes] = useState('15')
   const [workerSessionSaving, setWorkerSessionSaving] = useState(false)
   const [workerSessionMessage, setWorkerSessionMessage] = useState('')
+
+  // Worker food-safety records screen (#406) — off by default.
+  const [workerFoodSafetyOn, setWorkerFoodSafetyOn] = useState(false)
+  const [workerFoodSafetySaving, setWorkerFoodSafetySaving] = useState(false)
+  const [workerFoodSafetyMessage, setWorkerFoodSafetyMessage] = useState('')
 
   // Alcohol / licensing: venue liquor tracking + notification template recipients (#417, #431)
   // + council Notice of Management Change form contact/signatory settings (#434).
@@ -222,6 +228,8 @@ export function SettingsClient({
     setPresets(resolveAvailabilityPresets(v.availabilityPresets))
     setStaffCanDeleteComments(v.staffCanDeleteAvailabilityComments ?? false)
     setWorkerSessionMinutes(String(v.workerSessionTimeoutMinutes ?? 0))
+    setWorkerFoodSafetyOn(v.workerFoodSafetyEnabled === true)
+    setWorkerFoodSafetyMessage('')
     setSellsAlcohol(v.sellsAlcohol === true)
     setDlcNotificationEmail(v.dlcNotificationEmail ?? '')
     setPoliceNotificationEmail(v.policeNotificationEmail ?? '')
@@ -411,6 +419,26 @@ export function SettingsClient({
       setWorkerSessionMinutes(String(v.workerSessionTimeoutMinutes ?? 0))
       setWorkerSessionMessage('SAVED')
     } else setWorkerSessionMessage('SAVE FAILED')
+  }
+
+  async function saveWorkerFoodSafety() {
+    if (!requireVenue()) return
+    setWorkerFoodSafetySaving(true)
+    setWorkerFoodSafetyMessage('')
+    const r = await fetch(`/api/admin/venues/${venueId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workerFoodSafetyEnabled: workerFoodSafetyOn }),
+    })
+    setWorkerFoodSafetySaving(false)
+    if (r.ok) {
+      const v = await r.json()
+      setVenues((prev) => prev.map((x) => (x.id === v.id ? { ...x, ...v } : x)))
+      setWorkerFoodSafetyOn(v.workerFoodSafetyEnabled === true)
+      setWorkerFoodSafetyMessage('SAVED')
+    } else {
+      setWorkerFoodSafetyMessage('SAVE FAILED')
+    }
   }
 
   async function saveLicenceNotifications() {
@@ -774,6 +802,40 @@ export function SettingsClient({
             </p>
           )}
           <Button onClick={saveWorkerSession} loading={workerSessionSaving} size="sm" disabled={!venueId}>SAVE</Button>
+        </div>
+      </div>
+
+      {/* Worker food-safety records screen (#406) */}
+      <div className="max-w-2xl border-l-4 border-l-grey-mid pl-4">
+        <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">WORKER FOOD SAFETY</h2>
+        <p className="font-mono text-xs text-grey-light mb-3">
+          TURNS ON THE FOOD SAFETY TILE IN THE WORKER APP. WHEN ON, ANY STAFF MEMBER SIGNED IN TO THE VENUE CAN LOG THE FLOOR CHECKS (FRIDGE TEMPERATURES, OPENING / CLOSING CHECKS, DAILY CLEANING, DELIVERY NOTES, STAFF SICKNESS, THERMOMETER CALIBRATION AND INCIDENTS) FROM THEIR PHONE AND SEE RECENT RECORDS. FAILURES RAISE AN ALERT THE SAME WAY AS THE ADMIN RECORDS TAB. TURNING IT OFF HIDES THE TILE AND REFUSES WORKER SAVES WITHOUT DELETING EXISTING RECORDS.
+        </p>
+        <div className="space-y-3">
+          <div className="border border-grey-mid p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Worker food safety screen</div>
+              <button
+                type="button"
+                aria-label="Worker food safety screen"
+                onClick={() => setWorkerFoodSafetyOn(!workerFoodSafetyOn)}
+                className={`font-mono text-xs uppercase px-3 py-1.5 border ${workerFoodSafetyOn ? 'border-success text-success' : 'border-grey-mid text-grey-light'}`}
+              >
+                {workerFoodSafetyOn ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            <p className="font-mono text-xs uppercase text-grey-light">
+              OFF (DEFAULT): NO WORKER TILE AND THE WORKER FOOD SAFETY API REJECTS. EXISTING RECORDS ARE KEPT.
+            </p>
+          </div>
+          {workerFoodSafetyMessage && (
+            <p className={`font-mono text-xs ${workerFoodSafetyMessage === 'SAVED' ? 'text-success' : 'text-danger'}`}>
+              {workerFoodSafetyMessage}
+            </p>
+          )}
+          <Button onClick={saveWorkerFoodSafety} loading={workerFoodSafetySaving} size="sm" disabled={!venueId}>
+            SAVE
+          </Button>
         </div>
       </div>
 

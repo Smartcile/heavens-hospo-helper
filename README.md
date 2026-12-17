@@ -645,6 +645,17 @@ having a **PASS band** and a wider **critical danger band**.
   a UTF-8 BOM and spreadsheet-formula guard, capped at 250 rows per section;
   JSON is the pretty-printed full report model with timezone and ISO certificate
   dates).
+- **WORKER PHONE SCREEN** — turn on **Settings → GENERAL → WORKER FOOD SAFETY**
+  (off by default) to show a **FOOD SAFETY** tile in the worker app that opens
+  `/w/food-safety`. Staff pick from the fixed floor allow-list (fridge/chiller
+  temperature, opening check, closing check, daily cleaning task, trusted
+  supplier delivery note, staff sickness, thermometer calibration, incident),
+  see the live PASS/FAIL verdict and save; the recent list shows result badges
+  and who recorded it. Venue and actor always come from the worker session, FAIL
+  raises the same RECORD_FAIL alert (CRITICAL plus a pinned URGENT notice past
+  the danger limit), and only those eight types ever reach the phone. No PROOF
+  RUN, edit or delete on the phone. Turning the setting off hides the tile and
+  refuses worker saves without deleting records.
 - **PROVEN METHODS** — attach a method to a dish and prove it with 3 consecutive
   PASS proof runs; a FAIL resets the progress to 0/3. Once proven, one PASS batch
   check is due every 7 days. Methods can be created/edited, batch-checked with a
@@ -1094,8 +1105,8 @@ log and venue sharing stay restricted-manager blocked regardless of role keys.
 **Team > Roster & Pay > STAFF > WORKER PROFILES** lets a venue create and manage named
 allow-lists for the **worker app**: each profile is a set of `worker.<area>.<function>` keys
 covering the worker screens/tiles (tasks, notices, guides, schedule, availability, shifts,
-time clock, floor plan, stocktake, deliveries, kitchen, events, gift cards, parking, breach
-notices, staff breaches, training status, tips, help) and key actions (e.g. task/guide/event
+time clock, floor plan, stocktake, deliveries, kitchen, food safety, events, gift cards,
+parking, breach notices, staff breaches, training status, tips, help) and key actions (e.g. task/guide/event
 authoring, notice management, delivery recording, stocktake counting, clocking in, kitchen
 status, gift-card issue, tips approve/issue). Profiles are venue-owned, created from a preset
 or the grouped checklist, and editable/archived; deleting a profile still assigned to staff

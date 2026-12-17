@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { prisma } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
-    foodSafetyRecord: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+    foodSafetyRecord: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
     menuItem: { findFirst: vi.fn(), findMany: vi.fn() },
     supplier: { findMany: vi.fn() },
     staff: { findMany: vi.fn(), findFirst: vi.fn() },
@@ -19,11 +19,17 @@ vi.mock('@hospo-ops/db', () => ({ prisma }))
 import {
   createFoodSafetyRecord,
   findVisibleMenuItem,
+  listFoodSafetyRecords,
   loadFoodSafetyRecordOptions,
   raiseRecordFailEscalation,
   updateFoodSafetyRecord,
+  workerActorName,
+  workerFoodSafetyAccessForVenue,
   type FoodSafetyRecordRow,
 } from './food-safety-records.server'
+import { WORKER_FOOD_SAFETY_RECORD_TYPES } from './food-safety-records'
+import { formatDateKey } from '@/lib/scheduling'
+import { getTodayDate } from '@/lib/utils'
 
 const baseRow = (overrides: Record<string, unknown> = {}) => ({
   id: 'r1',
@@ -411,5 +417,109 @@ describe('shared-product visibility (fail closed)', () => {
         where: expect.objectContaining({ venueId: 'v1', workProfile: 'OPERATIONAL' }),
       }),
     )
+  })
+})
+
+describe('listFoodSafetyRecords type restriction (#406)', () => {
+  beforeEach(() => {
+    prisma.foodSafetyRecord.findMany.mockResolvedValue([])
+  })
+
+  it('restricts to the passed types and keeps the worker take cap', async () => {
+    await listFoodSafetyRecords({
+      venueId: 'v1',
+      types: WORKER_FOOD_SAFETY_RECORD_TYPES,
+      take: 100,
+    })
+    const args = prisma.foodSafetyRecord.findMany.mock.calls[0][0]
+    expect(args.where).toEqual({
+      venueId: 'v1',
+      deletedAt: null,
+      type: { in: [...WORKER_FOOD_SAFETY_RECORD_TYPES] },
+    })
+    expect(args.take).toBe(100)
+  })
+
+  it('intersects filters with the allow-list and fails closed for an admin-only type', async () => {
+    await listFoodSafetyRecords({
+      venueId: 'v1',
+      filters: { category: 'TEMPERATURES' },
+      types: ['FRIDGE_TEMP'],
+    })
+    expect(prisma.foodSafetyRecord.findMany.mock.calls[0][0].where.type).toBe('FRIDGE_TEMP')
+
+    await listFoodSafetyRecords({
+      venueId: 'v1',
+      filters: { type: 'COOK_CHECK' },
+      types: WORKER_FOOD_SAFETY_RECORD_TYPES,
+    })
+    expect(prisma.foodSafetyRecord.findMany.mock.calls[1][0].where.type).toEqual({ in: [] })
+
+    await listFoodSafetyRecords({
+      venueId: 'v1',
+      filters: { type: 'FRIDGE_TEMP' },
+      types: ['NOT_A_REAL_TYPE'],
+    })
+    expect(prisma.foodSafetyRecord.findMany.mock.calls[2][0].where.type).toEqual({ in: [] })
+  })
+
+  it('keeps the admin behaviour when no types restriction is passed', async () => {
+    await listFoodSafetyRecords({ venueId: 'v1', filters: { type: 'COOK_CHECK' } })
+    expect(prisma.foodSafetyRecord.findMany.mock.calls[0][0].where.type).toBe('COOK_CHECK')
+    await listFoodSafetyRecords({ venueId: 'v1', filters: { category: 'TEMPERATURES' } })
+    expect(prisma.foodSafetyRecord.findMany.mock.calls[1][0].where.type).toEqual({
+      in: ['FRIDGE_TEMP', 'TRANSPORT_TEMP_CHECK'],
+    })
+  })
+})
+
+describe('workerFoodSafetyAccessForVenue / workerActorName (#406)', () => {
+  it('is disabled by default and enabled only when the venue setting is on', async () => {
+    prisma.venue.findUnique.mockResolvedValue({
+      workerFoodSafetyEnabled: false,
+      timezone: 'Pacific/Auckland',
+      deletedAt: null,
+    })
+    expect(await workerFoodSafetyAccessForVenue('v1')).toEqual({
+      enabled: false,
+      today: formatDateKey(getTodayDate('Pacific/Auckland')),
+    })
+
+    prisma.venue.findUnique.mockResolvedValue({
+      workerFoodSafetyEnabled: true,
+      timezone: 'Australia/Sydney',
+      deletedAt: null,
+    })
+    expect(await workerFoodSafetyAccessForVenue('v1')).toEqual({
+      enabled: true,
+      today: formatDateKey(getTodayDate('Australia/Sydney')),
+    })
+
+    prisma.venue.findUnique.mockResolvedValue(null)
+    expect((await workerFoodSafetyAccessForVenue('v1')).enabled).toBe(false)
+
+    prisma.venue.findUnique.mockResolvedValue({
+      workerFoodSafetyEnabled: true,
+      timezone: 'Pacific/Auckland',
+      deletedAt: new Date(),
+    })
+    expect((await workerFoodSafetyAccessForVenue('v1')).enabled).toBe(false)
+  })
+
+  it('resolves the actor full name and falls back to the session first name', async () => {
+    prisma.staff.findFirst.mockResolvedValue({ firstName: 'ALEX', lastName: 'CHEN' })
+    expect(await workerActorName('st1', 'ALEX')).toBe('ALEX CHEN')
+    expect(prisma.staff.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'st1', deletedAt: null } }),
+    )
+
+    prisma.staff.findFirst.mockResolvedValue(null)
+    expect(await workerActorName('st1', 'Alex')).toBe('Alex')
+
+    prisma.staff.findFirst.mockRejectedValue(new Error('db down'))
+    expect(await workerActorName('st1', 'Alex')).toBe('Alex')
+
+    prisma.staff.findFirst.mockResolvedValue(null)
+    expect(await workerActorName('st1', null)).toBeNull()
   })
 })

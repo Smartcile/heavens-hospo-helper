@@ -82,6 +82,24 @@ export function isFoodSafetyRecordType(value: unknown): value is FoodSafetyRecor
   return typeof value === 'string' && (FOOD_SAFETY_RECORD_TYPES as readonly string[]).includes(value)
 }
 
+// Floor allow-list for the worker food-safety screen (#406). Fixed — the
+// worker API rejects any other type so admin-only blanks never reach the
+// phone. The venue on/off switch is Venue.workerFoodSafetyEnabled.
+export const WORKER_FOOD_SAFETY_RECORD_TYPES: readonly FoodSafetyRecordType[] = [
+  'FRIDGE_TEMP',
+  'OPENING_CHECK',
+  'CLOSING_CHECK',
+  'CLEANING_TASK',
+  'DELIVERY_NOTE',
+  'STAFF_SICKNESS',
+  'THERMOMETER_CALIBRATION',
+  'INCIDENT',
+]
+
+export function isWorkerFoodSafetyRecordType(value: unknown): value is FoodSafetyRecordType {
+  return typeof value === 'string' && (WORKER_FOOD_SAFETY_RECORD_TYPES as readonly string[]).includes(value)
+}
+
 export type RecordFieldKind = 'text' | 'textarea' | 'number' | 'date' | 'time' | 'select' | 'checkbox'
 
 export interface RecordFieldDef {
@@ -716,6 +734,16 @@ export function recordTypesByCategory(): { id: RecordCategoryId; label: string; 
     ...category,
     types: typesInCategory(category.id),
   }))
+}
+
+/** Worker allow-listed types grouped by category, empty categories dropped. */
+export function workerRecordTypesByCategory(): { id: RecordCategoryId; label: string; types: FoodSafetyRecordType[] }[] {
+  return recordTypesByCategory()
+    .map((category) => ({
+      ...category,
+      types: category.types.filter((type) => isWorkerFoodSafetyRecordType(type)),
+    }))
+    .filter((category) => category.types.length > 0)
 }
 
 // ─── Value helpers ───────────────────────────────────────────────────────────

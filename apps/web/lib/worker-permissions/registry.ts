@@ -105,6 +105,14 @@ export const WORKER_PERMISSION_TREE: WorkerPermissionArea[] = [
     ],
   },
   {
+    key: 'food-safety',
+    label: 'FOOD SAFETY',
+    functions: [
+      { key: 'view', label: 'VIEW RECENT FOOD SAFETY RECORDS' },
+      { key: 'record', label: 'LOG DAILY FOOD SAFETY CHECKS' },
+    ],
+  },
+  {
     key: 'events',
     label: 'EVENTS / BEO',
     functions: [
@@ -250,6 +258,8 @@ export const WORKER_PROFILE_PRESETS: WorkerProfilePreset[] = [
       'worker.deliveries.record',
       'worker.kitchen.view',
       'worker.kitchen.status',
+      'worker.food-safety.view',
+      'worker.food-safety.record',
       'worker.breach-notices.view',
       'worker.breaches.view',
       'worker.help.view',
@@ -273,6 +283,8 @@ export const WORKER_PROFILE_PRESETS: WorkerProfilePreset[] = [
       'worker.deliveries.record',
       'worker.kitchen.view',
       'worker.kitchen.status',
+      'worker.food-safety.view',
+      'worker.food-safety.record',
       'worker.breach-notices.view',
       'worker.help.view',
     ],

@@ -3,6 +3,7 @@ import {
   FOOD_SAFETY_RECORD_TYPES,
   RECORD_CATEGORIES,
   RECORD_TYPE_DEFS,
+  WORKER_FOOD_SAFETY_RECORD_TYPES,
   buildRecordSummary,
   evaluateAcidPh,
   evaluateCalibration,
@@ -20,6 +21,7 @@ import {
   evaluateWaterActivity,
   filterRecordRows,
   formatRecordFieldValue,
+  isWorkerFoodSafetyRecordType,
   normaliseRecordInput,
   normalizeRecordData,
   parseRecordFilters,
@@ -31,6 +33,7 @@ import {
   recordTypeLabel,
   sousVideRequiredMinutes,
   typesInCategory,
+  workerRecordTypesByCategory,
 } from './food-safety-records'
 
 describe('food-safety record catalogue', () => {
@@ -339,5 +342,54 @@ describe('summary, attention, fields and filters', () => {
     ]
     expect(filterRecordRows(rows, filters).map((r) => r.id)).toEqual(['1'])
     expect(filterRecordRows(rows, { category: 'COOKING_COOLING' }).map((r) => r.id)).toEqual(['3'])
+  })
+})
+
+describe('worker food-safety allow-list (#406)', () => {
+  it('contains only valid record types and covers the eight floor checks', () => {
+    expect(WORKER_FOOD_SAFETY_RECORD_TYPES).toHaveLength(8)
+    for (const type of WORKER_FOOD_SAFETY_RECORD_TYPES) {
+      expect(FOOD_SAFETY_RECORD_TYPES).toContain(type)
+      expect(RECORD_TYPE_DEFS[type]).toBeTruthy()
+      expect(isWorkerFoodSafetyRecordType(type)).toBe(true)
+    }
+    expect([...WORKER_FOOD_SAFETY_RECORD_TYPES].sort()).toEqual(
+      [
+        'FRIDGE_TEMP',
+        'OPENING_CHECK',
+        'CLOSING_CHECK',
+        'CLEANING_TASK',
+        'DELIVERY_NOTE',
+        'STAFF_SICKNESS',
+        'THERMOMETER_CALIBRATION',
+        'INCIDENT',
+      ].sort(),
+    )
+  })
+
+  it('rejects admin-only types and non-strings', () => {
+    for (const type of ['INTERNAL_AUDIT', 'TRAINING', 'COOK_CHECK', 'BILTONG_BATCH', 'ALLERGEN_CHECK', 'RECALL']) {
+      expect(isWorkerFoodSafetyRecordType(type)).toBe(false)
+    }
+    expect(isWorkerFoodSafetyRecordType(null)).toBe(false)
+    expect(isWorkerFoodSafetyRecordType(undefined)).toBe(false)
+    expect(isWorkerFoodSafetyRecordType('fridge_temp')).toBe(false)
+  })
+
+  it('groups only the worker allow-list by category and drops empty categories', () => {
+    const groups = workerRecordTypesByCategory()
+    expect(groups.map((g) => g.id)).toEqual([
+      'OPENING_CLOSING',
+      'TEMPERATURES',
+      'DELIVERIES',
+      'CLEANING_MAINTENANCE',
+      'HEALTH_TRAINING',
+      'INCIDENTS_COMPLAINTS',
+    ])
+    const all = groups.flatMap((g) => g.types)
+    expect([...all].sort()).toEqual([...WORKER_FOOD_SAFETY_RECORD_TYPES].sort())
+    expect(all).not.toContain('INTERNAL_AUDIT')
+    expect(all).not.toContain('COOK_CHECK')
+    expect(groups.every((g) => g.types.length > 0)).toBe(true)
   })
 })
