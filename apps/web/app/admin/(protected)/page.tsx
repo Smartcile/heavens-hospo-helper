@@ -12,7 +12,7 @@ export default async function AdminDashboardPage() {
   // The server page hides widgets the viewer cannot read at the effective
   // venue (route remains authoritative and fails closed). SWIFTPOS_SALES,
   // SALES_PACE and COVERS need ops.inventory.view; ADMIN ALL VENUES keeps them
-  // (shows SELECT A VENUE).
+  // (each widget renders a per-venue breakdown).
   const canViewSwiftPosSales = await canAccessAtVenue(session, venueId, 'ops.inventory.view')
   const unavailableWidgetIds = canViewSwiftPosSales
     ? []

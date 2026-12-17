@@ -13,10 +13,19 @@ import { Button } from '@/components/ui/Button'
 import { Panel } from '@/components/ui/Panel'
 import { MetricLabel } from '@/components/ui/InfoTip'
 import { formatVenueClock } from '@/lib/data-health'
-import type {
-  LiveStaffFeedResult,
-  LiveStaffTimeClockState,
-  LiveStaffView,
+import { formatClockTime } from '@/lib/dashboard-refresh'
+import {
+  aggregateStatus,
+  allVenuesTotalNote,
+  oldestFetchedAt,
+} from '@/lib/dashboard-all-venues'
+import {
+  liveStaffAllVenuesMetrics,
+  type LiveStaffAllVenuesView,
+  type LiveStaffCompactView,
+  type LiveStaffFeedResult,
+  type LiveStaffTimeClockState,
+  type LiveStaffView,
 } from '@/lib/live-staff'
 import {
   SWIFTPOS_STAFF_SYNC_HREF,
@@ -46,7 +55,21 @@ function signedMoney(value: number): string {
   return `${rounded > 0 ? '+' : ''}$${rounded.toFixed(2)}`
 }
 
-function Header({ updated, onRefresh }: { updated?: string | null; onRefresh?: () => void }) {
+function Header({
+  updated,
+  onRefresh,
+  status,
+}: {
+  updated?: string | null
+  onRefresh?: () => void
+  status?: 'COMPLETE' | 'PARTIAL' | 'TRUNCATED'
+}) {
+  const statusClass =
+    status === 'COMPLETE'
+      ? 'border-success text-success'
+      : status === 'PARTIAL'
+        ? 'border-warning text-warning'
+        : 'border-danger text-danger'
   return (
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div>
@@ -55,11 +78,18 @@ function Header({ updated, onRefresh }: { updated?: string | null; onRefresh?: (
           <p className="font-mono text-2xs uppercase mt-0.5 text-grey-light">UPDATED {updated}</p>
         )}
       </div>
-      {onRefresh && (
-        <Button size="sm" variant="ghost" onClick={onRefresh}>
-          ↻ REFRESH
-        </Button>
-      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {status && (
+          <span className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${statusClass}`}>
+            {status}
+          </span>
+        )}
+        {onRefresh && (
+          <Button size="sm" variant="ghost" onClick={onRefresh}>
+            ↻ REFRESH
+          </Button>
+        )}
+      </div>
     </div>
   )
 }
@@ -503,6 +533,304 @@ function TotalsSection({ view }: { view: LiveStaffView }) {
   )
 }
 
+function firstOkLiveVenue(view: LiveStaffAllVenuesView): LiveStaffCompactView | null {
+  for (const row of view.venues) {
+    if (row.state === 'OK') return row.view
+  }
+  return null
+}
+
+function compactPosState(view: LiveStaffCompactView): string {
+  if (view.posStatus === 'OK') return 'POS: OK'
+  if (view.posStatus === 'NO_ACCESS') return 'POS: NO ACCESS'
+  if (view.posStatus === 'NOT_CONNECTED') return 'POS NOT CONNECTED'
+  if (view.posStatus === 'IDENTITY_BLOCKED') {
+    return `POS IDENTITY BLOCKED${view.posMessage ? ` — ${view.posMessage}` : ''}`
+  }
+  if (view.posStatus === 'AUTH_FAILED') {
+    return view.posMessage || 'POS AUTH FAILED — CHECK THE SWIFTPOS TOKEN'
+  }
+  return `POS UNAVAILABLE${view.posMessage ? ` — ${view.posMessage}` : ''}`
+}
+
+function AllVenuesLiveStaffPanel({
+  view,
+  onRefresh,
+  locationLabel,
+}: {
+  view: LiveStaffAllVenuesView
+  onRefresh?: () => void
+  locationLabel?: string | null
+}) {
+  const metrics = liveStaffAllVenuesMetrics(view.venues)
+  const status = aggregateStatus(metrics)
+  const totalNote = allVenuesTotalNote(metrics)
+  const firstVenue = firstOkLiveVenue(view)
+  const oldest = oldestFetchedAt(
+    view.venues.map((row) => ({ fetchedAt: row.state === 'OK' ? row.view.fetchedAt : null })),
+  )
+  const stamp = oldest ?? (view.generatedAt || null)
+  const updated = stamp
+    ? firstVenue
+      ? formatVenueClock(stamp, firstVenue.timezone)
+      : formatClockTime(Date.parse(stamp))
+    : null
+  const totals = view.totals
+  const anyWages = view.venues.some((row) => row.state === 'OK' && row.view.access.wages)
+
+  return (
+    <Panel padding="lg" className="h-full space-y-4">
+      <Header updated={updated} onRefresh={onRefresh} status={status} />
+
+      {locationLabel && (
+        <div className="space-y-0.5">
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            SALES &amp; SWIFTPOS CLOCKS: {locationLabel} · LOCAL HOSPO CLOCKS, ROSTER &amp; COST:
+            VENUE-WIDE
+          </p>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            SPLH / LABOUR % MIX LOCATION SALES WITH VENUE-WIDE LOCAL COST.
+          </p>
+        </div>
+      )}
+
+      <div className="border border-grey-mid p-3 space-y-2">
+        <p className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+          {totalNote ?? 'COMBINED TOTAL — ALL VENUES'}
+        </p>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div>
+            <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">CLOCKED IN</div>
+            <div className="font-mono text-sm text-white font-bold">{totals.clockedInCount}</div>
+          </div>
+          {totals.rosteredHours !== undefined && (
+            <div>
+              <MetricLabel
+                helpId="LIVE_STAFF.ROSTERED"
+                className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+              >
+                ROSTERED
+              </MetricLabel>
+              <div className="font-mono text-sm text-white font-bold">
+                {formatHours(totals.rosteredHours)}
+              </div>
+              {typeof totals.rosteredCost === 'number' && (
+                <div className="font-mono text-2xs uppercase text-grey-light">
+                  {money(totals.rosteredCost)}
+                </div>
+              )}
+            </div>
+          )}
+          {totals.actualHours !== undefined && (
+            <div>
+              <MetricLabel
+                helpId="LIVE_STAFF.ACTUAL"
+                className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+              >
+                ACTUAL
+              </MetricLabel>
+              <div className="font-mono text-sm text-white font-bold">
+                {formatHours(totals.actualHours)}
+              </div>
+              {typeof totals.actualCost === 'number' && (
+                <div className="font-mono text-2xs uppercase text-grey-light">
+                  {money(totals.actualCost)}
+                </div>
+              )}
+            </div>
+          )}
+          {totals.varianceHours !== undefined && (
+            <div>
+              <MetricLabel
+                helpId="LIVE_STAFF.VARIANCE"
+                className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+              >
+                VARIANCE
+              </MetricLabel>
+              <div className="font-mono text-sm text-white font-bold">
+                {signedHours(totals.varianceHours)}
+              </div>
+              {typeof totals.varianceCost === 'number' && (
+                <div className="font-mono text-2xs uppercase text-grey-light">
+                  {signedMoney(totals.varianceCost)}
+                </div>
+              )}
+            </div>
+          )}
+          {totals.labourPercent !== undefined && (
+            <div>
+              <MetricLabel
+                helpId="LIVE_STAFF.LABOUR_PCT"
+                className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+              >
+                LABOUR %
+              </MetricLabel>
+              <div className="font-mono text-sm text-white font-bold">
+                {totals.labourPercent === null ? '—' : `${totals.labourPercent.toFixed(1)}%`}
+              </div>
+            </div>
+          )}
+          {typeof totals.salesGross === 'number' && (
+            <div>
+              <MetricLabel
+                helpId="LIVE_STAFF.SALES"
+                className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+              >
+                SALES
+              </MetricLabel>
+              <div className="font-mono text-sm text-white font-bold">
+                {money(totals.salesGross)}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {anyWages && (
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          WAGE COSTS ARE ESTIMATES — NOT PAYROLL.
+        </p>
+      )}
+
+      {view.venues.length === 0 ? (
+        <p className="font-mono text-xs uppercase text-grey-light">NO VENUES AVAILABLE.</p>
+      ) : (
+        <div className="space-y-2">
+          {view.venues.map((row) => {
+            if (row.state !== 'OK') {
+              if (row.state === 'NO_ACCESS') {
+                return (
+                  <div
+                    key={`no-access-${row.venueId}`}
+                    className="border border-grey-mid p-2 font-mono text-xs uppercase text-warning"
+                  >
+                    NO ACCESS — {row.venueName || row.venueId}
+                  </div>
+                )
+              }
+              return (
+                <div
+                  key={`${row.state}-${row.venueId}`}
+                  className="border border-grey-mid p-2 space-y-1"
+                >
+                  <span className="font-mono text-xs uppercase text-white">
+                    {row.venueName || row.venueId}
+                  </span>
+                  <p className="font-mono text-2xs uppercase text-danger">
+                    UNAVAILABLE — {row.error || 'COULD NOT LOAD LIVE STAFF'}
+                  </p>
+                </div>
+              )
+            }
+            const venueView = row.view
+            return (
+              <div
+                key={venueView.venueId || 'ok-venue'}
+                className="border border-grey-mid p-2 space-y-1.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-xs uppercase text-white">
+                    {venueView.venueName || venueView.venueId}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {row.sharedFrom && (
+                      <span className="font-mono text-2xs uppercase border border-info/60 text-info px-1 py-0.5">
+                        SHARED FROM {row.sharedFrom}
+                      </span>
+                    )}
+                    {venueView.truncated && (
+                      <span className="font-mono text-2xs uppercase border border-warning px-1 py-0.5 text-warning">
+                        TRUNCATED
+                      </span>
+                    )}
+                    {venueView.partial && !venueView.truncated && (
+                      <span className="font-mono text-2xs uppercase border border-warning px-1 py-0.5 text-warning">
+                        PARTIAL
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  {venueView.date} · CLOCKED IN {venueView.clockedInCount} · ROSTER{' '}
+                  {venueView.rosterCount}
+                </p>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                  {venueView.totals.rosteredHours !== undefined && (
+                    <div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">ROSTERED</div>
+                      <div className="font-mono text-xs text-white">
+                        {formatHours(venueView.totals.rosteredHours)}
+                        {typeof venueView.totals.rosteredCost === 'number'
+                          ? ` · ${money(venueView.totals.rosteredCost)}`
+                          : ''}
+                      </div>
+                    </div>
+                  )}
+                  {venueView.totals.actualHours !== undefined && (
+                    <div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">ACTUAL</div>
+                      <div className="font-mono text-xs text-white">
+                        {formatHours(venueView.totals.actualHours)}
+                        {typeof venueView.totals.actualCost === 'number'
+                          ? ` · ${money(venueView.totals.actualCost)}`
+                          : ''}
+                      </div>
+                    </div>
+                  )}
+                  {venueView.totals.varianceHours !== undefined && (
+                    <div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">VARIANCE</div>
+                      <div className="font-mono text-xs text-white">
+                        {signedHours(venueView.totals.varianceHours)}
+                        {typeof venueView.totals.varianceCost === 'number'
+                          ? ` · ${signedMoney(venueView.totals.varianceCost)}`
+                          : ''}
+                      </div>
+                    </div>
+                  )}
+                  {venueView.totals.labourPercent !== undefined && (
+                    <div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">LABOUR %</div>
+                      <div className="font-mono text-xs text-white">
+                        {venueView.totals.labourPercent === null
+                          ? '—'
+                          : `${venueView.totals.labourPercent.toFixed(1)}%`}
+                      </div>
+                    </div>
+                  )}
+                  {typeof venueView.salesGross === 'number' && (
+                    <div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">SALES</div>
+                      <div className="font-mono text-xs text-white">{money(venueView.salesGross)}</div>
+                    </div>
+                  )}
+                </div>
+                <p
+                  className={`font-mono text-2xs uppercase ${
+                    venueView.posStatus === 'OK'
+                      ? 'text-grey-light'
+                      : venueView.posStatus === 'NO_ACCESS' || venueView.posStatus === 'NOT_CONNECTED'
+                        ? 'text-grey-light'
+                        : 'text-warning'
+                  }`}
+                >
+                  {compactPosState(venueView)}
+                </p>
+                {typeof venueView.unlinkedClerks === 'number' && venueView.unlinkedClerks > 0 && (
+                  <p className="font-mono text-2xs uppercase text-grey-light">
+                    {venueView.unlinkedClerks} CLERK
+                    {venueView.unlinkedClerks === 1 ? '' : 'S'} NOT LINKED TO STAFF
+                  </p>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </Panel>
+  )
+}
+
 export function LiveStaffWidget({
   result,
   onRefresh,
@@ -543,6 +871,16 @@ export function LiveStaffWidget({
         <Header onRefresh={onRefresh} />
         <p className="font-mono text-xs uppercase text-warning">{result.message}</p>
       </Panel>
+    )
+  }
+
+  if (result.status === 'ALL_VENUES') {
+    return (
+      <AllVenuesLiveStaffPanel
+        view={result.view}
+        onRefresh={onRefresh}
+        locationLabel={locationLabel}
+      />
     )
   }
 

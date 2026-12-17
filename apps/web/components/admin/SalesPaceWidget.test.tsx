@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { SalesPaceWidget } from '@/components/admin/SalesPaceWidget'
 import type { SalesPaceOpenHours, SalesPacePayload } from '@/lib/sales-pace'
-import type { SwiftPosSalesSummaryView } from '@/lib/swiftpos-sales-summary'
+import type {
+  SwiftPosSalesSummaryAllVenuesView,
+  SwiftPosSalesSummaryView,
+} from '@/lib/swiftpos-sales-summary'
 import { WIDGET_HELP } from '@/lib/widget-help'
 
 function pace(overrides: Partial<SalesPacePayload> = {}): SalesPacePayload {
@@ -707,5 +710,228 @@ describe('SalesPaceWidget — metric explanations (#497)', () => {
     expect(screen.getByRole('tooltip').textContent).toContain(
       WIDGET_HELP['SALES_PACE.LOCATION_NOTE'].body,
     )
+  })
+})
+
+describe('SalesPaceWidget — ALL VENUES (#494)', () => {
+  function venueView(
+    venueId: string,
+    venueName: string,
+    overrides: Partial<SwiftPosSalesSummaryView> = {},
+  ): SwiftPosSalesSummaryView {
+    return view({
+      venueId,
+      venueName,
+      fetchedAt: '2026-12-15T01:01:00.000Z',
+      ...overrides,
+    })
+  }
+
+  function allVenuesView(
+    overrides: Partial<SwiftPosSalesSummaryAllVenuesView> = {},
+  ): SwiftPosSalesSummaryAllVenuesView {
+    return {
+      generatedAt: '2026-12-15T01:10:00.000Z',
+      refreshMinutes: 5,
+      appliedLocations: [],
+      venues: [
+        {
+          state: 'OK',
+          sharedFrom: null,
+          view: venueView('v1', 'VENUE ONE', {
+            totals: { gross: 5000, net: 4347.83, gst: 652.17, receipts: 100, qty: 120, avg: 50 },
+            pace: pace(),
+          }),
+        },
+        {
+          state: 'OK',
+          sharedFrom: 'SOURCE VENUE',
+          view: venueView('v2', 'VENUE TWO', {
+            date: '2026-12-16',
+            fetchedAt: '2026-12-15T01:02:00.000Z',
+            totals: { gross: 4000, net: 3478.26, gst: 521.74, receipts: 80, qty: 100, avg: 50 },
+            pace: pace({
+              budget: null,
+              monthToDate: {
+                from: '2026-12-01',
+                to: '2026-12-15',
+                budgetAmount: null,
+                actualGross: null,
+                salesOk: false,
+              },
+            }),
+          }),
+        },
+        {
+          state: 'OK',
+          sharedFrom: 'VENUE ONE',
+          view: venueView('v3', 'VENUE THREE', {
+            totals: { gross: 9999, net: 8694.78, gst: 1304.22, receipts: 10, qty: 10, avg: 999.9 },
+            pace: pace({ budget: { date: '2026-12-15', amount: 9999 } }),
+          }),
+        },
+      ],
+      totals: { gross: 9000, net: 7826.09, gst: 1173.91, receipts: 180, qty: 220, avg: 50 },
+      partial: false,
+      complete: true,
+      truncated: false,
+      ...overrides,
+    }
+  }
+
+  it('renders per-venue budget rows, an overall total strip and no hourly chart', () => {
+    const viewWithErrors = allVenuesView({
+      venues: [
+        ...allVenuesView().venues,
+        {
+          state: 'ERROR',
+          venueId: 'v4',
+          venueName: 'VENUE FOUR',
+          sharedFrom: null,
+          error: 'COULD NOT REACH SWIFTDOSNET',
+        },
+        {
+          state: 'NO_ACCESS',
+          venueId: 'v5',
+          venueName: 'VENUE FIVE',
+          sharedFrom: null,
+          error: 'NO ACCESS',
+        },
+      ],
+      partial: true,
+      complete: false,
+    })
+    render(
+      <SalesPaceWidget
+        result={{ status: 'ALL_VENUES', view: viewWithErrors }}
+        lastUpdatedAt={new Date(2026, 11, 15, 1, 10).getTime()}
+        locationLabel="MAIN BAR"
+      />,
+    )
+
+    expect(screen.getByText('SALES VS BUDGET')).toBeTruthy()
+    expect(screen.getByText('LAST UPDATED 01:01')).toBeTruthy()
+    expect(screen.getByText('PARTIAL')).toBeTruthy()
+    expect(screen.getByText('BUDGETS ARE VENUE-WIDE — NOT SPLIT BY SWIFT POS LOCATION')).toBeTruthy()
+    expect(screen.getByText('SALES: MAIN BAR · BUDGET: VENUE-WIDE (NO PER-LOCATION BUDGET)')).toBeTruthy()
+    expect(screen.getByText('VENUE')).toBeTruthy()
+    expect(screen.getByText('TODAY SALES')).toBeTruthy()
+    expect(screen.getByText('BUDGET')).toBeTruthy()
+    expect(screen.getByText('PACE')).toBeTruthy()
+    expect(screen.getByText('BUDGET ACHIEVED')).toBeTruthy()
+    expect(screen.getByText('MONTH TO DATE')).toBeTruthy()
+    expect(screen.getByText('SELECT A VENUE FOR THE HOURLY CHART.')).toBeTruthy()
+    expect(screen.queryByText('HOURLY SALES — GROSS')).toBeNull()
+    expect(screen.queryByRole('img', { name: 'HOURLY SALES' })).toBeNull()
+
+    // Per-venue pace/achievement and MTD blocks.
+    expect(screen.getAllByText('AHEAD').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('62.5%').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('NO BUDGET').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('SHARED FROM VENUE ONE').length).toBeGreaterThan(0)
+    // Overall row excludes both shared receiver rows (v2 and v3); only v1 contributes.
+    expect(screen.getByText('PARTIAL TOTAL — 2 VENUES UNAVAILABLE')).toBeTruthy()
+    expect(screen.getAllByText('$5000.00').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText('$8000.00').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText('62.5%').length).toBeGreaterThanOrEqual(2)
+    expect(
+      screen.getAllByText('1 DEC – 15 DEC · $9500.00 / $20000.00 · 47.5%').length,
+    ).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('NO ACCESS — VENUE FIVE')).toBeTruthy()
+    expect(screen.getByText('VENUE FOUR')).toBeTruthy()
+    expect(screen.getByText('UNAVAILABLE — COULD NOT REACH SWIFTDOSNET')).toBeTruthy()
+  })
+
+  it('shows a combined total when every venue is complete and handles no budgets', () => {
+    const viewComplete = allVenuesView({
+      venues: [
+        {
+          state: 'OK',
+          sharedFrom: null,
+          view: venueView('v1', 'VENUE ONE', {
+            totals: { gross: 5000, net: 4347.83, gst: 652.17, receipts: 100, qty: 120, avg: 50 },
+            pace: pace(),
+          }),
+        },
+      ],
+    })
+    const { rerender } = render(
+      <SalesPaceWidget
+        result={{ status: 'ALL_VENUES', view: viewComplete }}
+        lastUpdatedAt={new Date(2026, 11, 15, 1, 10).getTime()}
+      />,
+    )
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+    expect(screen.getByText('COMBINED TOTAL — ALL VENUES')).toBeTruthy()
+    expect(screen.queryByText(/PARTIAL TOTAL/)).toBeNull()
+    // One venue: total sales $5000.00, total budget $8000.00, 62.5% achieved.
+    expect(screen.getAllByText('$5000.00').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText('62.5%').length).toBeGreaterThanOrEqual(2)
+
+    rerender(
+      <SalesPaceWidget
+        result={{
+          status: 'ALL_VENUES',
+          view: allVenuesView({
+            venues: [
+              {
+                state: 'OK',
+                sharedFrom: null,
+                view: venueView('v1', 'VENUE ONE', {
+                  totals: { gross: 100, net: 86.96, gst: 13.04, receipts: 2, qty: 2, avg: 50 },
+                  pace: pace({
+                    budget: null,
+                    monthToDate: {
+                      from: '2026-12-01',
+                      to: '2026-12-15',
+                      budgetAmount: null,
+                      actualGross: null,
+                      salesOk: false,
+                    },
+                  }),
+                }),
+              },
+            ],
+          }),
+        }}
+        lastUpdatedAt={new Date(2026, 11, 15, 1, 10).getTime()}
+      />,
+    )
+    expect(screen.getByText('NO BUDGET')).toBeTruthy()
+    expect(screen.getAllByText('—').length).toBeGreaterThan(0)
+    expect(screen.queryByText('62.5%')).toBeNull()
+    expect(screen.queryByText(/NO BUDGET ACCESS/)).toBeNull()
+  })
+
+  it('renders empty and all-denied breakdowns safely', () => {
+    const { rerender } = render(
+      <SalesPaceWidget
+        result={{ status: 'ALL_VENUES', view: allVenuesView({ venues: [] }) }}
+        lastUpdatedAt={new Date(2026, 11, 15, 1, 10).getTime()}
+      />,
+    )
+    expect(screen.getByText('NO VENUES AVAILABLE.')).toBeTruthy()
+    expect(screen.getByText('SELECT A VENUE FOR THE HOURLY CHART.')).toBeTruthy()
+
+    rerender(
+      <SalesPaceWidget
+        result={{
+          status: 'ALL_VENUES',
+          view: allVenuesView({
+            venues: [
+              { state: 'NO_ACCESS', venueId: 'v1', venueName: 'VENUE ONE', sharedFrom: null, error: 'NO ACCESS' },
+              { state: 'ERROR', venueId: 'v2', venueName: 'VENUE TWO', sharedFrom: null, error: 'BOOM' },
+            ],
+            totals: { gross: 0, net: 0, gst: 0, receipts: 0, qty: 0, avg: null },
+            partial: true,
+            complete: false,
+          }),
+        }}
+        lastUpdatedAt={new Date(2026, 11, 15, 1, 10).getTime()}
+      />,
+    )
+    expect(screen.getByText('NO ACCESS — VENUE ONE')).toBeTruthy()
+    expect(screen.getByText('UNAVAILABLE — BOOM')).toBeTruthy()
+    expect(screen.getByText('PARTIAL TOTAL — 2 VENUES UNAVAILABLE')).toBeTruthy()
   })
 })

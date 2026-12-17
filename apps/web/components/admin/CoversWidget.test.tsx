@@ -2,7 +2,7 @@ import type { ComponentProps } from 'react'
 import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { CoversWidget } from '@/components/admin/CoversWidget'
-import type { CoversVsBookingsView } from '@/lib/covers-vs-bookings'
+import type { CoversAllVenuesView, CoversVsBookingsView } from '@/lib/covers-vs-bookings'
 import { WIDGET_HELP } from '@/lib/widget-help'
 
 const NOW = new Date('2026-12-15T01:06:00.000Z')
@@ -248,5 +248,188 @@ describe('CoversWidget location filter caption (#443)', () => {
   it('omits the caption when no location filter is selected', () => {
     renderOk()
     expect(screen.queryByText(/BOOKED PAX: VENUE-WIDE/)).toBeNull()
+  })
+})
+
+describe('CoversWidget — ALL VENUES (#494)', () => {
+  function venueView(venueId: string, venueName: string, overrides: Partial<CoversVsBookingsView> = {}) {
+    return view({
+      venueId,
+      venueName,
+      fetchedAt: '2026-12-15T01:01:00.000Z',
+      ...overrides,
+    })
+  }
+
+  function allVenuesView(overrides: Partial<CoversAllVenuesView> = {}): CoversAllVenuesView {
+    return {
+      generatedAt: '2026-12-15T01:10:00.000Z',
+      refreshMinutes: 5,
+      appliedLocations: [],
+      venues: [
+        {
+          state: 'OK',
+          sharedFrom: null,
+          view: venueView('v1', 'VENUE ONE', {
+            fetchedAt: '2026-12-15T01:01:00.000Z',
+            bookedPax: 30,
+            posCovers: 42,
+            walkIns: 12,
+            receipts: 18,
+            gross: 510.5,
+            spendPerCover: 12.15,
+          }),
+        },
+        {
+          state: 'OK',
+          sharedFrom: 'SOURCE VENUE',
+          view: venueView('v2', 'VENUE TWO', {
+            date: '2026-12-16',
+            fetchedAt: '2026-12-15T01:02:00.000Z',
+            bookedPax: 20,
+            posCovers: 18,
+            walkIns: -2,
+            receipts: 8,
+            gross: 260.5,
+            spendPerCover: 14.47,
+          }),
+        },
+        {
+          state: 'ERROR',
+          venueId: 'v3',
+          venueName: 'VENUE THREE',
+          sharedFrom: null,
+          error: 'COULD NOT REACH SWIFTDOSNET',
+        },
+        {
+          state: 'NO_ACCESS',
+          venueId: 'v4',
+          venueName: 'VENUE FOUR',
+          sharedFrom: null,
+          error: 'NO ACCESS',
+        },
+      ],
+      totals: {
+        bookedPax: 50,
+        posCovers: 60,
+        adultCovers: 56,
+        childCovers: 4,
+        receipts: 26,
+        gross: 771,
+        coversPerReceipt: 2.31,
+        spendPerCover: 12.85,
+        walkIns: 10,
+        counterOnly: false,
+      },
+      partial: true,
+      complete: false,
+      truncated: false,
+      ...overrides,
+    }
+  }
+
+  it('renders per-venue rows, combined total strip, shared badge and failed/denied rows', () => {
+    render(
+      <CoversWidget
+        result={{ status: 'ALL_VENUES', view: allVenuesView() }}
+        lastUpdatedAt={NOW.getTime()}
+        now={NOW}
+        locationLabel="MAIN BAR"
+      />,
+    )
+
+    expect(screen.getByText('COVERS VS BOOKINGS')).toBeTruthy()
+    expect(screen.getByText('LAST UPDATED 01:01')).toBeTruthy()
+    expect(screen.getByText('PARTIAL')).toBeTruthy()
+    expect(screen.getByText('POS COVERS: MAIN BAR · BOOKED PAX: VENUE-WIDE')).toBeTruthy()
+    expect(screen.getByText('PARTIAL TOTAL — 2 VENUES UNAVAILABLE')).toBeTruthy()
+    expect(screen.queryByText('COMBINED TOTAL — ALL VENUES')).toBeNull()
+    expect(screen.getByText('VENUE')).toBeTruthy()
+    expect(screen.getAllByText('BOOKED PAX').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('POS COVERS').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('WALK-INS').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('RECEIPTS').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('SPEND / COVER').length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/VENUE ONE/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/VENUE TWO/).length).toBeGreaterThan(0)
+    expect(screen.getByText('SHARED FROM SOURCE VENUE')).toBeTruthy()
+    expect(screen.getByText(/2026-12-16/)).toBeTruthy()
+    // Combined totals recomputed from the two non-shared venues.
+    expect(screen.getByText('$12.85')).toBeTruthy()
+    expect(screen.getByText('+10')).toBeTruthy()
+    // Venue TWO has negative walk-ins (−2), rendered signed and warned.
+    expect(screen.getByText('-2')).toBeTruthy()
+    expect(screen.getByText('NO ACCESS — VENUE FOUR')).toBeTruthy()
+    expect(screen.getByText('VENUE THREE')).toBeTruthy()
+    expect(screen.getByText('UNAVAILABLE — COULD NOT REACH SWIFTDOSNET')).toBeTruthy()
+  })
+
+  it('shows COMPLETE and a combined total when every venue is OK', () => {
+    const base = allVenuesView()
+    render(
+      <CoversWidget
+        result={{
+          status: 'ALL_VENUES',
+          view: allVenuesView({
+            venues: base.venues.slice(0, 2),
+            partial: false,
+            complete: true,
+          }),
+        }}
+        lastUpdatedAt={NOW.getTime()}
+        now={NOW}
+      />,
+    )
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+    expect(screen.getByText('COMBINED TOTAL — ALL VENUES')).toBeTruthy()
+    expect(screen.queryByText(/PARTIAL TOTAL/)).toBeNull()
+    expect(screen.getByText('SHARED FROM SOURCE VENUE')).toBeTruthy()
+  })
+
+  it('renders empty and all-denied breakdowns safely', () => {
+    const emptyTotals = {
+      bookedPax: null,
+      posCovers: null,
+      adultCovers: null,
+      childCovers: null,
+      receipts: null,
+      gross: null,
+      coversPerReceipt: null,
+      spendPerCover: null,
+      walkIns: null,
+      counterOnly: false,
+    }
+    const { rerender } = render(
+      <CoversWidget
+        result={{
+          status: 'ALL_VENUES',
+          view: allVenuesView({ venues: [], totals: emptyTotals, partial: false, complete: true }),
+        }}
+        lastUpdatedAt={NOW.getTime()}
+        now={NOW}
+      />,
+    )
+    expect(screen.getByText('NO VENUES AVAILABLE.')).toBeTruthy()
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+
+    rerender(
+      <CoversWidget
+        result={{
+          status: 'ALL_VENUES',
+          view: allVenuesView({
+            venues: [
+              { state: 'NO_ACCESS', venueId: 'v1', venueName: 'VENUE ONE', sharedFrom: null, error: 'NO ACCESS' },
+            ],
+            totals: emptyTotals,
+            partial: true,
+            complete: false,
+          }),
+        }}
+        lastUpdatedAt={NOW.getTime()}
+        now={NOW}
+      />,
+    )
+    expect(screen.getByText('NO ACCESS — VENUE ONE')).toBeTruthy()
+    expect(screen.getByText('PARTIAL TOTAL — 1 VENUE UNAVAILABLE')).toBeTruthy()
   })
 })

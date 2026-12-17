@@ -19,8 +19,19 @@ import Link from 'next/link'
 import { Panel } from '@/components/ui/Panel'
 import { MetricLabel } from '@/components/ui/InfoTip'
 import { DataFreshness } from '@/components/admin/DataFreshness'
-import { formatRefreshFailed } from '@/lib/dashboard-refresh'
-import type { CoversVsBookingsResult, CoversVsBookingsView } from '@/lib/covers-vs-bookings'
+import { formatVenueClock } from '@/lib/data-health'
+import { formatClockTime, formatRefreshFailed } from '@/lib/dashboard-refresh'
+import {
+  aggregateStatus,
+  allVenuesTotalNote,
+  oldestFetchedAt,
+} from '@/lib/dashboard-all-venues'
+import {
+  coversAllVenuesMetrics,
+  type CoversAllVenuesView,
+  type CoversVsBookingsResult,
+  type CoversVsBookingsView,
+} from '@/lib/covers-vs-bookings'
 
 const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
 
@@ -70,6 +81,240 @@ function StatePanel({
         COVERS VS BOOKINGS
       </h3>
       {children}
+    </Panel>
+  )
+}
+
+function firstOkCoversVenue(view: CoversAllVenuesView): CoversVsBookingsView | null {
+  for (const row of view.venues) {
+    if (row.state === 'OK') return row.view
+  }
+  return null
+}
+
+function AllVenuesCoversPanel({
+  view,
+  error,
+  lastUpdatedAt,
+  locationLabel,
+}: {
+  view: CoversAllVenuesView
+  error?: string | null
+  lastUpdatedAt?: number | null
+  locationLabel?: string | null
+}) {
+  const metrics = coversAllVenuesMetrics(view.venues)
+  const status = aggregateStatus(metrics)
+  const totalNote = allVenuesTotalNote(metrics)
+  const firstVenue = firstOkCoversVenue(view)
+  const firstDate = firstVenue?.date ?? null
+  const oldest = oldestFetchedAt(
+    view.venues.map((row) => ({ fetchedAt: row.state === 'OK' ? row.view.fetchedAt : null })),
+  )
+  const updated = oldest
+    ? firstVenue
+      ? formatVenueClock(oldest, firstVenue.timezone)
+      : formatClockTime(Date.parse(oldest))
+    : lastUpdatedAt
+      ? formatClockTime(lastUpdatedAt)
+      : '—'
+  const statusClass =
+    status === 'COMPLETE'
+      ? 'border-success text-success'
+      : status === 'PARTIAL'
+        ? 'border-warning text-warning'
+        : 'border-danger text-danger'
+
+  return (
+    <Panel padding="lg" className="h-full space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="font-mono text-sm uppercase tracking-wider text-grey-light">
+            COVERS VS BOOKINGS
+          </h3>
+          {updated && (
+            <p className="font-mono text-2xs uppercase mt-0.5 text-grey-light">
+              LAST UPDATED {updated}
+            </p>
+          )}
+        </div>
+        <span className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${statusClass}`}>
+          {status}
+        </span>
+      </div>
+
+      {error && (
+        <p role="status" className="font-mono text-2xs uppercase text-warning">
+          {lastUpdatedAt !== null && lastUpdatedAt !== undefined
+            ? formatRefreshFailed(lastUpdatedAt)
+            : `REFRESH FAILED — ${error}`}
+        </p>
+      )}
+
+      <div className="space-y-1">
+        {locationLabel && (
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            POS COVERS: {locationLabel} · BOOKED PAX: VENUE-WIDE
+          </p>
+        )}
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          COVERS ARE A RECEIPT-HEADER FACT — COUNTER AND TAKEAWAY RECEIPTS CARRY NONE.
+        </p>
+      </div>
+
+      <div className="border border-grey-mid p-3 space-y-2">
+        <p className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+          {totalNote ?? 'COMBINED TOTAL — ALL VENUES'}
+        </p>
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <div>
+            <MetricLabel
+              helpId="COVERS.BOOKED_PAX"
+              className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+            >
+              BOOKED PAX
+            </MetricLabel>
+            <div className="font-mono text-sm text-white font-bold">{count(view.totals.bookedPax)}</div>
+          </div>
+          <div>
+            <MetricLabel
+              helpId="COVERS.POS_COVERS"
+              className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+            >
+              POS COVERS
+            </MetricLabel>
+            <div className="font-mono text-sm text-white font-bold">{count(view.totals.posCovers)}</div>
+          </div>
+          <div>
+            <MetricLabel
+              helpId="COVERS.WALK_INS"
+              className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+            >
+              WALK-INS
+            </MetricLabel>
+            <div
+              className={`font-mono text-sm font-bold ${
+                view.totals.walkIns !== null && view.totals.walkIns < 0
+                  ? 'text-warning'
+                  : 'text-white'
+              }`}
+            >
+              {signed(view.totals.walkIns)}
+            </div>
+          </div>
+          <div>
+            <MetricLabel
+              helpId="COVERS.RECEIPTS"
+              className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+            >
+              RECEIPTS
+            </MetricLabel>
+            <div className="font-mono text-sm text-white font-bold">{count(view.totals.receipts)}</div>
+          </div>
+          <div>
+            <MetricLabel
+              helpId="COVERS.SPEND_PER_COVER"
+              className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+            >
+              SPEND / COVER
+            </MetricLabel>
+            <div className="font-mono text-sm text-white font-bold">
+              {money(view.totals.spendPerCover)}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {view.venues.length === 0 ? (
+        <p className="font-mono text-xs uppercase text-grey-light">NO VENUES AVAILABLE.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <div className="min-w-[700px] space-y-1">
+            <div className="grid grid-cols-[minmax(0,1.6fr)_repeat(5,minmax(0,1fr))] gap-2 px-2 pb-1 border-b border-grey-mid font-mono text-2xs uppercase tracking-wider text-grey-light">
+              <span>VENUE</span>
+              <span>BOOKED PAX</span>
+              <span>POS COVERS</span>
+              <span>WALK-INS</span>
+              <span>RECEIPTS</span>
+              <span>SPEND / COVER</span>
+            </div>
+            {view.venues.map((row) => {
+              if (row.state !== 'OK') {
+                if (row.state === 'NO_ACCESS') {
+                  return (
+                    <div
+                      key={`no-access-${row.venueId}`}
+                      className="border border-grey-mid p-2 font-mono text-xs uppercase text-warning"
+                    >
+                      NO ACCESS — {row.venueName || row.venueId}
+                    </div>
+                  )
+                }
+                return (
+                  <div
+                    key={`${row.state}-${row.venueId}`}
+                    className="border border-grey-mid p-2 space-y-1"
+                  >
+                    <span className="font-mono text-xs uppercase text-white">
+                      {row.venueName || row.venueId}
+                    </span>
+                    <p className="font-mono text-2xs uppercase text-danger">
+                      UNAVAILABLE — {row.error || 'COULD NOT LOAD COVERS VS BOOKINGS'}
+                    </p>
+                  </div>
+                )
+              }
+              const venueView = row.view
+              const showDate = Boolean(firstDate && venueView.date && venueView.date !== firstDate)
+              return (
+                <div
+                  key={venueView.venueId || 'ok-venue'}
+                  className="grid grid-cols-[minmax(0,1.6fr)_repeat(5,minmax(0,1fr))] gap-2 items-center px-2 py-2 border-b border-grey-mid/50"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-mono text-xs uppercase text-white truncate">
+                      {venueView.venueName || venueView.venueId}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {row.sharedFrom && (
+                        <span className="font-mono text-2xs uppercase border border-info/60 text-info px-1 py-0.5">
+                          SHARED FROM {row.sharedFrom}
+                        </span>
+                      )}
+                      {showDate && (
+                        <span className="font-mono text-2xs uppercase text-grey-light">
+                          {venueView.date}
+                        </span>
+                      )}
+                      {venueView.truncated && (
+                        <span className="font-mono text-2xs uppercase text-warning">TRUNCATED</span>
+                      )}
+                      {venueView.partial && !venueView.truncated && (
+                        <span className="font-mono text-2xs uppercase text-warning">PARTIAL</span>
+                      )}
+                    </div>
+                  </div>
+                  <span className="font-mono text-xs text-white">{count(venueView.bookedPax)}</span>
+                  <span className="font-mono text-xs text-white">{count(venueView.posCovers)}</span>
+                  <span
+                    className={`font-mono text-xs font-bold ${
+                      venueView.walkIns !== null && venueView.walkIns < 0
+                        ? 'text-warning'
+                        : 'text-white'
+                    }`}
+                  >
+                    {signed(venueView.walkIns)}
+                  </span>
+                  <span className="font-mono text-xs text-white">{count(venueView.receipts)}</span>
+                  <span className="font-mono text-xs text-white">
+                    {money(venueView.spendPerCover)}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
     </Panel>
   )
 }
@@ -157,6 +402,17 @@ export function CoversWidget({
         </p>
         <SettingsLink />
       </StatePanel>
+    )
+  }
+
+  if (result.status === 'ALL_VENUES') {
+    return (
+      <AllVenuesCoversPanel
+        view={result.view}
+        error={error}
+        lastUpdatedAt={lastUpdatedAt}
+        locationLabel={locationLabel}
+      />
     )
   }
 

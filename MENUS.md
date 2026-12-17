@@ -621,9 +621,15 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   `fetchClerkSales` call `GET /api/analytics/sales?groupBy=clerk&from=day&to=day`
   (default ALL locations/terminals; 1,000-row cap + `truncated`; vendor `totals`
   kept as the full-set total and never reconciled against a capped page).
-- Route `GET /api/admin/dashboard/live-staff` (`no-store`, session auth;
-  `requireScopedVenueId` — ADMIN on ALL VENUES gets `needsVenue`/`VENUE_REQUIRED`
-  instead of the home venue). The POS pull (clerk sales + `/api/lookups` clerks)
+- Route `GET /api/admin/dashboard/live-staff` (`no-store`, session auth; under
+  ADMIN ALL VENUES (`isAllVenuesScope`) returns 200 `state: 'ALL_VENUES'` with
+  one compact row per accessible venue and combined totals instead of the home
+  venue; other scopes still use `requireScopedVenueId` and `needsVenue` /
+  `VENUE_REQUIRED` when no venue resolves). The ALL payload omits full
+  clocked-in/roster/sales lists per venue, checks grants per venue, excludes
+  `SHARED FROM` receivers from combined totals, omits combined wage fields
+  when a contributing venue lacks `team.payroll.view`, and isolates per-venue
+  failures into `AUTH_FAILED`/`UNAVAILABLE`/`ERROR` rows. The POS pull (clerk sales + `/api/lookups` clerks)
   uses the shared #374 ~60 s route cache keyed by venue + local day + non-secret
   connection fingerprint, success-only, `refresh=1` bypass, original
   `fetchedAt` preserved. Permission stripping at the resolved venue via
@@ -678,8 +684,11 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   `COMPLETE` / `PARTIAL` / `TRUNCATED` is shown honestly: a truncated row page
   still uses the vendor `totals` for the all-locations figures (unconfigured
   venues), and a truncated page missing vendor totals is marked
-  partial/incomplete. Hidden without `ops.inventory.view`; ADMIN on ALL VENUES
-  sees SELECT A VENUE; no URL, identity blocked, auth failure and vendor outage
+  partial/incomplete. Hidden without `ops.inventory.view`; under ADMIN ALL
+  VENUES shows one block per accessible venue plus a combined total strip
+  (`PARTIAL TOTAL` when a venue is unavailable, `SHARED FROM` receivers
+  excluded), NO ACCESS / UNAVAILABLE rows and the location filter applied per
+  venue; no URL, identity blocked, auth failure and vendor outage
   states are handled without fake empty sales. `LAST UPDATED` is the vendor
   read time (venue timezone) and failures keep the last good data.
 - **`Venue.swiftPosSalesRefreshMinutes Int? @default(5)`** (additive): the
@@ -701,8 +710,12 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   502 unavailable, groupBy contract drift → ERROR; read-only, no vendor
   writes).
 - **Route `GET /api/admin/swiftpos/sales/summary`**: session → `guardAccess`
-  (`ops.inventory.view`) → strict `requireScopedVenueId` (MANAGER venue-locked;
-  ADMIN ALL VENUES → 200 `{ state: 'SELECT_VENUE' }`, never the home venue) →
+  (`ops.inventory.view`) → ADMIN ALL VENUES with no explicit `venueId` → 200
+  `state: 'ALL_VENUES'` (one row per accessible venue reusing the single-venue
+  logic/caches, venue-scoped grants, combined totals excluding `SHARED FROM`
+  receivers, isolated `NO_ACCESS`/`NOT_CONFIGURED`/`AUTH_FAILED`/`ERROR` rows,
+  location filter per venue), otherwise strict `requireScopedVenueId` (MANAGER
+  venue-locked; legacy `SELECT_VENUE` never falls back to the home venue) →
   `canAccessAtVenue` at the returned venue → venue-local trading day from
   `swiftPosTradingDayStart` → identity guard BEFORE the ~60 s shared route
   cache (venue + date + non-secret connection fingerprint, success-only,
@@ -834,8 +847,10 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   `DataFreshness`/`describeCompleteness` primitive; PARTIAL means the local
   booked-pax half was unreadable (walk-ins null). Hidden when SwiftPOS is not
   connected and in the grid/CUSTOMIZE without `ops.inventory.view` (restricted
-  managers need `ops.inventory.view` at the venue — 403 otherwise); ADMIN on
-  ALL VENUES sees SELECT A VENUE.
+  managers need `ops.inventory.view` at the venue — 403 otherwise); under ADMIN
+  ALL VENUES shows one row per accessible venue plus a combined total strip,
+  `SHARED FROM` receivers excluded, NO ACCESS / UNAVAILABLE rows and the
+  location filter applied per venue.
   No URL, identity blocked (`AUTH_FAILED`), vendor error (502 `ERROR`, last
   good data retained) and empty states are handled without fake numbers. The
   #374 coordinator runs it as a non-blocking source on the venue's
@@ -853,8 +868,12 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   the receipt-header caveat. The vendor day buckets use its 05:00 window, so
   the one-hour edge is the documented boundary assumption.
 - **Route `GET /api/admin/dashboard/covers`**: session → `guardAccess`
-  (`ops.inventory.view`) → strict `requireScopedVenueId` (MANAGER venue-locked;
-  ADMIN ALL VENUES → 200 `{ state: 'SELECT_VENUE' }`, never the home venue) →
+  (`ops.inventory.view`) → ADMIN ALL VENUES with no explicit `venueId` → 200
+  `state: 'ALL_VENUES'` (one row per accessible venue reusing the single-venue
+  logic/caches, venue-scoped grants, combined totals excluding `SHARED FROM`
+  receivers, isolated `NO_ACCESS`/`NOT_CONFIGURED`/`AUTH_FAILED`/`ERROR` rows,
+  location filter per venue), otherwise strict `requireScopedVenueId` (MANAGER
+  venue-locked; legacy `SELECT_VENUE` never falls back to the home venue) →
   `canAccessAtVenue` at the resolved venue → venue/trading day → identity guard
   BEFORE the cache. Reuses the #310 `runSwiftPosCoversReport` helper/parser and
   the SAME `swiftPosCoversCache` (~60 s, success-only, single-flight, key =

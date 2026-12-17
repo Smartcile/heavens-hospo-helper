@@ -671,6 +671,87 @@ describe('GET /api/admin/dashboard/widgets SwiftPOS location options (#443)', ()
     const body = await res.json()
     expect(body.swiftPosLocationOptions).toEqual([])
   })
+
+  it('unions the accessible venues configured location options under ADMIN ALL VENUES (#494)', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.venue.findUnique.mockResolvedValueOnce({
+      timezone: 'Pacific/Auckland',
+      swiftPosLastCheck: SNAPSHOT,
+      swiftPosLocationIds: ['1'],
+    })
+    prisma.venue.findMany.mockResolvedValueOnce([
+      {
+        id: 'v1',
+        name: 'VENUE 1',
+        swiftPosLastCheck: {
+          options: {
+            locations: [
+              { id: '1', name: 'MAIN BAR' },
+              { id: '2', name: '' },
+            ],
+            terminals: [],
+          },
+        },
+        swiftPosLocationIds: ['1', '2'],
+      },
+      {
+        id: 'v2',
+        name: 'VENUE 2',
+        swiftPosLastCheck: {
+          options: {
+            locations: [
+              { id: '02', name: 'EVENTS' },
+              { id: '3', name: 'UPSTAIRS' },
+            ],
+            terminals: [],
+          },
+        },
+        swiftPosLocationIds: ['2', '3', '1'],
+      },
+    ])
+    const res = await GET(
+      new NextRequest('http://localhost/api/admin/dashboard/widgets', {
+        headers: { cookie: 'admin-active-venue=all' },
+      }),
+    )
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.swiftPosLocationOptions).toEqual([
+      { id: '1', name: 'MAIN BAR' },
+      { id: '2', name: 'EVENTS' },
+      { id: '3', name: 'UPSTAIRS' },
+    ])
+    expect(prisma.venue.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: { in: ['v1', 'v2'] } }),
+      }),
+    )
+  })
+
+  it('keeps the home venue location options for a manager with an ALL cookie', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.venue.findUnique.mockResolvedValueOnce({
+      timezone: 'Pacific/Auckland',
+      swiftPosLastCheck: SNAPSHOT,
+      swiftPosLocationIds: ['2'],
+    })
+    const res = await GET(
+      new NextRequest('http://localhost/api/admin/dashboard/widgets', {
+        headers: { cookie: 'admin-active-venue=all' },
+      }),
+    )
+    const body = await res.json()
+    expect(body.swiftPosLocationOptions).toEqual([{ id: '2', name: 'EVENTS' }])
+    expect(prisma.venue.findMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: { in: ['v1', 'v2'] } }),
+      }),
+    )
+  })
 })
 
 describe('GET /api/admin/dashboard/widgets worker permission review (#450)', () => {

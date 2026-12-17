@@ -16,6 +16,7 @@
 import { prisma } from '@hospo-ops/db'
 import type { Session } from 'next-auth'
 import { canAccessAtVenue } from '@/lib/permissions'
+import type { DashboardAccessibleVenueRow } from '@/lib/dashboard-all-venues.server'
 import { canViewHiddenPay } from '@/lib/pay-visibility.server'
 import { localDateKey, zonedTimeToUtc } from '@/lib/weather'
 import {
@@ -71,6 +72,11 @@ export interface LoadLiveStaffInput {
   now?: Date
   /** Selected dashboard SwiftPOS locations (#443); empty = all. */
   locations?: number[]
+  /**
+   * Pre-loaded venue row when called from the ALL VENUES fan-out (#494) —
+   * skips the second venue query. Omitted/null keeps the single-venue lookup.
+   */
+  venue?: DashboardAccessibleVenueRow | null
 }
 
 /** The permission set resolved at the venue whose data is returned. */
@@ -161,22 +167,6 @@ async function loadStaffRows(venueId: string) {
 
 interface PosVenue {
   id: string
-  swiftPosBaseUrl: string | null
-  swiftPosAuthMode?: string | null
-  swiftPosAuthToken?: string | null
-  timezone?: string | null
-  sharingEnabled?: boolean | null
-  sharingScopes?: unknown
-  sharedSwiftPosVenueId?: string | null
-  sharedSwiftPosVenue?: unknown
-  swiftPosTokenUpdatedAt?: Date | string | null
-  swiftPosTradingDayStart?: string | null
-  swiftPosSalesPullTime?: string | null
-  swiftPosSalesRefreshMinutes?: number | null
-  swiftPosDocketRefreshSeconds?: number | null
-  swiftPosLastCheck?: unknown
-  swiftPosClerkGroupMap?: unknown
-  swiftPosLocationIds?: unknown
 }
 
 type ResolvedSwiftPosVenue = Awaited<ReturnType<typeof resolveSwiftPosVenue>>
@@ -392,15 +382,18 @@ async function loadLiveStaffTimeClock(args: {
 export async function loadLiveStaffDashboard(
   input: LoadLiveStaffInput,
 ): Promise<LiveStaffView | null> {
-  const venue = await prisma.venue.findUnique({
-    where: { id: input.venueId },
-    select: {
-      ...SWIFTPOS_CONSUMER_SELECT,
-      swiftPosLastCheck: true,
-      swiftPosClerkGroupMap: true,
-      swiftPosLocationIds: true,
-    },
-  })
+  const venue =
+    input.venue === undefined
+      ? await prisma.venue.findUnique({
+          where: { id: input.venueId },
+          select: {
+            ...SWIFTPOS_CONSUMER_SELECT,
+            swiftPosLastCheck: true,
+            swiftPosClerkGroupMap: true,
+            swiftPosLocationIds: true,
+          },
+        })
+      : input.venue
   if (!venue) return null
 
   const locations = [...new Set(input.locations ?? [])]
@@ -609,6 +602,7 @@ export async function loadLiveStaffDashboard(
     posStatus: access.pos ? pos.posStatus : 'NO_ACCESS',
     fetchedAt: access.pos ? pos.fetchedAt : null,
     appliedLocations: locations,
+    sharedFrom: resolved.ok && resolved.context.shared ? resolved.context.sourceVenueName : null,
   }
   if (access.pos && pos.posMessage) result.posMessage = pos.posMessage
   if (access.clocks && timeClockState) result.timeClock = timeClockState

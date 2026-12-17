@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   fetchCoversReport: vi.fn(),
   resolveSwiftPosIdentity: vi.fn(),
   prisma: {
-    venue: { findUnique: vi.fn() },
+    venue: { findUnique: vi.fn(), findMany: vi.fn() },
     booking: { aggregate: vi.fn() },
     event: { aggregate: vi.fn() },
   },
@@ -35,7 +35,7 @@ import { SwiftPosHttpError } from '@/lib/swiftpos.server'
 import { encryptSecret } from '@/lib/secret-encryption.server'
 import { resetSwiftPosRouteCaches } from '@/lib/swiftpos-route-cache.server'
 
-function session(role: 'ADMIN' | 'MANAGER', homeVenueId: string, availableVenueIds: string[]) {
+function session(role: 'ADMIN' | 'MANAGER' | 'STAFF', homeVenueId: string, availableVenueIds: string[]) {
   return {
     user: { id: 'staff-1', role, venueId: homeVenueId, availableVenueIds },
   }
@@ -129,6 +129,10 @@ beforeEach(() => {
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
     Promise.resolve(venue(where.id)),
   )
+  mocks.prisma.venue.findMany.mockImplementation(
+    ({ where }: { where: { id: { in: string[] } } }) =>
+      Promise.resolve(where.id.in.map((id) => venue(id))),
+  )
   mocks.prisma.booking.aggregate.mockResolvedValue({ _sum: { partySize: 24 } })
   mocks.prisma.event.aggregate.mockResolvedValue({ _sum: { guestCount: 60 } })
 })
@@ -196,23 +200,47 @@ describe('GET /api/admin/dashboard/covers guards and venue scope', () => {
     expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(1)
   })
 
-  it('returns SELECT_VENUE (200, no vendor or local query) for ADMIN on ALL VENUES', async () => {
+  it('returns SELECT_VENUE for a non-ADMIN ALL scope that is not all venues', async () => {
+    mocks.getServerSession.mockResolvedValue(session('STAFF', 'A', ['A']))
     const res = await GET(
       request('/api/admin/dashboard/covers', { 'admin-active-venue': 'all' }),
     )
     const body = await res.json()
-
     expect(res.status).toBe(200)
     expect(body.state).toBe('SELECT_VENUE')
     expect(body.needsVenue).toBe(true)
     expect(body.code).toBe('VENUE_REQUIRED')
     expect(body.error).toBe('SELECT A VENUE IN THE LEFT PANEL')
-    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(mocks.prisma.venue.findMany).not.toHaveBeenCalled()
     expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
-    expect(mocks.resolveSwiftPosIdentity).not.toHaveBeenCalled()
     expect(mocks.fetchCoversReport).not.toHaveBeenCalled()
-    expect(mocks.prisma.booking.aggregate).not.toHaveBeenCalled()
-    expect(mocks.prisma.event.aggregate).not.toHaveBeenCalled()
+  })
+
+  it('keeps the single-venue path for an explicit venueId under the ALL cookie', async () => {
+    const res = await GET(
+      request('/api/admin/dashboard/covers?venueId=B', { 'admin-active-venue': 'all' }),
+    )
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.venueId).toBe('B')
+    expect(mocks.prisma.venue.findMany).not.toHaveBeenCalled()
+    expect(mocks.prisma.venue.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'B' } }),
+    )
+    expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(1)
+  })
+
+  it('never takes a manager into ALL VENUES — their home venue is used', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+    const res = await GET(
+      request('/api/admin/dashboard/covers', { 'admin-active-venue': 'all' }),
+    )
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.venueId).toBe('A')
+    expect(mocks.prisma.venue.findMany).not.toHaveBeenCalled()
   })
 
   it('returns 404 when the venue does not exist', async () => {
@@ -771,5 +799,233 @@ describe('GET /api/admin/dashboard/covers location filter (#443)', () => {
     expect(res.status).toBe(200)
     expect(body.state).toBe('AUTH_FAILED')
     expect(body.posCovers).toBeUndefined()
+  })
+})
+
+describe('GET /api/admin/dashboard/covers ALL VENUES (#494)', () => {
+  const url = '/api/admin/dashboard/covers'
+  const ALL = { 'admin-active-venue': 'all' }
+  const TWO_VENUE_TOTALS = {
+    bookedPax: 168,
+    posCovers: 46,
+    adultCovers: 40,
+    childCovers: 6,
+    receipts: 20,
+    gross: 921,
+    coversPerReceipt: 2.3,
+    spendPerCover: 20.02,
+    walkIns: -122,
+    counterOnly: false,
+  }
+  const ONE_VENUE_TOTALS = {
+    bookedPax: 84,
+    posCovers: 23,
+    adultCovers: 20,
+    childCovers: 3,
+    receipts: 10,
+    gross: 460.5,
+    coversPerReceipt: 2.3,
+    spendPerCover: 20.02,
+    walkIns: -61,
+    counterOnly: false,
+  }
+
+  it('returns one row per accessible venue and totals summing the successful rows', async () => {
+    const res = await GET(request(url, ALL))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(body.state).toBe('ALL_VENUES')
+    expect(body.generatedAt).toBe('2026-12-15T01:00:00.000Z')
+    expect(body.refreshMinutes).toBe(5)
+    expect(body.appliedLocations).toEqual([])
+    expect(
+      body.venues.map((row: { state: string; venueId: string; venueName: string; sharedFrom: string | null }) => [
+        row.state,
+        row.venueId,
+        row.venueName,
+        row.sharedFrom,
+      ]),
+    ).toEqual([
+      ['OK', 'A', 'VENUE A', null],
+      ['OK', 'B', 'VENUE B', null],
+    ])
+    expect(body.totals).toEqual(TWO_VENUE_TOTALS)
+    expect(body.partial).toBe(false)
+    expect(body.complete).toBe(true)
+    expect(body.truncated).toBe(false)
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+    expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(2)
+    expect(mocks.prisma.booking.aggregate).toHaveBeenCalledTimes(2)
+    expect(mocks.prisma.event.aggregate).toHaveBeenCalledTimes(2)
+  })
+
+  it('isolates one venue vendor failure into an ERROR row — HTTP 200, partial total over OK venues', async () => {
+    mocks.fetchCoversReport.mockImplementation((connection: { baseUrl?: string }) => {
+      if (connection.baseUrl?.includes('swift-b')) {
+        return Promise.reject(new Error('connection refused'))
+      }
+      return Promise.resolve(REPORT)
+    })
+
+    const res = await GET(request(url, ALL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('ALL_VENUES')
+    expect(body.venues[0]).toMatchObject({ state: 'OK', venueId: 'A' })
+    expect(body.venues[1]).toMatchObject({ state: 'ERROR', venueId: 'B' })
+    expect(body.venues[1].error).toContain('connection refused')
+    expect(body.partial).toBe(true)
+    expect(body.complete).toBe(false)
+    expect(body.totals).toEqual(ONE_VENUE_TOTALS)
+    expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(2)
+  })
+
+  it('maps AUTH_FAILED at one venue to that row only', async () => {
+    mocks.fetchCoversReport.mockImplementation((connection: { baseUrl?: string }) => {
+      if (connection.baseUrl?.includes('swift-b')) {
+        return Promise.reject(new SwiftPosHttpError(401, 'Unauthorized', 'AUTH_INVALID'))
+      }
+      return Promise.resolve(REPORT)
+    })
+
+    const res = await GET(request(url, ALL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('ALL_VENUES')
+    expect(body.venues[0]).toMatchObject({ state: 'OK', venueId: 'A' })
+    expect(body.venues[1]).toMatchObject({
+      state: 'AUTH_FAILED',
+      venueId: 'B',
+      error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+      authFailed: true,
+      vendorCode: 'AUTH_INVALID',
+    })
+    expect(body.partial).toBe(true)
+    expect(body.totals).toEqual(ONE_VENUE_TOTALS)
+  })
+
+  it('does not call the vendor or local reads for a NOT_CONFIGURED venue', async () => {
+    mocks.prisma.venue.findMany.mockResolvedValueOnce([
+      venue('A'),
+      venue('B', { swiftPosBaseUrl: null }),
+    ])
+    const res = await GET(request(url, ALL))
+    const body = await res.json()
+    expect(body.venues[0]).toMatchObject({ state: 'OK', venueId: 'A' })
+    expect(body.venues[1]).toMatchObject({ state: 'NOT_CONFIGURED', venueId: 'B' })
+    expect(body.venues[1].error).toContain('SWIFT POS NOT CONNECTED')
+    expect(body.partial).toBe(true)
+    expect(body.totals).toEqual(ONE_VENUE_TOTALS)
+    expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.booking.aggregate).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.event.aggregate).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns a named NO_ACCESS row and skips reads for a venue without the grant', async () => {
+    mocks.canAccessAtVenue.mockImplementation((_session: unknown, venueId: string) =>
+      Promise.resolve(venueId === 'A'),
+    )
+    const res = await GET(request(url, ALL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.venues[0]).toMatchObject({ state: 'OK', venueId: 'A' })
+    expect(body.venues[1]).toMatchObject({
+      state: 'NO_ACCESS',
+      venueId: 'B',
+      error: 'NO ACCESS',
+    })
+    expect(body.partial).toBe(true)
+    expect(body.totals).toEqual(ONE_VENUE_TOTALS)
+    expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(1)
+    // The route identity guard + the covers helper's own check both run for venue A only.
+    expect(mocks.resolveSwiftPosIdentity).toHaveBeenCalledTimes(2)
+    expect(mocks.prisma.booking.aggregate).toHaveBeenCalledTimes(1)
+  })
+
+  it('labels and excludes a shared-SwiftPOS receiver row from the combined total', async () => {
+    const ORIGIN = {
+      id: 'A',
+      name: 'VENUE A',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: null,
+      swiftPosBaseUrl: 'http://swift-a:5080',
+      swiftPosAuthMode: 'NONE',
+      swiftPosAuthToken: null,
+      swiftPosTokenUpdatedAt: null,
+      swiftPosTradingDayStart: '06:00',
+      swiftPosSalesPullTime: '06:05',
+      swiftPosSalesRefreshMinutes: 5,
+      swiftPosDocketRefreshSeconds: 5,
+    }
+    mocks.prisma.venue.findMany.mockResolvedValueOnce([
+      venue('A', {
+        sharingEnabled: true,
+        sharingScopes: { swiftpos: true },
+        sharedSwiftPosVenueId: null,
+        sharedSwiftPosVenue: null,
+      }),
+      venue('B', {
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharingScopes: { swiftpos: true },
+        sharedSwiftPosVenueId: 'A',
+        sharedSwiftPosVenue: ORIGIN,
+      }),
+    ])
+    const res = await GET(request(url, ALL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.venues[0]).toMatchObject({ state: 'OK', venueId: 'A', sharedFrom: null })
+    expect(body.venues[1]).toMatchObject({
+      state: 'OK',
+      venueId: 'B',
+      sharedFrom: 'VENUE A',
+    })
+    expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(2)
+    expect(body.totals).toEqual(ONE_VENUE_TOTALS)
+    expect(body.partial).toBe(false)
+    expect(body.complete).toBe(true)
+  })
+
+  it('applies the location filter per venue', async () => {
+    const loc1 = {
+      ...TOTALS,
+      adultCovers: 10,
+      childCovers: 0,
+      covers: 10,
+      receipts: 4,
+      gross: 200,
+      coversPerReceipt: 2.5,
+      avgSpendPerCover: 20,
+    }
+    const loc2 = {
+      ...TOTALS,
+      adultCovers: 10,
+      childCovers: 3,
+      covers: 13,
+      receipts: 6,
+      gross: 260.5,
+      coversPerReceipt: 2.17,
+      avgSpendPerCover: 20.04,
+    }
+    mocks.fetchCoversReport.mockImplementation(
+      (_connection: unknown, query: { location: number | null }) =>
+        Promise.resolve({ ...REPORT, rows: [], totals: query.location === 1 ? loc1 : loc2 }),
+    )
+    const res = await GET(request(`${url}?location=2&location=1`, ALL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('ALL_VENUES')
+    expect(body.appliedLocations).toEqual([1, 2])
+    expect(body.venues[0].appliedLocations).toEqual([1, 2])
+    expect(body.venues[0].posCovers).toBe(23)
+    expect(body.venues[1].posCovers).toBe(23)
+    expect(body.totals).toEqual(TWO_VENUE_TOTALS)
+    expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(4)
   })
 })

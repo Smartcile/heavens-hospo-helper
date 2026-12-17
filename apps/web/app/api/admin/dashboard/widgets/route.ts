@@ -18,6 +18,8 @@ import { backupStaleness } from '@/lib/backup-schedule'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { listRoomClashes } from '@/lib/room-clashes.server'
 import { venueSwiftPosLocations } from '@/lib/swiftpos-location-filter.server'
+import { mergeSwiftPosLocationOptions } from '@/lib/swiftpos-location-filter'
+import { isAllVenuesScope, loadAccessibleVenues } from '@/lib/dashboard-all-venues.server'
 import { licenceDashboardWarnings, type LicenceWarnings } from '@/lib/licences.server'
 import {
   managerChangeDashboardWarnings,
@@ -49,7 +51,19 @@ export async function GET(req: NextRequest) {
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
   // Shared dashboard SwiftPOS location filter options (#443): the venue's
   // configured locations in cached-lookup order (empty config = all lookups).
-  const swiftPosLocationOptions = venueSwiftPosLocations(venue)
+  // Under ADMIN ALL VENUES (#494) the bar is the union of the accessible
+  // venues' configured locations (first non-empty label wins).
+  let swiftPosLocationOptions = venueSwiftPosLocations(venue)
+  if (isAllVenuesScope(session, req)) {
+    try {
+      const venues = await loadAccessibleVenues(session)
+      swiftPosLocationOptions = mergeSwiftPosLocationOptions(
+        venues.map((row) => venueSwiftPosLocations(row)),
+      )
+    } catch {
+      // Best-effort: keep the home venue's options if the venue list fails.
+    }
+  }
   const today = getTodayDate(venue.timezone ?? 'Pacific/Auckland')
 
   // #424: parking / FTP health reads follow the shared FTP source; a broken
