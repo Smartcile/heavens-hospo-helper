@@ -97,3 +97,48 @@ describe('WorkerEventsClient room occupancy (#305)', () => {
     await waitFor(() => expect(screen.queryByText('ROOM BLOCKED — ROOM A')).toBeNull())
   })
 })
+
+describe('WorkerEventsClient menu serving warning (#470)', () => {
+  it('warns when the bound menu is outside its serving hours without blocking the editor', async () => {
+    vi.restoreAllMocks()
+    const servingEvent = { ...EVENT, menuId: 'm1' }
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/worker/events') {
+        return { ok: true, json: async () => [servingEvent] } as Response
+      }
+      if (url === '/api/worker/events/refs') {
+        return {
+          ok: true,
+          json: async () => ({
+            menus: [
+              {
+                id: 'm1',
+                name: 'DINNER',
+                servingWindows: [{ dayOfWeek: 1, fromTime: '11:30', toTime: '14:30' }],
+                groups: [],
+                items: [],
+              },
+            ],
+            menuItems: [],
+            services: [],
+            setups: [],
+            blockDefs: [],
+            venueTimezone: 'UTC',
+          }),
+        } as Response
+      }
+      return { ok: true, json: async () => ({}) } as Response
+    })
+
+    render(<WorkerEventsClient />)
+    fireEvent.click(await screen.findByText('EVENTS'))
+    fireEvent.click(await screen.findByText('SMITH WEDDING'))
+
+    expect(await screen.findByText('SERVING MON 11:30–14:30')).toBeTruthy()
+    // 2026-12-12 is a Saturday; startTime 18:00 is outside the Monday window.
+    expect(screen.getByTestId('menu-serving-warning').textContent).toBe(
+      'DINNER IS NOT SERVED AT 18:00 (MON 11:30–14:30)',
+    )
+  })
+})

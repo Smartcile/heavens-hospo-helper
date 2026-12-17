@@ -208,7 +208,7 @@ describe('MenuBuilder serving hours (#470)', () => {
     })
   })
 
-  it('sends the existing serving windows and clears them when ALWAYS AVAILABLE is turned back on', async () => {
+  it('sends the existing serving windows on save', async () => {
     renderBuilder({
       ...MENU,
       servingWindows: [{ dayOfWeek: 1, fromTime: '11:30', toTime: '14:30' }],
@@ -222,6 +222,37 @@ describe('MenuBuilder serving hours (#470)', () => {
         { dayOfWeek: 1, fromTime: '11:30', toTime: '14:30' },
       ])
     })
+  })
+
+  it('clears the serving windows when ALWAYS AVAILABLE is turned back on', async () => {
+    renderBuilder({
+      ...MENU,
+      servingWindows: [{ dayOfWeek: 1, fromTime: '11:30', toTime: '14:30' }],
+    })
+    fireEvent.click(screen.getByText('ALWAYS AVAILABLE: OFF'))
+    expect(screen.getByText('ALWAYS AVAILABLE: ON')).toBeTruthy()
+    expect(screen.queryByLabelText('SERVING DAY MON')).toBeNull()
+
+    fireEvent.click(screen.getByText('SAVE MENU'))
+    await waitFor(() => {
+      expect(savedBody().servingWindows).toEqual([])
+    })
+  })
+
+  it('picks a non-duplicate fromTime when adding a fourth window', () => {
+    renderBuilder({
+      ...MENU,
+      servingWindows: [
+        { dayOfWeek: 1, fromTime: '08:00', toTime: null },
+        { dayOfWeek: 1, fromTime: '12:00', toTime: null },
+        { dayOfWeek: 1, fromTime: '17:00', toTime: null },
+      ],
+    })
+    fireEvent.click(screen.getByLabelText('ADD SERVING WINDOW MON'))
+    const inputs = [0, 1, 2, 3].map(
+      (i) => (screen.getByLabelText(`SERVING FROM MON ${i}`) as HTMLInputElement).value,
+    )
+    expect(new Set(inputs).size).toBe(4)
   })
 
   it('shows NOT AVAILABLE NOW with the next opening when closed (frozen clock)', () => {

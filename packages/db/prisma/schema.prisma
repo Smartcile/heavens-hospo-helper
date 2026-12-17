@@ -5133,7 +5133,8 @@ model Menu {
 // One weekly serving window for a menu (#470). dayOfWeek 0=Sun..6=Sat (same
 // convention as ServiceSlot / ChecklistSchedule), times are venue-local wall
 // clock. Zero rows on a menu = always available. Rows are replaced wholesale on
-// save (no soft delete), matching ChecklistSchedule.
+// save with deleteMany + createMany (a deliberate no-deletedAt exception, like
+// ServiceSlot — ChecklistSchedule keeps deletedAt).
 model MenuServingWindow {
   id        String   @id @default(uuid())
   menuId    String

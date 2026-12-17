@@ -88,6 +88,16 @@ function cleanServingDrafts(rows: ServingWindowDraft[]): MenuServingWindowLike[]
   }))
 }
 
+/** Pick a fromTime not already used on that day (preferred slots first). */
+function uniqueServingFromTime(used: ReadonlySet<string>, preferred: readonly string[]): string {
+  for (const t of preferred) if (!used.has(t)) return t
+  for (let mins = 0; mins < 24 * 60; mins++) {
+    const t = `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`
+    if (!used.has(t)) return t
+  }
+  return '08:00'
+}
+
 export function MenuBuilder({
   menu,
   venueId,
@@ -197,13 +207,15 @@ export function MenuBuilder({
       if (prev.some((w) => w.dayOfWeek === dow)) {
         return prev.filter((w) => w.dayOfWeek !== dow)
       }
-      return sortServingRows([...prev, { dayOfWeek: dow, fromTime: '08:00', toTime: '' }])
+      const used = new Set(prev.filter((w) => w.dayOfWeek === dow).map((w) => w.fromTime))
+      const fromTime = uniqueServingFromTime(used, ['08:00'])
+      return sortServingRows([...prev, { dayOfWeek: dow, fromTime, toTime: '' }])
     })
   }
   function addServingWindow(dow: number) {
     setServingWindows((prev) => {
       const used = new Set(prev.filter((w) => w.dayOfWeek === dow).map((w) => w.fromTime))
-      const fromTime = ['17:00', '12:00', '08:00'].find((t) => !used.has(t)) ?? '08:00'
+      const fromTime = uniqueServingFromTime(used, ['17:00', '12:00', '08:00'])
       return sortServingRows([...prev, { dayOfWeek: dow, fromTime, toTime: '' }])
     })
   }
