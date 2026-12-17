@@ -1016,4 +1016,162 @@ describe('ClocksClient', () => {
       expect(screen.getByText(/LIAM HEAVEN/)).toBeDefined()
     })
   })
+
+  it('shows shared-family location skips separately from unmatched clerks with no actions (#483)', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      locationScope: {
+        mode: 'SHARED',
+        configured: ['1'],
+        ownLocations: [{ id: '1', name: 'MAIN BAR' }],
+        conflicts: [],
+        warnings: [],
+      },
+      outOfLocation: {
+        count: 2,
+        groups: [
+          {
+            location: '2',
+            locationName: 'UPSTAIRS',
+            verdict: 'OTHER',
+            venueId: 'venue-b',
+            venueName: 'EVENTS UPSTAIRS',
+            venueNames: [],
+            count: 2,
+            samples: [
+              { clerk: '17', clerkName: 'JANE DOE', clockOn: '08:00', source: 'live' },
+              { clerk: null, clerkName: null, clockOn: '08:30', source: 'committed' },
+            ],
+          },
+        ],
+      },
+      unmappedLocation: {
+        count: 1,
+        groups: [
+          {
+            location: '9',
+            locationName: null,
+            verdict: 'UNMAPPED',
+            venueId: null,
+            venueName: null,
+            venueNames: [],
+            count: 1,
+            samples: [{ clerk: '55', clerkName: null, clockOn: '09:00', source: 'live' }],
+          },
+        ],
+      },
+      unmatchedClerks: [],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('SKIPPED — OTHER LOCATIONS (2)')).toBeDefined()
+    expect(screen.getByText(/UPSTAIRS \(2\) — EVENTS UPSTAIRS/)).toBeDefined()
+    expect(screen.getByText(/2 CLOCKS SKIPPED/)).toBeDefined()
+    expect(screen.getByText(/JANE DOE @ 08:00/)).toBeDefined()
+    expect(screen.getByText('UNMAPPED LOCATION (1)')).toBeDefined()
+    expect(screen.getByText(/LOCATION 9 — 1 CLOCK SKIPPED/)).toBeDefined()
+    // Never inside UNMATCHED CLERKS (which is absent here).
+    expect(screen.queryByText(/UNMATCHED CLERKS/)).toBeNull()
+  })
+
+  it('shows shared-family config warnings with a settings link and the conflict location (#483)', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      locationScope: {
+        mode: 'SHARED',
+        configured: [],
+        ownLocations: [],
+        conflicts: [
+          {
+            locationKey: '1',
+            venueIds: ['v1', 'v2'],
+            venueNames: ['VENUE V1', 'VENUE V2'],
+          },
+        ],
+        warnings: [
+          'NO SWIFT POS LOCATIONS CONFIGURED FOR THIS VENUE — SET IN SETTINGS → SWIFT POS → SALES',
+          'LOCATION 1 CLAIMED BY VENUE V1 AND VENUE V2 — CLOCKS NOT IMPORTED',
+        ],
+      },
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(
+      await screen.findByText(
+        'NO SWIFT POS LOCATIONS CONFIGURED FOR THIS VENUE — SET IN SETTINGS → SWIFT POS → SALES',
+      ),
+    ).toBeDefined()
+    expect(
+      screen.getByText('LOCATION 1 CLAIMED BY VENUE V1 AND VENUE V2 — CLOCKS NOT IMPORTED'),
+    ).toBeDefined()
+    const link = screen.getByRole('link', { name: 'SETTINGS → SWIFT POS → SALES' })
+    expect(link.getAttribute('href')).toBe('/admin/settings?tab=swiftpos')
+  })
+
+  it('renders old payloads without location fields, shows importedElsewhere and the stamped clock location (#483)', async () => {
+    const legacy: Record<string, unknown> = { ...EMPTY_SWIFTPOS }
+    delete legacy.locationScope
+    delete legacy.outOfLocation
+    delete legacy.unmappedLocation
+    mockFetch(routes([], [], legacy))
+
+    const first = render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    expect(await screen.findByText(/ON SHIFT NOW \(SWIFTPOS\) — 0/)).toBeDefined()
+    expect(screen.queryByText(/SKIPPED — OTHER LOCATIONS/)).toBeNull()
+    expect(screen.queryByText(/UNMAPPED LOCATION/)).toBeNull()
+    first.unmount()
+
+    const withElsewhere: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      import: {
+        committed: 1,
+        created: 0,
+        updated: 0,
+        unchanged: 0,
+        raceSkipped: 0,
+        skipped: [],
+        pending: [],
+        truncated: false,
+        importedElsewhere: {
+          count: 1,
+          rows: [
+            {
+              swiftPosClockId: 'guid-else',
+              venueId: 'venue-b',
+              venueName: 'EVENTS UPSTAIRS',
+              clerk: '18',
+              clerkName: 'JOHN SMITH',
+              staffName: 'JOHN SMITH',
+            },
+          ],
+        },
+      },
+    }
+    mockFetch(routes([], [], withElsewhere))
+    const second = render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    expect(await screen.findByText(/1 ALREADY IMPORTED AT ANOTHER VENUE/)).toBeDefined()
+    expect(screen.getByText(/ALREADY IMPORTED ELSEWHERE — JOHN SMITH → EVENTS UPSTAIRS/)).toBeDefined()
+    second.unmount()
+
+    mockFetch(
+      routes(
+        [
+          {
+            ...row,
+            source: 'SWIFTPOS',
+            swiftPosLocationId: '1',
+            swiftPosLocationName: 'MAIN BAR',
+          },
+        ],
+        [],
+        EMPTY_SWIFTPOS,
+      ),
+    )
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    expect(await screen.findByText('MAIN BAR')).toBeDefined()
+  })
 })

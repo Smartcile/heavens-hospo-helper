@@ -29,6 +29,8 @@ import { serializeVenueForAdmin } from '@/lib/venue-admin-serialization.server'
 import { parseLicenceNotificationEmail } from '@/lib/licence-email'
 import { parseAlcoholVenueSettings } from '@/lib/alcohol-settings'
 import { parseVenueLocationIdsInput } from '@/lib/swiftpos-location-filter'
+import { formatSwiftPosLocationConflictError } from '@/lib/swiftpos-venue-locations'
+import { findSwiftPosLocationSaveConflict } from '@/lib/swiftpos-venue-locations.server'
 import { parseMasterGroupLocationMapInput } from '@/lib/swiftpos-master-groups'
 import { parseTemperaturePickerSetting } from '@/lib/food-safety-temperature'
 
@@ -449,6 +451,19 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (swiftPosLocationIds !== undefined) {
     const parsed = parseVenueLocationIdsInput(swiftPosLocationIds)
     if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
+    // Shared SwiftPOS family (#483): one location = one owning venue. Reject
+    // a selection claiming a location another live family venue already claims
+    // (409 naming the venue); single-venue saves are unchanged.
+    const conflict = await findSwiftPosLocationSaveConflict(params.id, parsed.ids)
+    if (conflict.inSharedFamily && conflict.conflicts.length > 0) {
+      return NextResponse.json(
+        {
+          error: formatSwiftPosLocationConflictError(conflict.conflicts),
+          conflicts: conflict.conflicts,
+        },
+        { status: 409 },
+      )
+    }
     data.swiftPosLocationIds = parsed.ids
   }
   // SwiftPOS master-group → venue location attribution map (#482) — CONSUMER-

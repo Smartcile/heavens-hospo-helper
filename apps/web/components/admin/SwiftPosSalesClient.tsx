@@ -1505,8 +1505,11 @@ export function SwiftPosSalesClient({
           </span>
         </div>
         <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
-          LOCATIONS CONFIGURED FOR THE SHARED DASHBOARD FILTER AND SALES TODAY — BY LOCATION.
-          EMPTY = ALL LOCATIONS FROM THE CACHED LOOKUPS. LOCAL TO THIS VENUE EVEN WHEN SWIFTPOS IS SHARED.
+          THESE LOCATIONS ARE THIS VENUE&apos;S SWIFTPOS OWNERSHIP FOR SALES, THE SHARED DASHBOARD
+          FILTER AND CLOCKS IN A SHARED SWIFT POS SETUP (ONE OWNING VENUE PER LOCATION; CLOCKS AT
+          ANOTHER VENUE&apos;S LOCATION ARE SKIPPED). EMPTY = ALL LOCATIONS FROM THE CACHED LOOKUPS
+          FOR A SINGLE VENUE, AND CLAIMS NOTHING IN A SHARED SETUP. LOCAL TO THIS VENUE EVEN WHEN
+          SWIFTPOS IS SHARED.
         </p>
         <div className="space-y-1">
           <div className="font-mono text-2xs uppercase text-grey-light">Dashboard locations</div>

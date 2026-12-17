@@ -24,8 +24,13 @@ import {
   swiftPosTimeClockAuthMessage,
   workedMinutesFromSpan,
   type SwiftPosClockSourceFilter,
+  type SwiftPosImportedElsewhereSummary,
   type SwiftPosTimeClockResponse,
 } from '@/lib/swiftpos-timeclock'
+import {
+  parseSwiftPosLocationScopeView,
+  parseSwiftPosLocationSkipSummary,
+} from '@/lib/swiftpos-venue-locations'
 
 interface ClockRow {
   id: string
@@ -39,6 +44,9 @@ interface ClockRow {
   approvalStatus: 'PENDING' | 'APPROVED' | 'REJECTED'
   rejectedReason: string | null
   source: string
+  /** Stamped vendor SwiftPOS location on an imported clock (#483). */
+  swiftPosLocationId?: string | null
+  swiftPosLocationName?: string | null
   staff: {
     firstName: string
     lastName: string
@@ -150,6 +158,39 @@ function emptyPosError(kind: PosErrorKind, message: string): PosError {
   return { kind, message }
 }
 
+function normaliseImportedElsewhere(raw: unknown): SwiftPosImportedElsewhereSummary {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { count: 0, rows: [] }
+  const record = raw as { count?: unknown; rows?: unknown }
+  const rows = Array.isArray(record.rows)
+    ? record.rows.flatMap((entry) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
+        const row = entry as Record<string, unknown>
+        const swiftPosClockId =
+          typeof row.swiftPosClockId === 'string' && row.swiftPosClockId.trim()
+            ? row.swiftPosClockId.trim()
+            : ''
+        if (!swiftPosClockId) return []
+        return [
+          {
+            swiftPosClockId,
+            venueId: typeof row.venueId === 'string' ? row.venueId : '',
+            venueName: typeof row.venueName === 'string' && row.venueName.trim() ? row.venueName.trim() : null,
+            clerk: typeof row.clerk === 'string' && row.clerk.trim() ? row.clerk.trim() : null,
+            clerkName:
+              typeof row.clerkName === 'string' && row.clerkName.trim() ? row.clerkName.trim() : null,
+            staffName:
+              typeof row.staffName === 'string' && row.staffName.trim() ? row.staffName.trim() : null,
+          },
+        ]
+      })
+    : []
+  const count =
+    typeof record.count === 'number' && Number.isFinite(record.count) && record.count >= 0
+      ? Math.trunc(record.count)
+      : rows.length
+  return { count, rows }
+}
+
 function normalisePosPayload(
   raw: unknown,
   fallback: { venueId: string; from: string; to: string },
@@ -172,6 +213,9 @@ function normalisePosPayload(
     finishedTruncated: data.finishedTruncated === true,
     finishedSupported: data.finishedSupported === true,
     unmatchedClerks: Array.isArray(data.unmatchedClerks) ? data.unmatchedClerks : [],
+    locationScope: parseSwiftPosLocationScopeView(data.locationScope),
+    outOfLocation: parseSwiftPosLocationSkipSummary(data.outOfLocation),
+    unmappedLocation: parseSwiftPosLocationSkipSummary(data.unmappedLocation),
     import: {
       committed: importRaw?.committed ?? 0,
       created: importRaw?.created ?? 0,
@@ -181,8 +225,31 @@ function normalisePosPayload(
       skipped: Array.isArray(importRaw?.skipped) ? importRaw.skipped : [],
       pending: Array.isArray(importRaw?.pending) ? importRaw.pending : [],
       truncated: importRaw?.truncated === true,
+      importedElsewhere: normaliseImportedElsewhere(importRaw?.importedElsewhere),
     },
   }
+}
+
+/** Compact skipped-location row helper (#483). */
+function describeSkipLocation(group: {
+  location: string | null
+  locationName: string | null
+  verdict: string
+  venueName: string | null
+  venueNames: string[]
+}): string {
+  const idLabel = group.locationName || (group.location ? `LOCATION ${group.location}` : group.verdict === 'NO_LOCATION' ? 'NO LOCATION' : 'UNKNOWN LOCATION')
+  const withId =
+    group.locationName && group.location ? `${group.locationName} (${group.location})` : idLabel
+  if (group.verdict === 'OTHER') {
+    return group.venueName ? `${withId} — ${group.venueName.toUpperCase()}` : `${withId} — ANOTHER VENUE`
+  }
+  if (group.verdict === 'AMBIGUOUS') {
+    return group.venueNames.length > 0
+      ? `${withId} — CLAIMED BY ${group.venueNames.join(' AND ').toUpperCase()}`
+      : `${withId} — AMBIGUOUS OWNER`
+  }
+  return withId
 }
 
 function summariseSkipReasons(rows: { reason: string }[]): string {
@@ -551,7 +618,14 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
           </div>
           {s.note && <div className="font-mono text-xs text-grey-light">[{s.note}]</div>}
         </td>
-        <td className="px-3 py-2 font-mono text-xs text-grey-light">{roleOf(s)}</td>
+        <td className="px-3 py-2 font-mono text-xs text-grey-light">
+          <div>{roleOf(s)}</div>
+          {(s.swiftPosLocationName || s.swiftPosLocationId) && (
+            <div className="font-mono text-2xs uppercase text-grey-light">
+              {s.swiftPosLocationName ?? `LOCATION ${s.swiftPosLocationId}`}
+            </div>
+          )}
+        </td>
         <td className="px-3 py-2 font-mono text-xs text-grey-light">{fmtTime(s.clockIn)}</td>
         <td className="px-3 py-2 font-mono text-xs text-grey-light">
           {s.clockOut ? fmtTime(s.clockOut) : <span className="text-warning">ACTIVE</span>}
@@ -722,6 +796,24 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
                   COMMITTED CLOCK LIST TRUNCATED — NARROW THE DATE RANGE TO FETCH THE REST.
                 </p>
               )}
+              {posData.locationScope && posData.locationScope.warnings.length > 0 && (
+                <div className="border border-warning/40 p-2 space-y-1">
+                  {posData.locationScope.warnings.map((warning, index) => (
+                    <p
+                      key={`${index}-${warning}`}
+                      className="font-mono text-2xs uppercase text-warning"
+                    >
+                      {warning}
+                    </p>
+                  ))}
+                  <Link
+                    href={SWIFTPOS_STAFF_SYNC_HREF}
+                    className="inline-block font-mono text-2xs uppercase text-white border border-grey-mid px-2 py-1 hover:border-white"
+                  >
+                    SETTINGS → SWIFT POS → SALES
+                  </Link>
+                </div>
+              )}
 
               <div>
                 <h3 className="font-mono text-2xs uppercase tracking-wider text-grey-light">
@@ -845,8 +937,25 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
                   {posData.import.pending.length > 0
                     ? ` · ${posData.import.pending.length} AWAITING CLOCK-OFF`
                     : ''}
+                  {(posData.import.importedElsewhere?.count ?? 0) > 0
+                    ? ` · ${posData.import.importedElsewhere?.count} ALREADY IMPORTED AT ANOTHER VENUE`
+                    : ''}
                   {posData.import.truncated ? ' · TRUNCATED' : ''}
                 </p>
+              )}
+              {(posData.import.importedElsewhere?.count ?? 0) > 0 && (
+                <ul className="space-y-0.5">
+                  {posData.import.importedElsewhere?.rows.slice(0, 10).map((row) => (
+                    <li
+                      key={`${row.swiftPosClockId}-${row.venueId}`}
+                      className="font-mono text-2xs uppercase text-grey-light"
+                    >
+                      ALREADY IMPORTED ELSEWHERE —{' '}
+                      {row.staffName || row.clerkName || (row.clerk ? `CLERK #${row.clerk}` : 'UNKNOWN CLOCK')}{' '}
+                      → {row.venueName || row.venueId || 'ANOTHER VENUE'}
+                    </li>
+                  ))}
+                </ul>
               )}
               {posData.import.skipped.length > 0 && (
                 <div className="space-y-1">
@@ -883,6 +992,70 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
                     </li>
                   ))}
                 </ul>
+              )}
+
+              {/* Shared-family location skips (#483): reported here, never in UNMATCHED CLERKS. */}
+              {(posData.outOfLocation?.count ?? 0) > 0 && (
+                <div className="border-t border-grey-mid pt-2 space-y-1">
+                  <h3 className="font-mono text-2xs uppercase tracking-wider text-warning">
+                    SKIPPED — OTHER LOCATIONS ({posData.outOfLocation?.count})
+                  </h3>
+                  <ul className="space-y-1">
+                    {(posData.outOfLocation?.groups ?? []).map((group, index) => (
+                      <li
+                        key={`${group.location ?? group.locationName ?? 'loc'}-${group.verdict}-${index}`}
+                        className="font-mono text-2xs uppercase text-grey-light"
+                      >
+                        {describeSkipLocation(group)} — {group.count} CLOCK
+                        {group.count === 1 ? '' : 'S'} SKIPPED
+                        {group.samples.length > 0
+                          ? ` · ${group.samples
+                              .map((sample) =>
+                                [
+                                  sample.clerkName ||
+                                    (sample.clerk ? `CLERK #${sample.clerk}` : 'UNKNOWN CLERK'),
+                                  sample.clockOn,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' @ '),
+                              )
+                              .join(' · ')}`
+                          : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {(posData.unmappedLocation?.count ?? 0) > 0 && (
+                <div className="border-t border-grey-mid pt-2 space-y-1">
+                  <h3 className="font-mono text-2xs uppercase tracking-wider text-warning">
+                    UNMAPPED LOCATION ({posData.unmappedLocation?.count})
+                  </h3>
+                  <ul className="space-y-1">
+                    {(posData.unmappedLocation?.groups ?? []).map((group, index) => (
+                      <li
+                        key={`${group.location ?? group.locationName ?? 'loc'}-${group.verdict}-${index}`}
+                        className="font-mono text-2xs uppercase text-grey-light"
+                      >
+                        {describeSkipLocation(group)} — {group.count} CLOCK
+                        {group.count === 1 ? '' : 'S'} SKIPPED
+                        {group.samples.length > 0
+                          ? ` · ${group.samples
+                              .map((sample) =>
+                                [
+                                  sample.clerkName ||
+                                    (sample.clerk ? `CLERK #${sample.clerk}` : 'UNKNOWN CLERK'),
+                                  sample.clockOn,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' @ '),
+                              )
+                              .join(' · ')}`
+                          : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               )}
 
               {posData.unmatchedClerks.length > 0 && (

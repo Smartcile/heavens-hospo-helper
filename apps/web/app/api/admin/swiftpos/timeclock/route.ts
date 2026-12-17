@@ -181,6 +181,9 @@ export async function GET(req: NextRequest) {
     finishedTruncated: loaded.finishedTruncated,
     finishedSupported: loaded.finishedSupported,
     unmatchedClerks: loaded.unmatchedClerks,
+    locationScope: loaded.locationScope,
+    outOfLocation: loaded.outOfLocation,
+    unmappedLocation: loaded.unmappedLocation,
     import: loaded.importSummary,
   }
   return NextResponse.json(payload, { headers: { 'Cache-Control': 'no-store' } })

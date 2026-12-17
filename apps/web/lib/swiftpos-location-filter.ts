@@ -61,7 +61,12 @@ export function parseLocationFilterParams(params: URLSearchParams): ParsedLocati
   return { ok: true, locations: parsed.ids }
 }
 
-function numericLocationKey(raw: unknown): string {
+/**
+ * Canonical SwiftPOS location key: numeric ids collapse leading zeros
+ * (`"01"` → `"1"`), non-numeric labels are trimmed + uppercased, blank → `''`.
+ * Shared by the dashboard filter, clock ownership (#483) and master groups.
+ */
+export function numericLocationKey(raw: unknown): string {
   const text = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : ''
   if (!text) return ''
   if (!/^\d+$/.test(text)) return text.toUpperCase()

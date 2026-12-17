@@ -2946,6 +2946,11 @@ model TimeClock {
   // ClerkTimeClockTable.ClockingGUID (fallback ID). Unique per venue so a
   // re-sync updates in place and never duplicates.
   swiftPosClockId String?
+  // Vendor clock-in location snapshot (#483): SwiftPOS Location_Number +
+  // display name from the imported row, for audit and future per-location
+  // labour reporting. Additive, nullable.
+  swiftPosLocationId   String?
+  swiftPosLocationName String?
   // --- Approval (only APPROVED sessions feed payroll) ---
   approvalStatus ApprovalStatus @default(PENDING)
   approvedById   String? // Staff id (no relation — mirrors ShiftNote.authorId)

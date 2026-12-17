@@ -810,6 +810,17 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   shared settings from either venue updates the shared source record. A broken share
   (source scope off, source inactive/deleted, sharing disabled, self-link or chained
   source) fails closed with a clear error; clearing the link always works.
+  **Location ownership** uses each venue's `swiftPosLocationIds` (Settings → SWIFT POS
+  → SALES → VENUE LOCATIONS) as the shared-family location → venue map: in a shared
+  family a clock is imported only into the venue owning its SwiftPOS location (empty
+  config claims nothing and warns), another venue's or an unmapped location is skipped
+  and reported, two venues claiming one location conflict (save returns 409 naming
+  the venue; existing conflicts are treated as ambiguous and not imported), a key
+  already present at another venue is reported as `importedElsewhere` (never moved or
+  deleted), and single (non-shared) venues behave exactly as before. Payroll includes
+  shared operational staff in the receiving venue's pay run. Clocks stamp the
+  additive `TimeClock.swiftPosLocationId` / `swiftPosLocationName` snapshot
+  (`prisma db push` only).
 - **SALES** — pull a date range and see matched/unmatched products plus the
   stock drawdown. Read-only; nothing is deducted. **Locations & terminals** can
   be multi-selected: each location/terminal combination is one POS call (max 16,
@@ -872,7 +883,15 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   → STAFF SYNC** shortcut. If SwiftPOS is not connected, auth fails or the
   vendor endpoint is unavailable the strip shows a notice while local clocks
   keep working; empty committed data reads `NO LIVE CLOCKS — COMMIT IN TOUCH
-  (POS KEY #145)`. Backed by `GET /api/admin/swiftpos/timeclock` (SwiftDOSnet
+  (POS KEY #145)`. In a shared SwiftPOS family clocks are attributed by the
+  clock's location to the owning venue: other venues' / ambiguous locations show
+  in **SKIPPED — OTHER LOCATIONS** and unclaimed/missing locations in **UNMAPPED
+  LOCATION** (never in UNMATCHED CLERKS), config/conflict warnings appear with a
+  Settings link, keys already present at another venue read **ALREADY IMPORTED
+  AT ANOTHER VENUE**, and imported rows show their stamped location under ROLE.
+  The LIVE STAFF widget applies the same scope with no location chip selected
+  and resolves a shared person's same-named role using this venue's position
+  rate. Backed by `GET /api/admin/swiftpos/timeclock` (SwiftDOSnet
   `GET /api/timeclock`).
 - **MENU LINKS** — map each SwiftPOS product to the local product carrying its
   code; orphans and duplicate codes are flagged. Linked rows offer **PRODUCT

@@ -583,6 +583,66 @@ describe('buildLiveStaffView — SwiftPOS clocks (#419)', () => {
     })
   })
 
+  it('resolves a shared person\'s same-named role using the venue-owned position only (#483)', () => {
+    const sharedPerson: LiveStaffPerson = {
+      id: 's-shared',
+      firstName: 'SHARED',
+      lastName: 'PERSON',
+      hourlyRate: 20,
+      swiftPosId: 'CL5',
+      positions: [
+        // Same role name at two venues — the other venue's role must not
+        // compete (or be picked) for this venue's clock.
+        { positionId: 'p-other', positionRate: 40, positionName: 'BARISTA', positionVenueId: 'v-other' },
+        { positionId: 'p-v1', positionRate: 26, positionName: 'BARISTA', positionVenueId: 'v1' },
+      ],
+    }
+    const view = base({
+      venueId: 'v1',
+      staff: [sharedPerson],
+      swiftPosClocks: [
+        {
+          key: 'k-shared',
+          staffId: 's-shared',
+          source: 'LIVE',
+          clockIn: '2026-12-15T08:00:00.000Z',
+          breaksMinutes: 0,
+          role: 'BARISTA',
+          payRate: 99,
+        },
+      ],
+    })
+    expect(view.clockedIn).toHaveLength(1)
+    expect(view.clockedIn[0]).toMatchObject({ hourlyRate: 26, estimatedCost: 52 })
+
+    // A role that only exists at another venue never matches — base Staff rate.
+    const otherOnly: LiveStaffPerson = {
+      id: 's-other',
+      firstName: 'OTHER',
+      lastName: 'ROLE',
+      hourlyRate: 20,
+      swiftPosId: 'CL6',
+      positions: [
+        { positionId: 'p-other', positionRate: 40, positionName: 'BARTENDER', positionVenueId: 'v-other' },
+      ],
+    }
+    const otherView = base({
+      venueId: 'v1',
+      staff: [otherOnly],
+      swiftPosClocks: [
+        {
+          key: 'k-other',
+          staffId: 's-other',
+          source: 'LIVE',
+          clockIn: '2026-12-15T08:00:00.000Z',
+          breaksMinutes: 0,
+          role: 'BARTENDER',
+        },
+      ],
+    })
+    expect(otherView.clockedIn[0]).toMatchObject({ hourlyRate: 20 })
+  })
+
   it('lets a local active HOSPO clock win for the same person (never double counted)', () => {
     const view = base({
       clocks: [
@@ -916,6 +976,46 @@ describe('stripLiveStaffView — server-side permission stripping', () => {
       vendorCode: 'SCOPE_DENIED',
       message: 'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)',
     })
+  })
+
+  it('copies skipped location counts through build/strip and parses them tolerantly (#483)', () => {
+    const built = base({
+      timeClock: {
+        status: 'OK',
+        touchState: 'live',
+        matchedCount: 1,
+        outOfLocationCount: 2,
+        unmappedLocationCount: 1,
+      },
+    })
+    expect(built.timeClock).toMatchObject({ outOfLocationCount: 2, unmappedLocationCount: 1 })
+    const kept = stripLiveStaffView(built, {
+      clocks: true,
+      roster: false,
+      wages: false,
+      pos: false,
+      staff: false,
+    })
+    expect(kept.timeClock).toMatchObject({ outOfLocationCount: 2, unmappedLocationCount: 1 })
+    const parsed = parseLiveStaffResponse(200, {
+      venueId: 'v1',
+      venueName: 'TEST VENUE',
+      date: '2026-12-15',
+      timezone: 'UTC',
+      generatedAt: NOW.toISOString(),
+      fetchedAt: null,
+      posStatus: 'NOT_CONNECTED',
+      access: { clocks: true, roster: false, wages: false, pos: false, staff: false },
+      clockedIn: [],
+      roster: [],
+      totals: {},
+      sales: null,
+      timeClock: { status: 'OK', outOfLocationCount: 2, unmappedLocationCount: 1 },
+    })
+    expect(parsed.status).toBe('OK')
+    if (parsed.status === 'OK') {
+      expect(parsed.view.timeClock).toMatchObject({ outOfLocationCount: 2, unmappedLocationCount: 1 })
+    }
   })
 
   it('omits labour % when no sales are available even with every permission', () => {
