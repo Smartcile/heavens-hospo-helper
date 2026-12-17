@@ -16,6 +16,7 @@
 // All money is rounded to 2dp; numbers are deterministic for a given input.
 
 import type { SwiftPosGroupedSalesRow } from './swiftpos-grouped'
+import type { ServiceWindow } from './service-windows'
 import {
   DEFAULT_SWIFTPOS_TRADING_DAY_START,
   isTradingDayKey,
@@ -28,6 +29,31 @@ import {
 export const SALES_PACE_ON_TRACK_BAND_PCT = 5
 export const SALES_PACE_ASSUMPTION =
   'LINEAR PACE — ASSUMES EVEN SALES ACROSS THE TRADING DAY'
+/** Service-hours pace wording (#495). */
+export const SALES_PACE_SERVICE_ASSUMPTION =
+  'LINEAR PACE — ASSUMES EVEN SALES ACROSS SERVICE HOURS'
+
+export type SalesPaceOpenHoursMode = 'SERVICES' | 'CLOSED' | 'FALLBACK'
+
+/**
+ * Additive `pace.openHours` block (#495).
+ * - SERVICES: today's opening windows are paced linearly (0 before first open,
+ *   frozen between windows, 1 after last close).
+ * - CLOSED: services are configured but there are no windows today — no pace.
+ * - FALLBACK: no active service with slots/exceptions (or the read failed) —
+ *   the legacy 24-hour trading-day pace applies.
+ */
+export interface SalesPaceOpenHours {
+  mode: SalesPaceOpenHoursMode
+  configured: boolean
+  closed: boolean
+  windows: ServiceWindow[]
+  totalMinutes: number
+  elapsedOpenMinutes: number
+  firstOpen: string | null
+  lastClose: string | null
+  caption: string
+}
 
 export interface SalesPaceBudget {
   /** Venue-local trading-day date key (YYYY-MM-DD). */
@@ -75,6 +101,8 @@ export interface SalesPacePayload {
   /** Elapsed fraction of the venue trading day (0-1). */
   elapsedFraction: number
   tradingDayStart: string
+  /** Additive service opening-hours block (#495); null for legacy payloads. */
+  openHours: SalesPaceOpenHours | null
   /** False when the viewer lacks performance.budget.view at the venue. */
   budgetAccess: boolean
   /** Today's budgeted REVENUE, or null when no budget day exists / no access. */
@@ -144,6 +172,29 @@ function safeNumber(value: unknown): number {
 function clampFraction(value: number): number {
   if (!Number.isFinite(value)) return 0
   return Math.min(1, Math.max(0, value))
+}
+
+/** Widget assumption caption for the pace card (#495). */
+export function salesPaceAssumption(openHours: SalesPaceOpenHours | null | undefined): string {
+  return openHours?.mode === 'SERVICES' ? SALES_PACE_SERVICE_ASSUMPTION : SALES_PACE_ASSUMPTION
+}
+
+/**
+ * Elapsed caption suffix for the pace card (#495): services mode names the
+ * open-hours caption; fallback/legacy names the trading-day start.
+ */
+export function salesPaceElapsedCaption(input: {
+  openHours: SalesPaceOpenHours | null | undefined
+  elapsedFraction: number
+  nowClock: string
+  tradingDayStart: string
+}): string {
+  const percent = Math.round(clampFraction(input.elapsedFraction) * 100)
+  const clock = input.nowClock || '—'
+  if (input.openHours?.mode === 'SERVICES' && input.openHours.caption) {
+    return `${percent}% ELAPSED AS OF ${clock} (SERVICES ${input.openHours.caption})`
+  }
+  return `${percent}% ELAPSED AS OF ${clock} (${input.tradingDayStart} START)`
 }
 
 /**
@@ -472,6 +523,46 @@ function parseMonthToDate(raw: unknown): SalesPaceMonthToDate | null {
   }
 }
 
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/
+
+function parseServiceWindows(raw: unknown): ServiceWindow[] {
+  if (!Array.isArray(raw)) return []
+  const windows: ServiceWindow[] = []
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue
+    const startMins = numOrNull(entry.startMins)
+    const endMins = numOrNull(entry.endMins)
+    if (startMins === null || endMins === null) continue
+    if (startMins < 0 || endMins <= startMins || endMins > 1440) continue
+    const names = Array.isArray(entry.names)
+      ? entry.names.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
+      : []
+    windows.push({ startMins: Math.round(startMins), endMins: Math.round(endMins), names })
+  }
+  return windows.sort((a, b) => a.startMins - b.startMins || a.endMins - b.endMins)
+}
+
+function parseOpenHours(raw: unknown): SalesPaceOpenHours | null {
+  if (!isRecord(raw)) return null
+  const modeText = text(raw.mode).toUpperCase()
+  const mode: SalesPaceOpenHoursMode | null =
+    modeText === 'SERVICES' || modeText === 'CLOSED' || modeText === 'FALLBACK' ? modeText : null
+  if (!mode) return null
+  const firstOpen = text(raw.firstOpen)
+  const lastClose = text(raw.lastClose)
+  return {
+    mode,
+    configured: raw.configured === true,
+    closed: raw.closed === true,
+    windows: mode === 'SERVICES' ? parseServiceWindows(raw.windows) : [],
+    totalMinutes: Math.max(0, Math.round(num(raw.totalMinutes))),
+    elapsedOpenMinutes: Math.max(0, Math.round(num(raw.elapsedOpenMinutes))),
+    firstOpen: HHMM_RE.test(firstOpen) ? firstOpen : null,
+    lastClose: HHMM_RE.test(lastClose) ? lastClose : null,
+    caption: text(raw.caption),
+  }
+}
+
 /** Tolerantly parse the additive `pace` payload; null when absent/malformed. */
 export function parseSalesPacePayload(raw: unknown): SalesPacePayload | null {
   if (!isRecord(raw)) return null
@@ -499,6 +590,7 @@ export function parseSalesPacePayload(raw: unknown): SalesPacePayload | null {
     nowClock: text(raw.nowClock),
     elapsedFraction: elapsed,
     tradingDayStart: text(raw.tradingDayStart) || DEFAULT_SWIFTPOS_TRADING_DAY_START,
+    openHours: parseOpenHours(raw.openHours),
     budgetAccess: raw.budgetAccess === true,
     budget,
     monthToDate: parseMonthToDate(raw.monthToDate),

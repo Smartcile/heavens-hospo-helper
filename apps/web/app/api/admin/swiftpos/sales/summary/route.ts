@@ -8,10 +8,21 @@ import { clampSwiftPosRefreshMinutes } from '@/lib/dashboard-refresh'
 import {
   monthStartKeyForTradingDay,
   resolveSwiftPosTradingDayStart,
+  swiftPosClosedTradingDayCaption,
+  swiftPosServiceTradingDayCaption,
   swiftPosTradingDayCaption,
   tradingDayKey,
   venueLocalClock,
 } from '@/lib/swiftpos-trading-day'
+import {
+  describeServiceWindows,
+  firstOpenTime,
+  lastCloseTime,
+  openElapsedFraction,
+  openElapsedMinutes,
+  openWindowMinutes,
+} from '@/lib/service-windows'
+import { loadVenueServiceWindows, type VenueServiceWindows } from '@/lib/service-windows.server'
 import { tradingDayElapsedFraction } from '@/lib/sales-pace'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
 import { SWIFTPOS_SALES_CACHE_TTL_MS, swiftPosSalesCache } from '@/lib/swiftpos-route-cache.server'
@@ -283,6 +294,14 @@ export async function GET(req: NextRequest) {
     query: { date, groupBy: 'hour' },
     run: (location) => runSwiftPosHourSales({ connection: linked, date, location }),
   })
+  // Service opening hours (#495): read-only and fail-soft — a DB hiccup falls
+  // back to the legacy 24-hour trading-day pace instead of breaking the widget.
+  // Uses the viewing (consumer) venue's own services; the day key/boundary
+  // stays `Venue.swiftPosTradingDayStart` for pulls/runs/covers/etc.
+  const serviceWindowsLoad: Promise<VenueServiceWindows> = loadVenueServiceWindows(
+    venueId,
+    date,
+  ).catch((): VenueServiceWindows => ({ configured: false, windows: [] }))
   // Month-to-date follows the venue-local trading-day date key so pre-06:00 on
   // the 1st (still the prior trading day) stays in the prior month (#442).
   const monthFrom = monthStartKeyForTradingDay(date)
@@ -304,10 +323,11 @@ export async function GET(req: NextRequest) {
     }
   })()
 
-  const [locLoaded, hrLoaded, budgetInfo] = await Promise.all([
+  const [locLoaded, hrLoaded, budgetInfo, serviceWindows] = await Promise.all([
     locationLoad,
     hourLoad,
     budgetLoad,
+    serviceWindowsLoad,
   ])
   const locResult = locLoaded.result
   const hrResult = hrLoaded.result
@@ -404,9 +424,63 @@ export async function GET(req: NextRequest) {
   const clock = venueLocalClock(now, timezone)
   const nowClock = `${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`
 
+  // Service opening hours (#495): pace from the union of the trading day's
+  // active service windows (closures/overrides via `serviceWindowsForDate`).
+  // The date key/boundary still follows `Venue.swiftPosTradingDayStart`; before
+  // that boundary the key is yesterday, so measure now as past midnight of the
+  // keyed date. No services configured (or the read failed) falls back to the
+  // legacy 24-hour trading-day pace; a configured day with zero windows is CLOSED.
+  const openHoursMode = !serviceWindows.configured
+    ? 'FALLBACK'
+    : serviceWindows.windows.length > 0
+      ? 'SERVICES'
+      : 'CLOSED'
+  const serviceWindowsToday = openHoursMode === 'SERVICES' ? serviceWindows.windows : []
+  const firstOpen = openHoursMode === 'SERVICES' ? firstOpenTime(serviceWindowsToday) : null
+  const lastClose = openHoursMode === 'SERVICES' ? lastCloseTime(serviceWindowsToday) : null
+  const serviceCaption =
+    openHoursMode === 'SERVICES' ? describeServiceWindows(serviceWindowsToday) : ''
+  const openMinutesTotal =
+    openHoursMode === 'SERVICES' ? openWindowMinutes(serviceWindowsToday) : 0
+  const nowMinutesForServices = clock.dateKey === date ? clock.minutes : clock.minutes + 1440
+  const openMinutesElapsed =
+    openHoursMode === 'SERVICES'
+      ? Math.round(openElapsedMinutes(serviceWindowsToday, nowMinutesForServices))
+      : 0
+  const openHours = {
+    mode: openHoursMode,
+    configured: serviceWindows.configured,
+    closed: openHoursMode === 'CLOSED',
+    windows: serviceWindowsToday,
+    totalMinutes: openMinutesTotal,
+    elapsedOpenMinutes: openMinutesElapsed,
+    firstOpen,
+    lastClose,
+    caption: serviceCaption,
+  }
+  const elapsedFraction =
+    openHoursMode === 'SERVICES'
+      ? openElapsedFraction(serviceWindowsToday, nowMinutesForServices)
+      : openHoursMode === 'CLOSED'
+        ? 0
+        : tradingDayElapsedFraction(now, timezone, tradingDayStart)
+  const paceTradingDayStart =
+    openHoursMode === 'SERVICES' && firstOpen ? firstOpen : tradingDayStart
+  const paceTradingDay =
+    openHoursMode === 'SERVICES' && firstOpen
+      ? {
+          date,
+          start: firstOpen,
+          label: swiftPosServiceTradingDayCaption(date, firstOpen, serviceCaption, tradingDayStart),
+        }
+      : openHoursMode === 'CLOSED'
+        ? { date, start: tradingDayStart, label: swiftPosClosedTradingDayCaption(date) }
+        : base.tradingDay
+
   return json({
     state: 'OK',
     ...base,
+    tradingDay: paceTradingDay,
     fetchedAt: new Date(fetchedAt).toISOString(),
     cached: todayCached,
     rows,
@@ -423,8 +497,9 @@ export async function GET(req: NextRequest) {
       locationPartial,
       currentHour: clock.hour,
       nowClock,
-      elapsedFraction: tradingDayElapsedFraction(now, timezone, tradingDayStart),
-      tradingDayStart,
+      elapsedFraction,
+      tradingDayStart: paceTradingDayStart,
+      openHours,
       budgetAccess: budgetInfo.budgetAccess,
       budget: budgetInfo.budget,
       monthToDate,

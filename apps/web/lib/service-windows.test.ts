@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest'
 import {
   bookingFitsWindows,
   bookableSlotsForService,
+  describeServiceWindows,
+  firstOpenTime,
+  lastCloseTime,
+  openElapsedFraction,
+  openElapsedMinutes,
+  openWindowMinutes,
   serviceWindowsForDate,
+  type ServiceWindow,
   type ServiceWindowInput,
 } from './service-windows'
 
@@ -161,5 +168,66 @@ describe('bookableSlotsForService', () => {
     const svc: ServiceWindowInput = { ...friday('17:00', '21:00'), bookingIntervalMinutes: 0 }
     expect(bookableSlotsForService(svc, '2026-08-14')).toHaveLength(16)
     expect(bookableSlotsForService(friday('17:00', '21:00'), '2026-08-14')).toHaveLength(16)
+  })
+})
+
+describe('open-hours pacing helpers (#495)', () => {
+  const at = (start: string, end: string, names: string[] = []): ServiceWindow => {
+    const mins = (t: string) => {
+      const [h, m] = t.split(':').map(Number)
+      return h * 60 + m
+    }
+    return { startMins: mins(start), endMins: mins(end), names }
+  }
+  const lunchDinner = [at('11:30', '14:30'), at('17:00', '21:00')]
+
+  it('sums open minutes across merged windows', () => {
+    expect(openWindowMinutes(lunchDinner)).toBe(180 + 240)
+    expect(openWindowMinutes([])).toBe(0)
+    expect(openWindowMinutes([at('09:00', '09:00')])).toBe(0)
+  })
+
+  it('is 0 before first open, counts inside a window, freezes between services and reaches 1 after close', () => {
+    expect(openElapsedFraction(lunchDinner, 600)).toBe(0) // 10:00
+    expect(openElapsedFraction(lunchDinner, 690)).toBe(0) // 11:30 exact open
+    expect(openElapsedFraction(lunchDinner, 750)).toBeCloseTo(60 / 420, 10) // 12:30
+    expect(openElapsedFraction(lunchDinner, 870)).toBeCloseTo(180 / 420, 10) // 14:30 close
+    expect(openElapsedFraction(lunchDinner, 960)).toBeCloseTo(180 / 420, 10) // 16:00 gap frozen
+    expect(openElapsedFraction(lunchDinner, 1020)).toBeCloseTo(180 / 420, 10) // 17:00 reopen
+    expect(openElapsedFraction(lunchDinner, 1140)).toBeCloseTo(300 / 420, 10) // 19:00
+    expect(openElapsedFraction(lunchDinner, 1260)).toBe(1) // 21:00 close
+    expect(openElapsedFraction(lunchDinner, 1439)).toBe(1) // after close
+  })
+
+  it('returns 0 for empty windows (closed day) and clamps bad input', () => {
+    expect(openElapsedFraction([], 700)).toBe(0)
+    expect(openElapsedFraction(lunchDinner, Number.NaN)).toBe(0)
+    expect(openElapsedFraction(lunchDinner, -100)).toBe(0)
+    expect(openElapsedFraction(lunchDinner, 9999)).toBe(1)
+    expect(openElapsedMinutes(lunchDinner, 750)).toBe(60)
+    expect(openElapsedMinutes(lunchDinner, 960)).toBe(180)
+    expect(openElapsedMinutes(lunchDinner, Number.NaN)).toBe(0)
+    expect(openElapsedMinutes(lunchDinner, 2000)).toBe(420)
+  })
+
+  it('handles unmerged windows independently', () => {
+    const separate = [at('18:00', '21:00'), at('11:30', '14:30')]
+    expect(openWindowMinutes(separate)).toBe(360)
+    expect(openElapsedFraction(separate, 780)).toBeCloseTo(90 / 360, 10)
+    expect(openElapsedFraction(separate, 1200)).toBeCloseTo(300 / 360, 10)
+  })
+
+  it('reports first open and last close times plus a plain caption', () => {
+    expect(firstOpenTime(lunchDinner)).toBe('11:30')
+    expect(lastCloseTime(lunchDinner)).toBe('21:00')
+    expect(firstOpenTime([])).toBeNull()
+    expect(lastCloseTime([])).toBeNull()
+    expect(describeServiceWindows(lunchDinner)).toBe('11:30–14:30, 17:00–21:00')
+    expect(describeServiceWindows([at('17:00', '21:00')])).toBe('17:00–21:00')
+    expect(describeServiceWindows([])).toBe('')
+    // Ordering is by start regardless of input order.
+    expect(describeServiceWindows([at('17:00', '21:00'), at('11:30', '14:30')])).toBe(
+      '11:30–14:30, 17:00–21:00',
+    )
   })
 })

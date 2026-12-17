@@ -171,6 +171,41 @@ describe('parseSalesSummaryResponse', () => {
       expect(withPace.view.pace?.currentHour).toBe(12)
       // Legacy payloads without monthToDate parse to null (#442).
       expect(withPace.view.pace?.monthToDate).toBeNull()
+      // Legacy payloads without openHours parse to null (#495).
+      expect(withPace.view.pace?.openHours).toBeNull()
+    }
+  })
+
+  it('passes through the additive openHours block (#495)', () => {
+    const result = parseSalesSummaryResponse(200, {
+      state: 'OK',
+      ...VIEW,
+      pace: {
+        hourly: [],
+        elapsedFraction: 0.5,
+        tradingDayStart: '11:30',
+        budgetAccess: true,
+        openHours: {
+          mode: 'SERVICES',
+          configured: true,
+          closed: false,
+          windows: [{ startMins: 690, endMins: 870, names: ['LUNCH'] }],
+          totalMinutes: 180,
+          elapsedOpenMinutes: 90,
+          firstOpen: '11:30',
+          lastClose: '14:30',
+          caption: '11:30–14:30',
+        },
+      },
+    })
+    expect(result.status).toBe('OK')
+    if (result.status === 'OK') {
+      expect(result.view.pace?.openHours).toMatchObject({
+        mode: 'SERVICES',
+        caption: '11:30–14:30',
+        firstOpen: '11:30',
+        lastClose: '14:30',
+      })
     }
   })
 

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
     budgetDay: { findFirst: vi.fn(), findMany: vi.fn() },
+    service: { findMany: vi.fn() },
   },
 }))
 
@@ -249,6 +250,7 @@ beforeEach(() => {
   mocks.fetchGroupedSales.mockResolvedValue(REPORT)
   mocks.prisma.budgetDay.findFirst.mockResolvedValue(null)
   mocks.prisma.budgetDay.findMany.mockResolvedValue([])
+  mocks.prisma.service.findMany.mockResolvedValue([])
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
     Promise.resolve(venue(where.id, { swiftPosLastCheck: LOOKUP_CHECK })),
   )
@@ -1535,5 +1537,250 @@ describe('GET /api/admin/swiftpos/sales/summary location filter (#443)', () => {
       }),
     )
     expect(body.pace.budget).toEqual({ date: '2026-12-15', amount: 1000 })
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales/summary?pace=1 service opening hours (#495)', () => {
+  const url = '/api/admin/swiftpos/sales/summary'
+
+  function serviceRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'svc-1',
+      venueId: 'A',
+      name: 'LUNCH',
+      sortOrder: 0,
+      slots: [{ dayOfWeek: 2, startTime: '11:30', endTime: '14:30' }],
+      exceptions: [],
+      ...overrides,
+    }
+  }
+
+  const TWO_WINDOWS = [
+    serviceRow(),
+    serviceRow({
+      id: 'svc-2',
+      name: 'DINNER',
+      sortOrder: 1,
+      slots: [{ dayOfWeek: 2, startTime: '17:00', endTime: '21:00' }],
+    }),
+  ]
+
+  beforeEach(() => {
+    mocks.fetchGroupedSales.mockImplementation(
+      (_conn: unknown, query: { groupBy: string }) =>
+        Promise.resolve(query.groupBy === 'hour' ? HOUR_REPORT : REPORT),
+    )
+    mocks.prisma.budgetDay.findFirst.mockResolvedValue(BUDGET_DAY)
+  })
+
+  it('paces from the union of active service windows and keeps vendor reads date-only', async () => {
+    mocks.prisma.service.findMany.mockResolvedValue(TWO_WINDOWS)
+
+    const res = await GET(request(`${url}?pace=1`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    // 14:00 local: 150 of 420 open minutes elapsed.
+    expect(body.pace.elapsedFraction).toBeCloseTo(150 / 420, 10)
+    expect(body.pace.tradingDayStart).toBe('11:30')
+    expect(body.pace.openHours).toEqual({
+      mode: 'SERVICES',
+      configured: true,
+      closed: false,
+      windows: [
+        { startMins: 690, endMins: 870, names: ['LUNCH'] },
+        { startMins: 1020, endMins: 1260, names: ['DINNER'] },
+      ],
+      totalMinutes: 420,
+      elapsedOpenMinutes: 150,
+      firstOpen: '11:30',
+      lastClose: '21:00',
+      caption: '11:30–14:30, 17:00–21:00',
+    })
+    expect(body.tradingDay).toEqual({
+      date: '2026-12-15',
+      start: '11:30',
+      label: 'TRADING DAY 2026-12-15 · SERVICES 11:30–14:30, 17:00–21:00 · DAY BOUNDARY 06:00',
+    })
+    expect(mocks.prisma.service.findMany).toHaveBeenCalledWith({
+      where: { venueId: 'A', isActive: true, deletedAt: null },
+      include: { slots: true, exceptions: true },
+      orderBy: { sortOrder: 'asc' },
+    })
+    // Owner decision: vendor `from`/`to` stay date-only (no datetime switch).
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledWith(expect.any(Object), {
+      groupBy: 'location',
+      from: '2026-12-15',
+      to: '2026-12-15',
+    })
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledWith(expect.any(Object), {
+      groupBy: 'hour',
+      from: '2026-12-15',
+      to: '2026-12-15',
+    })
+  })
+
+  it('omits the DAY BOUNDARY suffix when the first open equals the boundary', async () => {
+    mocks.prisma.service.findMany.mockResolvedValue([
+      serviceRow({ slots: [{ dayOfWeek: 2, startTime: '06:00', endTime: '21:00' }] }),
+    ])
+
+    const body = await (await GET(request(`${url}?pace=1`))).json()
+
+    expect(body.pace.openHours.caption).toBe('06:00–21:00')
+    expect(body.tradingDay).toEqual({
+      date: '2026-12-15',
+      start: '06:00',
+      label: 'TRADING DAY 2026-12-15 · SERVICES 06:00–21:00',
+    })
+  })
+
+  it('reports CLOSED with zero elapsed when services are configured but today has no windows', async () => {
+    mocks.prisma.service.findMany.mockResolvedValue([
+      serviceRow({
+        exceptions: [
+          {
+            date: new Date('2026-12-15T00:00:00.000Z'),
+            closed: true,
+            startTime: null,
+            endTime: null,
+          },
+        ],
+      }),
+    ])
+
+    const res = await GET(request(`${url}?pace=1`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.pace.elapsedFraction).toBe(0)
+    expect(body.pace.tradingDayStart).toBe('06:00')
+    expect(body.pace.openHours).toEqual({
+      mode: 'CLOSED',
+      configured: true,
+      closed: true,
+      windows: [],
+      totalMinutes: 0,
+      elapsedOpenMinutes: 0,
+      firstOpen: null,
+      lastClose: null,
+      caption: '',
+    })
+    expect(body.tradingDay).toEqual({
+      date: '2026-12-15',
+      start: '06:00',
+      label: 'TRADING DAY 2026-12-15 · NO SERVICE HOURS TODAY',
+    })
+    // Budget achievement data still available on a closed day.
+    expect(body.pace.budgetAccess).toBe(true)
+    expect(body.pace.budget).toEqual({ date: '2026-12-15', amount: 1000 })
+  })
+
+  it('falls back to the legacy 06:00 24-hour pace when no services are configured', async () => {
+    mocks.prisma.service.findMany.mockResolvedValue([])
+
+    const body = await (await GET(request(`${url}?pace=1`))).json()
+
+    expect(body.pace.elapsedFraction).toBeCloseTo(1 / 3, 10)
+    expect(body.pace.tradingDayStart).toBe('06:00')
+    expect(body.pace.openHours).toEqual({
+      mode: 'FALLBACK',
+      configured: false,
+      closed: false,
+      windows: [],
+      totalMinutes: 0,
+      elapsedOpenMinutes: 0,
+      firstOpen: null,
+      lastClose: null,
+      caption: '',
+    })
+    expect(body.tradingDay).toEqual({
+      date: '2026-12-15',
+      start: '06:00',
+      label: 'TRADING DAY 2026-12-15 · 06:00–06:00',
+    })
+  })
+
+  it('falls back when only slot-less services exist', async () => {
+    mocks.prisma.service.findMany.mockResolvedValue([serviceRow({ slots: [], exceptions: [] })])
+
+    const body = await (await GET(request(`${url}?pace=1`))).json()
+
+    expect(body.pace.openHours.mode).toBe('FALLBACK')
+    expect(body.pace.elapsedFraction).toBeCloseTo(1 / 3, 10)
+  })
+
+  it('fails soft to FALLBACK when the services read throws', async () => {
+    mocks.prisma.service.findMany.mockRejectedValue(new Error('db down'))
+
+    const res = await GET(request(`${url}?pace=1`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.pace.openHours.mode).toBe('FALLBACK')
+    expect(body.pace.openHours.configured).toBe(false)
+    expect(body.pace.elapsedFraction).toBeCloseTo(1 / 3, 10)
+    expect(body.totals).toEqual(REPORT.totals)
+  })
+
+  it('is 0 before opening and 1 after the last close', async () => {
+    mocks.prisma.service.findMany.mockResolvedValue(TWO_WINDOWS)
+
+    // 10:00 local on 15 Dec (still trading day 2026-12-15) → before the 11:30 open.
+    vi.setSystemTime(new Date('2026-12-14T21:00:00Z'))
+    const before = await (await GET(request(`${url}?pace=1`))).json()
+    expect(before.date).toBe('2026-12-15')
+    expect(before.pace.elapsedFraction).toBe(0)
+    expect(before.pace.openHours.elapsedOpenMinutes).toBe(0)
+
+    // 22:00 local on 15 Dec → after the 21:00 close.
+    resetSwiftPosRouteCaches()
+    vi.setSystemTime(new Date('2026-12-15T09:00:00Z'))
+    const after = await (await GET(request(`${url}?pace=1`))).json()
+    expect(after.date).toBe('2026-12-15')
+    expect(after.pace.elapsedFraction).toBe(1)
+    expect(after.pace.openHours.elapsedOpenMinutes).toBe(420)
+  })
+
+  it('treats the pre-boundary early morning of the next calendar day as after close', async () => {
+    mocks.prisma.service.findMany.mockResolvedValue(TWO_WINDOWS)
+    // 01:00 local on 16 Dec (NZDT) is still the 2026-12-15 trading day.
+    vi.setSystemTime(new Date('2026-12-15T12:00:00Z'))
+
+    const body = await (await GET(request(`${url}?pace=1`))).json()
+
+    expect(body.date).toBe('2026-12-15')
+    expect(body.pace.elapsedFraction).toBe(1)
+    expect(body.pace.openHours.mode).toBe('SERVICES')
+  })
+
+  it('reflects a service-hours edit on the next request even while vendor reads stay cached', async () => {
+    mocks.prisma.service.findMany.mockResolvedValue([serviceRow()])
+    const first = await (await GET(request(`${url}?pace=1`))).json()
+    expect(first.cached).toBe(false)
+    expect(first.pace.openHours.caption).toBe('11:30–14:30')
+    const vendorCalls = mocks.fetchGroupedSales.mock.calls.length
+
+    mocks.prisma.service.findMany.mockResolvedValue([
+      serviceRow({ slots: [{ dayOfWeek: 2, startTime: '12:00', endTime: '14:30' }] }),
+    ])
+    const second = await (await GET(request(`${url}?pace=1`))).json()
+
+    // Vendor responses come from the ~60 s cache, but framing/pace are recomputed.
+    expect(mocks.fetchGroupedSales.mock.calls.length).toBe(vendorCalls)
+    expect(second.cached).toBe(true)
+    expect(second.pace.openHours.caption).toBe('12:00–14:30')
+    expect(second.pace.elapsedFraction).toBeCloseTo(120 / 150, 10)
+    expect(second.tradingDay.label).toBe(
+      'TRADING DAY 2026-12-15 · SERVICES 12:00–14:30 · DAY BOUNDARY 06:00',
+    )
+  })
+
+  it('does not read services on a plain summary request', async () => {
+    await GET(request(url))
+    expect(mocks.prisma.service.findMany).not.toHaveBeenCalled()
   })
 })

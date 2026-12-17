@@ -2,7 +2,7 @@ import type { ComponentProps } from 'react'
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { SalesPaceWidget } from '@/components/admin/SalesPaceWidget'
-import type { SalesPacePayload } from '@/lib/sales-pace'
+import type { SalesPaceOpenHours, SalesPacePayload } from '@/lib/sales-pace'
 import type { SwiftPosSalesSummaryView } from '@/lib/swiftpos-sales-summary'
 
 function pace(overrides: Partial<SalesPacePayload> = {}): SalesPacePayload {
@@ -19,6 +19,7 @@ function pace(overrides: Partial<SalesPacePayload> = {}): SalesPacePayload {
     nowClock: '12:00',
     elapsedFraction: 0.5,
     tradingDayStart: '06:00',
+    openHours: null,
     budgetAccess: true,
     budget: { date: '2026-12-15', amount: 8000 },
     monthToDate: {
@@ -518,5 +519,132 @@ describe('SalesPaceWidget location filter caption (#443)', () => {
   it('omits the caption when no location filter is selected', () => {
     renderOk()
     expect(screen.queryByText(/NO PER-LOCATION BUDGET/)).toBeNull()
+  })
+})
+
+describe('SalesPaceWidget — service opening hours (#495)', () => {
+  const serviceHours: SalesPaceOpenHours = {
+    mode: 'SERVICES',
+    configured: true,
+    closed: false,
+    windows: [
+      { startMins: 690, endMins: 870, names: ['LUNCH'] },
+      { startMins: 1020, endMins: 1260, names: ['DINNER'] },
+    ],
+    totalMinutes: 420,
+    elapsedOpenMinutes: 150,
+    firstOpen: '11:30',
+    lastClose: '21:00',
+    caption: '11:30–14:30, 17:00–21:00',
+  }
+  const closedHours: SalesPaceOpenHours = {
+    mode: 'CLOSED',
+    configured: true,
+    closed: true,
+    windows: [],
+    totalMinutes: 0,
+    elapsedOpenMinutes: 0,
+    firstOpen: null,
+    lastClose: null,
+    caption: '',
+  }
+  const fallbackHours: SalesPaceOpenHours = {
+    mode: 'FALLBACK',
+    configured: false,
+    closed: false,
+    windows: [],
+    totalMinutes: 0,
+    elapsedOpenMinutes: 0,
+    firstOpen: null,
+    lastClose: null,
+    caption: '',
+  }
+
+  it('uses the service-hours assumption + caption and frames the hourly chart to open windows', () => {
+    const { container } = renderOk({
+      tradingDay: {
+        date: '2026-12-15',
+        start: '11:30',
+        label:
+          'TRADING DAY 2026-12-15 · SERVICES 11:30–14:30, 17:00–21:00 · DAY BOUNDARY 06:00',
+      },
+      pace: pace({
+        openHours: serviceHours,
+        tradingDayStart: '11:30',
+        nowClock: '12:00',
+        elapsedFraction: 150 / 420,
+      }),
+    })
+
+    expect(
+      screen.getByText(
+        'TRADING DAY 2026-12-15 · SERVICES 11:30–14:30, 17:00–21:00 · DAY BOUNDARY 06:00',
+      ),
+    ).toBeTruthy()
+    expect(screen.getByText(/LINEAR PACE — ASSUMES EVEN SALES ACROSS SERVICE HOURS/)).toBeTruthy()
+    expect(screen.queryByText(/ACROSS THE TRADING DAY/)).toBeNull()
+    expect(
+      screen.getByText(/36% ELAPSED AS OF 12:00 \(SERVICES 11:30–14:30, 17:00–21:00\)/),
+    ).toBeTruthy()
+
+    // Chart bands map each service window onto the 240-wide (1440 min) viewBox.
+    const bands = Array.from(container.querySelectorAll('rect[data-service-window]'))
+    expect(bands).toHaveLength(2)
+    expect(bands[0].getAttribute('x')).toBe('115')
+    expect(bands[0].getAttribute('width')).toBe('30')
+    expect(bands[1].getAttribute('x')).toBe('170')
+    expect(bands[1].getAttribute('width')).toBe('40')
+    expect(container.querySelector('svg[data-chart-framing="SERVICE_HOURS"]')).toBeTruthy()
+    expect(container.querySelector('[data-axis="service-hours"]')).toBeTruthy()
+    expect(screen.getByText('11:30')).toBeTruthy()
+    expect(screen.getByText('21:00')).toBeTruthy()
+    expect(screen.queryByText('06:00')).toBeNull()
+    expect(screen.queryByText(/NO SERVICES CONFIGURED/)).toBeNull()
+  })
+
+  it('shows CLOSED — NO SERVICE HOURS TODAY — NO PACE with no pace badge while keeping budget achievement', () => {
+    renderOk({
+      tradingDay: {
+        date: '2026-12-15',
+        start: '06:00',
+        label: 'TRADING DAY 2026-12-15 · NO SERVICE HOURS TODAY',
+      },
+      pace: pace({ openHours: closedHours, elapsedFraction: 0 }),
+    })
+
+    expect(screen.getByText('TRADING DAY 2026-12-15 · NO SERVICE HOURS TODAY')).toBeTruthy()
+    expect(screen.getByText('CLOSED — NO SERVICE HOURS TODAY — NO PACE')).toBeTruthy()
+    expect(screen.queryByText(/AHEAD|BEHIND|ON TRACK/)).toBeNull()
+    expect(screen.queryByText('EXPECTED TO DATE')).toBeNull()
+    expect(screen.queryByText(/LINEAR PACE/)).toBeNull()
+    // Budget achievement + month-to-date remain visible.
+    expect(screen.getByText('TODAY — BUDGET ACHIEVEMENT')).toBeTruthy()
+    expect(screen.getByText('MONTH TO DATE')).toBeTruthy()
+    expect(screen.getAllByText('$5000.00').length).toBeGreaterThan(0)
+    expect(screen.getByText('$8000.00')).toBeTruthy()
+  })
+
+  it('shows a fallback note + SET UP SERVICES link when no services are configured', () => {
+    renderOk({ pace: pace({ openHours: fallbackHours, elapsedFraction: 0.5 }) })
+
+    expect(
+      screen.getByText(/NO SERVICES CONFIGURED — USING THE 24-HOUR TRADING DAY/),
+    ).toBeTruthy()
+    const link = screen.getByRole('link', { name: 'SET UP SERVICES →' })
+    expect(link.getAttribute('href')).toBe('/admin/ops?tab=menu&sub=services')
+    expect(screen.getByText(/LINEAR PACE — ASSUMES EVEN SALES ACROSS THE TRADING DAY/)).toBeTruthy()
+    expect(screen.getByText(/50% ELAPSED AS OF 12:00 \(06:00 START\)/)).toBeTruthy()
+    expect(screen.getByText('AHEAD')).toBeTruthy()
+  })
+
+  it('renders legacy payloads without openHours as the trading-day pace with no new states', () => {
+    const { container } = renderOk({ pace: pace({ openHours: null }) })
+
+    expect(screen.getByText(/LINEAR PACE — ASSUMES EVEN SALES ACROSS THE TRADING DAY/)).toBeTruthy()
+    expect(screen.getByText(/50% ELAPSED AS OF 12:00 \(06:00 START\)/)).toBeTruthy()
+    expect(screen.queryByText(/NO SERVICES CONFIGURED/)).toBeNull()
+    expect(screen.queryByText('CLOSED — NO SERVICE HOURS TODAY — NO PACE')).toBeNull()
+    expect(container.querySelectorAll('rect[data-service-window]')).toHaveLength(0)
+    expect(container.querySelector('svg[data-chart-framing="TRADING_DAY"]')).toBeTruthy()
   })
 })
