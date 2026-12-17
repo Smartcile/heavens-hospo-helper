@@ -1010,9 +1010,12 @@ edit under Settings → SWIFT POS → SALES → VENUE LOCATIONS).
 `GET /api/analytics/sales?groupBy=location&from=<today>&to=<today>` where
 `<today>` is the venue-local **trading day** from `Venue.swiftPosTradingDayStart`
 (default 06:00; date-only vendor bounds, same caveat as §6). Guards run in order:
-session → `ops.inventory.view` → strict `requireScopedVenueId` (MANAGER locked
-to the active venue; ADMIN on ALL VENUES gets `state: 'SELECT_VENUE'`, never the
-home venue) → grant at the resolved venue → venue/trading day → identity check
+session → `ops.inventory.view` → ADMIN ALL VENUES with no explicit `venueId`
+gets 200 `state: 'ALL_VENUES'` (one row per accessible venue reusing the
+single-venue logic/caches, venue-scoped grants, combined totals excluding
+`SHARED FROM` receivers, isolated per-venue failures, location filter per
+venue); otherwise strict `requireScopedVenueId` (MANAGER locked to the active
+venue; legacy `SELECT_VENUE` never the home venue) → grant at the resolved venue → venue/trading day → identity check
 BEFORE the shared ~60 s route cache (venue + date + non-secret connection
 fingerprint, success-only, single-flight, `?refresh=1` bypass, original
 `fetchedAt` plus `cached`). Expected states are 200 `{ state }`: `OK`,
@@ -1119,7 +1122,10 @@ runs on
 the venue's `swiftPosSalesRefreshMinutes` cadence through the #374 coordinator
 (paused when hidden; manual REFRESH sends `?pace=1&refresh=1`; last good data
 kept on failure). Hidden in the grid and CUSTOMIZE without
-`ops.inventory.view`; ADMIN ALL VENUES sees SELECT A VENUE. Read-only: no
+`ops.inventory.view`; under ADMIN ALL VENUES shows per-venue rows (today
+sales, budget, pace, budget achieved, month to date) plus a combined total
+strip, no hourly chart (select a venue), `SHARED FROM` receivers excluded and
+NO ACCESS / UNAVAILABLE rows. Read-only: no
 schema change, no SwiftPOS writes. Same-weekday-last-week hourly comparison is
 deferred (it would add another vendor call).
 
@@ -1131,10 +1137,14 @@ deferred (it would add another vendor call).
 (~60 s, success-only, single-flight, `swiftpos:covers` key scope + venue +
 today's `{ from, to, groupBy: 'day' }` query + non-secret connection
 fingerprint, `?refresh=1` bypass) — no second covers contract and no second
-cache. Guards: session → `ops.inventory.view` → strict `requireScopedVenueId`
-(MANAGER locked to the active venue; ADMIN on ALL VENUES gets
-`state: 'SELECT_VENUE'`, never the home venue) → `canAccessAtVenue` at the
-resolved venue → venue/trading day → identity check BEFORE the cache.
+cache. Guards: session → `ops.inventory.view` → ADMIN ALL VENUES with no
+explicit `venueId` returns 200 `state: 'ALL_VENUES'` (one row per accessible
+venue reusing the single-venue logic/caches, venue-scoped grants, combined
+totals excluding `SHARED FROM` receivers, isolated per-venue failures,
+location filter per venue); otherwise strict `requireScopedVenueId` (MANAGER
+locked to the active venue; legacy `SELECT_VENUE` never the home venue) →
+`canAccessAtVenue` at the resolved venue → venue/trading day → identity check
+BEFORE the cache.
 
 - **Trading day:** "today" is the venue-local trading day from
   `Venue.swiftPosTradingDayStart` (default 06:00) via

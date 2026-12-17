@@ -404,7 +404,7 @@ export function DashboardClient({
           signal,
         )
         if (result.status === 'ERROR') throw new Error(result.message)
-        if (result.status === 'OK') {
+        if (result.status === 'OK' || result.status === 'ALL_VENUES') {
           const source = salesSourceRef.current
           if (source) source.intervalMs = swiftPosRefreshIntervalMs(result.view.refreshMinutes)
         }
@@ -447,7 +447,7 @@ export function DashboardClient({
           signal,
         )
         if (result.status === 'ERROR') throw new Error(result.message)
-        if (result.status === 'OK') {
+        if (result.status === 'OK' || result.status === 'ALL_VENUES') {
           const source = paceSourceRef.current
           if (source) source.intervalMs = swiftPosRefreshIntervalMs(result.view.refreshMinutes)
         }
@@ -506,7 +506,7 @@ export function DashboardClient({
           signal,
         )
         if (result.status === 'ERROR') throw new Error(result.message)
-        if (result.status === 'OK') {
+        if (result.status === 'OK' || result.status === 'ALL_VENUES') {
           const source = coversSourceRef.current
           if (source) source.intervalMs = swiftPosRefreshIntervalMs(result.view.refreshMinutes)
         }

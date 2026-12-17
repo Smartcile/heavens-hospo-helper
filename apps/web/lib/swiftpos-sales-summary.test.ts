@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   averagePerReceipt,
   parseSalesSummaryResponse,
+  salesAllVenuesMetrics,
   selectLocationSales,
+  summariseAllVenuesSalesPace,
   toggleLocationFilter,
   type SwiftPosSalesSummaryView,
 } from '@/lib/swiftpos-sales-summary'
+import { aggregateStatus, allVenuesTotalNote } from '@/lib/dashboard-all-venues'
 
 const VIEW = {
   venueId: 'v1',
@@ -334,5 +337,266 @@ describe('parseSalesSummaryResponse location filter (#443)', () => {
     })
     expect(unscoped.status).toBe('OK')
     if (unscoped.status === 'OK') expect(unscoped.view.appliedLocations).toBeUndefined()
+  })
+})
+
+describe('parseSalesSummaryResponse ALL VENUES (#494)', () => {
+  const okRow = (venueId: string, overrides: Record<string, unknown> = {}) => ({
+    state: 'OK',
+    ...VIEW,
+    venueId,
+    venueName: `VENUE ${venueId}`,
+    fetchedAt: `2026-12-15T01:0${venueId === 'A' ? '1' : '2'}:00.000Z`,
+    sharedFrom: null,
+    ...overrides,
+  })
+
+  const ALL_BODY = {
+    state: 'ALL_VENUES',
+    generatedAt: '2026-12-15T01:10:00.000Z',
+    refreshMinutes: 7,
+    appliedLocations: ['2', 1],
+    venues: [
+      okRow('A'),
+      okRow('B', { sharedFrom: 'SOURCE VENUE' }),
+      {
+        state: 'ERROR',
+        venueId: 'C',
+        venueName: 'VENUE C',
+        sharedFrom: null,
+        error: 'COULD NOT REACH SWIFTDOSNET',
+      },
+      { state: 'NO_ACCESS', venueId: 'D', venueName: 'VENUE D', sharedFrom: null, error: 'NO ACCESS' },
+    ],
+    totals: {
+      gross: 3000,
+      net: 2608.71,
+      gst: 391.29,
+      receipts: 114,
+      qty: 300,
+      avg: 26.32,
+    },
+    partial: true,
+    complete: false,
+    truncated: false,
+  }
+
+  it('parses the per-venue rows, totals, flags, shared source name and applied locations', () => {
+    const result = parseSalesSummaryResponse(200, ALL_BODY)
+    expect(result.status).toBe('ALL_VENUES')
+    if (result.status !== 'ALL_VENUES') return
+    expect(result.view.generatedAt).toBe('2026-12-15T01:10:00.000Z')
+    expect(result.view.refreshMinutes).toBe(7)
+    expect(result.view.appliedLocations).toEqual([1, 2])
+    expect(result.view.totals).toEqual(ALL_BODY.totals)
+    expect(result.view.partial).toBe(true)
+    expect(result.view.complete).toBe(false)
+    expect(result.view.truncated).toBe(false)
+    expect(result.view.venues).toHaveLength(4)
+    const [a, b, c, d] = result.view.venues
+    expect(a).toMatchObject({ state: 'OK', sharedFrom: null })
+    if (a.state === 'OK') {
+      expect(a.view.venueId).toBe('A')
+      expect(a.view.venueName).toBe('VENUE A')
+      expect(a.view.fetchedAt).toBe('2026-12-15T01:01:00.000Z')
+    }
+    expect(b).toMatchObject({ state: 'OK', sharedFrom: 'SOURCE VENUE' })
+    if (b.state === 'OK') expect(b.view.venueName).toBe('VENUE B')
+    expect(c).toEqual({
+      state: 'ERROR',
+      venueId: 'C',
+      venueName: 'VENUE C',
+      sharedFrom: null,
+      error: 'COULD NOT REACH SWIFTDOSNET',
+    })
+    expect(d).toMatchObject({ state: 'NO_ACCESS', error: 'NO ACCESS' })
+
+    const metrics = salesAllVenuesMetrics(result.view.venues)
+    expect(aggregateStatus(metrics)).toBe('PARTIAL')
+    expect(allVenuesTotalNote(metrics)).toBe('PARTIAL TOTAL — 2 VENUES UNAVAILABLE')
+  })
+
+  it('derives totals/flags/refresh from the rows when additive fields are missing', () => {
+    const result = parseSalesSummaryResponse(200, {
+      state: 'ALL_VENUES',
+      venues: [
+        okRow('A', { sharedFrom: null, complete: true }),
+        okRow('B', { sharedFrom: 'SOURCE VENUE', complete: true }),
+      ],
+    })
+    expect(result.status).toBe('ALL_VENUES')
+    if (result.status !== 'ALL_VENUES') return
+    // The shared receiver row is excluded from the fallback totals.
+    expect(result.view.totals.gross).toBe(VIEW.totals.gross)
+    expect(result.view.refreshMinutes).toBe(5)
+    expect(result.view.complete).toBe(true)
+    expect(result.view.partial).toBe(false)
+    expect(result.view.appliedLocations).toBeUndefined()
+  })
+
+  it('marks a malformed OK row as an error row and rejects a missing venues list', () => {
+    const result = parseSalesSummaryResponse(200, {
+      state: 'ALL_VENUES',
+      venues: [{ ...okRow('A'), date: '', fetchedAt: '' }],
+    })
+    expect(result.status).toBe('ALL_VENUES')
+    if (result.status === 'ALL_VENUES') {
+      expect(result.view.venues[0]).toMatchObject({
+        state: 'ERROR',
+        venueId: 'A',
+        venueName: 'VENUE A',
+        error: 'SWIFT POS SALES RESPONSE WAS INCOMPLETE',
+      })
+    }
+    expect(parseSalesSummaryResponse(200, { state: 'ALL_VENUES' })).toEqual({
+      status: 'ERROR',
+      message: 'SWIFT POS SALES RESPONSE WAS INCOMPLETE',
+    })
+  })
+
+  it('keeps legacy SELECT_VENUE parsing for older servers', () => {
+    expect(parseSalesSummaryResponse(200, { state: 'SELECT_VENUE' })).toEqual({
+      status: 'SELECT_VENUE',
+      message: 'SELECT A VENUE IN THE LEFT PANEL',
+    })
+  })
+})
+
+describe('summariseAllVenuesSalesPace (#494)', () => {
+  const pace = (
+    venueId: string,
+    options: {
+      gross: number
+      budget?: number | null
+      budgetAccess?: boolean
+      mtd?: { from: string; to: string; budgetAmount: number | null; actualGross: number | null; salesOk: boolean; salesPartial?: boolean }
+      sharedFrom?: string | null
+    },
+  ) => ({
+    state: 'OK' as const,
+    sharedFrom: options.sharedFrom ?? null,
+    view: {
+      ...(VIEW as SwiftPosSalesSummaryView),
+      venueId,
+      venueName: `VENUE ${venueId}`,
+      totals: { ...VIEW.totals, gross: options.gross },
+      pace: {
+        hourly: [],
+        hourTruncated: false,
+        hourPartial: false,
+        hourOk: true,
+        locationPartial: false,
+        currentHour: 12,
+        nowClock: '12:00',
+        elapsedFraction: 0.5,
+        tradingDayStart: '06:00',
+        openHours: null,
+        budgetAccess: options.budgetAccess ?? true,
+        budget:
+          options.budget == null
+            ? null
+            : { date: '2026-12-15', amount: options.budget },
+        monthToDate: options.mtd ?? null,
+      },
+    },
+  })
+
+  it('sums sales across contributing venues, budget only on budgeted venues, and MTD on budgeted month venues', () => {
+    const rows = [
+      pace('A', {
+        gross: 1200,
+        budget: 2000,
+        mtd: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          budgetAmount: 20000,
+          actualGross: 9500,
+          salesOk: true,
+        },
+      }),
+      pace('B', {
+        gross: 800,
+        budget: 1000,
+        mtd: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          budgetAmount: 8000,
+          actualGross: 4200,
+          salesOk: true,
+        },
+      }),
+      // No budget for today or month.
+      pace('C', { gross: 500, budget: null }),
+      // Shared receiver excluded entirely.
+      pace('D', { gross: 9999, budget: 9999, sharedFrom: 'VENUE A' }),
+      {
+        state: 'ERROR' as const,
+        venueId: 'E',
+        venueName: 'VENUE E',
+        sharedFrom: null,
+        error: 'BOOM',
+      },
+    ]
+    const summary = summariseAllVenuesSalesPace(rows)
+    expect(summary.contributingVenues).toBe(3)
+    expect(summary.totalSales).toBe(2500)
+    expect(summary.totalBudget).toBe(3000)
+    // 2500 / 3000 = 83.333... → 83.33
+    expect(summary.todayAchievementPercent).toBe(83.33)
+    expect(summary.monthToDate).toEqual({
+      from: '2026-12-01',
+      to: '2026-12-15',
+      budgetAmount: 28000,
+      actualGross: 13700,
+      salesOk: true,
+      salesPartial: false,
+      achievedPercent: 48.93,
+    })
+  })
+
+  it('reports no combined budget/MTD when none of the contributing venues has one', () => {
+    const summary = summariseAllVenuesSalesPace([
+      pace('A', { gross: 100, budget: null }),
+      pace('B', { gross: 200, budget: null, budgetAccess: false }),
+    ])
+    expect(summary.totalSales).toBe(300)
+    expect(summary.totalBudget).toBeNull()
+    expect(summary.todayAchievementPercent).toBeNull()
+    expect(summary.monthToDate).toBeNull()
+  })
+
+  it('nulls the summed month-to-date actual when any budgeted venue month read failed', () => {
+    const summary = summariseAllVenuesSalesPace([
+      pace('A', {
+        gross: 100,
+        budget: 100,
+        mtd: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          budgetAmount: 1000,
+          actualGross: 500,
+          salesOk: true,
+          salesPartial: true,
+        },
+      }),
+      pace('B', {
+        gross: 200,
+        budget: 200,
+        mtd: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          budgetAmount: 2000,
+          actualGross: null,
+          salesOk: false,
+        },
+      }),
+    ])
+    expect(summary.monthToDate).toMatchObject({
+      budgetAmount: 3000,
+      actualGross: null,
+      salesOk: false,
+      salesPartial: true,
+      achievedPercent: null,
+    })
   })
 })

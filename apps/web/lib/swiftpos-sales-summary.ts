@@ -10,8 +10,23 @@ import {
   type SwiftPosGroupedSalesRow,
   type SwiftPosGroupedSalesTotals,
 } from './swiftpos-grouped'
-import { parseSalesPacePayload, type SalesPacePayload } from './sales-pace'
+import {
+  computeBudgetAchievement,
+  parseSalesPacePayload,
+  type SalesPacePayload,
+} from './sales-pace'
 import { normaliseAppliedLocationIds } from './swiftpos-location-filter'
+import {
+  allVenuesComplete,
+  allVenuesPartial,
+  allVenuesTruncated,
+  isAllVenuesErrorState,
+  normaliseSharedFrom,
+  smallestRefreshMinutes,
+  sumGroupedTotals,
+  type AllVenuesErrorRow,
+  type AllVenuesRowMetric,
+} from './dashboard-all-venues'
 
 export type SwiftPosSalesSummaryState =
   | 'OK'
@@ -58,8 +73,72 @@ export interface SwiftPosSalesSummaryView {
   pace?: SalesPacePayload
 }
 
+/** Raw per-venue OK payload row served inside an ALL VENUES summary response. */
+export type SwiftPosSalesVenueOkRow = SwiftPosSalesSummaryView & {
+  state: 'OK'
+  sharedFrom: string | null
+}
+
+/** Raw per-venue error payload row served inside an ALL VENUES summary response. */
+export interface SwiftPosSalesVenueErrorRow {
+  state: 'NO_ACCESS' | 'NOT_CONFIGURED' | 'AUTH_FAILED' | 'ERROR'
+  venueId: string
+  venueName: string
+  sharedFrom: string | null
+  error: string
+  date?: string
+  timezone?: string
+  tradingDay?: SwiftPosSalesSummaryTradingDay
+  refreshMinutes?: number
+  appliedLocations?: number[]
+  authFailed?: boolean
+  vendorCode?: unknown
+  identity?: unknown
+}
+
+export type SwiftPosSalesVenueRow = SwiftPosSalesVenueOkRow | SwiftPosSalesVenueErrorRow
+
+/** One parsed venue row in an ALL VENUES summary response. */
+export type SwiftPosSalesAllVenuesRow =
+  | { state: 'OK'; sharedFrom: string | null; view: SwiftPosSalesSummaryView }
+  | AllVenuesErrorRow
+
+export interface SwiftPosSalesSummaryAllVenuesView {
+  generatedAt: string
+  refreshMinutes: number
+  appliedLocations?: number[]
+  venues: SwiftPosSalesAllVenuesRow[]
+  /** Grand total over the successful, non-shared venues; avg recomputed. */
+  totals: SwiftPosGroupedSalesTotals
+  partial: boolean
+  complete: boolean
+  truncated: boolean
+}
+
+/** Combined month-to-date block across the venues that have a month budget. */
+export interface SalesSummaryAllVenuesMonthToDate {
+  from: string
+  to: string
+  budgetAmount: number | null
+  actualGross: number | null
+  salesOk: boolean
+  salesPartial: boolean
+  achievedPercent: number | null
+}
+
+/** Combined SALES VS BUDGET totals across the successful, non-shared venues. */
+export interface SalesSummaryAllVenuesPaceSummary {
+  contributingVenues: number
+  totalSales: number
+  /** Sum of today's budgets across contributing venues with a budget; null when none. */
+  totalBudget: number | null
+  todayAchievementPercent: number | null
+  monthToDate: SalesSummaryAllVenuesMonthToDate | null
+}
+
 export type SwiftPosSalesSummaryResult =
   | { status: 'OK'; view: SwiftPosSalesSummaryView }
+  | { status: 'ALL_VENUES'; view: SwiftPosSalesSummaryAllVenuesView }
   | { status: 'SELECT_VENUE'; message: string }
   | { status: 'NOT_CONFIGURED'; message: string }
   | { status: 'AUTH_FAILED'; message: string; authFailed: boolean }
@@ -165,6 +244,162 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
   }
 }
 
+/** Row metrics shared with the ALL VENUES freshness badge and total note. */
+export function salesAllVenuesMetrics(
+  rows: readonly SwiftPosSalesAllVenuesRow[],
+): AllVenuesRowMetric[] {
+  return rows.map((row) =>
+    row.state === 'OK'
+      ? {
+          state: 'OK',
+          complete: row.view.complete,
+          partial: row.view.partial,
+          truncated: row.view.truncated,
+        }
+      : { state: row.state },
+  )
+}
+
+function round2(value: number): number {
+  if (!Number.isFinite(value)) return 0
+  return Math.round(value * 100) / 100
+}
+
+/**
+ * Combined SALES VS BUDGET figures for the ALL VENUES breakdown. Only OK,
+ * non-shared venues contribute. Today's sales sum across every contributing
+ * venue; today's budget sums only the venues that have a budget for today;
+ * achievement % compares the summed sales against that summed budget. The
+ * month-to-date block sums venues with a month budget (and is unavailable when
+ * any of those venue month reads failed). No combined pace badge is produced —
+ * elapsed fraction is per venue trading day.
+ */
+export function summariseAllVenuesSalesPace(
+  rows: readonly SwiftPosSalesAllVenuesRow[],
+): SalesSummaryAllVenuesPaceSummary {
+  const contributing = rows.flatMap((row) =>
+    row.state === 'OK' && !row.sharedFrom ? [row.view] : [],
+  )
+  const totalSales = round2(
+    contributing.reduce((sum, view) => sum + view.totals.gross, 0),
+  )
+  const budgeted = contributing.filter(
+    (view) => view.pace?.budgetAccess === true && view.pace?.budget != null,
+  )
+  const totalBudget =
+    budgeted.length > 0
+      ? round2(budgeted.reduce((sum, view) => sum + (view.pace?.budget?.amount ?? 0), 0))
+      : null
+  const todayAchievementPercent =
+    totalBudget !== null
+      ? computeBudgetAchievement({ actualGross: totalSales, budgetAmount: totalBudget })
+          .achievedPercent
+      : null
+
+  const mtdBudgeted = contributing.flatMap((view) => {
+    const mtd = view.pace?.budgetAccess ? view.pace.monthToDate : null
+    return mtd && mtd.budgetAmount !== null ? [mtd] : []
+  })
+  let monthToDate: SalesSummaryAllVenuesMonthToDate | null = null
+  if (mtdBudgeted.length > 0) {
+    const from = mtdBudgeted.map((mtd) => mtd.from).sort()[0]
+    const to = mtdBudgeted.map((mtd) => mtd.to).sort().slice(-1)[0]
+    const budgetAmount = round2(
+      mtdBudgeted.reduce((sum, mtd) => sum + (mtd.budgetAmount ?? 0), 0),
+    )
+    const salesOk = mtdBudgeted.every((mtd) => mtd.salesOk && mtd.actualGross !== null)
+    const actualGross = salesOk
+      ? round2(mtdBudgeted.reduce((sum, mtd) => sum + (mtd.actualGross ?? 0), 0))
+      : null
+    const achievedPercent =
+      actualGross !== null
+        ? computeBudgetAchievement({ actualGross, budgetAmount }).achievedPercent
+        : null
+    monthToDate = {
+      from,
+      to,
+      budgetAmount,
+      actualGross,
+      salesOk,
+      salesPartial: mtdBudgeted.some((mtd) => mtd.salesPartial === true),
+      achievedPercent,
+    }
+  }
+
+  return {
+    contributingVenues: contributing.length,
+    totalSales,
+    totalBudget,
+    todayAchievementPercent,
+    monthToDate,
+  }
+}
+
+function parseAllVenuesSales(o: Record<string, unknown>): SwiftPosSalesSummaryResult {
+  if (!Array.isArray(o.venues)) {
+    return { status: 'ERROR', message: 'SWIFT POS SALES RESPONSE WAS INCOMPLETE' }
+  }
+  const venues: SwiftPosSalesAllVenuesRow[] = []
+  for (const entry of o.venues) {
+    if (!isRecord(entry)) continue
+    const stateText = text(entry.state).toUpperCase()
+    const venueId = text(entry.venueId)
+    const venueName = text(entry.venueName)
+    const sharedFrom = normaliseSharedFrom(entry.sharedFrom)
+    if (stateText === 'OK') {
+      const view = normaliseView(entry)
+      if (!view.date || !view.fetchedAt) {
+        venues.push({
+          state: 'ERROR',
+          venueId,
+          venueName,
+          sharedFrom,
+          error: 'SWIFT POS SALES RESPONSE WAS INCOMPLETE',
+        })
+        continue
+      }
+      venues.push({ state: 'OK', sharedFrom, view })
+      continue
+    }
+    const errorState = isAllVenuesErrorState(stateText) ? stateText : 'ERROR'
+    venues.push({
+      state: errorState,
+      venueId,
+      venueName,
+      sharedFrom,
+      error: text(entry.error) || text(entry.message) || null,
+    })
+  }
+  const metrics = salesAllVenuesMetrics(venues)
+  const contributingTotals = venues.flatMap((row) =>
+    row.state === 'OK' && !row.sharedFrom ? [row.view.totals] : [],
+  )
+  const totals = isRecord(o.totals)
+    ? normaliseTotals(o.totals)
+    : sumGroupedTotals(contributingTotals)
+  const appliedLocations = normaliseAppliedLocationIds(o.appliedLocations)
+  const refreshMinutes =
+    numOrNull(o.refreshMinutes) ??
+    smallestRefreshMinutes(
+      venues.map((row) =>
+        row.state === 'OK' ? { refreshMinutes: row.view.refreshMinutes } : { refreshMinutes: null },
+      ),
+    )
+  return {
+    status: 'ALL_VENUES',
+    view: {
+      generatedAt: text(o.generatedAt),
+      refreshMinutes,
+      ...(appliedLocations.length > 0 ? { appliedLocations } : {}),
+      venues,
+      totals,
+      partial: typeof o.partial === 'boolean' ? o.partial : allVenuesPartial(metrics),
+      complete: typeof o.complete === 'boolean' ? o.complete : allVenuesComplete(metrics),
+      truncated: typeof o.truncated === 'boolean' ? o.truncated : allVenuesTruncated(metrics),
+    },
+  }
+}
+
 /**
  * Classify a response from `GET /api/admin/swiftpos/sales/summary`. Expected
  * vendor states are 200 `{ state }`; 401/403 is NO_ACCESS; everything else is
@@ -187,6 +422,7 @@ export function parseSalesSummaryResponse(
       message: message || `COULD NOT LOAD SWIFT POS SALES (HTTP ${status})`,
     }
   }
+  if (state === 'ALL_VENUES') return parseAllVenuesSales(o)
   if (state === 'SELECT_VENUE' || o.needsVenue === true || o.code === 'VENUE_REQUIRED') {
     return {
       status: 'SELECT_VENUE',

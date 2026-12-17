@@ -19,8 +19,15 @@ import { MetricLabel } from '@/components/ui/InfoTip'
 import { formatVenueClock } from '@/lib/data-health'
 import { formatClockTime, formatRefreshFailed } from '@/lib/dashboard-refresh'
 import {
+  aggregateStatus,
+  allVenuesTotalNote,
+  oldestFetchedAt,
+} from '@/lib/dashboard-all-venues'
+import {
   averagePerReceipt,
+  salesAllVenuesMetrics,
   selectLocationSales,
+  type SwiftPosSalesSummaryAllVenuesView,
   type SwiftPosSalesSummaryResult,
   type SwiftPosSalesSummaryView,
 } from '@/lib/swiftpos-sales-summary'
@@ -111,6 +118,215 @@ function rowLabel(row: SwiftPosGroupedSalesRow, view: SwiftPosSalesSummaryView):
   return `LOCATION ${row.key}`
 }
 
+function allVenuesErrorFallback(state: string): string {
+  if (state === 'NOT_CONFIGURED') return 'SWIFT POS NOT CONNECTED'
+  if (state === 'AUTH_FAILED') return 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN'
+  if (state === 'NO_ACCESS') return 'NO ACCESS'
+  return 'COULD NOT LOAD SWIFT POS SALES'
+}
+
+function firstOkSalesVenue(view: SwiftPosSalesSummaryAllVenuesView): SwiftPosSalesSummaryView | null {
+  for (const row of view.venues) {
+    if (row.state === 'OK') return row.view
+  }
+  return null
+}
+
+function AllVenuesSalesPanel({
+  view,
+  error,
+  lastUpdatedAt,
+  locationLabel,
+}: {
+  view: SwiftPosSalesSummaryAllVenuesView
+  error?: string | null
+  lastUpdatedAt?: number | null
+  locationLabel?: string | null
+}) {
+  const metrics = salesAllVenuesMetrics(view.venues)
+  const status = aggregateStatus(metrics)
+  const totalNote = allVenuesTotalNote(metrics)
+  const firstVenue = firstOkSalesVenue(view)
+  const firstDate = firstVenue?.date ?? null
+  const oldest = oldestFetchedAt(
+    view.venues.map((row) => ({ fetchedAt: row.state === 'OK' ? row.view.fetchedAt : null })),
+  )
+  const updated = oldest
+    ? firstVenue
+      ? formatVenueClock(oldest, firstVenue.timezone)
+      : formatClockTime(Date.parse(oldest))
+    : lastUpdatedAt
+      ? formatClockTime(lastUpdatedAt)
+      : null
+  const avg = averagePerReceipt(view.totals)
+
+  return (
+    <Panel padding="lg" className="h-full space-y-4">
+      <Header updated={updated} status={status} />
+
+      {error && (
+        <p role="status" className="font-mono text-2xs uppercase text-warning">
+          {lastUpdatedAt !== null && lastUpdatedAt !== undefined
+            ? formatRefreshFailed(lastUpdatedAt)
+            : `REFRESH FAILED — ${error}`}
+        </p>
+      )}
+
+      {locationLabel && (
+        <p className="font-mono text-2xs uppercase text-grey-light">SALES: {locationLabel}</p>
+      )}
+
+      <div className="border border-grey-mid p-3 space-y-2">
+        <p className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+          {totalNote ?? 'COMBINED TOTAL — ALL VENUES'}
+        </p>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div>
+            <MetricLabel
+              helpId="SALES_PACE.GROSS"
+              className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+            >
+              GROSS (GST INCL)
+            </MetricLabel>
+            <div className="font-mono text-sm text-white font-bold">{money(view.totals.gross)}</div>
+          </div>
+          <div>
+            <MetricLabel
+              helpId="SALES_PACE.NET"
+              className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+            >
+              NET
+            </MetricLabel>
+            <div className="font-mono text-sm text-white font-bold">{money(view.totals.net)}</div>
+          </div>
+          <div>
+            <MetricLabel
+              helpId="SALES_PACE.RECEIPTS"
+              className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+            >
+              RECEIPTS
+            </MetricLabel>
+            <div className="font-mono text-sm text-white font-bold">
+              {count(view.totals.receipts)}
+            </div>
+          </div>
+          <div>
+            <MetricLabel
+              helpId="SALES_PACE.AVG"
+              className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+            >
+              AVG
+            </MetricLabel>
+            <div className="font-mono text-sm text-white font-bold">{money(avg)}</div>
+          </div>
+        </div>
+      </div>
+
+      {view.venues.length === 0 ? (
+        <p className="font-mono text-xs uppercase text-grey-light">NO VENUES AVAILABLE.</p>
+      ) : (
+        <div className="space-y-2">
+          {view.venues.map((row) => {
+            if (row.state !== 'OK') {
+              if (row.state === 'NO_ACCESS') {
+                return (
+                  <div
+                    key={`no-access-${row.venueId}`}
+                    className="border border-grey-mid p-2 font-mono text-xs uppercase text-warning"
+                  >
+                    NO ACCESS — {row.venueName || row.venueId}
+                  </div>
+                )
+              }
+              return (
+                <div
+                  key={`${row.state}-${row.venueId}`}
+                  className="border border-grey-mid p-2 space-y-1"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-xs uppercase text-white">
+                      {row.venueName || row.venueId}
+                    </span>
+                    {row.sharedFrom && (
+                      <span className="font-mono text-2xs uppercase border border-info/60 text-info px-1 py-0.5">
+                        SHARED FROM {row.sharedFrom}
+                      </span>
+                    )}
+                  </div>
+                  <p className="font-mono text-xs uppercase text-danger">
+                    UNAVAILABLE — {row.error || allVenuesErrorFallback(row.state)}
+                  </p>
+                </div>
+              )
+            }
+            const venueView = row.view
+            const showDate = Boolean(firstDate && venueView.date && venueView.date !== firstDate)
+            return (
+              <div
+                key={venueView.venueId || 'ok-venue'}
+                className="border border-grey-mid p-2 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-xs uppercase text-white">
+                    {venueView.venueName || venueView.venueId}
+                    {showDate ? (
+                      <span className="text-grey-light"> · {venueView.date}</span>
+                    ) : null}
+                  </span>
+                  {row.sharedFrom && (
+                    <span className="font-mono text-2xs uppercase border border-info/60 text-info px-1 py-0.5">
+                      SHARED FROM {row.sharedFrom}
+                    </span>
+                  )}
+                </div>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  {venueView.tradingDay.label}
+                </p>
+                {venueView.rows.length === 0 ? (
+                  <p className="font-mono text-xs uppercase text-grey-light">
+                    NO SALES RECORDED FOR THIS TRADING DAY.
+                  </p>
+                ) : (
+                  <div className="space-y-1">
+                    {venueView.rows.map((salesRow) => (
+                      <div
+                        key={salesRow.key}
+                        className="flex flex-wrap items-center justify-between gap-2 border border-grey-mid p-2 font-mono text-xs"
+                      >
+                        <span className="text-white uppercase truncate">
+                          {rowLabel(salesRow, venueView)}
+                        </span>
+                        <span className="text-grey-light uppercase shrink-0">
+                          {money(salesRow.gross)} gross · {money(salesRow.net)} net ·{' '}
+                          {count(salesRow.receipts)} receipts
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  SUBTOTAL {money(venueView.totals.gross)} GROSS · {money(venueView.totals.net)} NET ·{' '}
+                  {count(venueView.totals.receipts)} RECEIPTS
+                </p>
+                {venueView.truncated && (
+                  <p className="font-mono text-2xs uppercase text-warning">
+                    TRUNCATED — THE POS RETURNED ITS ROW LIMIT; LOCATION ROWS MAY BE INCOMPLETE.
+                  </p>
+                )}
+                {venueView.partial && !venueView.truncated && (
+                  <p className="font-mono text-2xs uppercase text-warning">
+                    PARTIAL — TOTALS MAY BE INCOMPLETE.
+                  </p>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </Panel>
+  )
+}
+
 export function SwiftPosSalesWidget({
   result,
   error,
@@ -189,6 +405,17 @@ export function SwiftPosSalesWidget({
         </p>
         <SettingsLink />
       </StatePanel>
+    )
+  }
+
+  if (result.status === 'ALL_VENUES') {
+    return (
+      <AllVenuesSalesPanel
+        view={result.view}
+        error={error}
+        lastUpdatedAt={lastUpdatedAt}
+        locationLabel={locationLabel}
+      />
     )
   }
 

@@ -31,10 +31,19 @@ import {
   salesPaceElapsedCaption,
   summariseFutureHours,
   type SalesFutureHourSummary,
+  type SalesPaceMonthToDate,
   type SalesPaceStatus,
 } from '@/lib/sales-pace'
 import {
+  aggregateStatus,
+  allVenuesTotalNote,
+  oldestFetchedAt,
+} from '@/lib/dashboard-all-venues'
+import {
   averagePerReceipt,
+  salesAllVenuesMetrics,
+  summariseAllVenuesSalesPace,
+  type SwiftPosSalesSummaryAllVenuesView,
   type SwiftPosSalesSummaryResult,
   type SwiftPosSalesSummaryView,
 } from '@/lib/swiftpos-sales-summary'
@@ -191,6 +200,263 @@ function futureHoursNote(
   return `POS RETURNED SALES FOR HOURS AFTER ${cutoff}:00 (${list}${more}) — NOT CHARTED; LINES SOLD EARLIER AND RECEIPTED TODAY. ${money(summary.gross)} REMAINS IN TODAY'S GROSS.`
 }
 
+function venuePaceDetails(venueView: SwiftPosSalesSummaryView) {
+  const pace = venueView.pace
+  const openHours = pace?.openHours ?? null
+  const closedToday = openHours?.mode === 'CLOSED'
+  const paceResult =
+    pace && !closedToday && pace.budgetAccess && pace.budget
+      ? computeSalesPace({
+          actualGross: venueView.totals.gross,
+          budgetAmount: pace.budget.amount,
+          elapsedFraction: pace.elapsedFraction,
+        })
+      : null
+  const achievement =
+    pace && pace.budgetAccess && pace.budget
+      ? computeBudgetAchievement({
+          actualGross: venueView.totals.gross,
+          budgetAmount: pace.budget.amount,
+        })
+      : null
+  const monthToDate = pace && pace.budgetAccess ? pace.monthToDate : null
+  return { pace, closedToday, paceResult, achievement, monthToDate }
+}
+
+function venuePaceText(details: ReturnType<typeof venuePaceDetails>): string {
+  if (!details.pace) return '—'
+  if (!details.pace.budgetAccess) return 'NO BUDGET ACCESS'
+  if (details.closedToday) return 'CLOSED'
+  if (!details.pace.budget || !details.paceResult) return 'NO BUDGET'
+  return paceBadgeLabel(details.paceResult.status)
+}
+
+function formatMonthToDateCell(
+  monthToDate: SalesPaceMonthToDate | null,
+  budgetAccess: boolean,
+): string {
+  if (!budgetAccess) return 'NO BUDGET ACCESS'
+  if (!monthToDate) return '—'
+  const caption = monthToDateCaption(monthToDate.from, monthToDate.to)
+  if (monthToDate.budgetAmount === null) return `${caption} · NO MONTH BUDGET`
+  if (!monthToDate.salesOk || monthToDate.actualGross === null) {
+    return `${caption} · SALES UNAVAILABLE`
+  }
+  const achievement = computeBudgetAchievement({
+    actualGross: monthToDate.actualGross,
+    budgetAmount: monthToDate.budgetAmount,
+  })
+  const achieved =
+    achievement.achievedPercent !== null ? ` · ${achievement.achievedPercent.toFixed(1)}%` : ''
+  return `${caption} · ${money(monthToDate.actualGross)} / ${money(monthToDate.budgetAmount)}${achieved}`
+}
+
+function firstOkPaceVenue(view: SwiftPosSalesSummaryAllVenuesView): SwiftPosSalesSummaryView | null {
+  for (const row of view.venues) {
+    if (row.state === 'OK') return row.view
+  }
+  return null
+}
+
+function AllVenuesSalesPacePanel({
+  view,
+  error,
+  lastUpdatedAt,
+  locationLabel,
+}: {
+  view: SwiftPosSalesSummaryAllVenuesView
+  error?: string | null
+  lastUpdatedAt?: number | null
+  locationLabel?: string | null
+}) {
+  const metrics = salesAllVenuesMetrics(view.venues)
+  const status = aggregateStatus(metrics)
+  const totalNote = allVenuesTotalNote(metrics)
+  const firstVenue = firstOkPaceVenue(view)
+  const firstDate = firstVenue?.date ?? null
+  const oldest = oldestFetchedAt(
+    view.venues.map((row) => ({ fetchedAt: row.state === 'OK' ? row.view.fetchedAt : null })),
+  )
+  const updated = oldest
+    ? firstVenue
+      ? formatVenueClock(oldest, firstVenue.timezone)
+      : formatClockTime(Date.parse(oldest))
+    : lastUpdatedAt
+      ? formatClockTime(lastUpdatedAt)
+      : null
+  const summary = summariseAllVenuesSalesPace(view.venues)
+  const overallMonthToDate: SalesPaceMonthToDate | null = summary.monthToDate
+    ? {
+        from: summary.monthToDate.from,
+        to: summary.monthToDate.to,
+        budgetAmount: summary.monthToDate.budgetAmount,
+        actualGross: summary.monthToDate.actualGross,
+        salesOk: summary.monthToDate.salesOk,
+        ...(summary.monthToDate.salesPartial ? { salesPartial: true } : {}),
+      }
+    : null
+
+  return (
+    <Panel padding="lg" className="h-full space-y-4">
+      <Header updated={updated} status={status} />
+
+      {error && (
+        <p role="status" className="font-mono text-2xs uppercase text-warning">
+          {lastUpdatedAt !== null && lastUpdatedAt !== undefined
+            ? formatRefreshFailed(lastUpdatedAt)
+            : `REFRESH FAILED — ${error}`}
+        </p>
+      )}
+
+      <div className="space-y-1">
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          BUDGETS ARE VENUE-WIDE — NOT SPLIT BY SWIFT POS LOCATION
+        </p>
+        {locationLabel && (
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            SALES: {locationLabel} · BUDGET: VENUE-WIDE (NO PER-LOCATION BUDGET)
+          </p>
+        )}
+      </div>
+
+      {view.venues.length === 0 ? (
+        <p className="font-mono text-xs uppercase text-grey-light">NO VENUES AVAILABLE.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <div className="min-w-[760px] space-y-1">
+            <div className="grid grid-cols-[minmax(0,1.6fr)_repeat(5,minmax(0,1fr))] gap-2 px-2 pb-1 border-b border-grey-mid font-mono text-2xs uppercase tracking-wider text-grey-light">
+              <span>VENUE</span>
+              <span>TODAY SALES</span>
+              <span>BUDGET</span>
+              <span>PACE</span>
+              <span>BUDGET ACHIEVED</span>
+              <span>MONTH TO DATE</span>
+            </div>
+
+            {view.venues.map((row) => {
+              if (row.state !== 'OK') {
+                if (row.state === 'NO_ACCESS') {
+                  return (
+                    <div
+                      key={`no-access-${row.venueId}`}
+                      className="border border-grey-mid p-2 font-mono text-xs uppercase text-warning"
+                    >
+                      NO ACCESS — {row.venueName || row.venueId}
+                    </div>
+                  )
+                }
+                return (
+                  <div
+                    key={`${row.state}-${row.venueId}`}
+                    className="border border-grey-mid p-2 space-y-1"
+                  >
+                    <span className="font-mono text-xs uppercase text-white">
+                      {row.venueName || row.venueId}
+                    </span>
+                    <p className="font-mono text-2xs uppercase text-danger">
+                      UNAVAILABLE — {row.error || 'COULD NOT LOAD SALES'}
+                    </p>
+                  </div>
+                )
+              }
+              const venueView = row.view
+              const details = venuePaceDetails(venueView)
+              const showDate = Boolean(firstDate && venueView.date && venueView.date !== firstDate)
+              return (
+                <div
+                  key={venueView.venueId || 'ok-venue'}
+                  className="grid grid-cols-[minmax(0,1.6fr)_repeat(5,minmax(0,1fr))] gap-2 items-center px-2 py-2 border-b border-grey-mid/50"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-mono text-xs uppercase text-white truncate">
+                      {venueView.venueName || venueView.venueId}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {row.sharedFrom && (
+                        <span className="font-mono text-2xs uppercase border border-info/60 text-info px-1 py-0.5">
+                          SHARED FROM {row.sharedFrom}
+                        </span>
+                      )}
+                      {showDate && (
+                        <span className="font-mono text-2xs uppercase text-grey-light">
+                          {venueView.date}
+                        </span>
+                      )}
+                      {venueView.truncated && (
+                        <span className="font-mono text-2xs uppercase text-warning">TRUNCATED</span>
+                      )}
+                      {venueView.partial && !venueView.truncated && (
+                        <span className="font-mono text-2xs uppercase text-warning">PARTIAL</span>
+                      )}
+                    </div>
+                  </div>
+                  <span className="font-mono text-xs text-white">
+                    {money(venueView.totals.gross)}
+                  </span>
+                  <span className="font-mono text-xs text-white">
+                    {details.pace?.budgetAccess && details.pace.budget
+                      ? money(details.pace.budget.amount)
+                      : '—'}
+                  </span>
+                  <span>
+                    {details.paceResult && !details.closedToday ? (
+                      <span
+                        className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${paceBadgeClass(details.paceResult.status)}`}
+                      >
+                        {paceBadgeLabel(details.paceResult.status)}
+                      </span>
+                    ) : (
+                      <span className="font-mono text-2xs uppercase text-grey-light">
+                        {venuePaceText(details)}
+                      </span>
+                    )}
+                  </span>
+                  <span className="font-mono text-xs text-white">
+                    {details.achievement
+                      ? achievementPercentLabel(details.achievement.achievedPercent)
+                      : '—'}
+                  </span>
+                  <span className="font-mono text-2xs uppercase text-grey-light">
+                    {formatMonthToDateCell(
+                      details.monthToDate,
+                      details.pace?.budgetAccess === true,
+                    )}
+                  </span>
+                </div>
+              )
+            })}
+
+            <div className="grid grid-cols-[minmax(0,1.6fr)_repeat(5,minmax(0,1fr))] gap-2 items-center px-2 pt-2">
+              <span className="font-mono text-xs uppercase text-white">
+                {totalNote ?? 'COMBINED TOTAL — ALL VENUES'}
+              </span>
+              <span className="font-mono text-xs text-white font-bold">
+                {money(summary.totalSales)}
+              </span>
+              <span className="font-mono text-xs text-white font-bold">
+                {summary.totalBudget !== null ? money(summary.totalBudget) : '—'}
+              </span>
+              <span className="font-mono text-2xs uppercase text-grey-light">—</span>
+              <span className="font-mono text-xs text-white font-bold">
+                {summary.todayAchievementPercent !== null
+                  ? `${summary.todayAchievementPercent.toFixed(1)}%`
+                  : '—'}
+              </span>
+              <span className="font-mono text-2xs uppercase text-grey-light">
+                {formatMonthToDateCell(overallMonthToDate, true)}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <p className="font-mono text-2xs uppercase text-grey-light">
+        SELECT A VENUE FOR THE HOURLY CHART.
+      </p>
+    </Panel>
+  )
+}
+
 export function SalesPaceWidget({
   result,
   error,
@@ -267,6 +533,17 @@ export function SalesPaceWidget({
         </p>
         <SettingsLink />
       </StatePanel>
+    )
+  }
+
+  if (result.status === 'ALL_VENUES') {
+    return (
+      <AllVenuesSalesPacePanel
+        view={result.view}
+        error={error}
+        lastUpdatedAt={lastUpdatedAt}
+        locationLabel={locationLabel}
+      />
     )
   }
 

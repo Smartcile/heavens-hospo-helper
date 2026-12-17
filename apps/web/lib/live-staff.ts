@@ -17,6 +17,16 @@ import { shiftPaidHours } from './roster-math'
 import { ignoredClerkKeySet } from './swiftpos-staff'
 import type { SwiftPosVendorAuthCode } from './swiftpos-connection'
 import { normaliseAppliedLocationIds } from './swiftpos-location-filter'
+import {
+  allVenuesComplete,
+  allVenuesPartial,
+  allVenuesTruncated,
+  isAllVenuesErrorState,
+  normaliseSharedFrom,
+  smallestRefreshMinutes,
+  type AllVenuesErrorRow,
+  type AllVenuesRowMetric,
+} from './dashboard-all-venues'
 import { localDateKey, localTimeParts, zonedTimeToUtc } from './weather'
 
 /** A clock-in later than shift start + this grace is flagged LATE. */
@@ -203,6 +213,65 @@ export interface LiveStaffView {
   untaggedSwiftPosClocks?: number
   /** SwiftPOS timeclock read state — present only with team.clocks.view (#419). */
   timeClock?: LiveStaffTimeClockState | null
+  /** Source venue name when this venue receives a shared SwiftPOS connection (#423/#494). */
+  sharedFrom?: string | null
+}
+
+/** Compact per-venue LIVE STAFF projection for the ALL VENUES cards (#494). */
+export interface LiveStaffCompactView {
+  venueId: string
+  venueName: string
+  sharedFrom: string | null
+  date: string
+  timezone: string
+  fetchedAt: string | null
+  posStatus: LiveStaffPosStatus
+  posMessage?: string | null
+  access: LiveStaffAccess
+  clockedInCount: number
+  rosterCount: number
+  totals: LiveStaffTotals
+  salesGross?: number | null
+  unlinkedClerks?: number
+  complete: boolean
+  partial: boolean
+  truncated: boolean
+}
+
+/** Combined LIVE STAFF totals across the successful, non-shared venues (#494). */
+export interface LiveStaffAllVenuesTotals {
+  clockedInCount: number
+  /** Wage fields are omitted unless every contributing venue grants the matching access. */
+  rosteredHours?: number
+  rosteredCost?: number | null
+  actualHours?: number
+  actualCost?: number | null
+  varianceHours?: number
+  varianceCost?: number | null
+  labourPercent?: number | null
+  salesGross?: number
+}
+
+/** Raw per-venue OK payload row served inside an ALL VENUES live-staff response. */
+export type LiveStaffCompactVenueRow = LiveStaffCompactView & { state: 'OK' }
+
+/** Raw per-venue payload row served inside an ALL VENUES live-staff response. */
+export type LiveStaffVenueServerRow = LiveStaffCompactVenueRow | AllVenuesErrorRow
+
+/** One parsed venue row in an ALL VENUES live-staff response. */
+export type LiveStaffAllVenuesRow =
+  | { state: 'OK'; sharedFrom: string | null; view: LiveStaffCompactView }
+  | AllVenuesErrorRow
+
+export interface LiveStaffAllVenuesView {
+  generatedAt: string
+  refreshMinutes: number
+  appliedLocations?: number[]
+  venues: LiveStaffAllVenuesRow[]
+  totals: LiveStaffAllVenuesTotals
+  partial: boolean
+  complete: boolean
+  truncated: boolean
 }
 
 export interface LiveStaffPositionRef {
@@ -1073,13 +1142,137 @@ export function stripLiveStaffView(
     out.untaggedSwiftPosClocks = view.untaggedSwiftPosClocks
   }
   if (access.clocks && view.timeClock) out.timeClock = copyTimeClockState(view.timeClock)
+  if (view.sharedFrom !== undefined) out.sharedFrom = view.sharedFrom
   return out
+}
+
+/**
+ * Compact per-venue projection for the ALL VENUES LIVE STAFF cards (#494) so the
+ * response is not N full views. Per-venue wages/POS/clock fields were already
+ * stripped server-side; completeness follows the POS half when the viewer can
+ * see it (`posStatus` non-OK, a partial clerk-sales merge or a truncated report).
+ */
+export function compactLiveStaffView(view: LiveStaffView): LiveStaffCompactView {
+  const sharedFrom = normaliseSharedFrom(view.sharedFrom)
+  const posExpected = view.access.pos
+  const truncated = posExpected && view.sales?.truncated === true
+  const partial =
+    posExpected && (view.posStatus !== 'OK' || !view.sales || view.sales.partial === true)
+  const compact: LiveStaffCompactView = {
+    venueId: view.venueId,
+    venueName: view.venueName,
+    sharedFrom,
+    date: view.date,
+    timezone: view.timezone,
+    fetchedAt: view.fetchedAt,
+    posStatus: view.posStatus,
+    access: { ...view.access },
+    clockedInCount: view.clockedIn.length,
+    rosterCount: view.roster.length,
+    totals: { ...view.totals },
+    complete: !partial && !truncated,
+    partial,
+    truncated,
+  }
+  if (view.posMessage) compact.posMessage = view.posMessage
+  if (posExpected && view.sales) compact.salesGross = view.sales.gross
+  if (typeof view.unlinkedClerks === 'number') compact.unlinkedClerks = view.unlinkedClerks
+  return compact
+}
+
+function sumFiniteNumbers(values: readonly (number | null | undefined)[]): number | null {
+  let total = 0
+  for (const value of values) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null
+    total += value
+  }
+  return round2(total)
+}
+
+/**
+ * Combined LIVE STAFF totals for the contributing (OK, non-shared) venue
+ * views. Hours/cost fields are only emitted when EVERY contributing venue
+ * grants the matching access; cost, variance $ and labour % also require
+ * wages, and labour % requires both the labour-cost and sales sides for every
+ * contributing venue. Nothing leaks from a venue where the grant is missing.
+ */
+export function summariseLiveStaffCompactTotals(
+  views: readonly LiveStaffCompactView[],
+): LiveStaffAllVenuesTotals {
+  const totals: LiveStaffAllVenuesTotals = {
+    clockedInCount: views.reduce(
+      (sum, view) => sum + (Number.isFinite(view.clockedInCount) ? view.clockedInCount : 0),
+      0,
+    ),
+  }
+  if (views.length === 0) return totals
+  const allRoster = views.every((view) => view.access.roster)
+  const allClocks = views.every((view) => view.access.clocks)
+  const allWages = views.every((view) => view.access.wages)
+  const allPos = views.every((view) => view.access.pos)
+
+  if (allRoster) {
+    const hours = sumFiniteNumbers(views.map((view) => view.totals.rosteredHours ?? 0))
+    if (hours !== null) totals.rosteredHours = hours
+    if (allWages) {
+      const cost = sumFiniteNumbers(views.map((view) => view.totals.rosteredCost))
+      if (cost !== null) totals.rosteredCost = cost
+    }
+  }
+  if (allClocks) {
+    const hours = sumFiniteNumbers(views.map((view) => view.totals.actualHours ?? 0))
+    if (hours !== null) totals.actualHours = hours
+    if (allWages) {
+      const cost = sumFiniteNumbers(views.map((view) => view.totals.actualCost))
+      if (cost !== null) totals.actualCost = cost
+    }
+  }
+  if (allRoster && allClocks) {
+    const variance = sumFiniteNumbers(views.map((view) => view.totals.varianceHours ?? 0))
+    if (variance !== null) totals.varianceHours = variance
+    if (allWages) {
+      const cost = sumFiniteNumbers(views.map((view) => view.totals.varianceCost))
+      if (cost !== null) totals.varianceCost = cost
+    }
+  }
+  if (allPos) {
+    const sales = sumFiniteNumbers(views.map((view) => view.salesGross))
+    if (sales !== null) totals.salesGross = sales
+  }
+  if (
+    allWages &&
+    allClocks &&
+    allPos &&
+    typeof totals.actualCost === 'number' &&
+    typeof totals.salesGross === 'number'
+  ) {
+    totals.labourPercent =
+      totals.salesGross > 0 ? round2((totals.actualCost / totals.salesGross) * 100) : null
+  }
+  return totals
+}
+
+/** Row metrics shared with the ALL VENUES freshness badge and total note. */
+export function liveStaffAllVenuesMetrics(
+  rows: readonly LiveStaffAllVenuesRow[],
+): AllVenuesRowMetric[] {
+  return rows.map((row) =>
+    row.state === 'OK'
+      ? {
+          state: 'OK',
+          complete: row.view.complete,
+          partial: row.view.partial,
+          truncated: row.view.truncated,
+        }
+      : { state: row.state },
+  )
 }
 
 // ── Client-side response parsing ─────────────────────────────────────────────
 
 export type LiveStaffFeedResult =
   | { status: 'OK'; view: LiveStaffView }
+  | { status: 'ALL_VENUES'; view: LiveStaffAllVenuesView }
   | { status: 'NEEDS_VENUE'; message: string }
   | { status: 'NO_ACCESS' }
   | { status: 'ERROR'; message: string }
@@ -1221,15 +1414,134 @@ function normaliseTimeClockState(raw: unknown): LiveStaffTimeClockState | null {
   return state
 }
 
-function normaliseLiveStaffView(o: Record<string, unknown>): LiveStaffView {
-  const accessRaw = isRecord(o.access) ? o.access : {}
-  const access: LiveStaffAccess = {
+function normaliseLiveStaffAccess(raw: unknown): LiveStaffAccess {
+  const accessRaw = isRecord(raw) ? raw : {}
+  return {
     clocks: accessRaw.clocks === true,
     roster: accessRaw.roster === true,
     wages: accessRaw.wages === true,
     pos: accessRaw.pos === true,
     staff: accessRaw.staff === true,
   }
+}
+
+function normaliseLiveStaffTotals(raw: unknown): LiveStaffTotals {
+  const totalsRaw = isRecord(raw) ? raw : {}
+  const totals: LiveStaffTotals = {}
+  if ('rosteredHours' in totalsRaw) totals.rosteredHours = num(totalsRaw.rosteredHours)
+  if ('rosteredCost' in totalsRaw) totals.rosteredCost = numOrNull(totalsRaw.rosteredCost)
+  if ('actualHours' in totalsRaw) totals.actualHours = num(totalsRaw.actualHours)
+  if ('actualCost' in totalsRaw) totals.actualCost = numOrNull(totalsRaw.actualCost)
+  if ('varianceHours' in totalsRaw) totals.varianceHours = num(totalsRaw.varianceHours)
+  if ('varianceCost' in totalsRaw) totals.varianceCost = numOrNull(totalsRaw.varianceCost)
+  if ('labourPercent' in totalsRaw) totals.labourPercent = numOrNull(totalsRaw.labourPercent)
+  return totals
+}
+
+function normaliseLiveStaffPosStatus(raw: unknown): LiveStaffPosStatus {
+  const rawStatus = text(raw).toUpperCase()
+  return rawStatus === 'OK' ||
+    rawStatus === 'NO_ACCESS' ||
+    rawStatus === 'NOT_CONNECTED' ||
+    rawStatus === 'IDENTITY_BLOCKED' ||
+    rawStatus === 'AUTH_FAILED' ||
+    rawStatus === 'UNAVAILABLE'
+    ? rawStatus
+    : 'UNAVAILABLE'
+}
+
+function normaliseLiveStaffCompactView(o: Record<string, unknown>): LiveStaffCompactView {
+  const view: LiveStaffCompactView = {
+    venueId: text(o.venueId),
+    venueName: text(o.venueName),
+    sharedFrom: normaliseSharedFrom(o.sharedFrom),
+    date: text(o.date),
+    timezone: text(o.timezone) || 'Pacific/Auckland',
+    fetchedAt: typeof o.fetchedAt === 'string' && o.fetchedAt.trim() ? o.fetchedAt : null,
+    posStatus: normaliseLiveStaffPosStatus(o.posStatus),
+    access: normaliseLiveStaffAccess(o.access),
+    clockedInCount: num(o.clockedInCount),
+    rosterCount: num(o.rosterCount),
+    totals: normaliseLiveStaffTotals(o.totals),
+    complete: o.complete === true,
+    partial: o.partial === true,
+    truncated: o.truncated === true,
+  }
+  if (typeof o.posMessage === 'string' && o.posMessage.trim()) view.posMessage = o.posMessage.trim()
+  if ('salesGross' in o) view.salesGross = numOrNull(o.salesGross)
+  if (typeof o.unlinkedClerks === 'number' && Number.isFinite(o.unlinkedClerks)) {
+    view.unlinkedClerks = o.unlinkedClerks
+  }
+  return view
+}
+
+function parseAllVenuesLiveStaffTotals(raw: Record<string, unknown>): LiveStaffAllVenuesTotals {
+  const totals: LiveStaffAllVenuesTotals = { clockedInCount: num(raw.clockedInCount) }
+  if ('rosteredHours' in raw) totals.rosteredHours = num(raw.rosteredHours)
+  if ('rosteredCost' in raw) totals.rosteredCost = numOrNull(raw.rosteredCost)
+  if ('actualHours' in raw) totals.actualHours = num(raw.actualHours)
+  if ('actualCost' in raw) totals.actualCost = numOrNull(raw.actualCost)
+  if ('varianceHours' in raw) totals.varianceHours = num(raw.varianceHours)
+  if ('varianceCost' in raw) totals.varianceCost = numOrNull(raw.varianceCost)
+  if ('labourPercent' in raw) totals.labourPercent = numOrNull(raw.labourPercent)
+  if ('salesGross' in raw) totals.salesGross = num(raw.salesGross)
+  return totals
+}
+
+function parseAllVenuesLiveStaff(o: Record<string, unknown>): LiveStaffFeedResult {
+  if (!Array.isArray(o.venues)) {
+    return { status: 'ERROR', message: 'LIVE STAFF RESPONSE WAS INCOMPLETE' }
+  }
+  const venues: LiveStaffAllVenuesRow[] = []
+  for (const entry of o.venues) {
+    if (!isRecord(entry)) continue
+    const stateText = text(entry.state).toUpperCase()
+    const venueId = text(entry.venueId)
+    const venueName = text(entry.venueName)
+    const sharedFrom = normaliseSharedFrom(entry.sharedFrom)
+    if (stateText === 'OK') {
+      const view = normaliseLiveStaffCompactView(entry)
+      venues.push({
+        state: 'OK',
+        sharedFrom: normaliseSharedFrom(view.sharedFrom) ?? sharedFrom,
+        view,
+      })
+      continue
+    }
+    const errorState = isAllVenuesErrorState(stateText) ? stateText : 'ERROR'
+    venues.push({
+      state: errorState,
+      venueId,
+      venueName,
+      sharedFrom,
+      error: text(entry.error) || text(entry.message) || null,
+    })
+  }
+  const metrics = liveStaffAllVenuesMetrics(venues)
+  const contributing = venues.flatMap((row) =>
+    row.state === 'OK' && !row.sharedFrom ? [row.view] : [],
+  )
+  const totals = isRecord(o.totals)
+    ? parseAllVenuesLiveStaffTotals(o.totals)
+    : summariseLiveStaffCompactTotals(contributing)
+  const appliedLocations = normaliseAppliedLocationIds(o.appliedLocations)
+  return {
+    status: 'ALL_VENUES',
+    view: {
+      generatedAt: text(o.generatedAt),
+      refreshMinutes: numOrNull(o.refreshMinutes) ?? smallestRefreshMinutes([]),
+      ...(appliedLocations.length > 0 ? { appliedLocations } : {}),
+      venues,
+      totals,
+      partial: typeof o.partial === 'boolean' ? o.partial : allVenuesPartial(metrics),
+      complete: typeof o.complete === 'boolean' ? o.complete : allVenuesComplete(metrics),
+      truncated: typeof o.truncated === 'boolean' ? o.truncated : allVenuesTruncated(metrics),
+    },
+  }
+}
+
+function normaliseLiveStaffView(o: Record<string, unknown>): LiveStaffView {
+  const access = normaliseLiveStaffAccess(o.access)
   const clockedIn: LiveStaffClockedRow[] = Array.isArray(o.clockedIn)
     ? o.clockedIn.flatMap((entry, index) => {
         if (!isRecord(entry)) return []
@@ -1300,26 +1612,8 @@ function normaliseLiveStaffView(o: Record<string, unknown>): LiveStaffView {
         return [row]
       })
     : []
-  const totalsRaw = isRecord(o.totals) ? o.totals : {}
-  const totals: LiveStaffTotals = {}
-  if ('rosteredHours' in totalsRaw) totals.rosteredHours = num(totalsRaw.rosteredHours)
-  if ('rosteredCost' in totalsRaw) totals.rosteredCost = numOrNull(totalsRaw.rosteredCost)
-  if ('actualHours' in totalsRaw) totals.actualHours = num(totalsRaw.actualHours)
-  if ('actualCost' in totalsRaw) totals.actualCost = numOrNull(totalsRaw.actualCost)
-  if ('varianceHours' in totalsRaw) totals.varianceHours = num(totalsRaw.varianceHours)
-  if ('varianceCost' in totalsRaw) totals.varianceCost = numOrNull(totalsRaw.varianceCost)
-  if ('labourPercent' in totalsRaw) totals.labourPercent = numOrNull(totalsRaw.labourPercent)
-
-  const rawStatus = text(o.posStatus).toUpperCase()
-  const posStatus: LiveStaffPosStatus =
-    rawStatus === 'OK' ||
-    rawStatus === 'NO_ACCESS' ||
-    rawStatus === 'NOT_CONNECTED' ||
-    rawStatus === 'IDENTITY_BLOCKED' ||
-    rawStatus === 'AUTH_FAILED' ||
-    rawStatus === 'UNAVAILABLE'
-      ? rawStatus
-      : 'UNAVAILABLE'
+  const totals = normaliseLiveStaffTotals(o.totals)
+  const posStatus = normaliseLiveStaffPosStatus(o.posStatus)
 
   const view: LiveStaffView = {
     venueId: text(o.venueId),
@@ -1371,6 +1665,7 @@ export function parseLiveStaffResponse(status: number, body: unknown): LiveStaff
     }
   }
   if (status === 200 && o) {
+    if (text(o.state).toUpperCase() === 'ALL_VENUES') return parseAllVenuesLiveStaff(o)
     return { status: 'OK', view: normaliseLiveStaffView(o) }
   }
   return {

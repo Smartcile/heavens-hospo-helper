@@ -2,7 +2,10 @@ import type { ComponentProps } from 'react'
 import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { SwiftPosSalesWidget } from '@/components/admin/SwiftPosSalesWidget'
-import type { SwiftPosSalesSummaryView } from '@/lib/swiftpos-sales-summary'
+import type {
+  SwiftPosSalesSummaryAllVenuesView,
+  SwiftPosSalesSummaryView,
+} from '@/lib/swiftpos-sales-summary'
 import { WIDGET_HELP } from '@/lib/widget-help'
 
 function view(overrides: Partial<SwiftPosSalesSummaryView> = {}): SwiftPosSalesSummaryView {
@@ -239,5 +242,161 @@ describe('SwiftPosSalesWidget — non-OK states', () => {
   it('renders NO_ACCESS without any sales content', () => {
     render(<SwiftPosSalesWidget result={{ status: 'NO_ACCESS' }} />)
     expect(screen.getByText('NO ACCESS TO SWIFT POS SALES.')).toBeTruthy()
+  })
+})
+
+describe('SwiftPosSalesWidget — ALL VENUES (#494)', () => {
+  function venueView(venueId: string, venueName: string, overrides: Partial<SwiftPosSalesSummaryView> = {}) {
+    return view({
+      venueId,
+      venueName,
+      fetchedAt: '2026-12-15T01:01:00.000Z',
+      rows: [],
+      ...overrides,
+    })
+  }
+
+  function allVenuesView(
+    overrides: Partial<SwiftPosSalesSummaryAllVenuesView> = {},
+  ): SwiftPosSalesSummaryAllVenuesView {
+    return {
+      generatedAt: '2026-12-15T01:10:00.000Z',
+      refreshMinutes: 5,
+      appliedLocations: [],
+      venues: [
+        {
+          state: 'OK',
+          sharedFrom: null,
+          view: venueView('v1', 'VENUE ONE', {
+            fetchedAt: '2026-12-15T01:01:00.000Z',
+            rows: [
+              {
+                key: '1',
+                label: 'MAIN BAR',
+                gross: 600,
+                net: 521.74,
+                gst: 78.26,
+                receipts: 12,
+                qty: 20,
+                avg: 50,
+              },
+            ],
+            totals: { gross: 5000, net: 4347.83, gst: 652.17, receipts: 100, qty: 120, avg: 50 },
+          }),
+        },
+        {
+          state: 'OK',
+          sharedFrom: 'SOURCE VENUE',
+          view: venueView('v2', 'VENUE TWO', {
+            date: '2026-12-16',
+            fetchedAt: '2026-12-15T01:02:00.000Z',
+            rows: [],
+            totals: { gross: 4000, net: 3478.26, gst: 521.74, receipts: 80, qty: 100, avg: 50 },
+          }),
+        },
+        {
+          state: 'ERROR',
+          venueId: 'v3',
+          venueName: 'VENUE THREE',
+          sharedFrom: null,
+          error: 'COULD NOT REACH SWIFTDOSNET',
+        },
+        {
+          state: 'NO_ACCESS',
+          venueId: 'v4',
+          venueName: 'VENUE FOUR',
+          sharedFrom: null,
+          error: 'NO ACCESS',
+        },
+      ],
+      totals: { gross: 9000, net: 7826.09, gst: 1173.91, receipts: 180, qty: 220, avg: 50 },
+      partial: true,
+      complete: false,
+      truncated: false,
+      ...overrides,
+    }
+  }
+
+  it('renders per-venue blocks, a combined total strip, shared badge and failed/denied rows', () => {
+    render(
+      <SwiftPosSalesWidget
+        result={{ status: 'ALL_VENUES', view: allVenuesView() }}
+        lastUpdatedAt={new Date(2026, 11, 15, 1, 10).getTime()}
+        locationLabel="MAIN BAR"
+      />,
+    )
+
+    expect(screen.getByText('SALES TODAY — BY LOCATION')).toBeTruthy()
+    // Oldest fetchedAt across venues (01:01 UTC) with the first OK venue timezone.
+    expect(screen.getByText('LAST UPDATED 01:01')).toBeTruthy()
+    expect(screen.getByText('PARTIAL')).toBeTruthy()
+    expect(screen.getByText('SALES: MAIN BAR')).toBeTruthy()
+    expect(screen.getByText('PARTIAL TOTAL — 2 VENUES UNAVAILABLE')).toBeTruthy()
+    expect(screen.getByText('$9000.00')).toBeTruthy()
+    expect(screen.getByText('$7826.09')).toBeTruthy()
+    expect(screen.getAllByText('VENUE ONE').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('VENUE TWO').length).toBeGreaterThan(0)
+    expect(screen.getByText('SHARED FROM SOURCE VENUE')).toBeTruthy()
+    expect(screen.getByText('MAIN BAR')).toBeTruthy()
+    expect(screen.getByText(/SUBTOTAL \$5000\.00 GROSS/)).toBeTruthy()
+    expect(screen.getByText('NO SALES RECORDED FOR THIS TRADING DAY.')).toBeTruthy()
+    // A differing local date is shown on its venue block.
+    expect(screen.getByText(/2026-12-16/)).toBeTruthy()
+    expect(screen.getByText('NO ACCESS — VENUE FOUR')).toBeTruthy()
+    expect(screen.getByText('VENUE THREE')).toBeTruthy()
+    expect(screen.getByText('UNAVAILABLE — COULD NOT REACH SWIFTDOSNET')).toBeTruthy()
+  })
+
+  it('shows COMPLETE and a combined total when every venue is OK', () => {
+    const base = allVenuesView()
+    const view2 = allVenuesView({
+      venues: base.venues.slice(0, 2),
+      partial: false,
+      complete: true,
+    })
+    render(
+      <SwiftPosSalesWidget
+        result={{ status: 'ALL_VENUES', view: view2 }}
+        lastUpdatedAt={new Date(2026, 11, 15, 1, 10).getTime()}
+      />,
+    )
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+    expect(screen.getByText('COMBINED TOTAL — ALL VENUES')).toBeTruthy()
+    expect(screen.queryByText(/PARTIAL TOTAL/)).toBeNull()
+    expect(screen.getByText('SHARED FROM SOURCE VENUE')).toBeTruthy()
+  })
+
+  it('renders empty and all-denied breakdowns safely', () => {
+    const { rerender } = render(
+      <SwiftPosSalesWidget
+        result={{ status: 'ALL_VENUES', view: allVenuesView({ venues: [], totals: { gross: 0, net: 0, gst: 0, receipts: 0, qty: 0, avg: null }, partial: false, complete: true }) }}
+      />,
+    )
+    expect(screen.getByText('NO VENUES AVAILABLE.')).toBeTruthy()
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+
+    rerender(
+      <SwiftPosSalesWidget
+        result={{
+          status: 'ALL_VENUES',
+          view: allVenuesView({
+            venues: [
+              { state: 'NO_ACCESS', venueId: 'v3', venueName: 'VENUE THREE', sharedFrom: null, error: 'NO ACCESS' },
+            ],
+            totals: { gross: 0, net: 0, gst: 0, receipts: 0, qty: 0, avg: null },
+            partial: true,
+            complete: false,
+          }),
+        }}
+      />,
+    )
+    expect(screen.getByText('NO ACCESS — VENUE THREE')).toBeTruthy()
+    expect(screen.getByText('PARTIAL TOTAL — 1 VENUE UNAVAILABLE')).toBeTruthy()
+  })
+
+  it('keeps the single-venue OK rendering unchanged', () => {
+    renderOk()
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+    expect(screen.queryByText('COMBINED TOTAL — ALL VENUES')).toBeNull()
   })
 })

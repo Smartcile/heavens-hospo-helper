@@ -1,10 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
+import { getServerSession, type Session } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { clampSwiftPosRefreshMinutes } from '@/lib/dashboard-refresh'
+import {
+  allVenuesComplete,
+  allVenuesPartial,
+  allVenuesTruncated,
+  smallestRefreshMinutes,
+  sumGroupedTotals,
+} from '@/lib/dashboard-all-venues'
+import {
+  isAllVenuesScope,
+  loadAccessibleVenues,
+  perVenueErrorMessage,
+  runPerVenue,
+  type DashboardAccessibleVenueRow,
+} from '@/lib/dashboard-all-venues.server'
 import {
   monthStartKeyForTradingDay,
   resolveSwiftPosTradingDayStart,
@@ -64,96 +78,110 @@ function json(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: NO_STORE })
 }
 
-function failureResponse(base: Record<string, unknown>, result: SwiftPosLocationSalesFailure) {
+type SummaryVenueBody = {
+  state: 'OK' | 'NO_ACCESS' | 'NOT_CONFIGURED' | 'AUTH_FAILED' | 'ERROR'
+  venueId: string
+  venueName: string
+  sharedFrom: string | null
+  error?: string
+  date?: string
+  timezone?: string
+  tradingDay?: unknown
+  refreshMinutes?: number
+  appliedLocations?: number[]
+  complete?: boolean
+  partial?: boolean
+  truncated?: boolean
+  totals?: unknown
+  fetchedAt?: string
+  [key: string]: unknown
+}
+
+type SummaryEnvelope = { status: number; body: SummaryVenueBody }
+
+interface LoadVenueSummaryArgs {
+  session: Session
+  venue: DashboardAccessibleVenueRow
+  appliedLocations: number[]
+  paceRequested: boolean
+  force: boolean
+  now: Date
+  /** Single-venue path already checked ops.inventory.view before the venue read. */
+  skipGrantCheck: boolean
+}
+
+type SummaryBase = {
+  venueId: string
+  venueName: string
+  sharedFrom: string | null
+  date: string
+  timezone: string
+  tradingDay: { date: string; start: string; label: string }
+  refreshMinutes: number
+  appliedLocations: number[]
+}
+
+function failureEnvelope(base: SummaryBase, result: SwiftPosLocationSalesFailure): SummaryEnvelope {
   if (result.kind === 'AUTH_FAILED') {
-    return json({
-      state: 'AUTH_FAILED',
-      ...base,
-      error: String(result.body.error ?? 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN'),
-      authFailed: true,
-      ...(result.body.vendorCode ? { vendorCode: result.body.vendorCode } : {}),
-    })
+    return {
+      status: 200,
+      body: {
+        state: 'AUTH_FAILED',
+        ...base,
+        error: String(result.body.error ?? 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN'),
+        authFailed: true,
+        ...(result.body.vendorCode ? { vendorCode: result.body.vendorCode } : {}),
+      },
+    }
   }
   if (result.kind === 'CONTRACT') {
-    return json({
-      state: 'ERROR',
-      ...base,
-      error: String(result.body.error ?? 'SWIFT POS SALES UNAVAILABLE'),
-    })
+    return {
+      status: 200,
+      body: {
+        state: 'ERROR',
+        ...base,
+        error: String(result.body.error ?? 'SWIFT POS SALES UNAVAILABLE'),
+      },
+    }
   }
-  return json(
-    {
+  return {
+    status: result.status >= 400 ? result.status : 502,
+    body: {
       state: 'ERROR',
       ...base,
       error: String(result.body.error ?? 'COULD NOT REACH SWIFTDOSNET'),
     },
-    result.status >= 400 ? result.status : 502,
-  )
+  }
 }
 
-// Today's SwiftPOS sales by location for the dashboard widget (#315), plus an
-// opt-in pace block (#370/#442) when called with `?pace=1`: hourly sales
-// (`groupBy=hour`, separately cached through the same #374 route cache),
-// today's + month-to-date budgeted REVENUE (local DB, gated by
-// performance.budget.view at the resolved venue), and — only when budget
-// access + a month budget exist — one read-only month-to-date sales read
-// (`groupBy=day` over the venue trading-day month range, separately cached,
-// fail-soft). Read-only: SwiftDOSnet GET /api/analytics/sales only.
-// Guards run in order: session → ops.inventory.view → strict venue scope
-// (ALL VENUES is SELECT_VENUE, never the home venue) → grant at the resolved
-// venue → venue locale trading day → identity guard BEFORE the cache.
-// Expected vendor states return 200 `{ state }` (`OK`, `NOT_CONFIGURED`,
-// `SELECT_VENUE`, `AUTH_FAILED`, `ERROR`); non-2xx only for auth/scope failures
-// and an unavailable vendor (502). The token/base URL never leave the server.
-// See SOP-SWIFTPOS.md and MENUS.md §8.
-export async function GET(req: NextRequest) {
-  const session = await getServerSession(authOptions)
-  if (!session) return json({ error: 'Unauthorized' }, 401)
-  const denied = await guardAccess(session, req, 'ops.inventory.view')
-  if (denied) return denied
+/**
+ * Load the single-venue summary (plain or ?pace=1) into a plain body + HTTP
+ * status envelope so the single-venue route and the ALL VENUES fan-out share
+ * exactly the same logic, caches and guards. No NextResponse here — ALL VENUES
+ * maps one venue's body to a row and always answers HTTP 200.
+ */
+async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<SummaryEnvelope> {
+  const { session, venue, appliedLocations, paceRequested, force, now } = args
 
-  const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
-  if ('error' in scoped) {
-    if (scoped.error === 'VENUE_REQUIRED') {
-      return json({
-        state: 'SELECT_VENUE',
-        needsVenue: true,
-        code: 'VENUE_REQUIRED',
-        error: 'SELECT A VENUE IN THE LEFT PANEL',
-      })
+  if (!args.skipGrantCheck) {
+    if (!(await canAccessAtVenue(session, venue.id, 'ops.inventory.view'))) {
+      return {
+        status: 403,
+        body: {
+          state: 'NO_ACCESS',
+          venueId: venue.id,
+          venueName: venue.name,
+          sharedFrom: null,
+          error: 'NO ACCESS',
+        },
+      }
     }
-    return json({ error: 'Forbidden' }, 403)
   }
-  const venueId = scoped.venueId
-
-  // The returned venue is authoritative for the grant: a restricted
-  // multi-venue manager only sees sales at a venue where ops.inventory.view is
-  // actually granted. 403 before any venue/vendor read.
-  if (!(await canAccessAtVenue(session, venueId, 'ops.inventory.view'))) {
-    return json({ error: 'Forbidden' }, 403)
-  }
-
-  // Shared dashboard location filter (#443): repeated `location=` params,
-  // strict (invalid/over-cap = 422, never silently dropped).
-  const parsedLocations = parseLocationFilterParams(req.nextUrl.searchParams)
-  if (!parsedLocations.ok) return json({ error: parsedLocations.error }, 422)
-  const appliedLocations = parsedLocations.locations
-
-  const venue = await prisma.venue.findUnique({
-    where: { id: venueId },
-    select: {
-      ...SWIFTPOS_CONSUMER_SELECT,
-      swiftPosLastCheck: true,
-      swiftPosLocationIds: true,
-    },
-  })
-  if (!venue) return json({ error: 'Venue not found' }, 404)
 
   const timezone = venue.timezone?.trim() || 'Pacific/Auckland'
-  const resolved = await resolveSwiftPosVenue(venueId, {
+  const resolved = await resolveSwiftPosVenue(venue.id, {
     venue: venue as unknown as SwiftPosConsumerVenueRow,
   })
-  const now = new Date()
   const fallbackStart = resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
   const tradingDayStart = resolved.ok ? resolved.context.config.tradingDayStart : fallbackStart
   const date = tradingDayKey(now, timezone, tradingDayStart)
@@ -165,9 +193,12 @@ export async function GET(req: NextRequest) {
   const refreshMinutes = resolved.ok
     ? resolved.context.config.salesRefreshMinutes
     : clampSwiftPosRefreshMinutes(venue.swiftPosSalesRefreshMinutes)
-  const base = {
+  const sharedFrom =
+    resolved.ok && resolved.context.shared ? resolved.context.sourceVenueName : null
+  const base: SummaryBase = {
     venueId: venue.id,
     venueName: venue.name,
+    sharedFrom,
     date,
     timezone,
     tradingDay,
@@ -176,31 +207,38 @@ export async function GET(req: NextRequest) {
   }
 
   if (!resolved.ok) {
-    return json({ state: 'ERROR', ...base, error: resolved.error }, resolved.status)
+    return {
+      status: resolved.status,
+      body: { state: 'ERROR', ...base, error: resolved.error },
+    }
   }
   const linked = resolved.context.connection
   if (!linked || !resolved.context.baseUrl) {
-    return json({
-      state: 'NOT_CONFIGURED',
-      ...base,
-      error: 'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS',
-    })
+    return {
+      status: 200,
+      body: {
+        state: 'NOT_CONFIGURED',
+        ...base,
+        error: 'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS',
+      },
+    }
   }
 
   // Identity is verified before the cache (mirrors sales / covers / dockets):
   // a cached report must never skip a MISMATCH / AUTH_REQUIRED block.
   const identity = await resolveSwiftPosIdentity(linked)
   if (!identity.canProceed) {
-    return json({
-      state: 'AUTH_FAILED',
-      ...base,
-      error: identity.message,
-      identity,
-    })
+    return {
+      status: 200,
+      body: {
+        state: 'AUTH_FAILED',
+        ...base,
+        error: identity.message,
+        identity,
+      },
+    }
   }
 
-  const force = req.nextUrl.searchParams.get('refresh') === '1'
-  const paceRequested = req.nextUrl.searchParams.get('pace') === '1'
   const fingerprint = resolved.context.fingerprint
   // Configured venue locations only (#443): empty config = all lookup locations.
   const configuredLocationIds = venueConfiguredLocationIds(venue)
@@ -209,20 +247,20 @@ export async function GET(req: NextRequest) {
     name: option.name,
   }))
 
-  const runCachedGrouped = async (args: {
+  const runCachedGrouped = async (call: {
     query: Record<string, string | number | null>
     run: () => Promise<SwiftPosLocationSalesResult>
   }): Promise<{ result: SwiftPosLocationSalesResult; fetchedAt: number; cached: boolean }> => {
     const key = buildCacheKey({
       scope: 'swiftpos:sales-summary',
-      venueId,
-      query: args.query,
+      venueId: venue.id,
+      query: call.query,
       fingerprint,
     })
     const loaded = await swiftPosSalesCache.getOrLoad(
       key,
       SWIFTPOS_SALES_CACHE_TTL_MS,
-      async () => ({ result: await args.run(), fetchedAt: Date.now() }),
+      async () => ({ result: await call.run(), fetchedAt: Date.now() }),
       { force, cacheIf: (entry) => entry.result.ok },
     )
     return {
@@ -232,7 +270,7 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  const loadGrouped = async (args: {
+  const loadGrouped = async (call: {
     query: Record<string, string | number | null>
     run: (location: number | null) => Promise<SwiftPosLocationSalesResult>
   }): Promise<{
@@ -241,7 +279,7 @@ export async function GET(req: NextRequest) {
     cached: boolean
   }> => {
     if (appliedLocations.length === 0) {
-      return runCachedGrouped({ query: args.query, run: () => args.run(null) })
+      return runCachedGrouped({ query: call.query, run: () => call.run(null) })
     }
     // One vendor call per selected location (cached per location so another
     // selection reuses the per-location vendor read), capped at 4 concurrent
@@ -252,8 +290,8 @@ export async function GET(req: NextRequest) {
       SWIFTPOS_REPORT_CONCURRENCY,
       async (location) => ({
         ...(await runCachedGrouped({
-          query: { ...args.query, location },
-          run: () => args.run(location),
+          query: { ...call.query, location },
+          run: () => call.run(location),
         })),
         location,
       }),
@@ -274,20 +312,23 @@ export async function GET(req: NextRequest) {
   if (!paceRequested) {
     const loaded = await locationLoad
     const { result, fetchedAt } = loaded
-    if (!result.ok) return failureResponse(base, result)
+    if (!result.ok) return failureEnvelope(base, result)
     const scoped = restrictGroupedSalesToLocations(result, configuredLocationIds)
-    return json({
-      state: 'OK',
-      ...base,
-      fetchedAt: new Date(fetchedAt).toISOString(),
-      cached: loaded.cached,
-      rows: scoped.rows,
-      totals: scoped.totals,
-      locationOptions,
-      truncated: scoped.truncated,
-      partial: scoped.partial,
-      complete: scoped.complete,
-    })
+    return {
+      status: 200,
+      body: {
+        state: 'OK',
+        ...base,
+        fetchedAt: new Date(fetchedAt).toISOString(),
+        cached: loaded.cached,
+        rows: scoped.rows,
+        totals: scoped.totals,
+        locationOptions,
+        truncated: scoped.truncated,
+        partial: scoped.partial,
+        complete: scoped.complete,
+      },
+    }
   }
 
   const hourLoad = loadGrouped({
@@ -299,7 +340,7 @@ export async function GET(req: NextRequest) {
   // Uses the viewing (consumer) venue's own services; the day key/boundary
   // stays `Venue.swiftPosTradingDayStart` for pulls/runs/covers/etc.
   const serviceWindowsLoad: Promise<VenueServiceWindows> = loadVenueServiceWindows(
-    venueId,
+    venue.id,
     date,
   ).catch((): VenueServiceWindows => ({ configured: false, windows: [] }))
   // Month-to-date follows the venue-local trading-day date key so pre-06:00 on
@@ -311,11 +352,11 @@ export async function GET(req: NextRequest) {
   const budgetLoad = (async () => {
     let budgetAccess = false
     try {
-      budgetAccess = await canAccessAtVenue(session, venueId, 'performance.budget.view')
+      budgetAccess = await canAccessAtVenue(session, venue.id, 'performance.budget.view')
       if (!budgetAccess) return { budgetAccess: false, budget: null, monthBudget: null }
       const [budget, monthBudget] = await Promise.all([
-        loadSwiftPosBudgetRevenue(venueId, date),
-        loadSwiftPosBudgetMonthToDate(venueId, monthFrom, date),
+        loadSwiftPosBudgetRevenue(venue.id, date),
+        loadSwiftPosBudgetMonthToDate(venue.id, monthFrom, date),
       ])
       return { budgetAccess: true, budget, monthBudget }
     } catch {
@@ -339,7 +380,7 @@ export async function GET(req: NextRequest) {
         : hrResult.kind === 'AUTH_FAILED'
           ? hrResult
           : locResult
-    return failureResponse(base, primary)
+    return failureEnvelope(base, primary)
   }
 
   let rows: SwiftPosGroupedSalesRow[] = []
@@ -369,7 +410,7 @@ export async function GET(req: NextRequest) {
     locationPartial = true
     locationComplete = false
   } else {
-    return failureResponse(base, locResult)
+    return failureEnvelope(base, locResult)
   }
 
   const hourOk = hrResult.ok
@@ -477,32 +518,170 @@ export async function GET(req: NextRequest) {
         ? { date, start: tradingDayStart, label: swiftPosClosedTradingDayCaption(date) }
         : base.tradingDay
 
-  return json({
-    state: 'OK',
-    ...base,
-    tradingDay: paceTradingDay,
-    fetchedAt: new Date(fetchedAt).toISOString(),
-    cached: todayCached,
-    rows,
+  return {
+    status: 200,
+    body: {
+      state: 'OK',
+      ...base,
+      tradingDay: paceTradingDay,
+      fetchedAt: new Date(fetchedAt).toISOString(),
+      cached: todayCached,
+      rows,
+      totals,
+      locationOptions,
+      truncated,
+      partial,
+      complete,
+      pace: {
+        hourly: hourRows,
+        hourTruncated,
+        hourPartial,
+        hourOk,
+        locationPartial,
+        currentHour: clock.hour,
+        nowClock,
+        elapsedFraction,
+        tradingDayStart: paceTradingDayStart,
+        openHours,
+        budgetAccess: budgetInfo.budgetAccess,
+        budget: budgetInfo.budget,
+        monthToDate,
+      },
+    },
+  }
+}
+
+function buildAllVenuesSummaryResponse(
+  rows: SummaryVenueBody[],
+  appliedLocations: number[],
+  now: Date,
+): Record<string, unknown> {
+  const metrics = rows.map((row) => ({
+    state: row.state,
+    complete: row.state === 'OK' ? row.complete === true : undefined,
+    partial: row.partial === true,
+    truncated: row.truncated === true,
+  }))
+  const contributing = rows.filter((row) => row.state === 'OK' && !row.sharedFrom)
+  const totals = sumGroupedTotals(
+    contributing.map((row) => row.totals as SwiftPosGroupedSalesTotals),
+  )
+  return {
+    state: 'ALL_VENUES',
+    generatedAt: now.toISOString(),
+    refreshMinutes: smallestRefreshMinutes(
+      rows.map((row) => ({
+        refreshMinutes: typeof row.refreshMinutes === 'number' ? row.refreshMinutes : null,
+      })),
+    ),
+    appliedLocations,
+    venues: rows,
     totals,
-    locationOptions,
-    truncated,
-    partial,
-    complete,
-    pace: {
-      hourly: hourRows,
-      hourTruncated,
-      hourPartial,
-      hourOk,
-      locationPartial,
-      currentHour: clock.hour,
-      nowClock,
-      elapsedFraction,
-      tradingDayStart: paceTradingDayStart,
-      openHours,
-      budgetAccess: budgetInfo.budgetAccess,
-      budget: budgetInfo.budget,
-      monthToDate,
+    partial: allVenuesPartial(metrics),
+    complete: allVenuesComplete(metrics),
+    truncated: allVenuesTruncated(metrics),
+  }
+}
+
+// Today's SwiftPOS sales by location for the dashboard widget (#315), plus an
+// opt-in pace block (#370/#442) when called with `?pace=1`: hourly sales
+// (`groupBy=hour`, separately cached through the same #374 route cache),
+// today's + month-to-date budgeted REVENUE (local DB, gated by
+// performance.budget.view at the resolved venue), and — only when budget
+// access + a month budget exist — one read-only month-to-date sales read
+// (`groupBy=day` over the venue trading-day month range, separately cached,
+// fail-soft). Read-only: SwiftDOSNet GET /api/analytics/sales only.
+// Guards run in order: session → ops.inventory.view → strict venue scope.
+// Under ADMIN ALL VENUES (#494) the route returns an additive 200
+// `state: ALL_VENUES` payload with one row per accessible venue (single-venue
+// logic/caches reused per venue, grant checked per venue, SHARED receiver rows
+// excluded from the combined total) instead of SELECT_VENUE. Single-venue
+// expected vendor states return 200 `{ state }` (`OK`, `NOT_CONFIGURED`,
+// `SELECT_VENUE`, `AUTH_FAILED`, `ERROR`); non-2xx only for auth/scope failures
+// and an unavailable vendor (502). The token/base URL never leave the server.
+// See SOP-SWIFTPOS.md and MENUS.md §8.
+export async function GET(req: NextRequest) {
+  const session = await getServerSession(authOptions)
+  if (!session) return json({ error: 'Unauthorized' }, 401)
+  const denied = await guardAccess(session, req, 'ops.inventory.view')
+  if (denied) return denied
+
+  if (isAllVenuesScope(session, req)) {
+    const parsedLocations = parseLocationFilterParams(req.nextUrl.searchParams)
+    if (!parsedLocations.ok) return json({ error: parsedLocations.error }, 422)
+    const now = new Date()
+    const paceRequested = req.nextUrl.searchParams.get('pace') === '1'
+    const force = req.nextUrl.searchParams.get('refresh') === '1'
+    const venues = await loadAccessibleVenues(session)
+    const rows = await runPerVenue(
+      venues,
+      async (venue): Promise<SummaryVenueBody> =>
+        (
+          await loadVenueSalesSummary({
+            session,
+            venue,
+            appliedLocations: parsedLocations.locations,
+            paceRequested,
+            force,
+            now,
+            skipGrantCheck: false,
+          })
+        ).body,
+      (venue, error): SummaryVenueBody => ({
+        state: 'ERROR',
+        venueId: venue.id,
+        venueName: venue.name,
+        sharedFrom: null,
+        error: perVenueErrorMessage(error, 'COULD NOT LOAD SWIFT POS SALES'),
+      }),
+    )
+    return json(buildAllVenuesSummaryResponse(rows, parsedLocations.locations, now))
+  }
+
+  const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) {
+    if (scoped.error === 'VENUE_REQUIRED') {
+      return json({
+        state: 'SELECT_VENUE',
+        needsVenue: true,
+        code: 'VENUE_REQUIRED',
+        error: 'SELECT A VENUE IN THE LEFT PANEL',
+      })
+    }
+    return json({ error: 'Forbidden' }, 403)
+  }
+  const venueId = scoped.venueId
+
+  // The returned venue is authoritative for the grant: a restricted
+  // multi-venue manager only sees sales at a venue where ops.inventory.view is
+  // actually granted. 403 before any venue/vendor read.
+  if (!(await canAccessAtVenue(session, venueId, 'ops.inventory.view'))) {
+    return json({ error: 'Forbidden' }, 403)
+  }
+
+  // Shared dashboard location filter (#443): repeated `location=` params,
+  // strict (invalid/over-cap = 422, never silently dropped).
+  const parsedLocations = parseLocationFilterParams(req.nextUrl.searchParams)
+  if (!parsedLocations.ok) return json({ error: parsedLocations.error }, 422)
+
+  const venue = await prisma.venue.findUnique({
+    where: { id: venueId },
+    select: {
+      ...SWIFTPOS_CONSUMER_SELECT,
+      swiftPosLastCheck: true,
+      swiftPosLocationIds: true,
     },
   })
+  if (!venue) return json({ error: 'Venue not found' }, 404)
+
+  const loaded = await loadVenueSalesSummary({
+    session,
+    venue: venue as unknown as DashboardAccessibleVenueRow,
+    appliedLocations: parsedLocations.locations,
+    paceRequested: req.nextUrl.searchParams.get('pace') === '1',
+    force: req.nextUrl.searchParams.get('refresh') === '1',
+    now: new Date(),
+    skipGrantCheck: true,
+  })
+  return json(loaded.body, loaded.status)
 }

@@ -176,6 +176,33 @@ export function describeLocationFilter(
     .join(' + ')
 }
 
+/**
+ * Union SwiftPOS location options across accessible venues (#494): deduped by
+ * canonical location key in first-appearance order, with the first non-empty
+ * label winning. Used by the shared dashboard filter under ALL VENUES.
+ */
+export function mergeSwiftPosLocationOptions(
+  lists: readonly (readonly SwiftPosLookupOption[])[],
+): SwiftPosLookupOption[] {
+  const byKey = new Map<string, SwiftPosLookupOption>()
+  for (const list of lists) {
+    for (const option of list) {
+      const id = typeof option.id === 'string' ? option.id.trim() : String(option.id ?? '').trim()
+      if (!id) continue
+      const key = numericLocationKey(id)
+      if (!key) continue
+      const name = typeof option.name === 'string' ? option.name.trim() : ''
+      const existing = byKey.get(key)
+      if (!existing) {
+        byKey.set(key, { id, name })
+        continue
+      }
+      if (!existing.name && name) existing.name = name
+    }
+  }
+  return [...byKey.values()]
+}
+
 /** Normalise `appliedLocations` from a response payload into sorted unique ids. */
 export function normaliseAppliedLocationIds(raw: unknown): number[] {
   if (!Array.isArray(raw)) return []

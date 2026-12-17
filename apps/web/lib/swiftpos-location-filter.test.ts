@@ -8,6 +8,7 @@ import {
   mergeClerkSalesCalls,
   mergeCoversCalls,
   mergeGroupedSalesCalls,
+  mergeSwiftPosLocationOptions,
   normaliseAppliedLocationIds,
   normaliseLocationIdList,
   parseLocationFilterParams,
@@ -462,5 +463,37 @@ describe('filterDocketsByLocations', () => {
   it('keeps only straight dockets whose LocationNumber matches a selected location', () => {
     expect(filterDocketsByLocations(dockets, [2]).map((d) => d.transactionId)).toEqual([2])
     expect(filterDocketsByLocations(dockets, [1, 2]).map((d) => d.transactionId)).toEqual([1, 2])
+  })
+})
+
+describe('mergeSwiftPosLocationOptions (#494)', () => {
+  it('unions venue location lists in first-appearance order with first non-empty label winning', () => {
+    expect(
+      mergeSwiftPosLocationOptions([
+        [
+          { id: '1', name: '' },
+          { id: '01', name: 'EATERY' },
+          { id: '2', name: 'EVENTS' },
+        ],
+        [
+          { id: '2', name: 'WRONG LABEL' },
+          { id: '3', name: 'UPSTAIRS' },
+          { id: '1', name: 'IGNORED SECOND LABEL' },
+        ],
+      ]),
+    ).toEqual([
+      { id: '1', name: 'EATERY' },
+      { id: '2', name: 'EVENTS' },
+      { id: '3', name: 'UPSTAIRS' },
+    ])
+  })
+
+  it('skips blank ids and returns an empty list when there are no option lists', () => {
+    expect(
+      mergeSwiftPosLocationOptions([
+        [{ id: '  ', name: 'NO ID' }, { id: '4', name: 'PATIO' }],
+      ]),
+    ).toEqual([{ id: '4', name: 'PATIO' }])
+    expect(mergeSwiftPosLocationOptions([])).toEqual([])
   })
 })

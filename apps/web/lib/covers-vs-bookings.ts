@@ -11,6 +11,16 @@
 
 import type { CoversRow } from './swiftpos-covers'
 import { normaliseAppliedLocationIds } from './swiftpos-location-filter'
+import {
+  allVenuesComplete,
+  allVenuesPartial,
+  allVenuesTruncated,
+  isAllVenuesErrorState,
+  normaliseSharedFrom,
+  smallestRefreshMinutes,
+  type AllVenuesErrorRow,
+  type AllVenuesRowMetric,
+} from './dashboard-all-venues'
 
 /** Booking statuses that do NOT count toward booked pax. */
 export const BOOKED_PAX_BOOKING_EXCLUDED_STATUSES = ['CANCELLED', 'NO_SHOW'] as const
@@ -161,8 +171,48 @@ export interface CoversVsBookingsView extends Omit<CoversOverview, 'fetchedAt'> 
   appliedLocations?: number[]
 }
 
+/** Combined (grand-total) figures across the successful, non-shared venues. */
+export interface CoversAllVenuesTotals {
+  bookedPax: number | null
+  posCovers: number | null
+  adultCovers: number | null
+  childCovers: number | null
+  receipts: number | null
+  gross: number | null
+  coversPerReceipt: number | null
+  spendPerCover: number | null
+  walkIns: number | null
+  counterOnly: boolean
+}
+
+/** One parsed venue row in an ALL VENUES covers response. */
+export type CoversAllVenuesRow =
+  | { state: 'OK'; sharedFrom: string | null; view: CoversVsBookingsView }
+  | AllVenuesErrorRow
+
+/** Raw per-venue OK payload row served inside an ALL VENUES covers response. */
+export type CoversVsBookingsVenueOkRow = CoversVsBookingsView & {
+  state: 'OK'
+  sharedFrom: string | null
+}
+
+/** Raw per-venue payload row served inside an ALL VENUES covers response. */
+export type CoversVsBookingsVenueRow = CoversVsBookingsVenueOkRow | AllVenuesErrorRow
+
+export interface CoversAllVenuesView {
+  generatedAt: string
+  refreshMinutes: number
+  appliedLocations?: number[]
+  venues: CoversAllVenuesRow[]
+  totals: CoversAllVenuesTotals
+  partial: boolean
+  complete: boolean
+  truncated: boolean
+}
+
 export type CoversVsBookingsResult =
   | { status: 'OK'; view: CoversVsBookingsView }
+  | { status: 'ALL_VENUES'; view: CoversAllVenuesView }
   | { status: 'SELECT_VENUE'; message: string }
   | { status: 'NOT_CONFIGURED'; message: string }
   | { status: 'AUTH_FAILED'; message: string; authFailed: boolean }
@@ -186,6 +236,206 @@ function numOrNull(value: unknown): number | null {
   return Number.isFinite(n) ? n : null
 }
 
+/** Row metrics shared with the ALL VENUES freshness badge and total note. */
+export function coversAllVenuesMetrics(
+  rows: readonly CoversAllVenuesRow[],
+): AllVenuesRowMetric[] {
+  return rows.map((row) =>
+    row.state === 'OK'
+      ? {
+          state: 'OK',
+          complete: row.view.complete,
+          partial: row.view.partial,
+          truncated: row.view.truncated,
+        }
+      : { state: row.state },
+  )
+}
+
+function sumFiniteOrNull(values: readonly (number | null | undefined)[]): number | null {
+  if (values.length === 0) return null
+  let sum = 0
+  for (const value of values) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null
+    sum += value
+  }
+  return Math.round(sum * 100) / 100
+}
+
+const EMPTY_ALL_VENUES_TOTALS: CoversAllVenuesTotals = {
+  bookedPax: null,
+  posCovers: null,
+  adultCovers: null,
+  childCovers: null,
+  receipts: null,
+  gross: null,
+  coversPerReceipt: null,
+  spendPerCover: null,
+  walkIns: null,
+  counterOnly: false,
+}
+
+/**
+ * Combined grand-total figures for the ALL VENUES covers breakdown: sum
+ * covers/receipts/gross/booked pax across the contributing venue views and
+ * recompute ratios through `buildCoversOverview`. Callers pass only OK,
+ * non-shared venue views; walk-ins stay signed and become null when either
+ * side is unknown.
+ */
+export function sumCoversVenueTotals(
+  views: readonly CoversVsBookingsView[],
+): CoversAllVenuesTotals {
+  if (views.length === 0) return { ...EMPTY_ALL_VENUES_TOTALS }
+  const bookedPax = sumFiniteOrNull(views.map((view) => view.bookedPax))
+  const posCovers = sumFiniteOrNull(views.map((view) => view.posCovers))
+  const receipts = sumFiniteOrNull(views.map((view) => view.receipts))
+  const gross = sumFiniteOrNull(views.map((view) => view.gross))
+  const adultCovers = sumFiniteOrNull(views.map((view) => view.adultCovers ?? 0))
+  const childCovers = sumFiniteOrNull(views.map((view) => view.childCovers ?? 0))
+  const pos =
+    posCovers !== null && receipts !== null && gross !== null
+      ? {
+          adultCovers: adultCovers ?? 0,
+          childCovers: childCovers ?? 0,
+          covers: posCovers,
+          receipts,
+          coversPerReceipt: receipts > 0 ? Math.round((posCovers / receipts) * 100) / 100 : null,
+          gross,
+          avgSpendPerCover: posCovers > 0 ? Math.round((gross / posCovers) * 100) / 100 : null,
+        }
+      : null
+  const overview = buildCoversOverview({ pos, bookedPax })
+  return {
+    bookedPax: overview.bookedPax,
+    posCovers: overview.posCovers,
+    adultCovers: overview.adultCovers,
+    childCovers: overview.childCovers,
+    receipts: overview.receipts,
+    gross: overview.gross,
+    coversPerReceipt: overview.coversPerReceipt,
+    spendPerCover: overview.spendPerCover,
+    walkIns: overview.walkIns,
+    counterOnly: overview.counterOnly,
+  }
+}
+
+function parseAllVenuesCoversTotals(raw: Record<string, unknown>): CoversAllVenuesTotals {
+  return {
+    bookedPax: numOrNull(raw.bookedPax),
+    posCovers: numOrNull(raw.posCovers),
+    adultCovers: numOrNull(raw.adultCovers),
+    childCovers: numOrNull(raw.childCovers),
+    receipts: numOrNull(raw.receipts),
+    gross: numOrNull(raw.gross),
+    coversPerReceipt: numOrNull(raw.coversPerReceipt),
+    spendPerCover: numOrNull(raw.spendPerCover),
+    walkIns: numOrNull(raw.walkIns),
+    counterOnly: raw.counterOnly === true,
+  }
+}
+
+function normaliseCoversView(o: Record<string, unknown>): CoversVsBookingsView | null {
+  const date = text(o.date)
+  const fetchedAt = text(o.fetchedAt)
+  if (!date || !fetchedAt) return null
+  const tradingDayRaw = isRecord(o.tradingDay) ? o.tradingDay : {}
+  const tradingDay: CoversVsBookingsTradingDay = {
+    date: text(tradingDayRaw.date) || date,
+    start: text(tradingDayRaw.start) || '06:00',
+    label: text(tradingDayRaw.label) || `TRADING DAY ${date}`,
+  }
+  const appliedLocations = normaliseAppliedLocationIds(o.appliedLocations)
+  return {
+    venueId: text(o.venueId),
+    venueName: text(o.venueName),
+    date,
+    timezone: text(o.timezone) || 'Pacific/Auckland',
+    tradingDay,
+    refreshMinutes: numOrNull(o.refreshMinutes) ?? 5,
+    fetchedAt,
+    cached: o.cached === true,
+    bookedPax: numOrNull(o.bookedPax),
+    posCovers: numOrNull(o.posCovers),
+    adultCovers: numOrNull(o.adultCovers),
+    childCovers: numOrNull(o.childCovers),
+    receipts: numOrNull(o.receipts),
+    gross: numOrNull(o.gross),
+    coversPerReceipt: numOrNull(o.coversPerReceipt),
+    spendPerCover: numOrNull(o.spendPerCover),
+    walkIns: numOrNull(o.walkIns),
+    counterOnly: o.counterOnly === true,
+    partial: o.partial === true,
+    truncated: o.truncated === true,
+    complete: o.complete === true,
+    ...(appliedLocations.length > 0 ? { appliedLocations } : {}),
+  }
+}
+
+function parseAllVenuesCovers(o: Record<string, unknown>): CoversVsBookingsResult {
+  if (!Array.isArray(o.venues)) {
+    return { status: 'ERROR', message: 'COVERS RESPONSE WAS INCOMPLETE' }
+  }
+  const venues: CoversAllVenuesRow[] = []
+  for (const entry of o.venues) {
+    if (!isRecord(entry)) continue
+    const stateText = text(entry.state).toUpperCase()
+    const venueId = text(entry.venueId)
+    const venueName = text(entry.venueName)
+    const sharedFrom = normaliseSharedFrom(entry.sharedFrom)
+    if (stateText === 'OK') {
+      const view = normaliseCoversView(entry)
+      if (!view) {
+        venues.push({
+          state: 'ERROR',
+          venueId,
+          venueName,
+          sharedFrom,
+          error: 'COVERS RESPONSE WAS INCOMPLETE',
+        })
+        continue
+      }
+      venues.push({ state: 'OK', sharedFrom, view })
+      continue
+    }
+    const errorState = isAllVenuesErrorState(stateText) ? stateText : 'ERROR'
+    venues.push({
+      state: errorState,
+      venueId,
+      venueName,
+      sharedFrom,
+      error: text(entry.error) || text(entry.message) || null,
+    })
+  }
+  const metrics = coversAllVenuesMetrics(venues)
+  const contributing = venues.flatMap((row) =>
+    row.state === 'OK' && !row.sharedFrom ? [row.view] : [],
+  )
+  const totals = isRecord(o.totals)
+    ? parseAllVenuesCoversTotals(o.totals)
+    : sumCoversVenueTotals(contributing)
+  const appliedLocations = normaliseAppliedLocationIds(o.appliedLocations)
+  const refreshMinutes =
+    numOrNull(o.refreshMinutes) ??
+    smallestRefreshMinutes(
+      venues.map((row) =>
+        row.state === 'OK' ? { refreshMinutes: row.view.refreshMinutes } : { refreshMinutes: null },
+      ),
+    )
+  return {
+    status: 'ALL_VENUES',
+    view: {
+      generatedAt: text(o.generatedAt),
+      refreshMinutes,
+      ...(appliedLocations.length > 0 ? { appliedLocations } : {}),
+      venues,
+      totals,
+      partial: typeof o.partial === 'boolean' ? o.partial : allVenuesPartial(metrics),
+      complete: typeof o.complete === 'boolean' ? o.complete : allVenuesComplete(metrics),
+      truncated: typeof o.truncated === 'boolean' ? o.truncated : allVenuesTruncated(metrics),
+    },
+  }
+}
+
 /**
  * Classify a response from `GET /api/admin/dashboard/covers`. Expected vendor
  * states are 200 `{ state }`; 401/403 is NO_ACCESS; a 502/unavailable response
@@ -205,6 +455,7 @@ export function parseCoversResponse(status: number, body: unknown): CoversVsBook
       message: message || `COULD NOT LOAD COVERS VS BOOKINGS (HTTP ${status})`,
     }
   }
+  if (state === 'ALL_VENUES') return parseAllVenuesCovers(o)
   if (state === 'SELECT_VENUE' || o.needsVenue === true || o.code === 'VENUE_REQUIRED') {
     return {
       status: 'SELECT_VENUE',
@@ -231,43 +482,9 @@ export function parseCoversResponse(status: number, body: unknown): CoversVsBook
   if (state !== 'OK') {
     return { status: 'ERROR', message: message || 'COULD NOT LOAD COVERS VS BOOKINGS' }
   }
-  const date = text(o.date)
-  const fetchedAt = text(o.fetchedAt)
-  if (!date || !fetchedAt) {
+  const view = normaliseCoversView(o)
+  if (!view) {
     return { status: 'ERROR', message: 'COVERS RESPONSE WAS INCOMPLETE' }
   }
-  const tradingDayRaw = isRecord(o.tradingDay) ? o.tradingDay : {}
-  const tradingDay: CoversVsBookingsTradingDay = {
-    date: text(tradingDayRaw.date) || date,
-    start: text(tradingDayRaw.start) || '06:00',
-    label: text(tradingDayRaw.label) || `TRADING DAY ${date}`,
-  }
-  const appliedLocations = normaliseAppliedLocationIds(o.appliedLocations)
-  return {
-    status: 'OK',
-    view: {
-      venueId: text(o.venueId),
-      venueName: text(o.venueName),
-      date,
-      timezone: text(o.timezone) || 'Pacific/Auckland',
-      tradingDay,
-      refreshMinutes: numOrNull(o.refreshMinutes) ?? 5,
-      fetchedAt,
-      cached: o.cached === true,
-      bookedPax: numOrNull(o.bookedPax),
-      posCovers: numOrNull(o.posCovers),
-      adultCovers: numOrNull(o.adultCovers),
-      childCovers: numOrNull(o.childCovers),
-      receipts: numOrNull(o.receipts),
-      gross: numOrNull(o.gross),
-      coversPerReceipt: numOrNull(o.coversPerReceipt),
-      spendPerCover: numOrNull(o.spendPerCover),
-      walkIns: numOrNull(o.walkIns),
-      counterOnly: o.counterOnly === true,
-      partial: o.partial === true,
-      truncated: o.truncated === true,
-      complete: o.complete === true,
-      ...(appliedLocations.length > 0 ? { appliedLocations } : {}),
-    },
-  }
+  return { status: 'OK', view }
 }

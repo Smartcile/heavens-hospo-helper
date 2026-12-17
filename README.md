@@ -847,7 +847,16 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   location chips saved per login. The venue sets **SALES REFRESH (MIN)** in
   Settings → SWIFT POS (default 5, 1–60 minutes); manual REFRESH bypasses the
   ~60 s server cache and the widget shows PARTIAL/TRUNCATED honestly. Hidden
-  without `ops.inventory.view`; ADMIN on ALL VENUES sees SELECT A VENUE.
+  without `ops.inventory.view`. Under ADMIN **ALL VENUES** the dashboard's
+  SwiftPOS widgets (`SALES TODAY — BY LOCATION`, `SALES VS BUDGET`,
+  `COVERS VS BOOKINGS`, `LIVE STAFF`) return a per-accessible-venue breakdown
+  with a combined total strip instead of `SELECT A VENUE` — reusing the
+  single-venue logic/caches per venue behind the venue-scoped grants, tagging
+  `SHARED FROM <VENUE>` receiver rows and excluding them from the combined
+  totals, naming `NO ACCESS — <VENUE>` / `UNAVAILABLE — <ERROR>` rows, applying
+  the location filter to each venue, and omitting the hourly chart (select a
+  venue for it). The location bar offers the union of the accessible venues'
+  configured SwiftPOS locations under ALL VENUES.
 - **Dashboard SALES VS BUDGET / service opening hours** — the pace widget
   (`GET /api/admin/swiftpos/sales/summary?pace=1`) paces today's budgeted
   revenue across the union of the day's active **Services** windows

@@ -1,7 +1,12 @@
 import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { LiveStaffWidget } from '@/components/admin/LiveStaffWidget'
-import type { LiveStaffFeedResult, LiveStaffView } from '@/lib/live-staff'
+import type {
+  LiveStaffAllVenuesView,
+  LiveStaffCompactView,
+  LiveStaffFeedResult,
+  LiveStaffView,
+} from '@/lib/live-staff'
 import { WIDGET_HELP } from '@/lib/widget-help'
 
 function makeView(overrides: Partial<LiveStaffView> = {}): LiveStaffView {
@@ -621,5 +626,219 @@ describe('LiveStaffWidget — metric explanations (#497)', () => {
     const tip = screen.getByRole('tooltip')
     expect(tip.id).toBe(button.getAttribute('aria-controls'))
     expect(tip.textContent).toContain(WIDGET_HELP['LIVE_STAFF.LABOUR_PCT'].body)
+  })
+})
+
+describe('LiveStaffWidget — ALL VENUES (#494)', () => {
+  const ALL_ACCESS = { clocks: true, roster: true, wages: true, pos: true, staff: true }
+
+  function compact(overrides: Partial<LiveStaffCompactView> = {}): LiveStaffCompactView {
+    return {
+      venueId: 'v1',
+      venueName: 'VENUE ONE',
+      sharedFrom: null,
+      date: '2026-12-15',
+      timezone: 'UTC',
+      fetchedAt: '2026-12-15T09:55:00.000Z',
+      posStatus: 'OK',
+      access: { ...ALL_ACCESS },
+      clockedInCount: 2,
+      rosterCount: 3,
+      totals: {
+        rosteredHours: 15.5,
+        rosteredCost: 347.5,
+        actualHours: 4,
+        actualCost: 100,
+        varianceHours: -11.5,
+        varianceCost: -247.5,
+        labourPercent: 20,
+      },
+      salesGross: 500,
+      unlinkedClerks: 1,
+      complete: true,
+      partial: false,
+      truncated: false,
+      ...overrides,
+    }
+  }
+
+  function allVenuesView(overrides: Partial<LiveStaffAllVenuesView> = {}): LiveStaffAllVenuesView {
+    return {
+      generatedAt: '2026-12-15T10:00:00.000Z',
+      refreshMinutes: 5,
+      appliedLocations: [],
+      venues: [
+        { state: 'OK', sharedFrom: null, view: compact() },
+        {
+          state: 'OK',
+          sharedFrom: 'SOURCE VENUE',
+          view: compact({
+            venueId: 'v2',
+            venueName: 'VENUE TWO',
+            fetchedAt: '2026-12-15T09:57:00.000Z',
+            clockedInCount: 1,
+            rosterCount: 2,
+            totals: {
+              rosteredHours: 8,
+              rosteredCost: 180,
+              actualHours: 2,
+              actualCost: 50,
+              varianceHours: -6,
+              varianceCost: -130,
+              labourPercent: 10,
+            },
+            salesGross: 250,
+            unlinkedClerks: 2,
+          }),
+        },
+        {
+          state: 'ERROR',
+          venueId: 'v3',
+          venueName: 'VENUE THREE',
+          sharedFrom: null,
+          error: 'COULD NOT REACH SWIFTDOSNET',
+        },
+        {
+          state: 'NO_ACCESS',
+          venueId: 'v4',
+          venueName: 'VENUE FOUR',
+          sharedFrom: null,
+          error: 'NO ACCESS',
+        },
+      ],
+      totals: {
+        clockedInCount: 2,
+        rosteredHours: 15.5,
+        rosteredCost: 347.5,
+        actualHours: 4,
+        actualCost: 100,
+        varianceHours: -11.5,
+        varianceCost: -247.5,
+        labourPercent: 20,
+        salesGross: 500,
+      },
+      partial: true,
+      complete: false,
+      truncated: false,
+      ...overrides,
+    }
+  }
+
+  it('renders an overall totals strip and compact per-venue cards', () => {
+    render(
+      <LiveStaffWidget
+        result={{ status: 'ALL_VENUES', view: allVenuesView() }}
+        locationLabel="MAIN BAR"
+      />,
+    )
+
+    expect(screen.getByText('LIVE STAFF')).toBeTruthy()
+    expect(screen.getByText('UPDATED 09:55')).toBeTruthy()
+    expect(screen.getByText('PARTIAL')).toBeTruthy()
+    expect(screen.getByText('PARTIAL TOTAL — 2 VENUES UNAVAILABLE')).toBeTruthy()
+    expect(screen.getByText('CLOCKED IN')).toBeTruthy()
+    expect(screen.getAllByText('ROSTERED').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('ACTUAL').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('VARIANCE').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('LABOUR %').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('20.0%').length).toBeGreaterThan(0)
+    expect(screen.getByText('15.5H')).toBeTruthy()
+    expect(screen.getByText('$347.50')).toBeTruthy()
+    expect(screen.getByText('4H')).toBeTruthy()
+    expect(screen.getByText('$100.00')).toBeTruthy()
+    expect(screen.getAllByText('$500.00').length).toBeGreaterThan(0)
+    expect(screen.getByText(/SALES & SWIFTPOS CLOCKS: MAIN BAR/)).toBeTruthy()
+    expect(screen.getAllByText(/VENUE ONE/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/VENUE TWO/).length).toBeGreaterThan(0)
+    expect(screen.getByText('SHARED FROM SOURCE VENUE')).toBeTruthy()
+    expect(screen.getByText(/CLOCKED IN 2 · ROSTER 3/)).toBeTruthy()
+    expect(screen.getAllByText('POS: OK').length).toBe(2)
+    expect(screen.getByText('1 CLERK NOT LINKED TO STAFF')).toBeTruthy()
+    expect(screen.getByText('2 CLERKS NOT LINKED TO STAFF')).toBeTruthy()
+    expect(screen.getByText(/WAGE COSTS ARE ESTIMATES/)).toBeTruthy()
+    expect(screen.getByText('NO ACCESS — VENUE FOUR')).toBeTruthy()
+    expect(screen.getByText('VENUE THREE')).toBeTruthy()
+    expect(screen.getByText('UNAVAILABLE — COULD NOT REACH SWIFTDOSNET')).toBeTruthy()
+  })
+
+  it('omits wage fields and the wage note when stripped', () => {
+    const stripped = allVenuesView({
+      venues: [
+        {
+          state: 'OK',
+          sharedFrom: null,
+          view: compact({
+            access: { clocks: true, roster: false, wages: false, pos: false, staff: false },
+            posStatus: 'NO_ACCESS',
+            totals: { actualHours: 2 },
+            salesGross: undefined,
+            unlinkedClerks: undefined,
+          }),
+        },
+      ],
+      totals: { clockedInCount: 2, actualHours: 4 },
+      partial: false,
+      complete: true,
+    })
+    render(<LiveStaffWidget result={{ status: 'ALL_VENUES', view: stripped }} />)
+
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+    expect(screen.getByText('COMBINED TOTAL — ALL VENUES')).toBeTruthy()
+    expect(screen.getByText('CLOCKED IN')).toBeTruthy()
+    expect(screen.getAllByText('ACTUAL').length).toBeGreaterThan(0)
+    expect(screen.queryByText('ROSTERED')).toBeNull()
+    expect(screen.queryByText('VARIANCE')).toBeNull()
+    expect(screen.queryByText('LABOUR %')).toBeNull()
+    expect(screen.queryByText('SALES')).toBeNull()
+    expect(screen.queryByText(/WAGE COSTS/)).toBeNull()
+    expect(screen.getByText('POS: NO ACCESS')).toBeTruthy()
+  })
+
+  it('renders error rows and empty breakdowns safely', () => {
+    const { rerender } = render(
+      <LiveStaffWidget
+        result={{
+          status: 'ALL_VENUES',
+          view: allVenuesView({ venues: [], totals: { clockedInCount: 0 }, partial: false, complete: true }),
+        }}
+      />,
+    )
+    expect(screen.getByText('NO VENUES AVAILABLE.')).toBeTruthy()
+    expect(screen.getByText('COMBINED TOTAL — ALL VENUES')).toBeTruthy()
+
+    rerender(
+      <LiveStaffWidget
+        result={{
+          status: 'ALL_VENUES',
+          view: allVenuesView({
+            venues: [
+              {
+                state: 'OK',
+                sharedFrom: null,
+                view: compact({
+                  venueId: 'v2',
+                  venueName: 'VENUE TWO',
+                  posStatus: 'AUTH_FAILED',
+                  posMessage: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+                  partial: true,
+                  complete: false,
+                }),
+              },
+            ],
+            partial: true,
+            complete: false,
+          }),
+        }}
+      />,
+    )
+    expect(screen.getByText('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')).toBeTruthy()
+    expect(screen.getByText('PARTIAL TOTAL — 1 VENUE UNAVAILABLE')).toBeTruthy()
+  })
+
+  it('keeps the single-venue rendering unchanged', () => {
+    render(<LiveStaffWidget result={{ status: 'OK', view: FULL }} />)
+    expect(screen.getByText('LIVE STAFF')).toBeTruthy()
+    expect(screen.queryByText(/COMBINED TOTAL/)).toBeNull()
+    expect(screen.getByText('UPDATED 10:00')).toBeTruthy()
   })
 })

@@ -1315,6 +1315,48 @@ describe('DashboardClient — SwiftPOS sales-by-location widget source (#315)', 
     expect(summaryUrls[2]).toBe('/api/admin/swiftpos/sales/summary?refresh=1')
   })
 
+  it('renders the ALL VENUES sales breakdown and honours its refresh cadence (#494)', async () => {
+    const { fn, summaryUrls } = salesFetch({
+      order: ['SWIFTPOS_SALES'],
+      summary: () => ({
+        status: 200,
+        body: {
+          state: 'ALL_VENUES',
+          generatedAt: '2026-12-15T09:05:00.000Z',
+          refreshMinutes: 3,
+          appliedLocations: [],
+          venues: [
+            {
+              state: 'OK',
+              sharedFrom: null,
+              ...SALES_VIEW,
+              refreshMinutes: 3,
+            },
+          ],
+          totals: SALES_VIEW.totals,
+          partial: false,
+          complete: true,
+          truncated: false,
+        },
+      }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    expect(screen.getAllByText('SALES TODAY — BY LOCATION').length).toBeGreaterThan(0)
+    expect(screen.getByText('COMBINED TOTAL — ALL VENUES')).toBeTruthy()
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+    expect(summaryUrls).toEqual(['/api/admin/swiftpos/sales/summary'])
+
+    // ALL VENUES carries its own refreshMinutes (3 min here).
+    await advance(120_000)
+    expect(summaryUrls).toHaveLength(1)
+    await advance(60_000)
+    expect(summaryUrls).toHaveLength(2)
+  })
+
   it('hides the widget from the grid and CUSTOMIZE without ops.inventory.view and never fetches it', async () => {
     const { fn, summaryUrls } = salesFetch({
       order: ['ATTENTION', 'SWIFTPOS_SALES'],
@@ -1945,7 +1987,7 @@ describe('DashboardClient — covers vs bookings widget source (#371)', () => {
     ).toBeTruthy()
   })
 
-  it('renders SELECT A VENUE under ALL VENUES', async () => {
+  it('renders the legacy SELECT A VENUE message for older servers under ALL VENUES', async () => {
     const { fn } = coversFetch({
       order: ['COVERS'],
       covers: () => ({
@@ -1964,6 +2006,69 @@ describe('DashboardClient — covers vs bookings widget source (#371)', () => {
     await flush()
 
     expect(screen.getByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy()
+  })
+
+  it('renders the ALL VENUES covers breakdown through the coordinator (#494)', async () => {
+    const { fn } = coversFetch({
+      order: ['COVERS'],
+      covers: () => ({
+        status: 200,
+        body: {
+          state: 'ALL_VENUES',
+          generatedAt: '2026-12-15T09:10:00.000Z',
+          refreshMinutes: 5,
+          appliedLocations: [],
+          venues: [
+            {
+              state: 'OK',
+              ...COVERS_VIEW,
+              sharedFrom: null,
+            },
+            {
+              state: 'OK',
+              ...COVERS_VIEW,
+              venueId: 'v2',
+              venueName: 'SECOND VENUE',
+              fetchedAt: '2026-12-15T09:04:00.000Z',
+              sharedFrom: 'TEST VENUE',
+            },
+            {
+              state: 'NO_ACCESS',
+              venueId: 'v3',
+              venueName: 'THIRD VENUE',
+              sharedFrom: null,
+              error: 'NO ACCESS',
+            },
+          ],
+          totals: {
+            bookedPax: 30,
+            posCovers: 42,
+            adultCovers: 40,
+            childCovers: 2,
+            receipts: 18,
+            gross: 510.5,
+            coversPerReceipt: 2.33,
+            spendPerCover: 12.15,
+            walkIns: 12,
+            counterOnly: false,
+          },
+          partial: true,
+          complete: false,
+          truncated: false,
+        },
+      }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    expect(screen.getByText('COVERS VS BOOKINGS')).toBeTruthy()
+    expect(screen.getAllByText('TEST VENUE').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('SECOND VENUE').length).toBeGreaterThan(0)
+    expect(screen.getByText('SHARED FROM TEST VENUE')).toBeTruthy()
+    expect(screen.getByText('NO ACCESS — THIRD VENUE')).toBeTruthy()
+    expect(screen.getByText('PARTIAL TOTAL — 1 VENUE UNAVAILABLE')).toBeTruthy()
   })
 
   it('hides the covers widget when SwiftPOS is not connected and never fetches the route', async () => {

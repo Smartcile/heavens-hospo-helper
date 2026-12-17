@@ -6,12 +6,16 @@ import {
   bookedPaxBookingWhere,
   bookedPaxEventWhere,
   buildCoversOverview,
+  coversAllVenuesMetrics,
   parseCoversResponse,
   spendPerCover,
   sumBookedPax,
+  sumCoversVenueTotals,
   walkInDifference,
   type CoversPosTotals,
+  type CoversVsBookingsView,
 } from './covers-vs-bookings'
+import { aggregateStatus, allVenuesTotalNote } from './dashboard-all-venues'
 
 const POS: CoversPosTotals = {
   adultCovers: 20,
@@ -323,5 +327,267 @@ describe('parseCoversResponse', () => {
     const unscoped = parseCoversResponse(200, { ...base, appliedLocations: [] })
     expect(unscoped.status).toBe('OK')
     if (unscoped.status === 'OK') expect(unscoped.view.appliedLocations).toBeUndefined()
+  })
+})
+
+function coversView(overrides: Partial<CoversVsBookingsView> = {}): CoversVsBookingsView {
+  return {
+    venueId: 'v1',
+    venueName: 'VENUE ONE',
+    date: '2026-12-15',
+    timezone: 'UTC',
+    tradingDay: { date: '2026-12-15', start: '06:00', label: 'TRADING DAY 2026-12-15 · 06:00–06:00' },
+    refreshMinutes: 5,
+    fetchedAt: '2026-12-15T01:05:00.000Z',
+    cached: false,
+    bookedPax: 30,
+    posCovers: 42,
+    adultCovers: 40,
+    childCovers: 2,
+    receipts: 18,
+    gross: 510.5,
+    coversPerReceipt: 2.33,
+    spendPerCover: 12.15,
+    walkIns: 12,
+    counterOnly: false,
+    partial: false,
+    truncated: false,
+    complete: true,
+    ...overrides,
+  }
+}
+
+describe('sumCoversVenueTotals (#494)', () => {
+  it('sums booked pax, covers, receipts and gross and recomputes the ratios', () => {
+    const totals = sumCoversVenueTotals([
+      coversView(),
+      coversView({
+        venueId: 'v2',
+        venueName: 'VENUE TWO',
+        bookedPax: 20,
+        posCovers: 18,
+        adultCovers: 16,
+        childCovers: 2,
+        receipts: 8,
+        gross: 260.5,
+        coversPerReceipt: 2.25,
+        spendPerCover: 14.47,
+        walkIns: -2,
+      }),
+    ])
+    expect(totals).toEqual({
+      bookedPax: 50,
+      posCovers: 60,
+      adultCovers: 56,
+      childCovers: 4,
+      receipts: 26,
+      gross: 771,
+      coversPerReceipt: 2.31,
+      spendPerCover: 12.85,
+      walkIns: 10,
+      counterOnly: false,
+    })
+  })
+
+  it('keeps booked pax and walk-ins null when any contributing venue read failed', () => {
+    const totals = sumCoversVenueTotals([
+      coversView(),
+      coversView({ venueId: 'v2', bookedPax: null, walkIns: null }),
+    ])
+    expect(totals.bookedPax).toBeNull()
+    expect(totals.walkIns).toBeNull()
+    expect(totals.posCovers).toBe(84)
+    expect(totals.receipts).toBe(36)
+    expect(totals.spendPerCover).toBe(12.15)
+  })
+
+  it('keeps negative walk-ins signed and returns nulls for no contributing venues', () => {
+    const negative = sumCoversVenueTotals([
+      coversView({ bookedPax: 100, posCovers: 42, walkIns: -58 }),
+      coversView({ venueId: 'v2', bookedPax: 50, posCovers: 18, walkIns: -32 }),
+    ])
+    expect(negative.walkIns).toBe(-90)
+    expect(negative.bookedPax).toBe(150)
+    expect(negative.posCovers).toBe(60)
+
+    expect(sumCoversVenueTotals([])).toEqual({
+      bookedPax: null,
+      posCovers: null,
+      adultCovers: null,
+      childCovers: null,
+      receipts: null,
+      gross: null,
+      coversPerReceipt: null,
+      spendPerCover: null,
+      walkIns: null,
+      counterOnly: false,
+    })
+  })
+})
+
+describe('parseCoversResponse ALL VENUES (#494)', () => {
+  const ALL_OK_ROW = {
+    venueId: 'v1',
+    venueName: 'VENUE ONE',
+    date: '2026-12-15',
+    timezone: 'Pacific/Auckland',
+    tradingDay: {
+      date: '2026-12-15',
+      start: '06:00',
+      label: 'TRADING DAY 2026-12-15 · 06:00–06:00',
+    },
+    refreshMinutes: 5,
+    fetchedAt: '2026-12-15T01:05:00.000Z',
+    cached: true,
+    bookedPax: 30,
+    posCovers: 42,
+    adultCovers: 40,
+    childCovers: 2,
+    receipts: 18,
+    gross: 510.5,
+    coversPerReceipt: 2.33,
+    spendPerCover: 12.15,
+    walkIns: 12,
+    counterOnly: false,
+    partial: false,
+    truncated: false,
+    complete: true,
+  }
+  const okRow = (venueId: string, overrides: Record<string, unknown> = {}) => ({
+    state: 'OK',
+    ...ALL_OK_ROW,
+    venueId,
+    venueName: `VENUE ${venueId}`,
+    sharedFrom: null,
+    ...overrides,
+  })
+
+  const ALL_BODY = {
+    state: 'ALL_VENUES',
+    generatedAt: '2026-12-15T01:10:00.000Z',
+    refreshMinutes: 9,
+    appliedLocations: ['2', 1],
+    venues: [
+      okRow('A'),
+      okRow('B', { sharedFrom: 'SOURCE VENUE', complete: false, partial: true }),
+      {
+        state: 'NO_ACCESS',
+        venueId: 'C',
+        venueName: 'VENUE C',
+        sharedFrom: null,
+        error: 'NO ACCESS',
+      },
+      {
+        state: 'AUTH_FAILED',
+        venueId: 'D',
+        venueName: 'VENUE D',
+        sharedFrom: null,
+        error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+      },
+    ],
+    totals: {
+      bookedPax: 60,
+      posCovers: 84,
+      adultCovers: 80,
+      childCovers: 4,
+      receipts: 36,
+      gross: 1021,
+      coversPerReceipt: 2.33,
+      spendPerCover: 12.15,
+      walkIns: 24,
+      counterOnly: false,
+    },
+    partial: true,
+    complete: false,
+    truncated: false,
+  }
+
+  it('parses per-venue rows, totals, flags, shared source and error rows', () => {
+    const result = parseCoversResponse(200, ALL_BODY)
+    expect(result.status).toBe('ALL_VENUES')
+    if (result.status !== 'ALL_VENUES') return
+    expect(result.view.generatedAt).toBe('2026-12-15T01:10:00.000Z')
+    expect(result.view.refreshMinutes).toBe(9)
+    expect(result.view.appliedLocations).toEqual([1, 2])
+    expect(result.view.totals).toEqual(ALL_BODY.totals)
+    expect(result.view.partial).toBe(true)
+    expect(result.view.complete).toBe(false)
+    expect(result.view.truncated).toBe(false)
+    expect(result.view.venues).toHaveLength(4)
+    const [a, b, c, d] = result.view.venues
+    expect(a).toMatchObject({ state: 'OK', sharedFrom: null })
+    if (a.state === 'OK') {
+      expect(a.view.venueId).toBe('A')
+      expect(a.view.venueName).toBe('VENUE A')
+      expect(a.view.posCovers).toBe(42)
+    }
+    expect(b).toMatchObject({ state: 'OK', sharedFrom: 'SOURCE VENUE' })
+    if (b.state === 'OK') {
+      expect(b.view.venueName).toBe('VENUE B')
+      expect(b.view.partial).toBe(true)
+      expect(b.view.complete).toBe(false)
+    }
+    expect(c).toEqual({
+      state: 'NO_ACCESS',
+      venueId: 'C',
+      venueName: 'VENUE C',
+      sharedFrom: null,
+      error: 'NO ACCESS',
+    })
+    expect(d).toMatchObject({ state: 'AUTH_FAILED', venueId: 'D' })
+
+    const metrics = coversAllVenuesMetrics(result.view.venues)
+    expect(aggregateStatus(metrics)).toBe('PARTIAL')
+    expect(allVenuesTotalNote(metrics)).toBe('PARTIAL TOTAL — 3 VENUES UNAVAILABLE')
+  })
+
+  it('recomputes missing totals from the contributing OK rows only', () => {
+    const shared = okRow('B', { sharedFrom: 'SOURCE VENUE' })
+    const result = parseCoversResponse(200, {
+      state: 'ALL_VENUES',
+      venues: [okRow('A'), shared],
+    })
+    expect(result.status).toBe('ALL_VENUES')
+    if (result.status !== 'ALL_VENUES') return
+    // Booked pax / covers / receipts / gross match ONE venue, not two.
+    expect(result.view.totals.bookedPax).toBe(30)
+    expect(result.view.totals.posCovers).toBe(42)
+    expect(result.view.totals.receipts).toBe(18)
+    expect(result.view.totals.gross).toBe(510.5)
+    expect(result.view.totals.walkIns).toBe(12)
+    expect(result.view.refreshMinutes).toBe(5)
+    expect(result.view.complete).toBe(true)
+    expect(result.view.partial).toBe(false)
+  })
+
+  it('turns a malformed OK row into an error row and rejects a missing venues list', () => {
+    const result = parseCoversResponse(200, {
+      state: 'ALL_VENUES',
+      venues: [{ ...okRow('A'), date: '' }],
+    })
+    expect(result.status).toBe('ALL_VENUES')
+    if (result.status === 'ALL_VENUES') {
+      expect(result.view.venues[0]).toEqual({
+        state: 'ERROR',
+        venueId: 'A',
+        venueName: 'VENUE A',
+        sharedFrom: null,
+        error: 'COVERS RESPONSE WAS INCOMPLETE',
+      })
+    }
+    expect(parseCoversResponse(200, { state: 'ALL_VENUES' })).toEqual({
+      status: 'ERROR',
+      message: 'COVERS RESPONSE WAS INCOMPLETE',
+    })
+  })
+
+  it('keeps legacy SELECT_VENUE parsing for older servers', () => {
+    expect(
+      parseCoversResponse(200, {
+        state: 'SELECT_VENUE',
+        needsVenue: true,
+        code: 'VENUE_REQUIRED',
+      }),
+    ).toEqual({ status: 'SELECT_VENUE', message: 'SELECT A VENUE IN THE LEFT PANEL' })
   })
 })

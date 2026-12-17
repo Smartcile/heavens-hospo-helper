@@ -2,12 +2,18 @@ import { describe, it, expect } from 'vitest'
 import {
   LIVE_STAFF_LATE_GRACE_MINUTES,
   buildLiveStaffView,
+  compactLiveStaffView,
+  liveStaffAllVenuesMetrics,
   parseLiveStaffResponse,
   stripLiveStaffView,
+  summariseLiveStaffCompactTotals,
   type LiveStaffAccess,
+  type LiveStaffCompactView,
   type LiveStaffPerson,
   type LiveStaffTimeClockState,
+  type LiveStaffView,
 } from './live-staff'
+import { aggregateStatus, allVenuesTotalNote } from './dashboard-all-venues'
 
 const NOW = new Date('2026-12-15T10:00:00.000Z')
 
@@ -1456,5 +1462,411 @@ describe('hidden pay on the live staff view (#453)', () => {
       expect(parsed.view.clockedIn[0].payHidden).toBe(true)
       expect(parsed.view.clockedIn[0].estimatedCost).toBeUndefined()
     }
+  })
+})
+
+const ALL_ACCESS: LiveStaffAccess = { clocks: true, roster: true, wages: true, pos: true, staff: true }
+
+function compactView(overrides: Partial<LiveStaffCompactView> = {}): LiveStaffCompactView {
+  return {
+    venueId: 'v1',
+    venueName: 'VENUE ONE',
+    sharedFrom: null,
+    date: '2026-12-15',
+    timezone: 'UTC',
+    fetchedAt: '2026-12-15T09:55:00.000Z',
+    posStatus: 'OK',
+    access: { ...ALL_ACCESS },
+    clockedInCount: 2,
+    rosterCount: 3,
+    totals: {
+      rosteredHours: 15.5,
+      rosteredCost: 347.5,
+      actualHours: 4,
+      actualCost: 100,
+      varianceHours: -11.5,
+      varianceCost: -247.5,
+      labourPercent: 20,
+    },
+    salesGross: 500,
+    complete: true,
+    partial: false,
+    truncated: false,
+    ...overrides,
+  }
+}
+
+function allVenuesView(overrides: Partial<LiveStaffView> = {}): LiveStaffView {
+  return {
+    venueId: 'v1',
+    venueName: 'VENUE ONE',
+    date: '2026-12-15',
+    timezone: 'UTC',
+    generatedAt: '2026-12-15T10:00:00.000Z',
+    fetchedAt: '2026-12-15T09:55:00.000Z',
+    posStatus: 'OK',
+    access: { ...ALL_ACCESS },
+    clockedIn: [
+      {
+        id: 'c1',
+        staffId: 's1',
+        name: 'JANE DOE',
+        role: 'BARISTA',
+        clockInAt: '2026-12-15T08:00:00.000Z',
+        clockInLocal: '08:00',
+        elapsedHours: 2,
+        paidHours: 1.5,
+        source: 'HOSPO',
+        flags: [],
+      },
+      {
+        id: 'c2',
+        staffId: 's2',
+        name: 'BOB SMITH',
+        role: null,
+        clockInAt: '2026-12-15T09:00:00.000Z',
+        clockInLocal: '09:00',
+        elapsedHours: 1,
+        paidHours: 1,
+        source: 'HOSPO',
+        flags: [],
+      },
+    ],
+    roster: [
+      {
+        id: 'sh1',
+        staffId: 's1',
+        name: 'JANE DOE',
+        role: 'BARISTA',
+        startTime: '08:00',
+        endTime: '16:00',
+        paidHours: 7.5,
+        flags: [],
+      },
+    ],
+    totals: {
+      rosteredHours: 7.5,
+      rosteredCost: 187.5,
+      actualHours: 2.5,
+      actualCost: 57.5,
+      varianceHours: -5,
+      varianceCost: -130,
+      labourPercent: 11.5,
+    },
+    sales: {
+      gross: 500,
+      net: 434.78,
+      receipts: 12,
+      attributedGross: 400,
+      truncated: false,
+      fetchedAt: '2026-12-15T09:55:00.000Z',
+      splh: 160,
+      rows: [],
+    },
+    unlinkedClerks: 1,
+    ...overrides,
+  }
+}
+
+describe('compactLiveStaffView (#494)', () => {
+  it('projects counts, totals, sales gross, unlinked clerks and completeness', () => {
+    const compact = compactLiveStaffView({ ...allVenuesView(), sharedFrom: 'SOURCE VENUE' })
+    expect(compact).toMatchObject({
+      venueId: 'v1',
+      venueName: 'VENUE ONE',
+      sharedFrom: 'SOURCE VENUE',
+      date: '2026-12-15',
+      timezone: 'UTC',
+      fetchedAt: '2026-12-15T09:55:00.000Z',
+      posStatus: 'OK',
+      access: ALL_ACCESS,
+      clockedInCount: 2,
+      rosterCount: 1,
+      salesGross: 500,
+      unlinkedClerks: 1,
+      complete: true,
+      partial: false,
+      truncated: false,
+    })
+    expect(compact.totals).toEqual({
+      rosteredHours: 7.5,
+      rosteredCost: 187.5,
+      actualHours: 2.5,
+      actualCost: 57.5,
+      varianceHours: -5,
+      varianceCost: -130,
+      labourPercent: 11.5,
+    })
+  })
+
+  it('marks pos failures/partial/truncated and ignores POS when the viewer lacks the grant', () => {
+    const failed = compactLiveStaffView(
+      allVenuesView({ posStatus: 'UNAVAILABLE', posMessage: 'COULD NOT REACH SWIFTDOSNET', sales: null }),
+    )
+    expect(failed).toMatchObject({
+      complete: false,
+      partial: true,
+      truncated: false,
+      posMessage: 'COULD NOT REACH SWIFTDOSNET',
+    })
+    expect('salesGross' in failed).toBe(false)
+
+    const truncated = compactLiveStaffView(
+      allVenuesView({
+        sales: { ...allVenuesView().sales!, truncated: true, partial: true },
+      }),
+    )
+    expect(truncated).toMatchObject({ complete: false, partial: true, truncated: true })
+
+    const noPos = compactLiveStaffView(
+      allVenuesView({
+        posStatus: 'NO_ACCESS',
+        access: { ...ALL_ACCESS, pos: false },
+        sales: null,
+      }),
+    )
+    expect(noPos).toMatchObject({ complete: true, partial: false, truncated: false })
+  })
+})
+
+describe('summariseLiveStaffCompactTotals (#494)', () => {
+  it('sums counts, hours, costs, variance, sales and labour % when every venue grants access', () => {
+    const totals = summariseLiveStaffCompactTotals([
+      compactView(),
+      compactView({
+        venueId: 'v2',
+        venueName: 'VENUE TWO',
+        clockedInCount: 1,
+        rosterCount: 2,
+        totals: {
+          rosteredHours: 8,
+          rosteredCost: 180,
+          actualHours: 2,
+          actualCost: 50,
+          varianceHours: -6,
+          varianceCost: -130,
+          labourPercent: 10,
+        },
+        salesGross: 250,
+      }),
+    ])
+    expect(totals).toEqual({
+      clockedInCount: 3,
+      rosteredHours: 23.5,
+      rosteredCost: 527.5,
+      actualHours: 6,
+      actualCost: 150,
+      varianceHours: -17.5,
+      varianceCost: -377.5,
+      salesGross: 750,
+      labourPercent: 20,
+    })
+  })
+
+  it('omits every wage field when one contributing venue lacks team.payroll.view', () => {
+    const totals = summariseLiveStaffCompactTotals([
+      compactView(),
+      compactView({
+        venueId: 'v2',
+        access: { ...ALL_ACCESS, wages: false },
+        totals: { rosteredHours: 8, actualHours: 2, varianceHours: -6 },
+        salesGross: undefined,
+      }),
+    ])
+    expect(totals.clockedInCount).toBe(4)
+    expect(totals.rosteredHours).toBe(23.5)
+    expect(totals.actualHours).toBe(6)
+    expect(totals.varianceHours).toBe(-17.5)
+    for (const key of ['rosteredCost', 'actualCost', 'varianceCost', 'labourPercent']) {
+      expect(key in totals).toBe(false)
+    }
+  })
+
+  it('omits labour % when any venue is missing the sales side and keeps hours only where granted', () => {
+    const totals = summariseLiveStaffCompactTotals([
+      compactView(),
+      compactView({
+        venueId: 'v2',
+        access: { ...ALL_ACCESS, pos: false },
+        posStatus: 'NO_ACCESS',
+        salesGross: undefined,
+        totals: {
+          rosteredHours: 8,
+          rosteredCost: 180,
+          actualHours: 2,
+          actualCost: 50,
+          varianceHours: -6,
+          varianceCost: -130,
+        },
+      }),
+    ])
+    expect(totals.actualHours).toBe(6)
+    expect('labourPercent' in totals).toBe(false)
+    expect('salesGross' in totals).toBe(false)
+  })
+
+  it('omits clock/roster fields when any venue lacks those grants and handles zero contributing venues', () => {
+    const noRoster = summariseLiveStaffCompactTotals([
+      compactView(),
+      compactView({
+        venueId: 'v2',
+        access: { ...ALL_ACCESS, roster: false, clocks: false },
+        totals: { rosteredCost: 10, actualCost: 5 },
+      }),
+    ])
+    expect('rosteredHours' in noRoster).toBe(false)
+    expect('actualHours' in noRoster).toBe(false)
+    expect('varianceHours' in noRoster).toBe(false)
+    expect(noRoster.clockedInCount).toBe(4)
+
+    expect(summariseLiveStaffCompactTotals([])).toEqual({ clockedInCount: 0 })
+  })
+
+  it('reports null labour % when every contributing venue has both sides but combined sales are zero', () => {
+    const totals = summariseLiveStaffCompactTotals([
+      compactView({ salesGross: 0 }),
+      compactView({ venueId: 'v2', salesGross: 0 }),
+    ])
+    expect(totals.salesGross).toBe(0)
+    expect(totals.labourPercent).toBeNull()
+  })
+})
+
+describe('parseLiveStaffResponse ALL VENUES (#494)', () => {
+  const compactRow = (venueId: string, overrides: Record<string, unknown> = {}) => ({
+    state: 'OK',
+    venueId,
+    venueName: `VENUE ${venueId}`,
+    sharedFrom: null,
+    date: '2026-12-15',
+    timezone: 'UTC',
+    fetchedAt: '2026-12-15T09:55:00.000Z',
+    posStatus: 'OK',
+    access: { clocks: true, roster: true, wages: true, pos: true, staff: true },
+    clockedInCount: 2,
+    rosterCount: 1,
+    totals: { actualHours: 2.5, actualCost: 57.5, labourPercent: 11.5 },
+    salesGross: 500,
+    unlinkedClerks: 1,
+    complete: true,
+    partial: false,
+    truncated: false,
+    ...overrides,
+  })
+
+  it('parses compact OK rows, error rows, totals and freshness fields', () => {
+    const parsed = parseLiveStaffResponse(200, {
+      state: 'ALL_VENUES',
+      generatedAt: '2026-12-15T10:00:00.000Z',
+      refreshMinutes: 4,
+      appliedLocations: ['2', 1],
+      venues: [
+        compactRow('A'),
+        compactRow('B', {
+          sharedFrom: 'SOURCE VENUE',
+          posStatus: 'AUTH_FAILED',
+          posMessage: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+          complete: false,
+          partial: true,
+          salesGross: null,
+        }),
+        {
+          state: 'NO_ACCESS',
+          venueId: 'C',
+          venueName: 'VENUE C',
+          sharedFrom: null,
+          error: 'NO ACCESS',
+        },
+      ],
+      totals: {
+        clockedInCount: 4,
+        actualHours: 5,
+        actualCost: 115,
+        labourPercent: 11.5,
+      },
+      partial: true,
+      complete: false,
+      truncated: false,
+    })
+    expect(parsed.status).toBe('ALL_VENUES')
+    if (parsed.status !== 'ALL_VENUES') return
+    expect(parsed.view.generatedAt).toBe('2026-12-15T10:00:00.000Z')
+    expect(parsed.view.refreshMinutes).toBe(4)
+    expect(parsed.view.appliedLocations).toEqual([1, 2])
+    expect(parsed.view.partial).toBe(true)
+    expect(parsed.view.complete).toBe(false)
+    expect(parsed.view.truncated).toBe(false)
+    expect(parsed.view.totals).toEqual({
+      clockedInCount: 4,
+      actualHours: 5,
+      actualCost: 115,
+      labourPercent: 11.5,
+    })
+    expect(parsed.view.venues).toHaveLength(3)
+    const [a, b, c] = parsed.view.venues
+    expect(a).toMatchObject({ state: 'OK', sharedFrom: null })
+    if (a.state === 'OK') {
+      expect(a.view.venueId).toBe('A')
+      expect(a.view.venueName).toBe('VENUE A')
+      expect(a.view.clockedInCount).toBe(2)
+      expect(a.view.rosterCount).toBe(1)
+      expect(a.view.salesGross).toBe(500)
+      expect(a.view.complete).toBe(true)
+      expect(a.view.access).toEqual({ clocks: true, roster: true, wages: true, pos: true, staff: true })
+      expect(a.view.totals).toEqual({ actualHours: 2.5, actualCost: 57.5, labourPercent: 11.5 })
+    }
+    expect(b).toMatchObject({ state: 'OK', sharedFrom: 'SOURCE VENUE' })
+    if (b.state === 'OK') {
+      expect(b.view.posStatus).toBe('AUTH_FAILED')
+      expect(b.view.posMessage).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+      expect(b.view.partial).toBe(true)
+      expect(b.view.complete).toBe(false)
+    }
+    expect(c).toEqual({
+      state: 'NO_ACCESS',
+      venueId: 'C',
+      venueName: 'VENUE C',
+      sharedFrom: null,
+      error: 'NO ACCESS',
+    })
+    const metrics = liveStaffAllVenuesMetrics(parsed.view.venues)
+    expect(aggregateStatus(metrics)).toBe('PARTIAL')
+    expect(allVenuesTotalNote(metrics)).toBe('PARTIAL TOTAL — 2 VENUES UNAVAILABLE')
+  })
+
+  it('derives totals from non-shared OK rows and omits absent wage keys', () => {
+    const parsed = parseLiveStaffResponse(200, {
+      state: 'ALL_VENUES',
+      venues: [
+        compactRow('A', { totals: { actualHours: 2 }, salesGross: undefined }),
+        compactRow('B', { sharedFrom: 'SOURCE VENUE', totals: { actualHours: 2 }, salesGross: undefined }),
+      ],
+    })
+    expect(parsed.status).toBe('ALL_VENUES')
+    if (parsed.status !== 'ALL_VENUES') return
+    expect(parsed.view.totals).toEqual({
+      clockedInCount: 2,
+      rosteredHours: 0,
+      actualHours: 2,
+      varianceHours: 0,
+    })
+    expect(parsed.view.refreshMinutes).toBe(5)
+    expect(parsed.view.complete).toBe(true)
+    expect(parsed.view.partial).toBe(false)
+    expect(parsed.view.appliedLocations).toBeUndefined()
+  })
+
+  it('rejects a missing venues list and keeps legacy NEEDS_VENUE parsing', () => {
+    expect(parseLiveStaffResponse(200, { state: 'ALL_VENUES' })).toEqual({
+      status: 'ERROR',
+      message: 'LIVE STAFF RESPONSE WAS INCOMPLETE',
+    })
+    expect(
+      parseLiveStaffResponse(200, {
+        needsVenue: true,
+        code: 'VENUE_REQUIRED',
+        error: 'SELECT A VENUE IN THE LEFT PANEL',
+      }),
+    ).toEqual({ status: 'NEEDS_VENUE', message: 'SELECT A VENUE IN THE LEFT PANEL' })
   })
 })
