@@ -70,6 +70,51 @@ export async function PUT(req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: errors[0], errors }, { status: 400 })
   }
 
+  // Component targets must belong to the acting venue and still exist.
+  const venueId = scoped.item.venueId
+  const allChoices = groups.flatMap((g) => g.choices)
+  const menuItemIds = [...new Set(allChoices.map((c) => c.menuItemId).filter((x): x is string => !!x))]
+  const recipeIds = [...new Set(allChoices.map((c) => c.recipeId).filter((x): x is string => !!x))]
+  const itemIds = [...new Set(allChoices.map((c) => c.inventoryItemId).filter((x): x is string => !!x))]
+  const uomIds = [...new Set(allChoices.map((c) => c.uomId).filter((x): x is string => !!x))]
+
+  const [menuItems, recipes, invItems, uoms] = await Promise.all([
+    menuItemIds.length
+      ? prisma.menuItem.findMany({
+          where: { id: { in: menuItemIds }, venueId, deletedAt: null },
+          select: { id: true },
+        })
+      : [],
+    recipeIds.length
+      ? prisma.recipe.findMany({
+          where: { id: { in: recipeIds }, venueId, deletedAt: null },
+          select: { id: true },
+        })
+      : [],
+    itemIds.length
+      ? prisma.inventoryItem.findMany({
+          where: { id: { in: itemIds }, venueId, deletedAt: null },
+          select: { id: true },
+        })
+      : [],
+    uomIds.length
+      ? prisma.unitOfMeasure.findMany({ where: { id: { in: uomIds } }, select: { id: true } })
+      : [],
+  ])
+
+  const menuItemSet = new Set(menuItems.map((m) => m.id))
+  const recipeSet = new Set(recipes.map((r) => r.id))
+  const itemSet = new Set(invItems.map((i) => i.id))
+  const uomSet = new Set(uoms.map((u) => u.id))
+  const targetErrors: string[] = []
+  if (menuItemIds.some((id) => !menuItemSet.has(id))) targetErrors.push('A LINKED PRODUCT IS MISSING')
+  if (recipeIds.some((id) => !recipeSet.has(id))) targetErrors.push('A LINKED RECIPE IS MISSING')
+  if (itemIds.some((id) => !itemSet.has(id))) targetErrors.push('A LINKED STOCK ITEM IS MISSING')
+  if (uomIds.some((id) => !uomSet.has(id))) targetErrors.push('A LINKED UNIT IS MISSING')
+  if (targetErrors.length > 0) {
+    return NextResponse.json({ error: targetErrors[0], errors: targetErrors }, { status: 400 })
+  }
+
   // Include soft-deleted rows: the unique keys span them, so a returning group
   // or choice must be revived rather than inserted (P2002 otherwise).
   const existing = await prisma.menuItemOptionGroup.findMany({
@@ -92,6 +137,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
         name: group.name,
         minSelect: group.minSelect,
         maxSelect: group.maxSelect,
+        quantityBasis: group.quantityBasis ?? 'PER_ITEM',
         sortOrder: gi,
         deletedAt: null,
       }
@@ -117,6 +163,13 @@ export async function PUT(req: NextRequest, { params }: Params) {
           name: choice.name,
           priceDelta: choice.priceDelta,
           isDefault: choice.isDefault,
+          menuItemId: choice.menuItemId ?? null,
+          recipeId: choice.recipeId ?? null,
+          inventoryItemId: choice.inventoryItemId ?? null,
+          qty: choice.qty ?? null,
+          uomId: choice.uomId ?? null,
+          componentQty: choice.componentQty ?? null,
+          swiftPosCode: choice.swiftPosCode ?? null,
           sortOrder: ci,
           deletedAt: null,
         }

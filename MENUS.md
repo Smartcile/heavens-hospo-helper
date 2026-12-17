@@ -306,7 +306,10 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   (`serve.qty × soldQty`; MADE → `explodeRecipe`; POURED / DRAUGHT / BOTTLED /
   WINE → the linked stock item, via `canonicalQty` in `lib/unit-convert.ts`, using
   the same grams-when-bridged rule as the recipe engine) and reconcile against
-  on-hand.
+  on-hand. **Serves-only by design** (#461/#467): matched sales never expand the
+  parent product's option groups — `$0` components draw on their own matched
+  rows, so parent-option expansion here would double-draw. The set-menu rollup
+  lives in `lib/swiftpos-composition.ts` (§12) and is report-only.
 - `GET /api/admin/swiftpos/sales?from=&to=` (guard `ops.inventory.view`, MANAGER
   scoped): pulls + matches; add `&drawdown=1` to also get the drawdown +
   per-item variance + any expansion errors.
@@ -318,7 +321,8 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   `PUT /api/admin/venues/[id]` `swiftPosBaseUrl`), pick a date range, and **RUN**
   the pull. Shows the sold/matched products, the **unmatched mapping gaps**, and
   the **stock drawdown** vs on-hand (negative variance in red) + expansion
-  problems. Read-only.
+  problems. Read-only. The set-menu rollup (#461) adds **SET MENU / COMPOSITION**
+  under the matched sales when composition choices exist (§12).
 
 ### Built (staff sync, 2026-10-22; PIN-on-link 2026-10-29; automation #311 2026-12)
 
@@ -1474,9 +1478,16 @@ shows the product shares the same choices (matching how sizes and serves work).
 ### Models
 
 - **`MenuItemOptionGroup`** — `menuItemId`, `name`, `minSelect` (default 0),
-  `maxSelect` (default 1), `sortOrder`, soft delete. Unique `(menuItemId, name)`.
+  `maxSelect` (default 1), `quantityBasis` (`PER_ITEM` default | `PER_COVER`,
+  null = `PER_ITEM`), `sortOrder`, soft delete. Unique `(menuItemId, name)`.
 - **`MenuItemOptionChoice`** — `groupId`, `name`, `priceDelta` (default 0),
   `isDefault` (default false), `sortOrder`, soft delete. Unique `(groupId, name)`.
+  Additive component-target fields (#461/#467): **one** target per choice —
+  `menuItemId` (child product, set-menu component), `recipeId` (modifier recipe)
+  or `inventoryItemId` + `qty` + `uomId` (direct stock drawdown) — plus
+  `componentQty` (multiplier, default 1) and `swiftPosCode` (the `$0` PLU /
+  instruction key SwiftPOS rings the component through). No target = a plain
+  no-op choice, exactly as before.
 
 Selection is expressed with `minSelect`/`maxSelect`:
 
@@ -1496,17 +1507,59 @@ invalid input is floored to 0.
 
 - Each product menu line's **EDIT → OPTIONS** opens `MenuItemOptionsEditor`
   (add/rename/reorder/remove groups and choices, set MIN/MAX, upcharge and the
-  default). Saving replaces the product's whole option set.
+  default). Editing a saved group/choice also shows the **QTY BASIS** toggle
+  (PER ITEM / PER COVER) and, per choice, the **COMPONENT TARGET** picker
+  (stock item / recipe / product, grouped and searchable), the target QTY,
+  and the **$0 POS CODE** (PLU / instruction). Saving replaces the product's
+  whole option set. The editor is on the MenuBuilder line only for v1 (#461/#467).
 - `GET/PUT /api/admin/menu-items/[id]/options` (`ops.menus.view` / `ops.menus.edit`,
   MANAGER venue-locked). The PUT is a **replace-set**: omitted groups/choices are
   soft-deleted, and a returning group/choice is **revived by its unique key**
-  instead of failing on the unique constraint.
+  instead of failing on the unique constraint. Component targets are
+  venue-checked (missing/foreign product, recipe, stock item or unit → 400).
+- `GET /api/admin/menu-items/[id]/options/targets` returns the narrow picker
+  lists (venue products excluding the parent, recipes, stock items, units).
 - Pure brain: `lib/menu-options.ts` (`normaliseOptionGroups`,
-  `validateOptionGroups`, `describeOptionGroup`, `describeOptionRule`,
-  `formatPriceDelta`, `summariseOptionChoices`, `defaultOptionChoice`).
+  `validateOptionGroups` — one target per choice, qty > 0, component qty > 0,
+  `normaliseQuantityBasis` / `describeQuantityBasis`, `describeOptionGroup`,
+  `describeOptionRule`, `formatPriceDelta`, `summariseOptionChoices`,
+  `defaultOptionChoice`).
 - Menu read shapes carry `options` (`lib/menu-lines.ts` `ShapedMenuLine` /
   `lib/menu-lines.server.ts` `menuInclude`), and both `MenuLineEditor` and the
   live `MenuPreview` render the group rule + choices + deltas.
+
+### Component drawdown (#461/#467, built 2026-12)
+
+The **component carries the stock** — the parent keeps its own recipe/serves for
+base items. Local order / reconcile / stock-posting preview drawdown resolves all
+three targets through the shared loader `lib/order-drawdown.server.ts` +
+`lib/order-drawdown.ts`: a `MENU_ITEM` choice draws via the child product's
+recipe or single stock serve × `componentQty`, a `RECIPE` choice explodes the
+recipe × `componentQty`, and an `INVENTORY_ITEM` choice draws `qty`/`uom` as
+before. A child product with no recipe/serve, or with several serves and no
+recipe, is reported as an `UNRESOLVED_RECIPE` warning in the stock preview
+rather than silently no-oping. **SwiftPOS consumption stays serves-only** — the
+`$0` components carry their own POS codes and draw on their own matched sales
+rows, so expansion is never done here (regression-tested; that would
+double-draw). `PER_COVER` means parent sold qty for POS and line qty for local
+orders; a shared platter "serves 6 = one per set sale" is a single `PER_ITEM`
+component quantity.
+
+### SwiftPOS composition rollup (#461, built 2026-12)
+
+`lib/swiftpos-composition.ts` (pure) groups matched product-sales rows under a
+parent set-menu product: the parent's qty/gross/net are **left unchanged**, and
+each component target (child product by `menuItemId`, or a `$0` choice matched
+by its `swiftPosCode` against a matched sales row code) is nested with rung qty,
+expected qty (`parent qty × componentQty`), attributed qty (bounded by expected)
+and standalone qty (rung beyond expected, flagged with a caveat). Shared
+components across parents, ambiguous codes, unmatched targets with no code, and
+partial/truncated reports are surfaced as caveats — nothing is summed into the
+parent total. Computed on request in `buildSalesReportPayload`
+(`compositionRollups`, from the same local item read — no extra vendor call, no
+persistence) and shown by `SwiftPosSalesClient` as a **SET MENU / COMPOSITION**
+section (hidden when there are no groups). Per-receipt "where sold" is deferred
+until the SwiftDOSnet endpoint; KVS cook totals wait on #464.
 
 ### Import mapping & demo data (Phases 3–4, built 2026-11)
 
@@ -1518,7 +1571,9 @@ demo rows instead of duplicating them.
 ### Not in Phases 2–4
 
 Order/POS selection, kitchen modifiers, per-choice recipe/stock drawdown and
-WooCommerce pushes remain out of scope (Phase 5, deferred).
+WooCommerce pushes remain out of scope (Phase 5, deferred). Component targets and
+the SwiftPOS composition rollup landed later in #461/#467; KVS cook totals
+(PR 4, after #464) and persisted receipts (PR 3) remain deferred.
 
 ## 13 — Event menu pricing: units, yields, minimums and lead times (#192, built 2026-11)
 

@@ -472,6 +472,21 @@ SOLD - MATCHED, shows a no-categories notice when no product has one, and
 hides the section on older stored reports without the field. Per-category
 budget comparison is a later follow-up.
 
+**Set-menu composition rollup (#461):** a parent product's option groups can
+link a choice to a child product (`MenuItemOptionChoice.menuItemId`) or a `$0`
+PLU / instruction code (`swiftPosCode`, matched against matched sales row codes)
+with `componentQty` and a `PER_ITEM` / `PER_COVER` group basis. The same payload
+adds an additive `compositionRollups` block computed on request from
+`lib/swiftpos-composition.ts` — parent qty/gross/net are unchanged, component
+rows are nested (rung / expected / attributed / standalone) and never summed
+into the parent, and shared components, ambiguous codes, unmatched targets,
+standalone sales, partial and truncated reports are reported as caveats.
+Nothing is persisted (per-receipt history waits on the SmartDOSnet endpoint) and
+**SwiftPOS consumption remains serves-only** — the `$0` components draw on their
+own matched codes, so parent option groups are never expanded into stock. The
+SALES tab renders **SET MENU / COMPOSITION** under the ledger rollup and hides
+it when there are no composition groups.
+
 ### Trading day + scheduled pull (#123, built 2026-12)
 
 The venue trades a **06:00–06:00** day, not a calendar day, and pulls sales

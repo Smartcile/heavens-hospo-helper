@@ -3,6 +3,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { SwiftPosSalesClient } from '@/components/admin/SwiftPosSalesClient'
 import { pushToast } from '@/components/ui/Toast'
 import { formatDateDMY, localDayKey } from '@/lib/date-nav'
+import type { SalesCompositionRollup } from '@/lib/swiftpos-composition'
 
 vi.mock('@/components/ui/Toast', () => ({ pushToast: vi.fn() }))
 
@@ -1633,5 +1634,103 @@ describe('SwiftPosSalesClient — sales by ledger category (#465)', () => {
 
     await waitFor(() => expect(screen.getByText('ASAHI TAP')).toBeTruthy())
     expect(screen.queryByText('SALES BY LEDGER CATEGORY')).toBeNull()
+  })
+})
+
+function compositionRollup(over: Partial<SalesCompositionRollup> = {}): SalesCompositionRollup {
+  const base: SalesCompositionRollup = {
+    groups: [
+      {
+        parentItemId: 'set',
+        parentName: 'SET MENU',
+        parentSwiftPosId: 'SET65',
+        parentQty: 2,
+        parentGross: 130,
+        parentNet: 113,
+        groups: [
+          {
+            groupId: 'g1',
+            groupName: 'MAIN',
+            basis: 'PER_COVER',
+            minSelect: 1,
+            maxSelect: 1,
+            choices: [
+              {
+                choiceId: 'c1',
+                choiceName: 'STEAK',
+                targetItemId: 'steak',
+                targetName: 'STEAK',
+                targetCode: 'SET-STEAK',
+                basis: 'PER_COVER',
+                componentQty: 1,
+                rungQty: 2,
+                gross: 0,
+                net: 0,
+                expectedQty: 2,
+                attributedQty: 2,
+                standaloneQty: 0,
+                standalone: false,
+                shared: false,
+                ambiguous: false,
+              },
+            ],
+          },
+        ],
+        caveats: [],
+      },
+    ],
+    unmatchedComponents: [],
+    caveats: [],
+    complete: true,
+  }
+  return { ...base, ...over }
+}
+
+describe('SwiftPosSalesClient - set menu composition (#461)', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('renders the SET MENU / COMPOSITION section with nested component quantities', async () => {
+    useFetch({ report: { ...REPORT, compositionRollups: compositionRollup() } })
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+    fireEvent.click(screen.getByText('↻ RUN — PULL + DRAWDOWN'))
+
+    await waitFor(() => expect(screen.getByText('SET MENU / COMPOSITION')).toBeTruthy())
+    expect(screen.getByText('SET65')).toBeTruthy()
+    expect(screen.getByText('SOLD 2 · $130.00 GROSS · $113.00 NET')).toBeTruthy()
+    expect(screen.getByText('SET-STEAK')).toBeTruthy()
+    expect(screen.queryByText(/INCOMPLETE/)).toBeNull()
+  })
+
+  it('flags incomplete and standalone component sales', async () => {
+    const rollup = compositionRollup({ complete: false })
+    rollup.groups[0].groups[0].choices[0] = {
+      ...rollup.groups[0].groups[0].choices[0],
+      rungQty: 4,
+      expectedQty: 1,
+      attributedQty: 1,
+      standaloneQty: 3,
+      standalone: true,
+    }
+    rollup.groups[0].caveats = ['STEAK RUNG 4 VS 1 EXPECTED — 3 SOLD STANDALONE']
+    useFetch({ report: { ...REPORT, compositionRollups: rollup } })
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+    fireEvent.click(screen.getByText('↻ RUN — PULL + DRAWDOWN'))
+
+    await waitFor(() => expect(screen.getByText('SET MENU / COMPOSITION')).toBeTruthy())
+    expect(screen.getByText(/INCOMPLETE/)).toBeTruthy()
+    expect(screen.getByText('STEAK RUNG 4 VS 1 EXPECTED — 3 SOLD STANDALONE')).toBeTruthy()
+    expect(screen.getByText('3 STANDALONE')).toBeTruthy()
+  })
+
+  it('hides the section when there are no composition groups', async () => {
+    useFetch({ report: { ...REPORT, compositionRollups: compositionRollup({ groups: [] }) } })
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+    fireEvent.click(screen.getByText('↻ RUN — PULL + DRAWDOWN'))
+
+    await waitFor(() => expect(screen.getByText('ASAHI TAP')).toBeTruthy())
+    expect(screen.queryByText('SET MENU / COMPOSITION')).toBeNull()
   })
 })

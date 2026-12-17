@@ -8,7 +8,10 @@ const { db, tx, getServerSession, guardAccess } = vi.hoisted(() => {
   }
   return {
     db: {
-      menuItem: { findFirst: vi.fn() },
+      menuItem: { findFirst: vi.fn(), findMany: vi.fn() },
+      recipe: { findMany: vi.fn() },
+      inventoryItem: { findMany: vi.fn() },
+      unitOfMeasure: { findMany: vi.fn() },
       menuItemOptionGroup: { findMany: vi.fn() },
       $transaction: vi.fn(),
     },
@@ -36,6 +39,10 @@ beforeEach(() => {
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
   db.menuItem.findFirst.mockResolvedValue({ id: 'p1', venueId: 'v1' })
+  db.menuItem.findMany.mockResolvedValue([])
+  db.recipe.findMany.mockResolvedValue([])
+  db.inventoryItem.findMany.mockResolvedValue([])
+  db.unitOfMeasure.findMany.mockResolvedValue([])
   db.menuItemOptionGroup.findMany.mockResolvedValue([])
   db.$transaction.mockImplementation(async (cb: (client: typeof tx) => unknown) => cb(tx))
   tx.menuItemOptionGroup.create.mockResolvedValue({ id: 'g_new' })
@@ -183,5 +190,95 @@ describe('PUT /api/admin/menu-items/[id]/options', () => {
     expect(tx.menuItemOptionChoice.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ groupId: 'g_new', name: 'RARE', priceDelta: 0 }),
     })
+  })
+
+  it('persists the quantity basis and component target fields (#461/#467)', async () => {
+    db.menuItem.findMany.mockResolvedValue([{ id: 'child' }])
+    db.recipe.findMany.mockResolvedValue([{ id: 'r1' }])
+    db.inventoryItem.findMany.mockResolvedValue([{ id: 'i1' }])
+    db.unitOfMeasure.findMany.mockResolvedValue([{ id: 'u1' }])
+    tx.menuItemOptionGroup.create.mockResolvedValue({ id: 'g_new' })
+    tx.menuItemOptionChoice.create.mockResolvedValue({ id: 'c_new' })
+
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'MAIN',
+            minSelect: 1,
+            maxSelect: 3,
+            quantityBasis: 'PER_COVER',
+            choices: [
+              { name: 'STEAK', menuItemId: 'child', componentQty: 2, swiftPosCode: 'plu steak' },
+              { name: 'SAUCE', recipeId: 'r1', componentQty: 0.5 },
+              { name: 'FRIES', inventoryItemId: 'i1', qty: 150, uomId: 'u1' },
+            ],
+          },
+        ],
+      }),
+      params,
+    )
+
+    expect(res.status).toBe(200)
+    expect(db.menuItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: { in: ['child'] }, venueId: 'v1', deletedAt: null } }),
+    )
+    expect(tx.menuItemOptionGroup.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ quantityBasis: 'PER_COVER' }),
+    })
+    expect(tx.menuItemOptionChoice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        menuItemId: 'child',
+        recipeId: null,
+        inventoryItemId: null,
+        componentQty: 2,
+        swiftPosCode: 'PLU STEAK',
+      }),
+    })
+    expect(tx.menuItemOptionChoice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ recipeId: 'r1', componentQty: 0.5, menuItemId: null }),
+    })
+    expect(tx.menuItemOptionChoice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ inventoryItemId: 'i1', qty: 150, uomId: 'u1' }),
+    })
+  })
+
+  it('venue-rejects a component target that is missing from the acting venue', async () => {
+    db.menuItem.findMany.mockResolvedValue([])
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'MAIN',
+            minSelect: 1,
+            maxSelect: 1,
+            choices: [{ name: 'STEAK', menuItemId: 'foreign-child' }],
+          },
+        ],
+      }),
+      params,
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/LINKED PRODUCT IS MISSING/)
+    expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('rejects more than one component target on a choice', async () => {
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'MAIN',
+            minSelect: 1,
+            maxSelect: 1,
+            choices: [{ name: 'STEAK', menuItemId: 'child', recipeId: 'r1' }],
+          },
+        ],
+      }),
+      params,
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/ONE COMPONENT TARGET/)
+    expect(db.$transaction).not.toHaveBeenCalled()
   })
 })
