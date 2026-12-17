@@ -17,7 +17,7 @@ interface StaffData {
   id: string; firstName: string; lastName: string; email: string | null; role: string
   workProfile?: string | null
   venueId: string; departmentId: string | null
-  hourlyRate: number | null; employmentType: string | null
+  hourlyRate: number | null; payHidden?: boolean; canViewHiddenPay?: boolean; employmentType: string | null
   outcomeReasonPolicy?: string | null
   minHoursPerWeek: number | null; wantedHoursPerWeek: number | null; targetHoursPerWeek: number | null
   taxCode: string | null; kiwiSaverRate: number | null; studentLoan: boolean
@@ -146,6 +146,11 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
   // still manage a floor STAFF PIN.
   const canEditPin = isAdmin || !isWebUser
   const canEditPassword = isAdmin
+  const canViewHiddenPay = staff?.canViewHiddenPay ?? isAdmin
+  const payHidden = staff?.payHidden === true
+  // #453: a hidden person's rates are kept server-side but not shown (or sent)
+  // to a viewer without hidden-pay access.
+  const hidePay = payHidden && !canViewHiddenPay
 
   async function revealPin() {
     setRevealBusy(true)
@@ -176,20 +181,28 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
     const body: Record<string, unknown> = {
       firstName: staff.firstName, lastName: staff.lastName,
       email: staff.email || null, departmentId: staff.departmentId || null,
-      hourlyRate: staff.hourlyRate, employmentType: staff.employmentType || null,
+      employmentType: staff.employmentType || null,
       outcomeReasonPolicy: staff.outcomeReasonPolicy ?? 'INHERIT',
       minHoursPerWeek: staff.minHoursPerWeek, wantedHoursPerWeek: staff.wantedHoursPerWeek, targetHoursPerWeek: staff.targetHoursPerWeek,
       taxCode: staff.taxCode || null, kiwiSaverRate: staff.kiwiSaverRate, studentLoan: staff.studentLoan,
       swiftPosId: staff.swiftPosId || null, employeeNumber: staff.employeeNumber || null,
       myHrId: staff.myHrId || null, loadedReportsId: staff.loadedReportsId || null,
     }
+    // #453: OMIT pay fields for a hidden person this viewer cannot see; the
+    // server preserves the real base rate + per-position overrides.
+    if (!hidePay) body.hourlyRate = staff.hourlyRate
+    if (canViewHiddenPay) body.payHidden = payHidden
     // #449: an ADMIN holds no positions or sections — omit stale relation values.
     if (!isSoftwareAdmin) {
       body.sectionIds = sectionIds
-      body.positions = positionIds.map((positionId) => ({
-        positionId,
-        hourlyRate: positionRates[positionId]?.trim() ? Number(positionRates[positionId]) : null,
-      }))
+      if (hidePay) {
+        body.positionIds = positionIds
+      } else {
+        body.positions = positionIds.map((positionId) => ({
+          positionId,
+          hourlyRate: positionRates[positionId]?.trim() ? Number(positionRates[positionId]) : null,
+        }))
+      }
     }
     // Venue access is ADMIN-only on the server; a manager never sends it.
     if (isAdmin) body.venueIds = venueIds
@@ -260,7 +273,14 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
           )}
           {!isAdminAccess && (
           <div className="grid grid-cols-2 gap-3">
-            <Input label="Hourly Rate ($)" type="number" min="0" step="0.01" value={staff.hourlyRate != null ? String(staff.hourlyRate) : ''} onChange={(e) => patch({ hourlyRate: e.target.value ? Number(e.target.value) : null })} placeholder="23.50" />
+            {hidePay ? (
+              <div>
+                <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Hourly Rate ($)</div>
+                <div className="font-mono text-xs uppercase text-white border border-grey-mid px-2 py-1.5">PAY HIDDEN</div>
+              </div>
+            ) : (
+              <Input label="Hourly Rate ($)" type="number" min="0" step="0.01" value={staff.hourlyRate != null ? String(staff.hourlyRate) : ''} onChange={(e) => patch({ hourlyRate: e.target.value ? Number(e.target.value) : null })} placeholder="23.50" />
+            )}
             <Select label="Employment Type" value={staff.employmentType ?? ''} onChange={(e) => patch({ employmentType: e.target.value })} options={[
               { value: '', label: 'NOT SET' },
               { value: 'FULL_TIME', label: 'FULL TIME' },
@@ -268,6 +288,23 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
               { value: 'CASUAL', label: 'CASUAL' },
             ]} />
           </div>
+          )}
+
+          {!isAdminAccess && canViewHiddenPay && (
+            <div className="border-l-4 border-l-grey-mid pl-3 space-y-1">
+              <label className="flex items-center gap-2 font-mono text-xs uppercase text-grey-light cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={payHidden}
+                  onChange={(e) => patch({ payHidden: e.target.checked })}
+                  className="accent-white"
+                />
+                HIDE PAY
+              </label>
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                HIDES THIS PERSON&apos;S RATE AND PER-PERSON PAY FROM VIEWERS WITHOUT HIDDEN-PAY ACCESS. TOTALS STILL INCLUDE THE REAL RATE.
+              </p>
+            </div>
           )}
 
           {!isAdminAccess && (
@@ -352,26 +389,32 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
               </div>
               {positionIds.length > 0 && (
                 <div className="space-y-1.5 mt-2 border-t border-grey-mid pt-2">
-                  <div className="font-mono text-xs uppercase text-grey-light">Per-position rate (blank = position rate, then base)</div>
-                  {positionIds.map((pid) => {
-                    const p = formPositions.find((x) => x.id === pid)
-                    if (!p) return null
-                    return (
-                      <div key={pid} className="flex items-center gap-2">
-                        <span className="font-mono text-xs uppercase text-grey-light w-36 truncate" title={p.name}>{p.name}</span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={positionRates[pid] ?? ''}
-                          onChange={(e) => setPositionRates((prev) => ({ ...prev, [pid]: e.target.value }))}
-                          placeholder={p.hourlyRate != null ? String(p.hourlyRate) : 'BASE'}
-                          className="w-24 bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 text-right outline-none focus:border-white placeholder:text-grey-light"
-                        />
-                        <span className="font-mono text-xs text-grey-light">/HR</span>
-                      </div>
-                    )
-                  })}
+                  {hidePay ? (
+                    <div className="font-mono text-xs uppercase text-grey-light">PAY HIDDEN — POSITION RATES KEPT AS STORED</div>
+                  ) : (
+                    <>
+                      <div className="font-mono text-xs uppercase text-grey-light">Per-position rate (blank = position rate, then base)</div>
+                      {positionIds.map((pid) => {
+                        const p = formPositions.find((x) => x.id === pid)
+                        if (!p) return null
+                        return (
+                          <div key={pid} className="flex items-center gap-2">
+                            <span className="font-mono text-xs uppercase text-grey-light w-36 truncate" title={p.name}>{p.name}</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={positionRates[pid] ?? ''}
+                              onChange={(e) => setPositionRates((prev) => ({ ...prev, [pid]: e.target.value }))}
+                              placeholder={p.hourlyRate != null ? String(p.hourlyRate) : 'BASE'}
+                              className="w-24 bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 text-right outline-none focus:border-white placeholder:text-grey-light"
+                            />
+                            <span className="font-mono text-xs text-grey-light">/HR</span>
+                          </div>
+                        )
+                      })}
+                    </>
+                  )}
                 </div>
               )}
             </div>

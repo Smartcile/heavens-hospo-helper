@@ -10,6 +10,8 @@ import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { operationalStaffWhere } from '@/lib/staff-profile'
+import { canViewHiddenPay } from '@/lib/pay-visibility.server'
+import { isPayHiddenFromViewer, stripRosterStaffPayFields } from '@/lib/pay-visibility'
 
 // The week grid payload for the Roster Editor: staff (with rates, positions,
 // departments), their shifts (with position colours), approved time-off that
@@ -32,6 +34,7 @@ export async function GET(req: NextRequest) {
   const endKey = url.searchParams.get('end') || startKey
   const start = new Date(`${startKey}T00:00:00Z`)
   const end = new Date(`${endKey}T23:59:59Z`)
+  const canSeeHiddenPay = await canViewHiddenPay(session, venueId)
 
   const [staff, availability, metrics] = await Promise.all([
     prisma.staff.findMany({
@@ -41,6 +44,7 @@ export async function GET(req: NextRequest) {
         firstName: true,
         lastName: true,
         hourlyRate: true,
+        payHidden: true,
         employmentType: true,
         minHoursPerWeek: true,
         wantedHoursPerWeek: true,
@@ -103,11 +107,17 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({
-    staff: staff.map((s) => ({
+  const hiddenStaffIds = new Set<string>()
+  const staffRows = staff.map((s) => {
+    const payHidden = s.payHidden === true
+    const hide = isPayHiddenFromViewer(payHidden, canSeeHiddenPay)
+    if (hide) hiddenStaffIds.add(s.id)
+    const row = {
       id: s.id,
       firstName: s.firstName,
       lastName: s.lastName,
+      payHidden,
+      payVisible: !hide,
       hourlyRate: s.hourlyRate,
       employmentType: s.employmentType,
       minHoursPerWeek: s.minHoursPerWeek,
@@ -124,11 +134,30 @@ export async function GET(req: NextRequest) {
           staffRate: s.hourlyRate,
         }),
       })),
-    })),
+    }
+    return stripRosterStaffPayFields(row, hide)
+  })
+
+  // Server-computed totals always use real rates (hidden people included in
+  // the aggregate summary and role totals). A hidden person's own cost is
+  // withheld from unauthorised viewers; their hours stay.
+  const staffTotals: Record<string, { hours: number; cost: number | null; shiftCount: number }> = {}
+  for (const [staffId, total] of Object.entries(metrics.staffTotals)) {
+    staffTotals[staffId] = {
+      hours: total.hours,
+      cost: hiddenStaffIds.has(staffId) ? null : total.cost,
+      shiftCount: total.shiftCount,
+    }
+  }
+
+  return NextResponse.json({
+    staff: staffRows,
     shifts: metrics.shifts,
     blockedDays,
     availability: availabilityByStaff,
     budgetedSalesByDate: metrics.budgetedSalesByDate,
     summary: metrics.summary,
+    staffTotals,
+    positionTotals: metrics.positionTotals,
   })
 }

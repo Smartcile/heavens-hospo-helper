@@ -29,6 +29,7 @@ interface TeamClientProps {
   canViewLicences?: boolean
   canEditLicences?: boolean
   canManageWorkerProfiles?: boolean
+  canViewHiddenPay?: boolean
 }
 
 export function TeamClient({
@@ -45,6 +46,7 @@ export function TeamClient({
   canViewLicences = false,
   canEditLicences = false,
   canManageWorkerProfiles = false,
+  canViewHiddenPay,
 }: TeamClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -76,6 +78,7 @@ export function TeamClient({
             canViewLicences={canViewLicences}
             canEditLicences={canEditLicences}
             canManageWorkerProfiles={canManageWorkerProfiles}
+            canViewHiddenPay={canViewHiddenPay}
           />
         )}
         {tab === 'licences' && (

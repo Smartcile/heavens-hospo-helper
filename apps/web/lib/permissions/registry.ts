@@ -292,6 +292,9 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'close', label: 'CLOSE PERIOD' },
           { key: 'markpaid', label: 'MARK PAID' },
           { key: 'export', label: 'EXPORT' },
+          // #453: see and toggle staff pay that is marked "hide pay". Never
+          // implied by an unrestricted MANAGER — checked by a dedicated helper.
+          { key: 'viewhidden', label: 'VIEW HIDDEN PAY' },
         ],
       },
       {

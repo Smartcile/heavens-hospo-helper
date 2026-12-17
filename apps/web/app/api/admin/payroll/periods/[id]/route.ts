@@ -6,6 +6,8 @@ import { generatePayPeriod } from '@/lib/payroll'
 import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { canViewHiddenPay } from '@/lib/pay-visibility.server'
+import { isPayHiddenFromViewer, stripPayrollEntryPay } from '@/lib/pay-visibility'
 
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -23,6 +25,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   const scoped = requireScopedVenueId(session, _req, period.venueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
+  const canSeeHiddenPay = await canViewHiddenPay(session, period.venueId)
   const entries = await prisma.payrollEntry.findMany({
     where: { payPeriodId: params.id, deletedAt: null },
     include: {
@@ -35,6 +38,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
           kiwiSaverRate: true,
           studentLoan: true,
           hourlyRate: true,
+          payHidden: true,
           positions: { select: { position: { select: { id: true, name: true, colour: true } } } },
         },
       },
@@ -42,7 +46,37 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
     orderBy: { totalPay: 'desc' },
   })
 
-  return NextResponse.json({ period, entries })
+  // Period totals are computed from the REAL entries before any per-person
+  // stripping, so a hidden person still counts in the grand total (#453).
+  const sum = entries.reduce(
+    (t, e) => ({
+      gross: t.gross + (e.grossPay ?? e.totalPay ?? 0),
+      paye: t.paye + (e.paye ?? 0),
+      kiwi: t.kiwi + (e.kiwiSaverEmployee ?? 0),
+      net: t.net + (e.netPay ?? 0),
+      cost: t.cost + (e.employerCost ?? 0),
+      hours: t.hours + e.totalHours,
+    }),
+    { gross: 0, paye: 0, kiwi: 0, net: 0, cost: 0, hours: 0 },
+  )
+  const round2 = (n: number) => Math.round(n * 100) / 100
+  const totals = {
+    gross: round2(sum.gross),
+    paye: round2(sum.paye),
+    kiwi: round2(sum.kiwi),
+    net: round2(sum.net),
+    cost: round2(sum.cost),
+    hours: round2(sum.hours),
+  }
+
+  const visibleEntries = entries.map((entry) =>
+    stripPayrollEntryPay(
+      entry,
+      isPayHiddenFromViewer(entry.staff.payHidden === true, canSeeHiddenPay),
+    ),
+  )
+
+  return NextResponse.json({ period, entries: visibleEntries, totals })
 }
 
 export async function PUT(_req: NextRequest, { params }: { params: { id: string } }) {

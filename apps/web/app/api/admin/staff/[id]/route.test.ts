@@ -12,6 +12,7 @@ const {
   auditStaffVenueChanges,
   staffShareSourceVenueIds,
   staffVenueAccessWhere,
+  canViewHiddenPay,
 } = vi.hoisted(() => ({
   prisma: {
     staff: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
@@ -26,6 +27,7 @@ const {
   auditStaffVenueChanges: vi.fn(),
   staffShareSourceVenueIds: vi.fn(),
   staffVenueAccessWhere: vi.fn(),
+  canViewHiddenPay: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -37,6 +39,7 @@ vi.mock('@/lib/section-work.server', () => ({ dismissPendingSectionWorkForGrant 
 vi.mock('@/lib/secret-encryption.server', () => ({
   encryptSecret: vi.fn(() => 'v1:encrypted'),
 }))
+vi.mock('@/lib/pay-visibility.server', () => ({ canViewHiddenPay }))
 vi.mock('@/lib/staff-venues.server', () => ({
   validateStaffVenueAssignments,
   syncStaffVenueAssignments,
@@ -79,6 +82,7 @@ beforeEach(() => {
   syncStaffVenueAssignments.mockResolvedValue({ revoked: 0, granted: 1 })
   staffShareSourceVenueIds.mockResolvedValue(['v1'])
   staffVenueAccessWhere.mockReturnValue({ OR: [{ venueId: { in: ['v1'] } }] })
+  canViewHiddenPay.mockResolvedValue(false)
 })
 
 describe('PUT /api/admin/staff/[id]', () => {
@@ -449,5 +453,126 @@ describe('DELETE /api/admin/staff/[id]', () => {
     const res = await DELETE(request('DELETE'), params)
     expect(res.status).toBe(404)
     expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+})
+
+describe('hidden pay on GET/PUT staff detail (#453)', () => {
+  const hiddenDetail = {
+    id: 's1',
+    firstName: 'HIDDEN',
+    lastName: 'PAY',
+    email: null,
+    role: 'STAFF',
+    workProfile: 'OPERATIONAL',
+    venueId: 'v1',
+    departmentId: null,
+    isActive: true,
+    hourlyRate: 30,
+    payHidden: true,
+    employmentType: 'FULL_TIME',
+    outcomeReasonPolicy: 'INHERIT',
+    minHoursPerWeek: null,
+    wantedHoursPerWeek: null,
+    targetHoursPerWeek: null,
+    taxCode: null,
+    kiwiSaverRate: null,
+    studentLoan: false,
+    swiftPosId: null,
+    employeeNumber: null,
+    myHrId: null,
+    loadedReportsId: null,
+    pin: null,
+    sections: [],
+    sectionWorkReviews: [],
+    positions: [{ positionId: 'p1', hourlyRate: 28 }],
+    staffVenues: [],
+  }
+
+  it('strips hidden rates for an unauthorised viewer on GET', async () => {
+    prisma.staff.findFirst.mockResolvedValue(hiddenDetail)
+    canViewHiddenPay.mockResolvedValue(false)
+    const res = await GET(new NextRequest('http://localhost/api/admin/staff/s1'), params)
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body).toMatchObject({ hourlyRate: null, payHidden: true, canViewHiddenPay: false })
+    expect(body.positions[0].hourlyRate).toBeNull()
+  })
+
+  it('returns hidden rates for ADMIN or a hidden-pay viewer on GET', async () => {
+    prisma.staff.findFirst.mockResolvedValue(hiddenDetail)
+    canViewHiddenPay.mockResolvedValue(true)
+    const res = await GET(new NextRequest('http://localhost/api/admin/staff/s1'), params)
+    const body = await res.json()
+    expect(body).toMatchObject({ hourlyRate: 30, payHidden: true, canViewHiddenPay: true })
+    expect(body.positions[0].hourlyRate).toBe(28)
+  })
+
+  it('preserves stored hidden rates when an unauthorised editor saves other fields', async () => {
+    prisma.staff.findFirst.mockResolvedValue({
+      ...TARGET,
+      payHidden: true,
+      positions: [{ positionId: 'p1', hourlyRate: 30 }],
+    })
+    canViewHiddenPay.mockResolvedValue(false)
+    const res = await PUT(
+      request('PUT', {
+        firstName: 'JANE',
+        hourlyRate: null,
+        positions: [
+          { positionId: 'p1', hourlyRate: null },
+          { positionId: 'p2', hourlyRate: 25 },
+        ],
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    const data = (prisma.staff.update.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    expect(data.hourlyRate).toBeUndefined()
+    expect(data.positions).toEqual({
+      deleteMany: {},
+      create: [
+        { positionId: 'p1', hourlyRate: 30 },
+        { positionId: 'p2', hourlyRate: null },
+      ],
+    })
+    expect(data.payHidden).toBeUndefined()
+  })
+
+  it('refuses a payHidden toggle from a non-ADMIN without the hidden-pay grant', async () => {
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, payHidden: false })
+    canViewHiddenPay.mockResolvedValue(false)
+    const denied = await PUT(request('PUT', { payHidden: true }), params)
+    expect(denied.status).toBe(403)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, payHidden: true })
+    const deniedClear = await PUT(request('PUT', { payHidden: false }), params)
+    expect(deniedClear.status).toBe(403)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('lets an authorised viewer toggle payHidden and set rates', async () => {
+    prisma.staff.findFirst.mockResolvedValue({
+      ...TARGET,
+      payHidden: false,
+      positions: [{ positionId: 'p1', hourlyRate: 30 }],
+    })
+    canViewHiddenPay.mockResolvedValue(true)
+    const res = await PUT(
+      request('PUT', {
+        payHidden: true,
+        hourlyRate: 35,
+        positions: [{ positionId: 'p1', hourlyRate: 33 }],
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    const data = (prisma.staff.update.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    expect(data.payHidden).toBe(true)
+    expect(data.hourlyRate).toBe(35)
+    expect(data.positions).toEqual({
+      deleteMany: {},
+      create: [{ positionId: 'p1', hourlyRate: 33 }],
+    })
   })
 })

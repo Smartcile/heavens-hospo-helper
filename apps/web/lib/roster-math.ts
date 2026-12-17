@@ -70,6 +70,30 @@ export function staffWeekTotals(shifts: RosterShift[], rates: StaffRate[]): Map<
   return totals
 }
 
+export interface StaffPositionTotal {
+  name: string
+  hours: number
+  cost: number
+  count: number
+}
+
+/** Per-role hours/cost across a set of shifts (anonymous aggregate totals). */
+export function positionWeekTotals(shifts: RosterShift[], rates: StaffRate[]): StaffPositionTotal[] {
+  const rateIndex = new Map(rates.map((r) => [r.staffId, r]))
+  const map = new Map<string, StaffPositionTotal>()
+  for (const s of shifts) {
+    const name = s.positionName ?? 'GENERAL'
+    const entry = map.get(name) ?? { name, hours: 0, cost: 0, count: 0 }
+    const hours = shiftPaidHours(s)
+    entry.hours = Math.round((entry.hours + hours) * 100) / 100
+    const rate = rateForShift(s, rateIndex.get(s.staffId)) ?? 0
+    entry.cost = Math.round((entry.cost + hours * rate) * 100) / 100
+    entry.count += 1
+    map.set(name, entry)
+  }
+  return [...map.values()].sort((a, b) => b.hours - a.hours)
+}
+
 export interface RosterWeekSummary {
   totalCost: number
   budgetedSales: number

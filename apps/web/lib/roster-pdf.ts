@@ -4,6 +4,12 @@ import { shiftPaidHours, type RosterShift, type StaffRate } from '@/lib/roster-m
 export interface RosterPdfStaff {
   id: string
   name: string
+  /** False when this person's pay is hidden from the viewer (#453). */
+  payVisible?: boolean
+  /** Server-computed paid hours (falls back to summing the shifts). */
+  hours?: number
+  /** Server-computed real cost; ignored when payVisible is false. */
+  cost?: number | null
 }
 
 export interface RosterPdfData {
@@ -64,12 +70,26 @@ export function generateRosterPdf(data: RosterPdfData): jsPDF {
     doc.text(`${s + 1}. ${staff.name.toUpperCase()}`, margin + 2, y + 5)
 
     const staffShifts = data.shifts.filter((sh) => sh.staffId === staff.id)
-    const totalHours = staffShifts.reduce((t, sh) => t + shiftPaidHours(sh), 0)
-    const totalCost = staffShifts.reduce((t, sh) => t + (rateById.get(sh.staffId) ?? 0) * shiftPaidHours(sh), 0)
+    const totalHours =
+      typeof staff.hours === 'number'
+        ? staff.hours
+        : staffShifts.reduce((t, sh) => t + shiftPaidHours(sh), 0)
+    const payVisible = staff.payVisible !== false
+    const computedCost = staffShifts.reduce(
+      (t, sh) => t + (rateById.get(sh.staffId) ?? 0) * shiftPaidHours(sh),
+      0,
+    )
+    const totalCost = payVisible ? (typeof staff.cost === 'number' ? staff.cost : computedCost) : null
     doc.setFont('helvetica', 'normal')
     doc.setFontSize(7)
     doc.setTextColor(100)
-    doc.text(`${totalHours.toFixed(2)}HRS / $${totalCost.toFixed(2)}`, margin + 2, y + 10)
+    doc.text(
+      payVisible
+        ? `${totalHours.toFixed(2)}HRS / $${(totalCost ?? 0).toFixed(2)}`
+        : `${totalHours.toFixed(2)}HRS`,
+      margin + 2,
+      y + 10,
+    )
 
     for (let d = 0; d < 7; d++) {
       const x = margin + staffColW + d * dayW

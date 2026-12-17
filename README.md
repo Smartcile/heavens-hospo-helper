@@ -522,6 +522,16 @@ they change annually.
 minutes deduct from paid time, and the payroll engine splits them into paid rest
 (10-min) vs unpaid meal (30-min) breaks per NZ entitlement.
 
+**Hidden pay** — a staff member can be marked **HIDE PAY** in the Staff editor (ADMIN or
+an explicit **TEAM → PAYROLL → VIEW HIDDEN PAY** (`team.payroll.viewhidden`) grant; a plain
+manager, even an unrestricted one, does not see hidden pay). Their rate, per-position
+overrides and derived per-person figures are stripped from staff, roster (hours only, and
+the roster PDF omits their cost), clocks staff meta, LIVE STAFF and payroll (individual
+amounts, payslips and rate hidden; period totals stay real), while every aggregate total
+(labour cost, staffing ratio, SPLH, labour %, meeting metrics, payroll period totals) still
+uses the real rate. Role default pay rates stay visible as configuration; saving other
+fields as an unauthorised editor never wipes the stored rates.
+
 ### STAFF LICENCE REGISTER
 
 **Team → LICENCES** (`/admin/team?tab=licences`) records each person's certificates

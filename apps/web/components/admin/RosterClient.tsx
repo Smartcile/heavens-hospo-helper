@@ -25,7 +25,7 @@ import { nearestIndex, type Rect } from '@/lib/reorder'
 import { useScrollRestore } from '@/lib/use-scroll-restore'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { buildStaffGroups, insertSubset, sortByPinnedAvailability, topPositionId } from '@/lib/staff-groups'
-import { colourForShift, rateForShift, rosterWeekSummary, staffWeekTotals, type RosterShift, type StaffRate } from '@/lib/roster-math'
+import { colourForShift, positionWeekTotals, rosterWeekSummary, staffWeekTotals, type RosterShift, type StaffPositionTotal, type StaffRate } from '@/lib/roster-math'
 import { describeHourTargets, hourStatusTone, hourTargetStatus } from '@/lib/roster-hours'
 import { generateRosterPdf } from '@/lib/roster-pdf'
 import {
@@ -43,6 +43,9 @@ interface RosterStaff {
   firstName: string
   lastName: string
   hourlyRate: number | null
+  payHidden?: boolean
+  /** False when the hidden person's pay is withheld from this viewer (#453). */
+  payVisible?: boolean
   employmentType: string | null
   minHoursPerWeek: number | null
   wantedHoursPerWeek: number | null
@@ -81,6 +84,10 @@ interface RosterData {
   availability: Record<string, Record<string, RosterAvailability>>
   budgetedSalesByDate: Record<string, number>
   summary: { totalCost: number; budgetedSales: number; staffingRatio: number; totalPaidHours: number }
+  /** Server-computed per-staff totals (cost null for a hidden person). */
+  staffTotals?: Record<string, { hours: number; cost: number | null; shiftCount: number }>
+  /** Server-computed per-position aggregates (real rates). */
+  positionTotals?: StaffPositionTotal[]
 }
 
 interface Venue { id: string; name: string }
@@ -538,9 +545,21 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
   }
 
   const totals = useMemo(() => {
-    if (!data) return { byStaff: new Map<string, { hours: number; cost: number; shiftCount: number }>(), summary: { totalCost: 0, budgetedSales: 0, staffingRatio: 0, totalPaidHours: 0 } }
-    const byStaff = staffWeekTotals(data.shifts, ratesFor(data.staff))
-    const summary = rosterWeekSummary(data.shifts, ratesFor(data.staff), data.budgetedSalesByDate)
+    type StaffTotal = { hours: number; cost: number | null; shiftCount: number }
+    if (!data) return { byStaff: new Map<string, StaffTotal>(), summary: { totalCost: 0, budgetedSales: 0, staffingRatio: 0, totalPaidHours: 0 } }
+    const rates = ratesFor(data.staff)
+    const byStaff = new Map<string, StaffTotal>()
+    if (data.staffTotals) {
+      for (const [staffId, t] of Object.entries(data.staffTotals)) {
+        byStaff.set(staffId, { hours: t.hours, cost: t.cost, shiftCount: t.shiftCount })
+      }
+    } else {
+      for (const [staffId, t] of staffWeekTotals(data.shifts, rates)) {
+        byStaff.set(staffId, { hours: t.hours, cost: t.cost, shiftCount: t.shiftCount })
+      }
+    }
+    // The server summary always uses the real rates (hidden people included).
+    const summary = data.summary ?? rosterWeekSummary(data.shifts, rates, data.budgetedSalesByDate)
     return { byStaff, summary }
   }, [data])
 
@@ -675,7 +694,17 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
       venueName: venues.find((v) => v.id === venueId)?.name ?? 'ROSTER',
       weekLabel: `${formatDateLong(weekStart)} — ${formatDateLong(end)}`,
       weekDates: weekDays,
-      staff: filteredStaff.map((s) => ({ id: s.id, name: `${s.firstName} ${s.lastName}` })),
+      staff: filteredStaff.map((s) => {
+        const t = totals.byStaff.get(s.id)
+        const payVisible = s.payVisible !== false
+        return {
+          id: s.id,
+          name: `${s.firstName} ${s.lastName}`,
+          payVisible,
+          hours: t?.hours ?? 0,
+          cost: payVisible ? t?.cost ?? 0 : null,
+        }
+      }),
       shifts: data.shifts,
       rates: ratesFor(data.staff),
     })
@@ -694,23 +723,8 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
 
   const positionTotals = useMemo(() => {
     if (!data) return []
-    const map = new Map<string, { name: string; hours: number; cost: number; count: number }>()
-    const rateIndex = new Map(ratesFor(data.staff).map((r) => [r.staffId, r]))
-    for (const s of data.shifts) {
-      const name = s.positionName ?? 'GENERAL'
-      const e = map.get(name) ?? { name, hours: 0, cost: 0, count: 0 }
-      const [sh, sm] = s.startTime.split(':').map(Number)
-      const [eh, em] = s.endTime.split(':').map(Number)
-      let mins = eh * 60 + em - (sh * 60 + sm)
-      if (mins < 0) mins += 24 * 60
-      mins -= Math.min(s.breakMinutes ?? 0, mins)
-      e.hours = Math.round((e.hours + mins / 60) * 100) / 100
-      const rate = rateForShift(s, rateIndex.get(s.staffId)) ?? 0
-      e.cost = Math.round((e.cost + (mins / 60) * rate) * 100) / 100
-      e.count += 1
-      map.set(name, e)
-    }
-    return [...map.values()].sort((a, b) => b.hours - a.hours)
+    if (data.positionTotals) return data.positionTotals
+    return positionWeekTotals(data.shifts, ratesFor(data.staff))
   }, [data])
 
   const coverage = useMemo(() => {
@@ -730,6 +744,7 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
 
   function renderStaffRow(s: RosterStaff) {
     const t = totals.byStaff.get(s.id)
+    const payVisible = s.payVisible !== false
     const n = rowNumber.get(s.id) ?? 0
     const ri = n - 1
     const hourStatus = hourTargetStatus(t?.hours ?? 0, s)
@@ -741,7 +756,9 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
             {n} — {s.firstName} {s.lastName}
           </button>
           <div className="font-mono text-2xs text-grey-light mt-0.5">
-            {t ? `${t.hours.toFixed(2)}HRS / $${t.cost.toFixed(2)}` : '0HRS / $0.00'}
+            {payVisible
+              ? (t ? `${t.hours.toFixed(2)}HRS / $${(t.cost ?? 0).toFixed(2)}` : '0HRS / $0.00')
+              : `${(t?.hours ?? 0).toFixed(2)}HRS`}
           </div>
           {view === 'week' && hourStatus.goals.length > 0 && (
             <>

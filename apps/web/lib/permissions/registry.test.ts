@@ -77,6 +77,21 @@ describe('permissions registry', () => {
   })
 })
 
+describe('hidden pay (#453)', () => {
+  it('adds team.payroll.viewhidden and keeps it out of the automatic presets', () => {
+    expect(allPermissionKeys()).toContain('team.payroll.viewhidden')
+    const owner = PERMISSION_PRESETS.find((p) => p.key === 'owner')
+    expect(owner?.keys).toContain('team.payroll.viewhidden')
+    for (const preset of PERMISSION_PRESETS.filter((p) => p.key !== 'owner')) {
+      expect(preset.keys).not.toContain('team.payroll.viewhidden')
+    }
+    expect(completeGrantSet(['team.payroll.viewhidden'])).toEqual(
+      expect.arrayContaining(['team.payroll.view', 'team.payroll.viewhidden']),
+    )
+    expect(registryErrors()).toEqual([])
+  })
+})
+
 describe('resolveAccess', () => {
   const full = { role: 'MANAGER', restricted: false, grants: [] }
 

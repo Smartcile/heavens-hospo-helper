@@ -308,7 +308,7 @@ export function StaffAccessDrawer({
               ) : (
                 <>
                   OFF = THIS PERSON KEEPS FULL ACCESS (LEGACY BEHAVIOUR). ON = ACCESS IS EXACTLY THE GRANTS BELOW,
-                  PER VENUE.
+                  PER VENUE. TEAM → PAYROLL → VIEW HIDDEN PAY ONLY APPLIES WHEN TICKED, EVEN WITH RESTRICTED OFF.
                 </>
               )}
             </p>

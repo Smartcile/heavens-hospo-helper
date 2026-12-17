@@ -7,6 +7,7 @@ import { encryptSecret } from '@/lib/secret-encryption.server'
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   canAccessAtVenue: vi.fn(),
+  canViewHiddenPay: vi.fn(),
   fetchClerkSales: vi.fn(),
   fetchLookups: vi.fn(),
   fetchTimeClock: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 vi.mock('@/lib/permissions', () => ({ canAccessAtVenue: mocks.canAccessAtVenue }))
+vi.mock('@/lib/pay-visibility.server', () => ({ canViewHiddenPay: mocks.canViewHiddenPay }))
 vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/swiftpos.server')>()
   return {
@@ -152,6 +154,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-15T10:00:00.000Z'))
   allowedKeys = new Set(ALL_KEYS)
+  mocks.canViewHiddenPay.mockResolvedValue(true)
   mocks.canAccessAtVenue.mockImplementation((_session: unknown, _venueId: unknown, key: string) =>
     Promise.resolve(allowedKeys.has(key)),
   )
@@ -1321,5 +1324,39 @@ describe('GET /api/admin/dashboard/live-staff location filter (#443)', () => {
       '2026-12-15',
       { location: 2 },
     )
+  })
+})
+
+describe('GET /api/admin/dashboard/live-staff hidden pay (#453)', () => {
+  it('strips per-row wages for a hidden person while totals keep the real rate', async () => {
+    mocks.canViewHiddenPay.mockResolvedValue(false)
+    mocks.prisma.timeClock.findMany.mockResolvedValue([CLOCK_ROW])
+    mocks.prisma.shift.findMany.mockResolvedValue([SHIFT_ROW])
+    mocks.prisma.staff.findMany.mockResolvedValue([
+      { ...STAFF_ROWS[0], payHidden: true },
+      STAFF_ROWS[1],
+    ])
+    mocks.fetchClerkSales.mockResolvedValue({
+      rows: [{ clerkId: 'cl1', label: 'Jane', gross: 100, net: 86.96, receipts: 3 }],
+      totals: { gross: 100, net: 86.96, receipts: 3 },
+      truncated: false,
+    })
+    mocks.fetchLookups.mockResolvedValue({ clerks: [{ value: 'CL1', text: 'Jane Doe' }] })
+
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.clockedIn[0]).toMatchObject({ name: 'JANE DOE', payHidden: true })
+    expect(body.clockedIn[0].hourlyRate).toBeUndefined()
+    expect(body.clockedIn[0].estimatedCost).toBeUndefined()
+    expect(body.roster[0]).toMatchObject({ paidHours: 7.5, payHidden: true })
+    expect(body.roster[0].hourlyRate).toBeUndefined()
+    expect(body.roster[0].plannedCost).toBeUndefined()
+    expect(body.totals).toMatchObject({
+      rosteredCost: 187.5,
+      actualCost: 37.5,
+      varianceCost: -150,
+      labourPercent: 37.5,
+    })
   })
 })

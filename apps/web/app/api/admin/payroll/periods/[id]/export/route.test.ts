@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { getServerSession, guardAccess, prismaMocks } = vi.hoisted(() => ({
+const { getServerSession, guardAccess, prismaMocks, canViewHiddenPay } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
+  canViewHiddenPay: vi.fn(),
   prismaMocks: {
     payPeriod: { findUnique: vi.fn() },
     payrollEntry: { findMany: vi.fn() },
@@ -13,6 +14,7 @@ const { getServerSession, guardAccess, prismaMocks } = vi.hoisted(() => ({
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/pay-visibility.server', () => ({ canViewHiddenPay }))
 vi.mock('@hospo-ops/db', () => ({ prisma: prismaMocks }))
 
 import { GET } from './route'
@@ -72,6 +74,7 @@ describe('GET /api/admin/payroll/periods/[id]/export?format=csv', () => {
     vi.clearAllMocks()
     getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] } })
     guardAccess.mockResolvedValue(null)
+    canViewHiddenPay.mockResolvedValue(false)
     prismaMocks.payPeriod.findUnique.mockResolvedValue(period)
     prismaMocks.payrollEntry.findMany.mockResolvedValue([splitEntry])
   })
@@ -122,5 +125,70 @@ describe('GET /api/admin/payroll/periods/[id]/export?format=csv', () => {
     prismaMocks.payPeriod.findUnique.mockResolvedValue({ ...period, venueId: 'v2' })
     const res = await GET(getReq('http://localhost/api/admin/payroll/periods/pp1/export?format=csv'), { params })
     expect(res.status).toBe(200)
+  })
+})
+
+describe('GET /api/admin/payroll/periods/[id]/export — hidden pay (#453)', () => {
+  const hiddenEntry = {
+    ...baseEntry,
+    hourlyRate: 30,
+    totalPay: 240,
+    grossPay: 240,
+    netPay: 200,
+    employerCost: 247.2,
+    staff: { firstName: 'JANE', lastName: 'DOE', employmentType: 'FULL_TIME', payHidden: true },
+  }
+  const visibleEntry = {
+    ...baseEntry,
+    hourlyRate: 25,
+    totalPay: 187.5,
+    grossPay: 187.5,
+    staff: { firstName: 'LIAM', lastName: 'HEAVEN', employmentType: 'FULL_TIME', payHidden: false },
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] } })
+    guardAccess.mockResolvedValue(null)
+    canViewHiddenPay.mockResolvedValue(false)
+    prismaMocks.payPeriod.findUnique.mockResolvedValue(period)
+    prismaMocks.payrollEntry.findMany.mockResolvedValue([hiddenEntry, visibleEntry])
+  })
+
+  it('blanks a hidden person\'s rate and amounts in the CSV but keeps their hours', async () => {
+    const res = await GET(getReq('http://localhost/api/admin/payroll/periods/pp1/export?format=csv'), { params })
+    expect(res.status).toBe(200)
+    const lines = csvLines(await res.text())
+    const hiddenCols = lines.find((line) => line.includes('JANE DOE'))!.split(',')
+    expect(hiddenCols[5]).toBe('7.50') // Total Hours
+    expect(hiddenCols[6]).toBe('') // Rate
+    expect(hiddenCols[7]).toBe('') // Gross Pay
+    expect(hiddenCols[14]).toBe('') // Net Pay
+    expect(hiddenCols[15]).toBe('') // Employer Cost
+
+    const visibleCols = lines.find((line) => line.includes('LIAM HEAVEN'))!.split(',')
+    expect(visibleCols[6]).toBe('25.00')
+    expect(visibleCols[7]).toBe('187.50')
+  })
+
+  it('hides the hidden person\'s rate and total in the HTML report while the grand total stays real', async () => {
+    const res = await GET(getReq('http://localhost/api/admin/payroll/periods/pp1/export?format=html'), { params })
+    expect(res.status).toBe(200)
+    const html = await res.text()
+    const janeRow = html.slice(html.indexOf('JANE DOE') - 20, html.indexOf('LIAM HEAVEN') - 20)
+    expect(janeRow).not.toContain('$30.00')
+    expect(janeRow).not.toContain('$240.00')
+    expect(janeRow).toContain('—')
+    // Grand total includes both people's real pay ($240 + $187.50).
+    expect(html).toContain('$427.50')
+  })
+
+  it('shows the hidden person\'s amounts to a hidden-pay viewer', async () => {
+    canViewHiddenPay.mockResolvedValue(true)
+    const res = await GET(getReq('http://localhost/api/admin/payroll/periods/pp1/export?format=html'), { params })
+    const html = await res.text()
+    expect(html).toContain('$30.00')
+    expect(html).toContain('$240.00')
+    expect(html).toContain('$427.50')
   })
 })

@@ -589,9 +589,11 @@ export function LiveStaffWidget({
                         .filter(Boolean)
                         .join(' · ')}
                     </span>
-                    {typeof row.estimatedCost === 'number' && (
+                    {typeof row.estimatedCost === 'number' ? (
                       <span className="text-warning">~{money(row.estimatedCost)} EST.</span>
-                    )}
+                    ) : row.payHidden ? (
+                      <span>PAY HIDDEN</span>
+                    ) : null}
                   </div>
                   {(row.breakState || row.flags.length > 0) && (
                     <div className="flex flex-wrap gap-1">
@@ -645,7 +647,11 @@ export function LiveStaffWidget({
                     </div>
                     <div className="font-mono text-2xs uppercase text-grey-light">
                       {row.startTime}–{row.endTime} · {formatHours(row.paidHours)}
-                      {typeof row.plannedCost === 'number' ? ` · ${money(row.plannedCost)}` : ''}
+                      {typeof row.plannedCost === 'number'
+                        ? ` · ${money(row.plannedCost)}`
+                        : row.payHidden
+                          ? ' · PAY HIDDEN'
+                          : ''}
                     </div>
                   </div>
                   {row.flags.length > 0 && (

@@ -885,6 +885,10 @@ model Staff {
   // name. One global order per person (shared staff included).
   sortOrder       Int?
   hourlyRate      Float? // pay rate per hour
+  // Hide this person's pay from viewers without ADMIN or the explicit
+  // `team.payroll.viewhidden` grant (#453). Person-level across venues; totals
+  // and derived aggregates still use the real rate.
+  payHidden       Boolean   @default(false)
   employmentType  String? // FULL_TIME | PART_TIME | CASUAL
   // Weekly hour targets for roster planning visibility only. No payroll effect.
   minHoursPerWeek    Float? // contractual minimum hours per week

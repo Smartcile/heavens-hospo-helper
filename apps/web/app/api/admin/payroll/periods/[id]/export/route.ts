@@ -6,6 +6,8 @@ import { guardAccess } from '@/lib/permissions'
 import { sumBreakSplit } from '@/lib/nz-payroll'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { canViewHiddenPay } from '@/lib/pay-visibility.server'
+import { isPayHiddenFromViewer } from '@/lib/pay-visibility'
 
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -21,17 +23,26 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const scoped = requireScopedVenueId(session, req, period.venueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
+  const canSeeHiddenPay = await canViewHiddenPay(session, period.venueId)
   const entries = await prisma.payrollEntry.findMany({
     where: { payPeriodId: params.id, deletedAt: null },
-    include: { staff: { select: { firstName: true, lastName: true, employmentType: true } } },
+    include: {
+      staff: { select: { firstName: true, lastName: true, employmentType: true, payHidden: true } },
+    },
     orderBy: { totalPay: 'desc' },
   })
+
+  const isHiddenEntry = (entry: (typeof entries)[number]): boolean =>
+    isPayHiddenFromViewer(entry.staff.payHidden === true, canSeeHiddenPay)
 
   if (format === 'csv') {
     const header =
       'Name,Employment Type,Ordinary Hours,Overtime Hours,Public Holiday Hours,Total Hours,Rate,Gross Pay,Holiday Pay,PAYE,ACC,KiwiSaver Employee,KiwiSaver Employer,Student Loan,Net Pay,Employer Cost,Alt Days Owed,Paid Break Hours,Unpaid Break Hours'
     const rows = entries.map((e) => {
       const breaks = sumBreakSplit(e.breakdown)
+      const hidden = isHiddenEntry(e)
+      const money = (n: number | null | undefined) =>
+        hidden ? '' : (n ?? 0).toFixed(2)
       return [
         `"${e.staff.firstName} ${e.staff.lastName}"`,
         e.staff.employmentType ?? '',
@@ -39,16 +50,16 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
         (e.overtimeHours ?? 0).toFixed(2),
         (e.publicHolidayHours ?? 0).toFixed(2),
         e.totalHours.toFixed(2),
-        e.hourlyRate.toFixed(2),
-        (e.grossPay ?? e.totalPay).toFixed(2),
-        (e.holidayPay ?? 0).toFixed(2),
-        (e.paye ?? 0).toFixed(2),
-        (e.accLevy ?? 0).toFixed(2),
-        (e.kiwiSaverEmployee ?? 0).toFixed(2),
-        (e.kiwiSaverEmployer ?? 0).toFixed(2),
-        (e.studentLoan ?? 0).toFixed(2),
-        (e.netPay ?? 0).toFixed(2),
-        (e.employerCost ?? 0).toFixed(2),
+        hidden ? '' : e.hourlyRate.toFixed(2),
+        money(e.grossPay ?? e.totalPay),
+        money(e.holidayPay),
+        money(e.paye),
+        money(e.accLevy),
+        money(e.kiwiSaverEmployee),
+        money(e.kiwiSaverEmployer),
+        money(e.studentLoan),
+        money(e.netPay),
+        money(e.employerCost),
         e.alternativeDaysOwed ?? 0,
         (breaks.paidMinutes / 60).toFixed(2),
         (breaks.unpaidMinutes / 60).toFixed(2),
@@ -94,8 +105,8 @@ ${entries.map((e) => `
   <td>${e.staff.firstName} ${e.staff.lastName}</td>
   <td>${e.staff.employmentType ?? '—'}</td>
   <td class="right">${e.totalHours.toFixed(2)}</td>
-  <td class="right">$${e.hourlyRate.toFixed(2)}</td>
-  <td class="right">$${e.totalPay.toFixed(2)}</td>
+  <td class="right">${isHiddenEntry(e) ? '—' : `$${e.hourlyRate.toFixed(2)}`}</td>
+  <td class="right">${isHiddenEntry(e) ? '—' : `$${e.totalPay.toFixed(2)}`}</td>
 </tr>`).join('')}
 <tr class="total">
   <td colspan="2">TOTAL</td>
