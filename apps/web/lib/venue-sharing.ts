@@ -171,3 +171,183 @@ export function sourceShareStatus(args: {
   if (source === 'DISABLED') return 'SOURCE_DISABLED'
   return 'ACTIVE'
 }
+
+// ── Incoming-share oversight (#455) ──────────────────────────────────────
+
+export interface IncomingShareRowLike {
+  scope: ShareScope
+  venueId: string
+  venueName: string
+  itemCount: number
+  activeCount: number
+  status: string
+  lastAction: string | null
+  lastActionAt: string | null
+  lastActorName: string | null
+}
+
+export type IncomingShareGroupStatus = 'ACTIVE' | 'MUTED' | 'DISABLED'
+
+export interface IncomingShareGroup {
+  venueId: string
+  venueName: string
+  status: IncomingShareGroupStatus
+  /** Every incoming row for this source venue (scope order preserved). */
+  scopes: IncomingShareRowLike[]
+  /** Live rows (`status === 'ACTIVE'`). */
+  activeScopes: IncomingShareRowLike[]
+  /** Muted / scope-off / disabled rows, kept visible as the secondary line. */
+  inactiveScopes: IncomingShareRowLike[]
+  /** Headline counts: live scopes only. */
+  activeScopeCount: number
+  activeItemCount: number
+  lastAction: string | null
+  lastActionAt: string | null
+  lastActorName: string | null
+}
+
+function timeValue(value: string | null | undefined): number {
+  if (!value) return Number.NEGATIVE_INFINITY
+  const parsed = new Date(value).getTime()
+  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed
+}
+
+/**
+ * Group incoming share rows by source venue for the SHARED WITH US panel
+ * (#455). Headline counts cover live (ACTIVE) shares only; muted / scope-off /
+ * disabled rows stay visible in `inactiveScopes` for the secondary line.
+ * Groups sort live-first, then by venue name.
+ */
+export function groupIncomingShares(rows: readonly IncomingShareRowLike[]): IncomingShareGroup[] {
+  const byVenue = new Map<string, IncomingShareRowLike[]>()
+  for (const row of rows) {
+    const list = byVenue.get(row.venueId) ?? []
+    list.push(row)
+    byVenue.set(row.venueId, list)
+  }
+
+  const groups: IncomingShareGroup[] = []
+  for (const [venueId, scopes] of byVenue.entries()) {
+    const activeScopes = scopes.filter((row) => row.status === 'ACTIVE')
+    const inactiveScopes = scopes.filter((row) => row.status !== 'ACTIVE')
+    const status: IncomingShareGroupStatus =
+      activeScopes.length > 0
+        ? 'ACTIVE'
+        : scopes.some((row) => row.status === 'MUTED' || row.status === 'SCOPE_OFF')
+          ? 'MUTED'
+          : 'DISABLED'
+    let latest: IncomingShareRowLike | null = null
+    let latestTime = Number.NEGATIVE_INFINITY
+    for (const row of scopes) {
+      const t = timeValue(row.lastActionAt)
+      if (latest === null || t > latestTime) {
+        latest = row
+        latestTime = t
+      }
+    }
+    groups.push({
+      venueId,
+      venueName: scopes[0]?.venueName ?? venueId,
+      status,
+      scopes,
+      activeScopes,
+      inactiveScopes,
+      activeScopeCount: activeScopes.length,
+      activeItemCount: activeScopes.reduce((sum, row) => sum + Math.max(0, row.activeCount || 0), 0),
+      lastAction: latest?.lastAction ?? null,
+      lastActionAt: latest?.lastActionAt ?? null,
+      lastActorName: latest?.lastActorName ?? null,
+    })
+  }
+
+  const rank: Record<IncomingShareGroupStatus, number> = { ACTIVE: 0, MUTED: 1, DISABLED: 2 }
+  return groups.sort((a, b) => rank[a.status] - rank[b.status] || a.venueName.localeCompare(b.venueName))
+}
+
+const COUNTED_GRANT_NOUNS: Partial<Record<ShareScope, [string, string]>> = {
+  STAFF: ['STAFF MEMBER', 'STAFF MEMBERS'],
+  PRODUCTS: ['PRODUCT', 'PRODUCTS'],
+  ROOMS: ['ROOM', 'ROOMS'],
+}
+
+const SINGLE_GRANT_LABELS: Partial<Record<ShareScope, string>> = {
+  WOO: 'WOOCOMMERCE CONNECTION',
+  IVVY: 'IVVY CONNECTION',
+  SWIFTPOS: 'SWIFTPOS CONNECTION',
+  LOCATION: 'LOCATION DETAILS',
+  FTP: 'FREE THE PARKING',
+}
+
+/**
+ * Plain-English description of one incoming share grant (#455), e.g.
+ * `TWO SHARED 3 PRODUCTS WITH YOU` or `TWO SHARED WOOCOMMERCE CONNECTION
+ * WITH YOU`.
+ */
+export function describeShareGrant(args: {
+  scope: ShareScope
+  itemCount: number
+  sourceVenueName: string
+}): string {
+  const source = (args.sourceVenueName ?? '').trim().toUpperCase() || 'ANOTHER VENUE'
+  const counted = COUNTED_GRANT_NOUNS[args.scope]
+  if (counted) {
+    const count = Math.max(0, Math.trunc(Number(args.itemCount) || 0))
+    return `${source} SHARED ${count} ${count === 1 ? counted[0] : counted[1]} WITH YOU`
+  }
+  const label = SINGLE_GRANT_LABELS[args.scope] ?? SHARE_SCOPE_LABELS[args.scope]
+  return `${source} SHARED ${label} WITH YOU`
+}
+
+export interface ShareGrantEventLike {
+  id: string
+  sourceVenueId: string
+  targetVenueId: string
+  scope: string
+  action: string
+  itemCount: number
+  actorName: string | null
+  createdAt: Date | string
+  sourceVenueName?: string | null
+  sourceVenue?: { name?: string | null } | null
+}
+
+export interface IncomingShareGrant {
+  id: string
+  sourceVenueId: string
+  sourceVenueName: string
+  scope: ShareScope
+  itemCount: number
+  actorName: string | null
+  createdAt: string
+}
+
+/**
+ * Filter share audit events to incoming cross-venue GRANT events for a venue
+ * (#455): outgoing grants, MUTE/UNMUTE/REVOKE and self-scoped MASTER/SCOPE
+ * events are ignored. Newest first.
+ */
+export function incomingGrantEvents(
+  events: readonly ShareGrantEventLike[],
+  venueId: string,
+): IncomingShareGrant[] {
+  const shareScopes = SHARE_SCOPES as readonly string[]
+  const grants: IncomingShareGrant[] = []
+  for (const event of events) {
+    if (event.targetVenueId !== venueId) continue
+    if (event.sourceVenueId === venueId) continue
+    if (event.action !== 'GRANT') continue
+    if (!shareScopes.includes(event.scope)) continue
+    const createdAt =
+      event.createdAt instanceof Date ? event.createdAt.toISOString() : String(event.createdAt)
+    grants.push({
+      id: event.id,
+      sourceVenueId: event.sourceVenueId,
+      sourceVenueName: (event.sourceVenue?.name ?? event.sourceVenueName ?? '').trim(),
+      scope: event.scope as ShareScope,
+      itemCount: Math.max(0, Math.trunc(Number(event.itemCount) || 0)),
+      actorName: event.actorName ?? null,
+      createdAt,
+    })
+  }
+  return grants.sort((a, b) => timeValue(b.createdAt) - timeValue(a.createdAt))
+}

@@ -3,8 +3,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
+import { formatDateDMY } from '@/lib/date-nav'
 import {
   SHARE_SCOPE_LABELS,
+  describeShareGrant,
+  groupIncomingShares,
   type ShareScope,
   type SharingScopes,
 } from '@/lib/venue-sharing'
@@ -34,6 +37,16 @@ interface AuditRow {
   createdAt: string
 }
 
+interface IncomingGrantRow {
+  id: string
+  sourceVenueId: string
+  sourceVenueName: string
+  scope: ShareScope
+  itemCount: number
+  actorName: string | null
+  createdAt: string
+}
+
 interface Summary {
   venueId: string
   venueName: string
@@ -42,6 +55,7 @@ interface Summary {
   scopes: SharingScopes
   outgoing: SummaryRow[]
   incoming: SummaryRow[]
+  incomingGrants?: IncomingGrantRow[]
   audit: AuditRow[]
 }
 
@@ -69,6 +83,7 @@ const STATUS_TONE: Record<string, string> = {
   ACTIVE: 'text-success',
   MUTED: 'text-warning',
   SCOPE_OFF: 'text-warning',
+  DISABLED: 'text-danger',
   SOURCE_DISABLED: 'text-danger',
   SOURCE_INACTIVE: 'text-danger',
   SOURCE_DELETED: 'text-danger',
@@ -79,6 +94,16 @@ function dateTime(value: string | null): string {
   const d = new Date(value)
   if (Number.isNaN(d.getTime())) return '—'
   return d.toLocaleString('en-NZ', { dateStyle: 'short', timeStyle: 'short' })
+}
+
+function grantDismissKey(venueId: string, grantId: string): string {
+  return `hospo-venue-sharing-grants-dismissed:${venueId}:${grantId}`
+}
+
+function formatGrantDate(value: string): string {
+  const day = value.slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return '—'
+  return formatDateDMY(day)
 }
 
 /**
@@ -100,6 +125,7 @@ export function VenueSharingClient({
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [dismissedGrantId, setDismissedGrantId] = useState('')
   const [master, setMaster] = useState(false)
   const [scopes, setScopes] = useState<SharingScopes>({
     staff: true,
@@ -134,6 +160,16 @@ export function VenueSharingClient({
         return
       }
       const data = (await summaryRes.json()) as Summary
+      const newestGrantId = data.incomingGrants?.[0]?.id
+      if (newestGrantId) {
+        try {
+          if (window.sessionStorage.getItem(grantDismissKey(venueId, newestGrantId)) === '1') {
+            setDismissedGrantId(newestGrantId)
+          }
+        } catch {
+          // sessionStorage unavailable — leave the call-out visible
+        }
+      }
       setSummary(data)
       setMaster(data.sharingEnabled)
       setScopes(data.scopes)
@@ -268,6 +304,20 @@ export function VenueSharingClient({
   ]
   const sourceScopes: SourceScope[] = ['WOO', 'IVVY', 'SWIFTPOS', 'LOCATION', 'FTP']
   const otherVenues = venues.filter((v) => v.id !== venueId)
+  const incomingGrants = summary.incomingGrants ?? []
+  const newestGrantId = incomingGrants[0]?.id ?? ''
+  const showGrantCallout = incomingGrants.length > 0 && dismissedGrantId !== newestGrantId
+  const incomingGroups = groupIncomingShares(summary.incoming ?? [])
+
+  function dismissGrants() {
+    if (!newestGrantId) return
+    try {
+      window.sessionStorage.setItem(grantDismissKey(venueId, newestGrantId), '1')
+    } catch {
+      // ignore — dismissing still hides the strip for this render
+    }
+    setDismissedGrantId(newestGrantId)
+  }
 
   return (
     <div className="max-w-5xl space-y-6">
@@ -282,6 +332,91 @@ export function VenueSharingClient({
 
       {message && <p className="font-mono text-xs uppercase text-success">{message}</p>}
       {error && <p className="font-mono text-xs uppercase text-danger">{error}</p>}
+
+      {showGrantCallout && (
+        <div className="border border-warning p-4 space-y-2">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <h2 className="font-mono text-xs uppercase text-warning tracking-wider">NEW SHARES</h2>
+            <Button size="sm" variant="ghost" onClick={dismissGrants}>
+              DISMISS
+            </Button>
+          </div>
+          <ul className="space-y-1">
+            {incomingGrants.map((grant) => (
+              <li key={grant.id} className="font-mono text-xs uppercase text-white">
+                {describeShareGrant({
+                  scope: grant.scope,
+                  itemCount: grant.itemCount,
+                  sourceVenueName: grant.sourceVenueName,
+                })}{' '}
+                — {formatGrantDate(grant.createdAt)}
+                {grant.actorName ? ` · BY ${grant.actorName}` : ''}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div className="border border-grey-mid p-4 space-y-4">
+        <h2 className="font-mono text-xs uppercase text-grey-light tracking-wider">SHARED WITH US</h2>
+        {incomingGroups.length === 0 ? (
+          <p className="font-mono text-xs uppercase text-grey-light">
+            NOTHING HAS BEEN SHARED WITH THIS VENUE YET.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {incomingGroups.map((group) => (
+              <div key={group.venueId} className="border border-grey-mid p-3 space-y-2">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span className="font-mono text-sm font-bold uppercase text-white">{group.venueName}</span>
+                  <span
+                    className={`font-mono text-xs uppercase ${STATUS_TONE[group.status] ?? 'text-grey-light'}`}
+                  >
+                    SOURCE {group.status}
+                  </span>
+                  <span className="font-mono text-2xs uppercase text-grey-light">
+                    {group.activeScopeCount} LIVE {group.activeScopeCount === 1 ? 'SHARE' : 'SHARES'} ·{' '}
+                    {group.activeItemCount} {group.activeItemCount === 1 ? 'ITEM' : 'ITEMS'}
+                  </span>
+                  {group.lastAction && (
+                    <span className="font-mono text-2xs uppercase text-grey-light">
+                      LAST {group.lastAction} · {dateTime(group.lastActionAt)}
+                      {group.lastActorName ? ` · BY ${group.lastActorName}` : ''}
+                    </span>
+                  )}
+                </div>
+                {group.activeScopes.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {group.activeScopes.map((row) => (
+                      <span
+                        key={row.scope}
+                        className="font-mono text-2xs uppercase border border-grey-mid px-2 py-1 text-white"
+                      >
+                        {SHARE_SCOPE_LABELS[row.scope]} · {row.activeCount} LIVE
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {group.inactiveScopes.length > 0 && (
+                  <div className="flex flex-wrap gap-2 items-center">
+                    <span className="font-mono text-2xs uppercase text-grey-light">NOT LIVE:</span>
+                    {group.inactiveScopes.map((row) => (
+                      <span
+                        key={row.scope}
+                        className={`font-mono text-2xs uppercase border border-grey-mid px-2 py-1 ${
+                          STATUS_TONE[row.status] ?? 'text-grey-light'
+                        }`}
+                      >
+                        {SHARE_SCOPE_LABELS[row.scope]} · {row.status.replaceAll('_', ' ')}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="border border-grey-mid p-4 space-y-4">
         <div className="flex items-center gap-3 flex-wrap">

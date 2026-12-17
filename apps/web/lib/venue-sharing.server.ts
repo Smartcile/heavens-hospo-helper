@@ -12,10 +12,14 @@ import {
   type AreaScopeWhere,
 } from '@/lib/area-scope'
 import {
+  SHARE_SCOPES,
+  describeShareGrant,
   effectiveMenuPrice,
+  incomingGrantEvents,
   resolveSharingScopes,
   sharingVenueStatus,
   venueSharesScope,
+  type IncomingShareGrant,
   type ShareScope,
   type SharingScopes,
 } from '@/lib/venue-sharing'
@@ -139,6 +143,76 @@ export async function validateProductShareTargets(args: {
   return { ok: true, targetIds: ids }
 }
 
+/**
+ * Alert the receiving venue's admins when another venue shares something with
+ * them (#455). Recipient-only Notice rows (no audiences/department) so it
+ * reaches only that venue's active ADMIN accounts and unrestricted MANAGERs,
+ * excluding the acting staff member — a receiver-side integration link must
+ * not notify the person who saved it. Skips when nobody is eligible.
+ */
+export async function notifyVenueShareGrant(args: {
+  sourceVenueId: string
+  targetVenueId: string
+  scope: ShareScope
+  itemCount: number
+  actorId?: string | null
+}): Promise<void> {
+  if (!args.sourceVenueId || !args.targetVenueId || args.sourceVenueId === args.targetVenueId) return
+
+  const [sourceVenue, staff] = await Promise.all([
+    prisma.venue.findFirst({
+      where: { id: args.sourceVenueId },
+      select: { name: true },
+    }),
+    prisma.staff.findMany({
+      where: {
+        venueId: args.targetVenueId,
+        deletedAt: null,
+        isActive: true,
+        OR: [
+          { role: 'ADMIN' },
+          {
+            role: 'MANAGER',
+            restricted: false,
+            accessRoles: {
+              none: {
+                deletedAt: null,
+                role: { deletedAt: null, isActive: true },
+              },
+            },
+          },
+        ],
+      },
+      select: { id: true },
+    }),
+  ])
+
+  const actorId = typeof args.actorId === 'string' && args.actorId.trim() ? args.actorId.trim() : null
+  const recipientIds = [...new Set(staff.map((row) => row.id))].filter(
+    (id): id is string => Boolean(id) && id !== actorId,
+  )
+  if (recipientIds.length === 0) return
+
+  const title = describeShareGrant({
+    scope: args.scope,
+    itemCount: args.itemCount,
+    sourceVenueName: sourceVenue?.name ?? '',
+  }).slice(0, 200)
+  await prisma.notice.create({
+    data: {
+      venueId: args.targetVenueId,
+      departmentId: null,
+      title,
+      body: 'OPEN SETTINGS → SHARING TO SEE WHAT HAS BEEN SHARED WITH THIS VENUE AND FROM WHICH VENUE.',
+      priority: 'INFO',
+      pinned: false,
+      requiresAck: false,
+      createdById: actorId,
+      recipients: { create: recipientIds.map((staffId) => ({ staffId })) },
+    },
+  })
+}
+
 /** Append one row to the sharing audit. Never throws at the caller. */
 export async function recordVenueShareEvent(args: {
   sourceVenueId: string
@@ -164,6 +238,28 @@ export async function recordVenueShareEvent(args: {
     })
   } catch (error) {
     console.error('Venue share audit write failed (non-blocking):', error)
+    return
+  }
+
+  // #455: notify the receiving venue on a new cross-venue GRANT only (never
+  // REVOKE/MUTE/UNMUTE or self-scoped MASTER/SCOPE events). Best-effort — a
+  // notice failure must never block the share write.
+  if (
+    args.action === 'GRANT' &&
+    args.sourceVenueId !== args.targetVenueId &&
+    (SHARE_SCOPES as readonly string[]).includes(args.scope)
+  ) {
+    try {
+      await notifyVenueShareGrant({
+        sourceVenueId: args.sourceVenueId,
+        targetVenueId: args.targetVenueId,
+        scope: args.scope as ShareScope,
+        itemCount: Math.max(0, Math.trunc(args.itemCount ?? 0)),
+        actorId: args.session?.user?.id ?? null,
+      })
+    } catch (error) {
+      console.error('Venue share grant notice failed (non-blocking):', error)
+    }
   }
 }
 
@@ -420,6 +516,7 @@ export interface VenueShareSummary {
   scopes: SharingScopes
   outgoing: VenueShareSummaryRow[]
   incoming: VenueShareSummaryRow[]
+  incomingGrants: IncomingShareGrant[]
   audit: VenueShareAuditRow[]
 }
 
@@ -453,6 +550,7 @@ export async function buildVenueShareSummary(venueId: string): Promise<VenueShar
     locationLinks,
     ftpLinks,
     events,
+    incomingGrantRows,
   ] = await Promise.all([
       // #421: STAFF share counts cover OPERATIONAL staff only — an ADMIN_ONLY
       // admin-access link is not a staff share.
@@ -525,6 +623,19 @@ export async function buildVenueShareSummary(venueId: string): Promise<VenueShar
           sourceVenue: { select: { name: true } },
           targetVenue: { select: { name: true } },
         },
+      }),
+      // #455: recent incoming cross-venue GRANT events from their own query so
+      // the mixed audit window cannot push them out of the call-out strip.
+      prisma.venueShareEvent.findMany({
+        where: {
+          targetVenueId: venueId,
+          sourceVenueId: { not: venueId },
+          action: 'GRANT',
+          scope: { in: [...SHARE_SCOPES] },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+        include: { sourceVenue: { select: { name: true } } },
       }),
     ])
 
@@ -654,6 +765,7 @@ export async function buildVenueShareSummary(venueId: string): Promise<VenueShar
     scopes,
     outgoing: rowsFor(outCounts, 'OUTGOING').sort(sortRows),
     incoming: rowsFor(inCounts, 'INCOMING').sort(sortRows),
+    incomingGrants: incomingGrantEvents(incomingGrantRows, venueId),
     audit,
   }
 }

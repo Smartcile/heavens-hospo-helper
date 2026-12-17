@@ -157,7 +157,11 @@ Venues can opt into sharing via **Settings → SHARING**. That page is the contr
 **SHARING ENABLED** gate plus per-scope switches (**STAFF / PRODUCTS / ROOMS / WOO / IVVY /
 SWIFTPOS / FREE THE PARKING / LOCATION**), every outgoing and incoming share (venue, item count,
 status, last action) with **REVOKE** / **MUTE** / **DETACH**, and an append-only audit of grants,
-revokes and mutes. The **SWIFTPOS**, **FREE THE PARKING** and **LOCATION** scopes default **OFF**
+revokes and mutes. The top of the page shows a **SHARED WITH US** overview grouped by source venue
+(live counts plus muted/disabled scopes) and a session-dismissible **NEW SHARES** call-out for
+recent grants; each cross-venue grant also posts an in-app Notice to the receiving venue's active
+ADMINs and unrestricted MANAGERs (not the person who saved the share). The **SWIFTPOS**, **FREE
+THE PARKING** and **LOCATION** scopes default **OFF**
 when a venue has never saved scope switches (the five original scopes keep the legacy default ON),
 so an upgraded venue never starts sharing its POS connection, parking setup or coordinates by
 accident. When enabled:
