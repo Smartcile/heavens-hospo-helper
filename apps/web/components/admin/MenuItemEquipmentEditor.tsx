@@ -4,15 +4,21 @@
 // Self-contained: loads the venue's stock list + the product's current links,
 // saves the whole set on SAVE. Used from the Recipes page and the menu line
 // editor. Mirrors the guide step-link interaction (optional qty + note).
+//
+// Each link also carries a quantity basis for the BEO packing list: PER UNIT
+// (multiplies by the ordered dish quantity) or FIXED (once per event, e.g. one
+// serving board).
 
 import { useEffect, useState } from 'react'
 import { SearchSelect } from '@/components/ui/SearchSelect'
 import { Button } from '@/components/ui/Button'
+import { normaliseEquipmentQtyBasis, type EquipmentQtyBasis } from '@/lib/event-equipment'
 
 interface DraftRow {
   inventoryItemId: string
   qty: string
   note: string
+  qtyBasis: EquipmentQtyBasis
 }
 
 interface Props {
@@ -28,6 +34,20 @@ export function MenuItemEquipmentEditor({ menuItemId, venueId }: Props) {
   const [message, setMessage] = useState('')
 
   useEffect(() => { load() }, [menuItemId])
+
+  function toDraft(l: {
+    inventoryItemId: string
+    qty: number | null
+    note: string | null
+    qtyBasis?: string | null
+  }): DraftRow {
+    return {
+      inventoryItemId: l.inventoryItemId,
+      qty: l.qty != null ? String(l.qty) : '',
+      note: l.note ?? '',
+      qtyBasis: normaliseEquipmentQtyBasis(l.qtyBasis),
+    }
+  }
 
   async function load() {
     setLoading(true)
@@ -49,13 +69,7 @@ export function MenuItemEquipmentEditor({ menuItemId, venueId }: Props) {
     }
     if (linkRes.ok) {
       const links = await linkRes.json()
-      setRows(
-        (Array.isArray(links) ? links : []).map((l: { inventoryItemId: string; qty: number | null; note: string | null }) => ({
-          inventoryItemId: l.inventoryItemId,
-          qty: l.qty != null ? String(l.qty) : '',
-          note: l.note ?? '',
-        })),
-      )
+      setRows((Array.isArray(links) ? links : []).map(toDraft))
     }
     setLoading(false)
   }
@@ -73,18 +87,17 @@ export function MenuItemEquipmentEditor({ menuItemId, venueId }: Props) {
       body: JSON.stringify({
         links: rows
           .filter((row) => row.inventoryItemId)
-          .map((row) => ({ inventoryItemId: row.inventoryItemId, qty: row.qty || null, note: row.note || null })),
+          .map((row) => ({
+            inventoryItemId: row.inventoryItemId,
+            qty: row.qty || null,
+            note: row.note || null,
+            qtyBasis: row.qtyBasis,
+          })),
       }),
     })
     if (r.ok) {
       const links = await r.json()
-      setRows(
-        (Array.isArray(links) ? links : []).map((l: { inventoryItemId: string; qty: number | null; note: string | null }) => ({
-          inventoryItemId: l.inventoryItemId,
-          qty: l.qty != null ? String(l.qty) : '',
-          note: l.note ?? '',
-        })),
-      )
+      setRows((Array.isArray(links) ? links : []).map(toDraft))
       setMessage('EQUIPMENT SAVED')
     } else {
       setMessage('SAVE FAILED')
@@ -114,6 +127,16 @@ export function MenuItemEquipmentEditor({ menuItemId, venueId }: Props) {
             placeholder="1"
             className="w-14 bg-black border border-grey-mid text-white font-mono text-xs px-2 py-2 text-right outline-none focus:border-white placeholder:text-grey-light"
           />
+          <select
+            aria-label="Qty basis"
+            value={row.qtyBasis}
+            onChange={(e) => patchRow(i, { qtyBasis: normaliseEquipmentQtyBasis(e.target.value) })}
+            title="PER UNIT scales with the ordered dish quantity; FIXED is once per event"
+            className="w-24 bg-black border border-grey-mid text-white font-mono text-xs px-1.5 py-2 outline-none focus:border-white"
+          >
+            <option value="PER_UNIT">PER UNIT</option>
+            <option value="FIXED">FIXED</option>
+          </select>
           <input
             value={row.note}
             onChange={(e) => patchRow(i, { note: e.target.value })}
@@ -132,7 +155,7 @@ export function MenuItemEquipmentEditor({ menuItemId, venueId }: Props) {
       <div className="flex items-center gap-2 flex-wrap">
         <button
           type="button"
-          onClick={() => setRows((prev) => [...prev, { inventoryItemId: '', qty: '', note: '' }])}
+          onClick={() => setRows((prev) => [...prev, { inventoryItemId: '', qty: '', note: '', qtyBasis: 'PER_UNIT' }])}
           className="font-mono text-xs uppercase text-info hover:text-white transition-colors"
         >
           + ADD EQUIPMENT

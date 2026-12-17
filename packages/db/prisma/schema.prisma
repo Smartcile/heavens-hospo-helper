@@ -4852,10 +4852,14 @@ model MenuItemInventoryItem {
   id              String   @id @default(uuid())
   menuItemId      String
   inventoryItemId String
-  // Equipment link fields — "the glass this wine is served in". Acts like a
+  // Equipment link fields - "the glass this wine is served in". Acts like a
   // guide step link: optional qty + note per linked stock item.
   qty             Int?
   note            String?
+  // How the qty scales on an event packing list: PER_UNIT (null/default)
+  // multiplies by the dish's effective portion count; FIXED is a once-per-event
+  // count (e.g. one serving board).
+  qtyBasis        String?
   createdAt       DateTime @default(now())
   deletedAt       DateTime?
 

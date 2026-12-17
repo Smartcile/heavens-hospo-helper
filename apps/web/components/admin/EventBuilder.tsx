@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { BeoBlockEditor, type BeoChoiceGroup, type BeoSetupOption } from '@/components/admin/BeoBlockEditor'
+import { BeoPackingList } from '@/components/admin/BeoPackingList'
 import { RoomSetupCard } from '@/components/RoomSetupCard'
 import { roomSetupLabel } from '@/lib/room-setup'
 import { BeoBlockLibrary, BEO_BLOCK_DRAG_PREFIX } from '@/components/admin/BeoBlockLibrary'
@@ -27,7 +28,12 @@ import {
   type BlockLibrary,
   type BlockState,
 } from '@/lib/beo-blocks'
-import { computeEventTotals, type EventBlockLike } from '@/lib/event-pricing'
+import { computeEventTotals, type EventBlockLike, type MenuPrice } from '@/lib/event-pricing'
+import {
+  deriveEventEquipment,
+  equipmentMapFromMenuItems,
+  type EquipmentLink,
+} from '@/lib/event-equipment'
 import { describeMenuServing, menuServingViolation, type MenuServingWindowLike } from '@/lib/menu-availability'
 import { describeMenuServices } from '@/lib/service-menus'
 import { dayOfWeekForDate } from '@/lib/service-schedule'
@@ -128,6 +134,8 @@ export interface BeoRefs {
     servesMax?: number | null
     minQty?: number | null
     leadTimeDays?: number | null
+    /** Equipment links for the BEO packing list (#463). */
+    equipment?: EquipmentLink[]
   })[]
   services: Option[]
   setups: BeoSetupOption[]
@@ -157,6 +165,23 @@ function newId(): string {
 function dateKey(iso: string): string {
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? String(iso ?? '').slice(0, 10) : d.toISOString().slice(0, 10)
+}
+
+/** Map the refs' product feed to the pricing shape (menu-line minQty wins). */
+function pricingMenuItems(
+  menuItems: BeoRefs['menuItems'],
+  minQtyByItem: Record<string, number | null>,
+): MenuPrice[] {
+  return menuItems.map((m) => ({
+    id: m.id,
+    name: m.name,
+    price: m.price ?? 0,
+    pricingMode: m.pricingMode ?? null,
+    servesMin: m.servesMin ?? null,
+    servesMax: m.servesMax ?? null,
+    minQty: minQtyByItem[m.id] ?? m.minQty ?? null,
+    leadTimeDays: m.leadTimeDays ?? null,
+  }))
 }
 
 function toDraft(e: EventDetail): Draft {
@@ -531,18 +556,10 @@ export function EventBuilder({
     }))
     .filter((g) => g.choices.length > 0)
 
+  const menuPricing = pricingMenuItems(refs.menuItems, minQtyByItem)
   const totals = computeEventTotals(
     draft.blocks as unknown as EventBlockLike[],
-    refs.menuItems.map((m) => ({
-      id: m.id,
-      name: m.name,
-      price: m.price ?? 0,
-      pricingMode: m.pricingMode ?? null,
-      servesMin: m.servesMin ?? null,
-      servesMax: m.servesMax ?? null,
-      minQty: minQtyByItem[m.id] ?? m.minQty ?? null,
-      leadTimeDays: m.leadTimeDays ?? null,
-    })),
+    menuPricing,
     draft.depositAmount === '' ? 0 : Number(draft.depositAmount),
     {
       guestCount: draft.guestCount,
@@ -562,6 +579,13 @@ export function EventBuilder({
         : {}),
     },
   )
+  const packingRows = deriveEventEquipment({
+    blocks: draft.blocks as unknown as EventBlockLike[],
+    menuItems: menuPricing,
+    equipmentByMenuItem: equipmentMapFromMenuItems(refs.menuItems),
+    guestCount: draft.guestCount,
+    package: boundPackage ?? null,
+  })
 
   const eventValues = draft as unknown as Record<string, unknown>
 
@@ -863,31 +887,35 @@ export function EventBuilder({
                 {open && (
                   <div className="p-3 border-t border-grey-mid space-y-3">
                     <BeoBlockReferences blockType={b.type} library={library} mode="admin" venueId={venueId} />
-                    <BeoBlockEditor
-                      type={b.type}
-                      config={b.config}
-                      eventValues={eventValues}
-                      menus={refs.menus}
-                      menuItems={refs.menuItems}
-                      setups={refs.setups}
-                      library={library}
-                      guestCount={draft.guestCount}
-                      eventDate={draft.eventDate}
-                      today={today}
-                      choiceGroups={menuChoiceGroups}
-                      minQtyByItem={minQtyByItem}
-                      boundPackage={
-                        boundPackage
-                          ? { name: boundPackage.name, pricePerPerson: boundPackage.price }
-                          : null
-                      }
-                      onConfigChange={(config) => updateBlock(b.id, { config })}
-                      onEventFieldChange={(field, value) =>
-                        field === 'menuId'
-                          ? changeMenu((value as string) || null)
-                          : patch({ [field]: value } as Partial<Draft>)
-                      }
-                    />
+                    {b.type === 'PACKING_LIST' ? (
+                      <BeoPackingList rows={packingRows} />
+                    ) : (
+                      <BeoBlockEditor
+                        type={b.type}
+                        config={b.config}
+                        eventValues={eventValues}
+                        menus={refs.menus}
+                        menuItems={refs.menuItems}
+                        setups={refs.setups}
+                        library={library}
+                        guestCount={draft.guestCount}
+                        eventDate={draft.eventDate}
+                        today={today}
+                        choiceGroups={menuChoiceGroups}
+                        minQtyByItem={minQtyByItem}
+                        boundPackage={
+                          boundPackage
+                            ? { name: boundPackage.name, pricePerPerson: boundPackage.price }
+                            : null
+                        }
+                        onConfigChange={(config) => updateBlock(b.id, { config })}
+                        onEventFieldChange={(field, value) =>
+                          field === 'menuId'
+                            ? changeMenu((value as string) || null)
+                            : patch({ [field]: value } as Partial<Draft>)
+                        }
+                      />
+                    )}
                   </div>
                 )}
               </div>

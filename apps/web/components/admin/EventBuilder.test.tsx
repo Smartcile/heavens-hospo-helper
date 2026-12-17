@@ -644,6 +644,94 @@ describe('EventBuilder — per-person pricing (#192)', () => {
     })
   })
 
+  it('renders the derived equipment / packing list and updates live with the draft (#463)', () => {
+    const packingEvent: EventDetail = {
+      ...EVENT,
+      guestCount: 10,
+      blocks: [
+        {
+          id: 'b1',
+          type: 'MENU_SELECTION',
+          title: null,
+          config: { items: [{ menuItemId: 'set', qty: 1, unit: 'PER_PERSON' }] },
+          sortOrder: 0,
+        },
+        { id: 'b2', type: 'PACKING_LIST', title: null, config: {}, sortOrder: 1 },
+      ],
+    }
+    const packingRefs = {
+      menus: [],
+      menuItems: [
+        {
+          id: 'set',
+          name: '3 COURSE SET',
+          price: 85,
+          pricingMode: 'PER_PERSON',
+          equipment: [
+            {
+              inventoryItemId: 'i-napkin',
+              name: 'NAPKIN',
+              unit: 'EA',
+              qty: 1,
+              note: 'PER GUEST',
+              qtyBasis: 'PER_UNIT',
+            },
+            {
+              inventoryItemId: 'i-board',
+              name: 'SERVING BOARD',
+              unit: 'EA',
+              qty: 1,
+              note: null,
+              qtyBasis: 'FIXED',
+            },
+          ],
+        },
+      ],
+      services: [],
+      setups: [],
+    }
+    render(
+      <EventBuilder
+        event={packingEvent}
+        venueId="v1"
+        refs={packingRefs}
+        onBack={() => {}}
+        onSaved={() => {}}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '▸ EQUIPMENT / PACKING' }))
+    expect(screen.getByTestId('beo-packing-list')).toBeTruthy()
+    expect(screen.getByText('NAPKIN')).toBeTruthy()
+    expect(screen.getByText('× 10')).toBeTruthy()
+    expect(screen.getByText('SERVING BOARD')).toBeTruthy()
+    expect(screen.getByText('× 1')).toBeTruthy()
+    expect(screen.getByText('3 COURSE SET × 10 — PER GUEST')).toBeTruthy()
+
+    fireEvent.change(screen.getByTestId('event-guests'), { target: { value: '50' } })
+    expect(screen.getByText('× 50')).toBeTruthy()
+    expect(screen.getByText('3 COURSE SET × 50 — PER GUEST')).toBeTruthy()
+    // FIXED stays 1 regardless of the guest count.
+    expect(screen.getByText('× 1')).toBeTruthy()
+  })
+
+  it('degrades safely when the packing block has no equipment refs (#463)', () => {
+    render(
+      <EventBuilder
+        event={{
+          ...EVENT,
+          blocks: [{ id: 'p', type: 'PACKING_LIST', title: null, config: {}, sortOrder: 0 }],
+        }}
+        venueId="v1"
+        refs={REFS}
+        onBack={() => {}}
+        onSaved={() => {}}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '▸ EQUIPMENT / PACKING' }))
+    expect(screen.getByText(/NO EQUIPMENT OR CONSUMABLES TO PACK/)).toBeTruthy()
+  })
+
   it('warns when the bound menu is outside its serving hours without blocking save (#470)', async () => {
     // 2026-11-14 is a Saturday; the menu is only served on Monday.
     const refs = {

@@ -244,6 +244,15 @@ export const BEO_BLOCKS: BeoBlockDef[] = [
     ],
   },
   {
+    type: 'PACKING_LIST',
+    label: 'EQUIPMENT / PACKING',
+    group: 'LOGISTICS',
+    description: 'EQUIPMENT AND CONSUMABLES FROM THE ORDERED DISHES — AUTOMATIC, READ-ONLY.',
+    defaultConfig: {},
+    readOnly: true,
+    fields: [],
+  },
+  {
     type: 'PAYMENT',
     label: 'PAYMENT',
     group: 'ADMIN',

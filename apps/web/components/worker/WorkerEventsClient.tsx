@@ -10,8 +10,11 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { BeoBlockEditor, type BeoChoiceGroup } from '@/components/admin/BeoBlockEditor'
+import { BeoPackingList } from '@/components/admin/BeoPackingList'
 import { useWorkerImmersive } from '@/components/worker/useWorkerImmersive'
 import { describeMenuServing, menuServingViolation, type MenuServingWindowLike } from '@/lib/menu-availability'
+import { deriveEventEquipment, equipmentMapFromMenuItems, type EquipmentLink } from '@/lib/event-equipment'
+import type { EventBlockLike } from '@/lib/event-pricing'
 import { dayOfWeekForDate } from '@/lib/service-schedule'
 import { venueNow } from '@/lib/availability'
 import { localDayKey } from '@/lib/date-nav'
@@ -96,6 +99,8 @@ interface Refs {
     servesMax?: number | null
     minQty?: number | null
     leadTimeDays?: number | null
+    /** Equipment links for the BEO packing list (#463). */
+    equipment?: EquipmentLink[]
   }[]
   services: { id: string; name: string }[]
   setups: { id: string; name: string }[]
@@ -429,6 +434,26 @@ export function WorkerEventsClient() {
       .filter((g) => g.choices.length > 0)
     const today = refs.venueTimezone ? venueNow(refs.venueTimezone).key : localDayKey()
     const eventDate = draft.eventDate.slice(0, 10)
+    const boundPackage =
+      boundMenu && boundMenu.pricingMode === 'PER_PERSON' && boundMenu.pricePerPerson != null
+        ? { id: boundMenu.id, name: boundMenu.name, price: Number(boundMenu.pricePerPerson) }
+        : null
+    const packingRows = deriveEventEquipment({
+      blocks: draft.blocks as unknown as EventBlockLike[],
+      menuItems: refs.menuItems.map((m) => ({
+        id: m.id,
+        name: m.name,
+        price: m.price ?? 0,
+        pricingMode: m.pricingMode ?? null,
+        servesMin: m.servesMin ?? null,
+        servesMax: m.servesMax ?? null,
+        minQty: m.minQty ?? null,
+        leadTimeDays: m.leadTimeDays ?? null,
+      })),
+      equipmentByMenuItem: equipmentMapFromMenuItems(refs.menuItems),
+      guestCount: draft.guestCount,
+      package: boundPackage,
+    })
     // Serving hours are advisory on events (#470) — never block save/push.
     const boundMenuServingWindows = boundMenu?.servingWindows ?? []
     const boundMenuServingLabel = describeMenuServing(boundMenuServingWindows)
@@ -547,31 +572,35 @@ export function WorkerEventsClient() {
                   {open && (
                     <div className="p-3 border-t border-grey-mid space-y-3">
                       <BeoBlockReferences blockType={b.type} library={library} mode="worker" />
-                      <BeoBlockEditor
-                        type={b.type}
-                        config={b.config}
-                        eventValues={eventValues}
-                        menus={refs.menus}
-                        menuItems={refs.menuItems}
-                        setups={refs.setups}
-                        library={library}
-                        guestCount={draft.guestCount}
-                        eventDate={eventDate}
-                        today={today}
-                        choiceGroups={menuChoiceGroups}
-                        minQtyByItem={minQtyByItem}
-                        boundPackage={
-                          boundMenu && boundMenu.pricingMode === 'PER_PERSON' && boundMenu.pricePerPerson != null
-                            ? { name: boundMenu.name, pricePerPerson: Number(boundMenu.pricePerPerson) }
-                            : null
-                        }
-                        onConfigChange={(config) => setDraft((d) => (d ? { ...d, blocks: d.blocks.map((x) => (x.id === b.id ? { ...x, config } : x)) } : d))}
-                        onEventFieldChange={(field, value) =>
-                          field === 'menuId'
-                            ? changeMenu((value as string) || null)
-                            : patch({ [field]: value } as Partial<WorkerEvent>)
-                        }
-                      />
+                      {b.type === 'PACKING_LIST' ? (
+                        <BeoPackingList rows={packingRows} />
+                      ) : (
+                        <BeoBlockEditor
+                          type={b.type}
+                          config={b.config}
+                          eventValues={eventValues}
+                          menus={refs.menus}
+                          menuItems={refs.menuItems}
+                          setups={refs.setups}
+                          library={library}
+                          guestCount={draft.guestCount}
+                          eventDate={eventDate}
+                          today={today}
+                          choiceGroups={menuChoiceGroups}
+                          minQtyByItem={minQtyByItem}
+                          boundPackage={
+                            boundPackage
+                              ? { name: boundPackage.name, pricePerPerson: boundPackage.price }
+                              : null
+                          }
+                          onConfigChange={(config) => setDraft((d) => (d ? { ...d, blocks: d.blocks.map((x) => (x.id === b.id ? { ...x, config } : x)) } : d))}
+                          onEventFieldChange={(field, value) =>
+                            field === 'menuId'
+                              ? changeMenu((value as string) || null)
+                              : patch({ [field]: value } as Partial<WorkerEvent>)
+                          }
+                        />
+                      )}
                     </div>
                   )}
                 </div>

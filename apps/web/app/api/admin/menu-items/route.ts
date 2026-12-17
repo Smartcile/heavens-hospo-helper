@@ -20,6 +20,7 @@ import {
 import { normaliseImportKey } from '@/lib/import/similarity'
 import { codeConflictMessage, findCodeHolder } from '@/lib/swiftpos-link-planner'
 import { normaliseLedgerCategory } from '@/lib/ledger-category'
+import { loadEquipmentByMenuItem } from '@/lib/event-equipment.server'
 
 class MenuItemLinkConflictError extends Error {}
 
@@ -52,6 +53,14 @@ export async function GET(req: NextRequest) {
     },
     orderBy: { name: 'asc' },
   })
+
+  // Equipment links for the BEO builder (#463) — one batched query for the
+  // local products only (a shared product's links point at the source venue's
+  // stock and are never exposed here).
+  const equipmentByItem = await loadEquipmentByMenuItem(
+    venueId,
+    local.map((item) => item.id),
+  )
 
   // Outgoing product shares (#351): the targets the acting venue has shared
   // each local item to, so the product editor can prefill its share picker.
@@ -217,6 +226,7 @@ export async function GET(req: NextRequest) {
       sharedPriceOverride: s.priceOverride,
       menuItemVenueId: s.id,
       foodSafetyMethods: methodsByItem.get(s.menuItem.id) ?? [],
+      equipment: [],
     }))
 
   const localItems = local
@@ -226,6 +236,7 @@ export async function GET(req: NextRequest) {
       recipeAllergens: inheritedAllergensFromRecipe(item.recipe),
       sharedToVenueIds: sharedToByItem.get(item.id) ?? [],
       foodSafetyMethods: methodsByItem.get(item.id) ?? [],
+      equipment: equipmentByItem[item.id] ?? [],
     }))
 
   return NextResponse.json([...localItems, ...sharedItems])

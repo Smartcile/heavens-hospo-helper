@@ -98,6 +98,71 @@ describe('WorkerEventsClient room occupancy (#305)', () => {
   })
 })
 
+describe('WorkerEventsClient equipment / packing list (#463)', () => {
+  it('renders the derived packing rows from the order refs', async () => {
+    vi.restoreAllMocks()
+    const packingEvent = {
+      ...EVENT,
+      guestCount: 20,
+      blocks: [
+        {
+          id: 'm',
+          type: 'MENU_SELECTION',
+          title: null,
+          config: { items: [{ menuItemId: 'set', qty: 1, unit: 'PER_PERSON' }] },
+          sortOrder: 0,
+        },
+        { id: 'p', type: 'PACKING_LIST', title: null, config: {}, sortOrder: 1 },
+      ],
+    }
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/worker/events') {
+        return { ok: true, json: async () => [packingEvent] } as Response
+      }
+      if (url === '/api/worker/events/refs') {
+        return {
+          ok: true,
+          json: async () => ({
+            menus: [],
+            menuItems: [
+              {
+                id: 'set',
+                name: 'SET MENU',
+                price: 95,
+                pricingMode: 'PER_PERSON',
+                equipment: [
+                  {
+                    inventoryItemId: 'i-napkin',
+                    name: 'NAPKIN',
+                    unit: 'EA',
+                    qty: 1,
+                    note: null,
+                    qtyBasis: 'PER_UNIT',
+                  },
+                ],
+              },
+            ],
+            services: [],
+            setups: [],
+            blockDefs: [],
+            venueTimezone: 'UTC',
+          }),
+        } as Response
+      }
+      return { ok: true, json: async () => ({}) } as Response
+    })
+
+    render(<WorkerEventsClient />)
+    fireEvent.click(await screen.findByText('EVENTS'))
+    fireEvent.click(await screen.findByText('SMITH WEDDING'))
+    fireEvent.click(screen.getByRole('button', { name: '▸ EQUIPMENT / PACKING' }))
+
+    expect(await screen.findByText('NAPKIN')).toBeTruthy()
+    expect(screen.getByText('× 20')).toBeTruthy()
+  })
+})
+
 describe('WorkerEventsClient menu serving warning (#470)', () => {
   it('warns when the bound menu is outside its serving hours without blocking the editor', async () => {
     vi.restoreAllMocks()

@@ -10,6 +10,7 @@ import { jsPDF } from 'jspdf'
 import { blockDef, type BlockLibrary } from '@/lib/beo-blocks'
 import { pdfSafe } from '@/lib/pdf-safe'
 import { describeLineUnit, type LineChoice, type PricingUnit } from '@/lib/event-pricing'
+import { formatEquipmentQty, type EventEquipmentRow } from '@/lib/event-equipment'
 
 export type BeoPdfVariant = 'FULL' | 'CLIENT' | 'KITCHEN'
 
@@ -52,6 +53,8 @@ export interface BeoPdfData {
   internalNotes: string | null
   blocks: BeoPdfBlock[]
   menuItems: { id: string; name: string }[]
+  /** Derived equipment / packing rows (#463) — printed at the PACKING_LIST block. */
+  equipment?: EventEquipmentRow[]
   totals: {
     subtotal: number
     deposit: number
@@ -68,7 +71,16 @@ const VARIANT_TITLE: Record<BeoPdfVariant, string> = {
 }
 
 /** The kitchen copy leads with dietary, then the run sheet and dish blocks. */
-const KITCHEN_ORDER = ['DIETARY', 'TIMELINE', 'MENU_SELECTION', 'DRINKS_SELECTION', 'ROOM_SETUP', 'NOTES', 'STAFFING']
+const KITCHEN_ORDER = [
+  'DIETARY',
+  'TIMELINE',
+  'MENU_SELECTION',
+  'DRINKS_SELECTION',
+  'ROOM_SETUP',
+  'PACKING_LIST',
+  'NOTES',
+  'STAFFING',
+]
 
 /** Blocks each variant prints. `null` = everything except the activity log. */
 const VARIANT_BLOCKS: Record<BeoPdfVariant, string[] | null> = {
@@ -116,6 +128,37 @@ function money(n: number): string {
 /** Only FULL + CLIENT print money; KITCHEN is quantities only (#192). */
 export function beoPdfShowsMoney(variant: BeoPdfVariant): boolean {
   return variant !== 'KITCHEN'
+}
+
+export interface BeoPdfPackingRow {
+  name: string
+  total: number
+  qtyText: string
+  sourceText: string
+}
+
+/**
+ * The EQUIPMENT / PACKING rows, pure so the block position + row layout are
+ * testable without parsing a PDF (#463). Advisory packing counts only.
+ */
+export function packingRows(equipment: EventEquipmentRow[] | null | undefined): BeoPdfPackingRow[] {
+  return (Array.isArray(equipment) ? equipment : []).map((row) => {
+    const total = Number(row?.totalQty) || 0
+    const sourceText = (Array.isArray(row?.sources) ? row.sources : [])
+      .map(
+        (source) =>
+          `${source.menuItemName} × ${formatEquipmentQty(Number(source.qty) || 0)}${
+            source.note ? ` — ${source.note}` : ''
+          }`,
+      )
+      .join(' · ')
+    return {
+      name: String(row?.name ?? ''),
+      total,
+      qtyText: `× ${formatEquipmentQty(total)}`,
+      sourceText,
+    }
+  })
 }
 
 export interface BeoPdfSummaryRow {
@@ -337,6 +380,40 @@ function drawBeo(doc: jsPDF, data: BeoPdfData, variant: BeoPdfVariant, library?:
         const lines = doc.splitTextToSize(pdfSafe(`▪ ${parts.join(' — ')}`), innerW - 4) as string[]
         doc.text(lines, margin + 4, y)
         y += lines.length * 4.5
+      }
+    }
+
+    // EQUIPMENT / PACKING — derived from the ordered dishes' equipment links.
+    if (block.type === 'PACKING_LIST') {
+      const packing = packingRows(data.equipment)
+      if (packing.length === 0) {
+        ensure(6)
+        doc.setFont('helvetica', 'normal')
+        doc.setFontSize(9)
+        doc.setTextColor(120)
+        doc.text('NO EQUIPMENT OR CONSUMABLES LISTED.', margin + 4, y)
+        y += 4.5
+      } else {
+        for (const row of packing) {
+          ensure(6)
+          doc.setFont('helvetica', 'normal')
+          doc.setFontSize(9.5)
+          doc.setTextColor(30)
+          doc.text(pdfSafe(`▪ ${row.name} — ${row.qtyText}`), margin + 4, y)
+          y += 4.5
+          if (row.sourceText) {
+            ensure(5)
+            doc.setFont('helvetica', 'normal')
+            doc.setFontSize(8.5)
+            doc.setTextColor(90)
+            const sourceLines = doc.splitTextToSize(
+              pdfSafe(`· ${row.sourceText}`),
+              innerW - 8,
+            ) as string[]
+            doc.text(sourceLines, margin + 8, y)
+            y += sourceLines.length * 4
+          }
+        }
       }
     }
 

@@ -12,6 +12,7 @@ import {
   liveProductSharesForVenue,
   loadPricedMenuItemsForVenue,
 } from '@/lib/venue-sharing.server'
+import { loadEquipmentByMenuItem } from '@/lib/event-equipment.server'
 
 /**
  * GET /api/worker/events/refs — the picker data the worker BEO builder needs
@@ -50,6 +51,13 @@ export async function GET() {
     loadCustomDefRows(venueId),
   ])
 
+  // Equipment links for the BEO packing list (#463) — one batched query for
+  // the venue's own products; shared-in products get no links.
+  const equipmentByItem = await loadEquipmentByMenuItem(
+    venueId,
+    itemRows.map((i) => i.id),
+  )
+
   // Gift card products are managed on the Gift Cards page only — keep them out
   // of the event menu picker, the same rule the recipes/menus lists follow.
   // Products arrive at their EFFECTIVE price (own + live shared, #320).
@@ -65,6 +73,7 @@ export async function GET() {
       servesMax: i.servesMax,
       minQty: i.minQty,
       leadTimeDays: i.leadTimeDays,
+      equipment: equipmentByItem[i.id] ?? [],
     }))
 
   // Full menus (groups + shaped lines) so the worker editor can default the

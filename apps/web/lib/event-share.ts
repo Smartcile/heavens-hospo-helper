@@ -9,7 +9,7 @@
 import { blockDef, blockLabel, type BlockLibrary } from '@/lib/beo-blocks'
 import type { EventPriceLine, PricingUnit } from '@/lib/event-pricing'
 
-export const INTERNAL_BLOCK_TYPES = ['STAFFING', 'NOTES', 'HISTORY', 'AWAITING']
+export const INTERNAL_BLOCK_TYPES = ['STAFFING', 'NOTES', 'HISTORY', 'AWAITING', 'PACKING_LIST']
 
 export interface ShareBlockLike {
   id: string

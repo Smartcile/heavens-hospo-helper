@@ -3,21 +3,26 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const db = vi.hoisted(() => ({
   menuMenuItem: { findMany: vi.fn(async () => [] as unknown[]) },
   menuGroup: { findMany: vi.fn(async () => [] as unknown[]) },
+  menuItemInventoryItem: { findMany: vi.fn(async () => [] as unknown[]) },
   beoTemplate: { findFirst: vi.fn() },
-  event: { create: vi.fn() },
+  event: { create: vi.fn(), findFirst: vi.fn() },
 }))
 
 const { findSetupForVenue } = vi.hoisted(() => ({ findSetupForVenue: vi.fn() }))
+const { loadPricedMenuItemsForVenue } = vi.hoisted(() => ({
+  loadPricedMenuItemsForVenue: vi.fn(async () => [] as unknown[]),
+}))
 
 vi.mock('@hospo-ops/db', () => ({ prisma: db, Prisma: {} }))
 vi.mock('@/lib/public-api', () => ({ hashApiKey: (s: string) => s }))
 vi.mock('@/lib/floorplan-scope.server', () => ({ findSetupForVenue }))
+vi.mock('@/lib/venue-sharing.server', () => ({ loadPricedMenuItemsForVenue }))
 vi.mock('@/lib/beo-blocks', async () => {
   const actual = await vi.importActual<typeof import('@/lib/beo-blocks')>('@/lib/beo-blocks')
   return actual
 })
 
-import { buildEventData, buildEventPricing, createEventFromTemplate } from './events.server'
+import { buildBeoPdfData, buildEventData, buildEventPricing, createEventFromTemplate } from './events.server'
 
 describe('buildEventData', () => {
   it('accepts an areaId (the room the event occupies)', () => {
@@ -140,5 +145,89 @@ describe('buildEventPricing (#192)', () => {
     )
     expect(options.package).toBeUndefined()
     expect(options.missingPackage).toEqual({ id: 'menu1', name: 'OLD SET MENU' })
+  })
+})
+
+describe('buildBeoPdfData — equipment / packing list (#463)', () => {
+  beforeEach(() => {
+    db.menuItemInventoryItem.findMany.mockReset()
+    db.menuItemInventoryItem.findMany.mockResolvedValue([])
+    loadPricedMenuItemsForVenue.mockReset()
+    loadPricedMenuItemsForVenue.mockResolvedValue([
+      {
+        id: 'm1',
+        name: 'ROAST LAMB',
+        price: 40,
+        pricingMode: 'EACH',
+        servesMin: null,
+        servesMax: null,
+        minQty: null,
+        leadTimeDays: null,
+        wooCategoryId: null,
+      },
+    ])
+    db.event.findFirst.mockReset()
+    db.event.findFirst.mockResolvedValue({
+      id: 'e1',
+      venueId: 'v1',
+      venue: { name: 'AKARANA EATERY' },
+      name: 'SMITH WEDDING',
+      eventType: 'WEDDING',
+      status: 'CONFIRMED',
+      eventDate: new Date('2026-11-14T00:00:00.000Z'),
+      startTime: '16:00',
+      endTime: '23:00',
+      guestCount: 10,
+      diningStyle: 'PLATED',
+      contactName: null,
+      contactEmail: null,
+      contactPhone: null,
+      customer: null,
+      menuId: null,
+      menu: null,
+      setupId: null,
+      setup: null,
+      notes: null,
+      internalNotes: null,
+      depositAmount: 0,
+      blocks: [
+        {
+          type: 'MENU_SELECTION',
+          title: null,
+          config: { items: [{ menuItemId: 'm1', qty: 2, unit: 'EACH' }] },
+        },
+        { type: 'PACKING_LIST', title: null, config: {} },
+      ],
+    })
+  })
+
+  it('derives the event equipment rows from the ordered dishes’ links', async () => {
+    db.menuItemInventoryItem.findMany.mockResolvedValue([
+      {
+        menuItemId: 'm1',
+        inventoryItemId: 'i1',
+        qty: 1,
+        note: 'PER GUEST',
+        qtyBasis: null,
+        inventoryItem: { name: 'NAPKIN', unit: 'EA' },
+      },
+    ])
+
+    const data = await buildBeoPdfData('e1', 'v1')
+
+    expect(data?.equipment).toEqual([
+      {
+        inventoryItemId: 'i1',
+        name: 'NAPKIN',
+        unit: 'EA',
+        totalQty: 2,
+        sources: [{ menuItemId: 'm1', menuItemName: 'ROAST LAMB', qty: 2, note: 'PER GUEST' }],
+      },
+    ])
+  })
+
+  it('returns no equipment when the product has none', async () => {
+    const data = await buildBeoPdfData('e1', 'v1')
+    expect(data?.equipment).toEqual([])
   })
 })
