@@ -104,7 +104,7 @@ interface StaffPayload {
   staff: StaffRef[]
   locations?: LocationOption[]
   ignored?: IgnoredClerk[]
-  clerkGroupMap?: Record<string, string>
+  clerkGroupMap?: Record<string, string[]>
   lastRun?: SyncRun | null
   runs?: SyncRun[]
   recentEvents?: LinkEvent[]
@@ -162,7 +162,7 @@ export function SwiftPosStaffSync({ venueId }: { venueId: string }) {
   const [groupFilter, setGroupFilter] = useState('ALL')
   const [ignoreTarget, setIgnoreTarget] = useState<ClerkRow | null>(null)
   const [ignoreReason, setIgnoreReason] = useState('')
-  const [groupMap, setGroupMap] = useState<Record<string, string>>({})
+  const [groupMap, setGroupMap] = useState<Record<string, string[]>>({})
 
   const load = useCallback(async () => {
     if (!venueId) return
@@ -371,6 +371,24 @@ export function SwiftPosStaffSync({ venueId }: { venueId: string }) {
     }
   }
 
+  function toggleLocationGroup(locationId: string, groupKey: string) {
+    setGroupMap((prev) => {
+      const current = prev[locationId] ?? []
+      const next = current.includes(groupKey)
+        ? current.filter((key) => key !== groupKey)
+        : [...current, groupKey]
+      return normaliseClerkGroupMap({ ...prev, [locationId]: next })
+    })
+  }
+
+  function clearLocationGroups(locationId: string) {
+    setGroupMap((prev) => {
+      const next = { ...prev }
+      delete next[locationId]
+      return normaliseClerkGroupMap(next)
+    })
+  }
+
   async function saveGroupMap() {
     setBusy('SAVE_GROUP_MAP')
     try {
@@ -418,7 +436,10 @@ export function SwiftPosStaffSync({ venueId }: { venueId: string }) {
   const ignoredList = data?.ignored ?? []
   const locations = data?.locations ?? []
   const groupSummaries = summariseClerkGroups(visibleRows)
-  const groupOptions = buildClerkGroupOptions(visibleRows)
+  // Mapping options come from ALL rows so a group whose only clerks are ignored
+  // still appears in the location picker.
+  const groupOptions = buildClerkGroupOptions(allRows)
+  const noGroupData = !loading && !error && allRows.length > 0 && groupOptions.length === 0
   const filteredRows = filterClerksByGroup(visibleRows, groupFilter)
   const unlinkedBreakdown = groupSummaries
     .map((summary) => ({
@@ -740,9 +761,9 @@ export function SwiftPosStaffSync({ venueId }: { venueId: string }) {
                     onClick={() => {
                       const next = { ...groupMap }
                       for (const suggestion of mapSuggestions) {
-                        next[suggestion.locationId] = suggestion.groupKey
+                        next[suggestion.locationId] = [suggestion.groupKey]
                       }
-                      setGroupMap(next)
+                      setGroupMap(normaliseClerkGroupMap(next))
                     }}
                   >
                     USE SUGGESTED ({mapSuggestions.length})
@@ -759,10 +780,17 @@ export function SwiftPosStaffSync({ venueId }: { venueId: string }) {
               </div>
             </div>
             <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
-              MAP A SWIFTPOS LOCATION TO A CLERK SECURITY GROUP SO A LOCATION FILTER CAN TELL EATERY
-              CLERKS FROM EVENTS CLERKS. UNMAPPED LOCATIONS SHOW ALL GROUPS; UNGROUPED CLERKS SHOW
-              WITH NO FILTER.
+              MAP A SWIFTPOS LOCATION TO ONE OR MORE CLERK SECURITY GROUPS SO A LOCATION FILTER CAN
+              TELL EATERY CLERKS FROM EVENTS CLERKS. UNMAPPED LOCATIONS SHOW ALL GROUPS; UNGROUPED
+              CLERKS SHOW WITH NO FILTER.
             </p>
+            {noGroupData && (
+              <p className="font-mono text-2xs uppercase text-warning border border-warning p-2 leading-tight">
+                NO SWIFT POS CLERK GROUPS RETURNED BY THIS SWIFTDOSNET BUILD — EVERY CLERK READS
+                UNGROUPED. UPDATE SWIFTDOSNET TO A BUILD THAT EXPOSES CLERK GROUPS ON /api/lookups
+                (Smartcile/SwiftDOSnet#80) TO MAP LOCATIONS.
+              </p>
+            )}
             {locations.length === 0 ? (
               <p className="font-mono text-2xs uppercase text-grey-light">
                 NO SWIFTPOS LOCATIONS RETURNED BY SWIFTDOSNET.
@@ -771,31 +799,60 @@ export function SwiftPosStaffSync({ venueId }: { venueId: string }) {
               <div className="divide-y divide-grey-mid border border-grey-mid">
                 {locations.map((location) => {
                   const suggestion = mapSuggestions.find((s) => s.locationId === location.id)
+                  const selectedGroups = groupMap[location.id] ?? []
                   return (
-                    <div
-                      key={location.id}
-                      className="px-3 py-2 flex flex-wrap items-center justify-between gap-2"
-                    >
-                      <div>
-                        <div className="font-mono text-xs uppercase text-white">
-                          {location.name || `LOCATION ${location.id}`}
-                        </div>
-                        <div className="font-mono text-2xs uppercase text-grey-light">
-                          LOCATION {location.id}
-                          {suggestion ? ` · SUGGESTED: ${suggestion.groupName}` : ''}
-                        </div>
+                    <div key={location.id} className="px-3 py-2 space-y-1.5">
+                      <div className="font-mono text-xs uppercase text-white">
+                        {location.name || `LOCATION ${location.id}`}
                       </div>
-                      <Select
-                        aria-label={`GROUP FOR LOCATION ${location.id}`}
-                        value={groupMap[location.id] ?? ''}
-                        onChange={(e) =>
-                          setGroupMap({ ...groupMap, [location.id]: e.target.value })
-                        }
-                        options={[
-                          { value: '', label: 'ALL GROUPS (UNMAPPED)' },
-                          ...groupOptions.map((group) => ({ value: group.key, label: group.name })),
-                        ]}
-                      />
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        LOCATION {location.id} ·{' '}
+                        {selectedGroups.length > 0
+                          ? `MAPPED: ${selectedGroups
+                              .map(
+                                (key) =>
+                                  groupOptions.find((group) => group.key === key)?.name ?? key,
+                              )
+                              .join(' + ')}`
+                          : 'UNMAPPED'}
+                        {suggestion ? ` · SUGGESTED: ${suggestion.groupName}` : ''}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label={`UNMAPPED — SHOW ALL GROUPS FOR LOCATION ${location.id}`}
+                          aria-pressed={selectedGroups.length === 0}
+                          disabled={noGroupData || selectedGroups.length === 0}
+                          onClick={() => clearLocationGroups(location.id)}
+                          className={`font-mono text-2xs uppercase border px-1.5 py-0.5 transition-colors ${
+                            selectedGroups.length === 0
+                              ? 'bg-white text-black border-white'
+                              : 'text-grey-light border-grey-mid hover:border-white hover:text-white'
+                          } disabled:opacity-40`}
+                        >
+                          UNMAPPED — SHOW ALL GROUPS
+                        </button>
+                        {groupOptions.map((group) => {
+                          const active = selectedGroups.includes(group.key)
+                          return (
+                            <button
+                              key={group.key}
+                              type="button"
+                              aria-label={`GROUP ${group.name} FOR LOCATION ${location.id}`}
+                              aria-pressed={active}
+                              disabled={noGroupData}
+                              onClick={() => toggleLocationGroup(location.id, group.key)}
+                              className={`font-mono text-2xs uppercase border px-1.5 py-0.5 transition-colors ${
+                                active
+                                  ? 'bg-white text-black border-white'
+                                  : 'text-grey-light border-grey-mid hover:border-white hover:text-white'
+                              } disabled:opacity-40`}
+                            >
+                              {group.name}
+                            </button>
+                          )
+                        })}
+                      </div>
                     </div>
                   )
                 })}

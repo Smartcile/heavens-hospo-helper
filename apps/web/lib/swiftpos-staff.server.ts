@@ -1320,7 +1320,7 @@ export interface SaveClerkGroupMapSuccess {
 
 export type SaveClerkGroupMapResult = SaveClerkGroupMapSuccess | SwiftPosStaffFailure
 
-/** Save the venue's location -> clerk group map (`{ locationId: groupKey }`). */
+/** Save the venue's location -> clerk group map (`{ locationId: groupKey[] }`; legacy strings upgrade to one-item arrays). */
 export async function saveClerkGroupMap(
   input: SaveClerkGroupMapInput,
 ): Promise<SaveClerkGroupMapResult> {

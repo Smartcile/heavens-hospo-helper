@@ -312,7 +312,7 @@ describe('GET /api/admin/swiftpos/staff identity guard', () => {
         createdAt: '2026-12-15T17:00:00.000Z',
       },
     ])
-    expect(body.clerkGroupMap).toEqual({ '10': '2' })
+    expect(body.clerkGroupMap).toEqual({ '10': ['2'] })
     expect(body.locations).toEqual([{ id: '10', name: 'Akarana Eatery' }])
     expect(body.rows[0]).toMatchObject({
       clerkId: '1',
@@ -611,20 +611,23 @@ describe('POST /api/admin/swiftpos/staff IGNORE_CLERK / UNIGNORE_CLERK / SAVE_CL
     )
   })
 
-  it('saves the normalised location -> group map', async () => {
+  it('saves the normalised location -> group map as arrays (legacy strings accepted)', async () => {
     const res = await POST(
       req({
         action: 'SAVE_CLERK_GROUP_MAP',
         venueId: 'v1',
-        clerkGroupMap: { '10': ' 2 ', '11': '' },
+        clerkGroupMap: { '10': [' 2 ', '2', ' 1 '], '11': '', '12': ' 3 ' },
       }),
     )
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ ok: true, clerkGroupMap: { '10': '2' } })
+    expect(await res.json()).toEqual({
+      ok: true,
+      clerkGroupMap: { '10': ['1', '2'], '12': ['3'] },
+    })
     expect(prisma.venue.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'v1' },
-        data: { swiftPosClerkGroupMap: { '10': '2' } },
+        data: { swiftPosClerkGroupMap: { '10': ['1', '2'], '12': ['3'] } },
       }),
     )
   })

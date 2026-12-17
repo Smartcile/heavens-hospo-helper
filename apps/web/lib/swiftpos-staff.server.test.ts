@@ -757,20 +757,22 @@ describe('ignored clerks + location/group map (#444)', () => {
     ])
   })
 
-  it('saves the normalised location -> group map and reloads it', async () => {
+  it('saves the normalised location -> groups map as arrays and reloads it, upgrading legacy strings (#484)', async () => {
     const saved = await saveClerkGroupMap({
       venueId: 'v1',
-      clerkGroupMap: { ' 1 ': ' 3 ', '2': '' },
+      clerkGroupMap: { ' 1 ': [' 3 ', '3', ''], '2': '', '3': ' 4 ' },
     })
-    expect(saved).toEqual({ ok: true, clerkGroupMap: { '1': '3' } })
+    expect(saved).toEqual({ ok: true, clerkGroupMap: { '1': ['3'], '3': ['4'] } })
     expect(prisma.venue.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'v1' },
-        data: { swiftPosClerkGroupMap: { '1': '3' } },
+        data: { swiftPosClerkGroupMap: { '1': ['3'], '3': ['4'] } },
       }),
     )
-    prisma.venue.findUnique.mockResolvedValue({ swiftPosClerkGroupMap: { '1': '3' } })
-    expect(await loadVenueClerkGroupMap('v1')).toEqual({ '1': '3' })
+    prisma.venue.findUnique.mockResolvedValue({
+      swiftPosClerkGroupMap: { '1': '3', '2': [' 4 ', '2'] },
+    })
+    expect(await loadVenueClerkGroupMap('v1')).toEqual({ '1': ['3'], '2': ['2', '4'] })
   })
 
   it('bulk link skips an ignored clerk with reason IGNORED', async () => {

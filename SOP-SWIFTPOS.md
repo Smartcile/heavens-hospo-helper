@@ -279,23 +279,36 @@ counts, the health line, `LAST CHECKED <age>` and the effective URL, plus
   strips also drop ignored codes. All local filters run **after** the vendor
   caches (~60 s LIVE STAFF lookups, ~15 s timeclock) so an ignore takes effect
   immediately on the next request.
-- **Security groups + location mapping (#444).** Clerk rows carry additive
-  `groupId` / `groupName` when SwiftDOSnet supplies them — paired
+- **Security groups + location mapping (#444, multi-group #484).** Clerk rows
+  carry additive `groupId` / `groupName` when SwiftDOSnet supplies them — paired
   **Smartcile/SwiftDOSnet#80** exposes `ClerkTable.Clerk_Group` →
   `ClerkGroupTable` named groups. HHH tolerates older builds that omit the
-  fields: those clerks read as `UNGROUPED`. STAFF SYNC shows a **GROUP** column
-  (group name, `GROUP <id>` when only an id exists, else `UNGROUPED`), a group
-  filter, and an **UNLINKED BY GROUP** breakdown. A per-venue
-  `Venue.swiftPosClerkGroupMap Json?` (`{ "<locationId>": "<groupKey>" }`) maps
-  SwiftPOS locations to clerk groups, edited in STAFF SYNC (**LOCATION ↔ CLERK
-  GROUP MAPPING**) with name-match suggestions (`Akarana Eatery` → `EATERY`) and
-  saved via `SAVE_CLERK_GROUP_MAP` (`team.staff.edit`). An unmapped location
-  shows all groups; ungrouped clerks show only with no filter. The pure
-  `filterClerksForLocations` helper is ready for the shared dashboard location
-  filter (#443).
-- **Deploy (#444):** additive `prisma db push` only — the `SwiftPosIgnoredClerk`
-  table, the `Venue.swiftPosClerkGroupMap` column and the relation; no backfill
-  or migration script.
+  fields: those clerks read as `UNGROUPED`, and when no clerk has a group the
+  LOCATION ↔ CLERK GROUP MAPPING editor shows an inline notice naming the
+  missing `/api/lookups` clerk-group support (with the vendor issue reference)
+  and leaves the location rows visible with the group controls disabled.
+  `parseClerks` also tolerates a nested group object (`group` / `clerkGroup`:
+  `{ value|id, text|name }`) alongside the flat fields. STAFF SYNC shows a
+  **GROUP** column (group name, `GROUP <id>` when only an id exists, else
+  `UNGROUPED`), a group filter, and an **UNLINKED BY GROUP** breakdown. A
+  per-venue `Venue.swiftPosClerkGroupMap Json?` maps each SwiftPOS location to
+  **one or more** clerk groups:
+  `{ "<locationId>": ["<groupKey>", ...] }`. A legacy stored single-string
+  entry (`{ "<locationId>": "<groupKey>" }`) loads as a one-item array and is
+  upgraded on the next save — no backfill needed. The mapping is edited in
+  STAFF SYNC (**LOCATION ↔ CLERK GROUP MAPPING**) with inline per-location
+  group chips and name-match suggestions (`Akarana Eatery` → `EATERY`) and
+  saved via `SAVE_CLERK_GROUP_MAP` (`team.staff.edit`). Unmapped locations show
+  all groups; a clerk is kept when its group matches ANY mapped group of a
+  selected location, and if any selected location is unmapped the filter falls
+  back to all groups; ungrouped clerks show only with no filter. Mapping options
+  are derived from all clerk rows (including ignored ones). The pure
+  `filterClerksForLocations` helper drives the shared dashboard location filter
+  (#443) for unlinked clerks and timeclock unmatched clerks.
+- **Deploy (#444/#484):** additive `prisma db push` only — the
+  `SwiftPosIgnoredClerk` table, the `Venue.swiftPosClerkGroupMap` column and
+  the relation; no backfill or migration script. The map JSON shape changed
+  from single string to array per location and is normalised on read/save.
 
 Example snapshot health lines:
 
