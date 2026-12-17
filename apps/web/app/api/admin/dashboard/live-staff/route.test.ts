@@ -1360,3 +1360,100 @@ describe('GET /api/admin/dashboard/live-staff hidden pay (#453)', () => {
     })
   })
 })
+
+describe('GET /api/admin/dashboard/live-staff shared-family location + role attribution (#483)', () => {
+  it('filters SwiftPOS clocks to the venue-owned location with no chip selected and uses the venue-owned role rate', async () => {
+    const VENUE_A = {
+      id: 'A',
+      name: 'VENUE A',
+      timezone: 'UTC',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true, staff: true },
+      sharedSwiftPosVenueId: null,
+      swiftPosBaseUrl: 'http://swift-a:5080',
+      swiftPosAuthMode: 'NONE',
+      swiftPosAuthToken: null,
+      swiftPosLocationIds: ['1'],
+      swiftPosLastCheck: null,
+    }
+    const VENUE_B = {
+      id: 'B',
+      name: 'VENUE B',
+      timezone: 'UTC',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true, staff: true },
+      sharedSwiftPosVenueId: 'A',
+      swiftPosBaseUrl: null,
+      swiftPosAuthMode: 'NONE',
+      swiftPosAuthToken: null,
+      swiftPosLocationIds: ['2'],
+      swiftPosLastCheck: null,
+    }
+    mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
+      Promise.resolve(venue(where.id, VENUE_A)),
+    )
+    mocks.prisma.venue.findMany.mockImplementation(
+      async (args: { where?: Record<string, unknown>; take?: number }) => {
+        if (args?.take === 1 && args?.where?.id === 'A') return [VENUE_A]
+        if (args?.where?.OR) return [VENUE_A, VENUE_B]
+        return []
+      },
+    )
+    mocks.prisma.staff.findMany.mockResolvedValue([
+      {
+        id: 's1',
+        firstName: 'JANE',
+        lastName: 'DOE',
+        hourlyRate: 20,
+        payHidden: false,
+        swiftPosId: 'CL1',
+        positions: [
+          {
+            positionId: 'p-other',
+            hourlyRate: null,
+            position: { hourlyRate: 40, name: 'BARISTA', venueId: 'OTHER' },
+          },
+          {
+            positionId: 'p-a',
+            hourlyRate: null,
+            position: { hourlyRate: 26, name: 'BARISTA', venueId: 'A' },
+          },
+        ],
+      },
+    ])
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: { touch: { state: 'live' } },
+        live: [
+          { id: 1, clockingGuid: 'GUID-A', clerk: 'CL1', clockOn: '2026-12-15 08:00:00', location: 1, role: 'BARISTA' },
+          { id: 2, clockingGuid: 'GUID-B', clerk: 'CL1', clockOn: '2026-12-15 08:00:00', location: 2, role: 'BARISTA' },
+        ],
+      }),
+    )
+
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.appliedLocations).toEqual([])
+    expect(body.clockedIn).toHaveLength(1)
+    expect(body.clockedIn[0]).toMatchObject({
+      staffId: 's1',
+      source: 'SWIFTPOS',
+      hourlyRate: 26,
+      // 2 elapsed hours * 26
+      estimatedCost: 52,
+    })
+    expect(body.timeClock).toMatchObject({
+      status: 'OK',
+      matchedCount: 1,
+      outOfLocationCount: 1,
+      unmappedLocationCount: 0,
+      unmatchedClerks: [],
+    })
+  })
+})

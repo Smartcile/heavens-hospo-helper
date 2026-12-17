@@ -10,6 +10,7 @@ const { prismaMocks } = vi.hoisted(() => ({
     payrollSettings: { findUnique: vi.fn() },
     publicHoliday: { findMany: vi.fn() },
     alternativeDay: { deleteMany: vi.fn(), create: vi.fn() },
+    venue: { findMany: vi.fn() },
   },
 }))
 
@@ -64,7 +65,10 @@ describe('calculateStaffHours', () => {
 })
 
 describe('generatePayPeriod', () => {
-  beforeEach(() => { vi.clearAllMocks() })
+  beforeEach(() => {
+    vi.clearAllMocks()
+    ;(prisma.venue.findMany as unknown as ReturnType<typeof vi.fn>).mockResolvedValue([])
+  })
 
   it('closes the period from APPROVED sessions with the full NZ breakdown', async () => {
     mockSettings.mockResolvedValueOnce(null) // venue defaults
@@ -137,6 +141,53 @@ describe('generatePayPeriod', () => {
     expect(prisma.payrollEntry.deleteMany).toHaveBeenCalledTimes(2)
     expect(createMock).toHaveBeenCalledTimes(1)
     expect(createMock.mock.calls[0][0].data).toMatchObject({ staffId: 'switched' })
+  })
+
+  it('includes shared operational staff (home venue elsewhere) in the receiving venue pay run (#483)', async () => {
+    const mockVenueFindMany = prisma.venue.findMany as unknown as ReturnType<typeof vi.fn>
+    mockSettings.mockResolvedValueOnce(null)
+    mockHolidays.mockResolvedValueOnce([])
+    mockTimeClock.mockResolvedValueOnce([
+      {
+        staffId: 'shared',
+        clockIn: baseClockIn,
+        clockOut: baseClockOut,
+        breaksMinutes: 0,
+        positionId: 'p-recv',
+      },
+    ])
+    // Home venue shares STAFF so the StaffVenue link to this venue is live.
+    mockVenueFindMany.mockResolvedValueOnce([
+      {
+        id: 'home',
+        isActive: true,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: { staff: true },
+      },
+    ])
+    mockStaff.mockResolvedValueOnce([
+      {
+        id: 'shared',
+        hourlyRate: 20,
+        employmentType: 'FULL_TIME',
+        taxCode: 'M',
+        kiwiSaverRate: null,
+        studentLoan: false,
+        positions: [{ positionId: 'p-recv', hourlyRate: null, position: { hourlyRate: 31, venueId: 'v1' } }],
+      },
+    ])
+
+    const count = await generatePayPeriod('pp1', 'v1', new Date('2026-07-01'), new Date('2026-07-05'))
+
+    expect(count).toBe(1)
+    const staffWhere = mockStaff.mock.calls[0][0].where
+    expect(staffWhere.deletedAt).toBeNull()
+    expect(JSON.stringify(staffWhere)).toContain('staffVenues')
+    expect(JSON.stringify(staffWhere)).toContain('home')
+    const createCall = (prisma.payrollEntry.create as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]
+    expect(createCall.data).toMatchObject({ staffId: 'shared', hourlyRate: 31 })
+    expect(createCall.data.grossPay).toBeCloseTo(8 * 31, 2)
   })
 
   it('pays a session at its role rate', async () => {

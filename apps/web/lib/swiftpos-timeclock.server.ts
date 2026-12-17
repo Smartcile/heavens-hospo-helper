@@ -41,6 +41,12 @@ import {
   fetchTimeClock,
   isSwiftPosAuthFailure,
 } from '@/lib/swiftpos.server'
+import { loadVenueLocationScope } from '@/lib/swiftpos-venue-locations.server'
+import {
+  emptySwiftPosLocationSkipSummary,
+  type SwiftPosLocationScopeView,
+  type SwiftPosLocationSkipSummary,
+} from '@/lib/swiftpos-venue-locations'
 import {
   classifyTimeClockReport,
   clockingKey,
@@ -52,6 +58,7 @@ import {
   type SwiftPosClockStaffRef,
   type SwiftPosFinishedClock,
   type SwiftPosImportSkippedRow,
+  type SwiftPosImportedElsewhereRow,
   type SwiftPosLiveClock,
   type SwiftPosTimeClockImportSummary,
   type SwiftPosTimeClockReport,
@@ -101,6 +108,12 @@ export interface LoadedSwiftPosTimeClock {
   finishedTruncated: boolean
   finishedSupported: boolean
   unmatchedClerks: SwiftPosUnmatchedClerk[]
+  /** Shared-family location ownership + warnings (#483). */
+  locationScope: SwiftPosLocationScopeView
+  /** Rows skipped for other/ambiguous locations (#483). */
+  outOfLocation: SwiftPosLocationSkipSummary
+  /** Rows skipped for unclaimed/missing locations (#483). */
+  unmappedLocation: SwiftPosLocationSkipSummary
   importSummary: SwiftPosTimeClockImportSummary
 }
 
@@ -236,7 +249,10 @@ export async function loadSwiftPosLiveStaffClocks(
       force: input.force === true,
     })
     const now = input.now ?? new Date()
-    const ignoredClerkIds = await loadVenueIgnoredClerkCodes(input.venueId)
+    const [ignoredClerkIds, locationScope] = await Promise.all([
+      loadVenueIgnoredClerkCodes(input.venueId),
+      loadVenueLocationScope(input.venueId),
+    ])
     const classification = classifyTimeClockReport({
       report,
       staff: input.staff,
@@ -245,6 +261,7 @@ export async function loadSwiftPosLiveStaffClocks(
       to: input.dayKey,
       now,
       ignoredClerkIds,
+      locationScope: locationScope.context,
     })
 
     const clocks: LiveStaffSwiftPosClockInput[] = []
@@ -292,6 +309,8 @@ export async function loadSwiftPosLiveStaffClocks(
         matchedCount: clocks.length,
         truncatedLive: report.truncated.live,
         unmatchedClerks: classification.unmatchedClerks,
+        outOfLocationCount: classification.outOfLocation.count,
+        unmappedLocationCount: classification.unmappedLocation.count,
       },
     }
   } catch (error) {
@@ -359,7 +378,10 @@ export async function loadSwiftPosTimeClock(
     })
 
     const now = input.now ?? new Date()
-    const ignoredClerkIds = await loadVenueIgnoredClerkCodes(input.venueId)
+    const [ignoredClerkIds, locationScope] = await Promise.all([
+      loadVenueIgnoredClerkCodes(input.venueId),
+      loadVenueLocationScope(input.venueId),
+    ])
     const classification = classifyTimeClockReport({
       report,
       staff,
@@ -368,6 +390,7 @@ export async function loadSwiftPosTimeClock(
       to: input.to,
       now,
       ignoredClerkIds,
+      locationScope: locationScope.context,
     })
 
     // Include finished Touch GUIDs in the same local lookup so an already
@@ -379,13 +402,23 @@ export async function loadSwiftPosTimeClock(
         ...finishedClockingKeys(classification.finished),
       ]),
     ]
+    // Family-wide key lookup (#483): the same physical vendor clock must never
+    // be imported into two venues. Own-venue rows keep the idempotent
+    // create/update/skip path; a key already present at ANOTHER family venue is
+    // skipped here and reported as `importedElsewhere` (legacy misattribution).
+    // The family-wide key set also feeds finished-row suppression.
+    const familyVenueIds =
+      locationScope.ownership.venueIds.length > 0
+        ? locationScope.ownership.venueIds
+        : [input.venueId]
     const rawExisting =
       keys.length === 0
         ? []
         : await prisma.timeClock.findMany({
-            where: { venueId: input.venueId, swiftPosClockId: { in: keys } },
+            where: { venueId: { in: familyVenueIds }, swiftPosClockId: { in: keys } },
             select: {
               id: true,
+              venueId: true,
               swiftPosClockId: true,
               approvalStatus: true,
               deletedAt: true,
@@ -396,7 +429,12 @@ export async function loadSwiftPosTimeClock(
               _count: { select: { timeClockEdits: true } },
             },
           })
-    const existingRows: ExistingTimeClockImportRow[] = rawExisting.map((row) => ({
+    const existingWithVenue = rawExisting.map((row) => ({
+      ...row,
+      venueId: row.venueId ?? input.venueId,
+    }))
+    const ownExisting = existingWithVenue.filter((row) => row.venueId === input.venueId)
+    const existingRows: ExistingTimeClockImportRow[] = ownExisting.map((row) => ({
       id: row.id,
       swiftPosClockId: row.swiftPosClockId,
       approvalStatus: row.approvalStatus,
@@ -407,12 +445,51 @@ export async function loadSwiftPosTimeClock(
       isActive: row.isActive,
       edited: (row._count?.timeClockEdits ?? 0) > 0,
     }))
-    const existingLocalKeys = rawExisting
+    const existingLocalKeys = existingWithVenue
       .map((row) => row.swiftPosClockId)
       .filter((key): key is string => typeof key === 'string' && key.trim() !== '')
     const finished = filterFinishedAgainstLocal(classification.finished, existingLocalKeys)
 
-    const plan = planTimeClockImport(classification.committed, existingRows)
+    const ownKeySet = new Set(
+      ownExisting
+        .map((row) => row.swiftPosClockId)
+        .filter((key): key is string => typeof key === 'string' && key.trim() !== ''),
+    )
+    const otherVenueKeyRows = existingWithVenue.filter(
+      (row) =>
+        row.venueId !== input.venueId &&
+        typeof row.swiftPosClockId === 'string' &&
+        row.swiftPosClockId.trim() !== '' &&
+        !ownKeySet.has(row.swiftPosClockId),
+    )
+    const otherVenueByKey = new Map<string, string>()
+    for (const row of otherVenueKeyRows) {
+      const key = String(row.swiftPosClockId)
+      if (!otherVenueByKey.has(key)) otherVenueByKey.set(key, row.venueId)
+    }
+    const importedElsewhereRows: SwiftPosImportedElsewhereRow[] = []
+    const seenElsewhere = new Set<string>()
+    const localCommitted = []
+    for (const candidate of classification.committed) {
+      const otherVenueId = otherVenueByKey.get(candidate.swiftPosClockId)
+      if (otherVenueId) {
+        if (!seenElsewhere.has(candidate.swiftPosClockId)) {
+          seenElsewhere.add(candidate.swiftPosClockId)
+          importedElsewhereRows.push({
+            swiftPosClockId: candidate.swiftPosClockId,
+            venueId: otherVenueId,
+            venueName: locationScope.venueNames[otherVenueId] ?? null,
+            clerk: candidate.clerk,
+            clerkName: candidate.clerkName,
+            staffName: candidate.staffName,
+          })
+        }
+        continue
+      }
+      localCommitted.push(candidate)
+    }
+
+    const plan = planTimeClockImport(localCommitted, existingRows)
 
     // Resolve the paid role for new rows from the day's roster, mirroring the
     // admin manual-clock route. Existing PENDING rows keep their staff/position.
@@ -436,6 +513,8 @@ export async function loadSwiftPosTimeClock(
         approvalStatus: 'PENDING' as const,
         breaksMinutes: candidate.breaksMinutes,
         swiftPosClockId: candidate.swiftPosClockId,
+        swiftPosLocationId: candidate.location?.trim() || null,
+        swiftPosLocationName: candidate.locationName?.trim() || null,
       })
     }
 
@@ -483,6 +562,9 @@ export async function loadSwiftPosTimeClock(
       finishedTruncated: report.truncated.finished,
       finishedSupported: classification.finishedSupported,
       unmatchedClerks: classification.unmatchedClerks,
+      locationScope: locationScope.view,
+      outOfLocation: classification.outOfLocation ?? emptySwiftPosLocationSkipSummary(),
+      unmappedLocation: classification.unmappedLocation ?? emptySwiftPosLocationSkipSummary(),
       importSummary: {
         committed: classification.committed.length,
         created,
@@ -492,6 +574,10 @@ export async function loadSwiftPosTimeClock(
         skipped,
         pending: classification.pendingCommitted,
         truncated: report.truncated.committed,
+        importedElsewhere: {
+          count: importedElsewhereRows.length,
+          rows: importedElsewhereRows,
+        },
       },
     }
   } catch {

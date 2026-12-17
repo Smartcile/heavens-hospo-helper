@@ -1,6 +1,7 @@
 import { prisma } from '@hospo-ops/db'
 import { formatDateKey } from '@/lib/scheduling'
 import { resolveStaffRate } from '@/lib/staff-rate'
+import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
 import {
   payrunForStaff,
   type PayrunSession,
@@ -84,6 +85,11 @@ export async function generatePayPeriod(
   const endInclusive = new Date(endDate)
   endInclusive.setHours(23, 59, 59, 999)
 
+  // Shared operational staff (#423/#483): someone whose home venue shares
+  // STAFF and who has a live StaffVenue link to this venue must be paid for
+  // their APPROVED sessions here (one per-venue PayrollEntry each).
+  const staffSourceVenueIds = await staffShareSourceVenueIds()
+
   const [settingsRow, holidays, sessions, staffRows] = await Promise.all([
     prisma.payrollSettings.findUnique({ where: { venueId } }),
     prisma.publicHoliday.findMany({
@@ -102,9 +108,14 @@ export async function generatePayPeriod(
     }),
     // Deliberately unfiltered by work profile: this is staff resolution for the
     // pay run, not a picker. Someone switched to ADMIN_ONLY after working a
-    // period must still be paid (and survive a re-close) (#421).
+    // period must still be paid (and survive a re-close) (#421). Includes home
+    // venue staff AND live shared staff (home venue sharing STAFF + StaffVenue
+    // link to this venue) so their clocks here are paid (#483).
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null },
+      where: {
+        deletedAt: null,
+        ...staffVenueAccessWhere([venueId], staffSourceVenueIds),
+      },
       select: {
         id: true,
         hourlyRate: true,

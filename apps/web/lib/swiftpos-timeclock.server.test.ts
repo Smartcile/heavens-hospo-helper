@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   prisma: {
     timeClock: { create: vi.fn(), update: vi.fn(), findMany: vi.fn() },
     staff: { findMany: vi.fn() },
+    venue: { findMany: vi.fn() },
     swiftPosIgnoredClerk: { findMany: vi.fn() },
     $transaction: vi.fn(),
   },
@@ -29,6 +30,7 @@ vi.mock('@/lib/swiftpos-identity.server', () => ({
 
 import {
   loadSwiftPosLiveStaffClocks,
+  loadSwiftPosTimeClock,
   SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE,
 } from '@/lib/swiftpos-timeclock.server'
 
@@ -119,6 +121,7 @@ beforeEach(() => {
   mocks.fetchTimeClock.mockResolvedValue(REPORT)
   mocks.resolveClockPosition.mockResolvedValue('pos-1')
   mocks.prisma.swiftPosIgnoredClerk.findMany.mockResolvedValue([])
+  mocks.prisma.venue.findMany.mockResolvedValue([])
 })
 
 afterEach(() => {
@@ -415,5 +418,326 @@ describe('loadSwiftPosLiveStaffClocks — read-only live staff clocks (#419)', (
     const retried = await loadSwiftPosLiveStaffClocks(baseArgs())
     expect(retried.timeClock.status).toBe('OK')
     expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(2)
+  })
+
+  it('filters live/open-committed clocks to the venue-owned locations in a shared family (#483)', async () => {
+    const VENUE_A = {
+      id: 'venue-a',
+      name: 'EATERY',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: null,
+      swiftPosLocationIds: ['1'],
+      swiftPosLastCheck: null,
+    }
+    const VENUE_B = {
+      id: 'venue-b',
+      name: 'EVENTS UPSTAIRS',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: 'venue-a',
+      swiftPosLocationIds: ['2'],
+      swiftPosLastCheck: null,
+    }
+    mocks.prisma.venue.findMany.mockImplementation(async (args: { where?: Record<string, unknown>; take?: number }) => {
+      if (args?.take === 1 && args?.where?.id === 'venue-a') return [VENUE_A]
+      if (args?.where?.OR) return [VENUE_A, VENUE_B]
+      return []
+    })
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        live: [
+          { id: 1, clockingGuid: 'GUID-LIVE-1', clerk: 17, clockOn: '2026-12-16 09:00:00', location: 1 },
+          { id: 2, clockingGuid: 'GUID-LIVE-2', clerk: 18, clockOn: '2026-12-16 09:00:00', location: 2 },
+          { id: 3, clerk: 55, clerkName: 'OTHER DEPT', clockOn: '2026-12-16 09:00:00', location: 2 },
+        ],
+        committed: [
+          {
+            id: 9001,
+            clockingGuid: 'GUID-OPEN-1',
+            clerk: 17,
+            clockOn: '2026-12-16 09:00:00',
+            clockOff: null,
+            location: 1,
+          },
+        ],
+      }),
+    )
+    const result = await loadSwiftPosLiveStaffClocks(baseArgs({ venueId: 'venue-a' }))
+    expect(result.clocks).toHaveLength(2)
+    expect(result.clocks.map((row) => row.key)).toEqual(['guid-live-1', 'guid-open-1'])
+    expect(result.timeClock.unmatchedClerks).toEqual([])
+    expect(result.timeClock.outOfLocationCount).toBe(2)
+    expect(result.timeClock.unmappedLocationCount).toBe(0)
+  })
+})
+
+describe('loadSwiftPosTimeClock — shared-family location import (#483)', () => {
+  const VENUE_A = {
+    id: 'venue-a',
+    name: 'EATERY',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosLocationIds: ['1'],
+    swiftPosLastCheck: null,
+  }
+  const VENUE_B = {
+    id: 'venue-b',
+    name: 'EVENTS UPSTAIRS',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: 'venue-a',
+    swiftPosLocationIds: ['2'],
+    swiftPosLastCheck: null,
+  }
+
+  function mockFamily(consumerId: string) {
+    mocks.prisma.venue.findMany.mockImplementation(
+      async (args: { where?: Record<string, unknown>; take?: number }) => {
+        if (args?.take === 1 && args?.where?.id === consumerId) {
+          return [consumerId === 'venue-a' ? VENUE_A : { ...VENUE_B, sharedSwiftPosVenueId: 'venue-a' }]
+        }
+        if (args?.where?.OR) return [VENUE_A, VENUE_B]
+        return [] // staff share source venues
+      },
+    )
+  }
+
+  const REPORT = parseTimeClockReport({
+    sources: { touch: { state: 'live' } },
+    live: [
+      { id: 1, clerk: 17, clockOn: '2026-12-16 09:00:00', location: 1, locationName: 'MAIN BAR' },
+      { id: 2, clerk: 18, clockOn: '2026-12-16 09:00:00', location: 2, locationName: 'UPSTAIRS' },
+      { id: 3, clerk: 55, clerkName: 'UNMAPPED CLERK', clockOn: '2026-12-16 09:00:00', location: 9 },
+    ],
+    committed: [
+      {
+        id: 9001,
+        clockingGuid: 'GUID-A-1',
+        clerk: 17,
+        clockOn: '2026-12-16 08:00:00',
+        clockOff: '2026-12-16 16:00:00',
+        location: 1,
+        locationName: 'MAIN BAR',
+      },
+      {
+        id: 9002,
+        clockingGuid: 'GUID-ELSE',
+        clerk: 18,
+        clockOn: '2026-12-16 08:00:00',
+        clockOff: '2026-12-16 16:00:00',
+        location: 1,
+      },
+      {
+        id: 9003,
+        clockingGuid: 'GUID-B-1',
+        clerk: 18,
+        clockOn: '2026-12-16 08:00:00',
+        clockOff: '2026-12-16 16:00:00',
+        location: 2,
+        locationName: 'UPSTAIRS',
+      },
+    ],
+    finished: [
+      {
+        id: 50,
+        clockingGuid: 'GUID-FIN-OWN',
+        clerk: 18,
+        clockOn: '2026-12-16 08:00:00',
+        clockOff: '2026-12-16 10:00:00',
+        location: 1,
+      },
+      {
+        id: 51,
+        clockingGuid: 'GUID-FIN-ELSE',
+        clerk: 18,
+        clockOn: '2026-12-16 08:00:00',
+        clockOff: '2026-12-16 10:00:00',
+        location: 1,
+      },
+    ],
+  })
+
+  it('venue A imports only location-1 rows, stamps the location and reports cross-venue keys', async () => {
+    mockFamily('venue-a')
+    mocks.fetchTimeClock.mockResolvedValue(REPORT)
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF)
+    mocks.prisma.timeClock.findMany.mockResolvedValue([
+      {
+        id: 'tc-else',
+        venueId: 'venue-b',
+        swiftPosClockId: 'guid-else',
+        approvalStatus: 'PENDING',
+        deletedAt: null,
+        clockOut: new Date('2026-12-16T04:00:00.000Z'),
+        breaksMinutes: 0,
+        note: null,
+        isActive: false,
+      },
+      {
+        id: 'tc-fin-else',
+        venueId: 'venue-b',
+        swiftPosClockId: 'guid-fin-else',
+        approvalStatus: 'APPROVED',
+        deletedAt: null,
+        clockOut: new Date('2026-12-16T04:00:00.000Z'),
+        breaksMinutes: 0,
+        note: null,
+        isActive: false,
+      },
+    ])
+
+    const result = await loadSwiftPosTimeClock({
+      venueId: 'venue-a',
+      connection: CONNECTION,
+      fingerprint: 'fp-1',
+      from: DAY,
+      to: DAY,
+      timezone: TZ,
+      now: NOW,
+    })
+
+    expect(result.locationScope.mode).toBe('SHARED')
+    expect(result.locationScope.configured).toEqual(['1'])
+    expect(result.locationScope.warnings).toEqual([])
+    expect(result.live.map((row) => row.id)).toEqual(['1'])
+    expect(result.unmatchedClerks).toEqual([])
+    expect(result.outOfLocation.count).toBe(2)
+    expect(result.outOfLocation.groups[0]).toMatchObject({
+      location: '2',
+      locationName: 'UPSTAIRS',
+      verdict: 'OTHER',
+      venueId: 'venue-b',
+      venueName: 'EVENTS UPSTAIRS',
+    })
+    expect(result.unmappedLocation.count).toBe(1)
+    expect(result.unmappedLocation.groups[0]).toMatchObject({
+      location: '9',
+      verdict: 'UNMAPPED',
+    })
+    expect(mocks.prisma.timeClock.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          venueId: { in: ['venue-a', 'venue-b'] },
+          swiftPosClockId: { in: ['guid-a-1', 'guid-else', 'guid-fin-own', 'guid-fin-else'] },
+        },
+      }),
+    )
+    // Only the owned location-1 key not already present elsewhere is created,
+    // at the destination venue, with its role resolved in that venue.
+    expect(mocks.resolveClockPosition).toHaveBeenCalledWith(
+      's1',
+      'venue-a',
+      new Date('2026-12-15T19:00:00.000Z'),
+    )
+    expect(mocks.prisma.timeClock.create).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.timeClock.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        staffId: 's1',
+        venueId: 'venue-a',
+        swiftPosClockId: 'guid-a-1',
+        swiftPosLocationId: '1',
+        swiftPosLocationName: 'MAIN BAR',
+      }),
+    })
+    expect(result.importSummary.created).toBe(1)
+    expect(result.importSummary.importedElsewhere).toEqual({
+      count: 1,
+      rows: [
+        expect.objectContaining({
+          swiftPosClockId: 'guid-else',
+          venueId: 'venue-b',
+          venueName: 'EVENTS UPSTAIRS',
+          staffName: 'JOHN SMITH',
+        }),
+      ],
+    })
+    // Finished row whose GUID already lives at venue B is suppressed.
+    expect(result.finished.map((row) => row.id)).toEqual(['50'])
+  })
+
+  it('venue B (receiver) imports only its location-2 rows with the destination venue role', async () => {
+    mockFamily('venue-b')
+    mocks.fetchTimeClock.mockResolvedValue(REPORT)
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF)
+    mocks.prisma.timeClock.findMany.mockResolvedValue([])
+
+    const result = await loadSwiftPosTimeClock({
+      venueId: 'venue-b',
+      connection: CONNECTION,
+      fingerprint: 'fp-1',
+      from: DAY,
+      to: DAY,
+      timezone: TZ,
+      now: NOW,
+    })
+
+    expect(result.locationScope.mode).toBe('SHARED')
+    expect(result.locationScope.configured).toEqual(['2'])
+    expect(result.live.map((row) => row.id)).toEqual(['2'])
+    expect(result.outOfLocation.count).toBe(5)
+    expect(result.outOfLocation.groups[0]).toMatchObject({
+      location: '1',
+      locationName: 'MAIN BAR',
+      verdict: 'OTHER',
+      venueId: 'venue-a',
+      venueName: 'EATERY',
+    })
+    // Shared staff (same clerk code) imports once at venue B with venue B's role.
+    expect(mocks.resolveClockPosition).toHaveBeenCalledWith(
+      's2',
+      'venue-b',
+      new Date('2026-12-15T19:00:00.000Z'),
+    )
+    expect(mocks.prisma.timeClock.create).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.timeClock.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        staffId: 's2',
+        venueId: 'venue-b',
+        swiftPosClockId: 'guid-b-1',
+        swiftPosLocationId: '2',
+        swiftPosLocationName: 'UPSTAIRS',
+      }),
+    })
+    expect(result.importSummary.importedElsewhere).toEqual({ count: 0, rows: [] })
+  })
+
+  it('warns and claims nothing when the venue has empty locations in a shared family (#483)', async () => {
+    const emptyA = { ...VENUE_A, swiftPosLocationIds: [] }
+    mocks.prisma.venue.findMany.mockImplementation(
+      async (args: { where?: Record<string, unknown>; take?: number }) => {
+        if (args?.take === 1 && args?.where?.id === 'venue-a') return [emptyA]
+        if (args?.where?.OR) return [emptyA, VENUE_B]
+        return []
+      },
+    )
+    mocks.fetchTimeClock.mockResolvedValue(REPORT)
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF)
+    const result = await loadSwiftPosTimeClock({
+      venueId: 'venue-a',
+      connection: CONNECTION,
+      fingerprint: 'fp-1',
+      from: DAY,
+      to: DAY,
+      timezone: TZ,
+      now: NOW,
+    })
+    expect(result.locationScope.mode).toBe('SHARED')
+    expect(result.locationScope.configured).toEqual([])
+    expect(result.locationScope.warnings).toEqual([
+      'NO SWIFT POS LOCATIONS CONFIGURED FOR THIS VENUE — SET IN SETTINGS → SWIFT POS → SALES',
+    ])
+    expect(result.live).toEqual([])
+    expect(result.importSummary.created).toBe(0)
+    expect(mocks.prisma.timeClock.create).not.toHaveBeenCalled()
   })
 })

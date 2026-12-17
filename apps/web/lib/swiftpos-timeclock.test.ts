@@ -25,6 +25,7 @@ import {
   type SwiftPosFinishedClock,
   type SwiftPosTimeClockReport,
 } from '@/lib/swiftpos-timeclock'
+import { buildSwiftPosLocationOwnership } from '@/lib/swiftpos-venue-locations'
 
 const TZ = 'Pacific/Auckland'
 
@@ -1322,5 +1323,230 @@ describe('build-aware timeclock failure copy (#435)', () => {
   it('sanitises and bounds the build text in the suffix', () => {
     expect(swiftPosTimeClockBuildSuffix('  v2.2.1\t beta  ')).toBe('— BUILD V2.2.1 BETA')
     expect(swiftPosTimeClockBuildSuffix('x'.repeat(200))).toBe(`— BUILD ${'X'.repeat(80)}`)
+  })
+})
+
+describe('classifyTimeClockReport — shared-family location ownership (#483)', () => {
+  const sharedScope = () => ({
+    mode: 'SHARED' as const,
+    ownVenueId: 'venue-a',
+    ownership: buildSwiftPosLocationOwnership([
+      { id: 'venue-a', name: 'EATERY', swiftPosLocationIds: ['1'] },
+      { id: 'venue-b', name: 'EVENTS UPSTAIRS', swiftPosLocationIds: ['2'] },
+    ]),
+  })
+
+  it('filters live/committed/finished rows BEFORE clerk matching and reports OTHER locations', () => {
+    const report = parseTimeClockReport({
+      sources: { touch: { state: 'live' } },
+      live: [
+        // Location 2 belongs to venue B — skipped even though the clerk matches
+        // and even if the clerk is unmatched (never unmatched-clerk noise here).
+        {
+          id: 10,
+          clockingGuid: 'GUID-LIVE-OTHER',
+          clerk: 17,
+          clockOn: '2026-12-16 08:00:00',
+          location: 2,
+          locationName: 'UPSTAIRS',
+        },
+        {
+          id: 11,
+          clerk: 55,
+          clerkName: 'OUTSIDE PERSON',
+          clockOn: '2026-12-16 08:00:00',
+          location: 2,
+        },
+        {
+          id: 12,
+          clockingGuid: 'GUID-LIVE-OWN',
+          clerk: 17,
+          clockOn: '2026-12-16 09:00:00',
+          location: 1,
+          locationName: 'MAIN BAR',
+        },
+      ],
+      committed: [
+        {
+          id: 9001,
+          clockingGuid: 'GUID-COM-OWN',
+          clerk: 17,
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 12:00:00',
+          location: 1,
+          locationName: 'MAIN BAR',
+        },
+        {
+          id: 9002,
+          clockingGuid: 'GUID-COM-OTHER',
+          clerk: 18,
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 12:00:00',
+          location: 2,
+        },
+      ],
+      finished: [
+        {
+          id: 50,
+          clockingGuid: 'GUID-FIN-OWN',
+          clerk: 18,
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 10:00:00',
+          location: 1,
+        },
+        {
+          id: 51,
+          clockingGuid: 'GUID-FIN-OTHER',
+          clerk: 18,
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 10:00:00',
+          location: 2,
+        },
+      ],
+    })
+
+    const result = classifyTimeClockReport({
+      report,
+      staff: STAFF,
+      timezone: TZ,
+      from: '2026-12-16',
+      to: '2026-12-16',
+      now: new Date('2026-12-16T02:00:00.000Z'),
+      locationScope: sharedScope(),
+    })
+
+    expect(result.live.map((row) => row.id)).toEqual(['12'])
+    expect(result.committed.map((row) => row.swiftPosClockId)).toEqual(['guid-com-own'])
+    expect(result.committed[0]).toMatchObject({
+      location: '1',
+      locationName: 'MAIN BAR',
+    })
+    expect(result.finished.map((row) => row.id)).toEqual(['50'])
+    // Neither an out-of-location matched clerk nor an out-of-location unknown
+    // clerk reaches unmatchedClerks.
+    expect(result.unmatchedClerks).toEqual([])
+    expect(result.outOfLocation.count).toBe(4)
+    expect(result.outOfLocation.groups).toHaveLength(1)
+    expect(result.outOfLocation.groups[0]).toMatchObject({
+      location: '2',
+      locationName: 'UPSTAIRS',
+      verdict: 'OTHER',
+      venueId: 'venue-b',
+      venueName: 'EVENTS UPSTAIRS',
+      count: 4,
+    })
+    expect(result.outOfLocation.groups[0].samples.length).toBeLessThanOrEqual(5)
+    expect(result.outOfLocation.groups[0].samples[0]).toMatchObject({
+      clerk: '17',
+      clockOn: '08:00',
+      source: 'live',
+    })
+    expect(result.unmappedLocation).toEqual({ count: 0, groups: [] })
+  })
+
+  it('skips UNMAPPED and NO_LOCATION rows into unmappedLocation (never imported or matched)', () => {
+    const report = parseTimeClockReport({
+      committed: [
+        {
+          id: 9001,
+          clockingGuid: 'GUID-UNMAPPED',
+          clerk: 17,
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 12:00:00',
+          location: 9,
+        },
+        {
+          id: 9002,
+          clockingGuid: 'GUID-NOLOC',
+          clerk: 17,
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 12:00:00',
+        },
+      ],
+      live: [
+        { id: 10, clerk: 17, clockOn: '2026-12-16 08:00:00', location: 9 },
+      ],
+    })
+    const result = classifyTimeClockReport({
+      report,
+      staff: STAFF,
+      timezone: TZ,
+      from: '2026-12-16',
+      to: '2026-12-16',
+      now: new Date('2026-12-16T02:00:00.000Z'),
+      locationScope: sharedScope(),
+    })
+    expect(result.live).toEqual([])
+    expect(result.committed).toEqual([])
+    expect(result.unmatchedClerks).toEqual([])
+    expect(result.unmappedLocation.count).toBe(3)
+    expect(result.unmappedLocation.groups.map((group) => group.verdict).sort()).toEqual([
+      'NO_LOCATION',
+      'UNMAPPED',
+    ])
+    expect(result.outOfLocation.count).toBe(0)
+  })
+
+  it('treats a location claimed by two venues as AMBIGUOUS and skips it', () => {
+    const report = parseTimeClockReport({
+      live: [
+        {
+          id: 10,
+          clockingGuid: 'GUID-CONFLICT',
+          clerk: 17,
+          clockOn: '2026-12-16 08:00:00',
+          location: 2,
+        },
+      ],
+    })
+    const scope = {
+      mode: 'SHARED' as const,
+      ownVenueId: 'venue-a',
+      ownership: buildSwiftPosLocationOwnership([
+        { id: 'venue-a', name: 'EATERY', swiftPosLocationIds: ['2'] },
+        { id: 'venue-b', name: 'EVENTS', swiftPosLocationIds: ['2'] },
+      ]),
+    }
+    const result = classifyTimeClockReport({
+      report,
+      staff: STAFF,
+      timezone: TZ,
+      from: '2026-12-16',
+      to: '2026-12-16',
+      now: new Date('2026-12-16T02:00:00.000Z'),
+      locationScope: scope,
+    })
+    expect(result.live).toEqual([])
+    expect(result.outOfLocation.count).toBe(1)
+    expect(result.outOfLocation.groups[0]).toMatchObject({
+      verdict: 'AMBIGUOUS',
+      venueNames: ['EATERY', 'EVENTS'],
+    })
+  })
+
+  it('SINGLE mode / omitted locationScope behaves exactly as before', () => {
+    const report = parseTimeClockReport({
+      live: [
+        { id: 10, clerk: 17, clockOn: '2026-12-16 08:00:00', location: 2 },
+        { id: 11, clerk: 18, clockOn: '2026-12-16 09:00:00' },
+      ],
+    })
+    const baseArgs = {
+      report,
+      staff: STAFF,
+      timezone: TZ,
+      from: '2026-12-16',
+      to: '2026-12-16',
+      now: new Date('2026-12-16T02:00:00.000Z'),
+    }
+    const plain = classifyTimeClockReport(baseArgs)
+    const single = classifyTimeClockReport({
+      ...baseArgs,
+      locationScope: { mode: 'SINGLE', ownVenueId: 'venue-a', ownership: buildSwiftPosLocationOwnership([]) },
+    })
+    expect(plain.live).toHaveLength(2)
+    expect(single.live).toHaveLength(2)
+    expect(single.outOfLocation.count).toBe(0)
+    expect(single.unmappedLocation.count).toBe(0)
   })
 })

@@ -152,7 +152,7 @@ async function loadStaffRows(venueId: string) {
         select: {
           positionId: true,
           hourlyRate: true,
-          position: { select: { hourlyRate: true, name: true } },
+          position: { select: { hourlyRate: true, name: true, venueId: true } },
         },
       },
     },
@@ -474,6 +474,7 @@ export async function loadLiveStaffDashboard(
       hourlyRate: sp.hourlyRate,
       positionRate: sp.position?.hourlyRate ?? null,
       positionName: sp.position?.name ?? null,
+      positionVenueId: sp.position?.venueId ?? null,
     })),
   }))
 

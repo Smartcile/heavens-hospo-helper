@@ -25,6 +25,18 @@ import {
   type SwiftPosVendorAuthCode,
 } from './swiftpos-connection'
 import { localDateKey, localTimeParts, zonedTimeToUtc } from './weather'
+import { numericLocationKey } from './swiftpos-location-filter'
+import {
+  resolveScopedClockLocation,
+  SWIFTPOS_LOCATION_SAMPLE_LIMIT,
+  type SwiftPosLocationScopeContext,
+  type SwiftPosLocationScopeView,
+  type SwiftPosLocationSkipGroup,
+  type SwiftPosLocationSkipSample,
+  type SwiftPosLocationSkipSource,
+  type SwiftPosLocationSkipSummary,
+  type SwiftPosLocationSkipVerdict,
+} from './swiftpos-venue-locations'
 
 export const SWIFTPOS_TIMECLOCK_NO_LIVE_MESSAGE = 'NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)'
 export const SWIFTPOS_TIMECLOCK_NO_COMMITTED_MESSAGE =
@@ -618,6 +630,9 @@ export interface SwiftPosCommittedClockCandidate {
   clockOut: Date | null
   breaksMinutes: number
   note: string | null
+  /** Vendor location snapshot from the clock row (#483). */
+  location?: string | null
+  locationName?: string | null
 }
 
 /** A matched committed row still open at the POS — waits for ClockOff before import. */
@@ -667,6 +682,10 @@ export interface SwiftPosTimeClockClassification {
   invalidCommitted: SwiftPosInvalidCommittedRow[]
   duplicatesDropped: number
   rowsOutsideRange: number
+  /** Shared-family rows belonging to OTHER / AMBIGUOUS locations — skipped (#483). */
+  outOfLocation: SwiftPosLocationSkipSummary
+  /** Shared-family rows with UNMAPPED / NO_LOCATION — skipped, never imported (#483). */
+  unmappedLocation: SwiftPosLocationSkipSummary
 }
 
 function openBreakSince(
@@ -697,6 +716,73 @@ export interface ClassifyTimeClockArgs {
   now: Date
   /** Ignored clerk codes (#444) — never listed as unmatched clerks. */
   ignoredClerkIds?: Iterable<string>
+  /**
+   * Shared-family location ownership (#483). Omitted or SINGLE mode = today's
+   * behaviour (every row OWN); SHARED mode filters rows BEFORE clerk matching.
+   */
+  locationScope?: SwiftPosLocationScopeContext | null
+}
+
+function locationSampleClockOn(raw: string | null | undefined, timezone: string): string | null {
+  const textValue = typeof raw === 'string' ? raw.trim() : ''
+  if (!textValue) return null
+  const parsed = parseWallClockInstant(textValue, timezone)
+  return parsed ? formatVenueHm(parsed, timezone) : textValue
+}
+
+interface LocationSkipEntry {
+  location: string | null
+  locationName: string | null
+  verdict: SwiftPosLocationSkipVerdict
+  venueId: string | null
+  venueName: string | null
+  venueNames: string[]
+  sample: SwiftPosLocationSkipSample
+}
+
+function createLocationSkipCollector() {
+  const groups = new Map<string, SwiftPosLocationSkipGroup>()
+  let count = 0
+  return {
+    add(entry: LocationSkipEntry) {
+      count += 1
+      const locationKey = entry.location
+        ? numericLocationKey(entry.location)
+        : entry.locationName
+          ? `NAME:${entry.locationName.toUpperCase()}`
+          : ''
+      const groupKey = `${entry.verdict}|${locationKey}|${entry.venueId ?? ''}|${entry.venueNames.join('&')}`
+      const existing = groups.get(groupKey)
+      if (!existing) {
+        groups.set(groupKey, {
+          location: entry.location,
+          locationName: entry.locationName,
+          verdict: entry.verdict,
+          venueId: entry.venueId,
+          venueName: entry.venueName,
+          venueNames: entry.venueNames,
+          count: 1,
+          samples: [entry.sample],
+        })
+        return
+      }
+      existing.count += 1
+      if (!existing.location && entry.location) existing.location = entry.location
+      if (!existing.locationName && entry.locationName) existing.locationName = entry.locationName
+      if (existing.samples.length < SWIFTPOS_LOCATION_SAMPLE_LIMIT) {
+        existing.samples.push(entry.sample)
+      }
+    },
+    summary(): SwiftPosLocationSkipSummary {
+      const list = [...groups.values()].sort(
+        (a, b) =>
+          b.count - a.count ||
+          (a.location ?? '').localeCompare(b.location ?? '') ||
+          a.verdict.localeCompare(b.verdict),
+      )
+      return { count, groups: list }
+    },
+  }
 }
 
 /**
@@ -710,6 +796,13 @@ export interface ClassifyTimeClockArgs {
  * and are deduped against committed rows by ClockingGUID (or clerk + clockOn
  * when the Touch row has no GUID). Local `TimeClock.swiftPosClockId` dedupe is
  * applied by the server after its local lookup via `filterFinishedAgainstLocal`.
+ *
+ * Shared SwiftPOS families (#483): when `locationScope` is in SHARED mode every
+ * live/committed/finished row is classified by its vendor location BEFORE
+ * clerk matching and before unmatched-clerk recording. Rows belonging to
+ * another venue (`OTHER`/`AMBIGUOUS` → `outOfLocation`) or no claimed venue
+ * (`UNMAPPED`/`NO_LOCATION` → `unmappedLocation`) are skipped and reported,
+ * never imported and never listed as unmatched clerks.
  */
 export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTimeClockClassification {
   const { report, staff, timezone, from, to, now } = args
@@ -720,6 +813,60 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
     const key = normaliseClerkCode(String(id ?? ''))
     if (key) ignoredKeys.add(key)
   }
+
+  const locationScope = args.locationScope ?? null
+  const outOfLocationCollector = createLocationSkipCollector()
+  const unmappedLocationCollector = createLocationSkipCollector()
+  const recordSkippedRow = (
+    row: SwiftPosTimeClockRow,
+    source: SwiftPosLocationSkipSource,
+    verdict: SwiftPosLocationSkipVerdict,
+  ) => {
+    const location = row.location?.trim() || null
+    const locationName = row.locationName?.trim() || null
+    const key = location ? numericLocationKey(location) : ''
+    let venueId: string | null = null
+    let venueName: string | null = null
+    let venueNames: string[] = []
+    if (verdict === 'OTHER' && key && locationScope) {
+      const owner = locationScope.ownership.byLocation.get(key)
+      venueId = owner?.venueId ?? null
+      venueName = owner?.venueName ?? null
+    } else if (verdict === 'AMBIGUOUS' && key && locationScope) {
+      const conflict = locationScope.ownership.conflicts.find((entry) => entry.locationKey === key)
+      venueNames = conflict ? [...conflict.venueNames] : []
+    }
+    const sample: SwiftPosLocationSkipSample = {
+      clerk: row.clerk?.trim() || null,
+      clerkName: row.clerkName,
+      clockOn: locationSampleClockOn(row.clockOn, timezone),
+      source,
+    }
+    const target =
+      verdict === 'OTHER' || verdict === 'AMBIGUOUS'
+        ? outOfLocationCollector
+        : unmappedLocationCollector
+    target.add({ location, locationName, verdict, venueId, venueName, venueNames, sample })
+  }
+  const filterByLocation = (
+    rows: readonly SwiftPosTimeClockRow[],
+    source: SwiftPosLocationSkipSource,
+  ): SwiftPosTimeClockRow[] => {
+    if (!locationScope || locationScope.mode === 'SINGLE') return [...rows]
+    const kept: SwiftPosTimeClockRow[] = []
+    for (const row of rows) {
+      const verdict = resolveScopedClockLocation(row, locationScope)
+      if (verdict === 'OWN') {
+        kept.push(row)
+        continue
+      }
+      recordSkippedRow(row, source, verdict)
+    }
+    return kept
+  }
+  const liveSourceRows = filterByLocation(report.live, 'live')
+  const committedSourceRows = filterByLocation(report.committed, 'committed')
+  const finishedSourceRows = filterByLocation(report.finished, 'finished')
 
   const recordUnmatched = (
     row: SwiftPosTimeClockRow,
@@ -767,7 +914,7 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
 
   // Live open clocks (Touch / snapshot): read-only, no date clip.
   const live: SwiftPosLiveClock[] = []
-  for (const row of report.live) {
+  for (const row of liveSourceRows) {
     if (row.clockOff) continue // tolerate a closed row leaking into `live`
     const match = matchClerkCode(index, row.clerk)
     if (match.status !== 'MATCHED') {
@@ -805,7 +952,7 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
   // Committed rows: dedupe by vendor identity first (prefer a closed row).
   const committedByKey = new Map<string, SwiftPosTimeClockRow>()
   let duplicatesDropped = 0
-  for (const row of report.committed) {
+  for (const row of committedSourceRows) {
     const key = clockingKey(row)
     if (!key) continue
     const existing = committedByKey.get(key)
@@ -823,7 +970,7 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
   let rowsOutsideRange = 0
 
   // Preserve the original report order for the deduped rows.
-  for (const row of report.committed) {
+  for (const row of committedSourceRows) {
     const key = clockingKey(row)
     if (!key) {
       invalidCommitted.push({
@@ -920,6 +1067,8 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
       clockOut,
       breaksMinutes,
       note: row.shiftNotes?.trim() || null,
+      location: row.location?.trim() || null,
+      locationName: row.locationName?.trim() || null,
     })
   }
 
@@ -931,7 +1080,7 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
   // databases.
   const committedGuids = new Set<string>()
   const committedClerkStamps = new Set<string>()
-  for (const row of report.committed) {
+  for (const row of committedSourceRows) {
     const guid = nonEmptyClockingGuid(row)
     if (guid) committedGuids.add(guid)
     const clerkCode = normaliseClerkCode(row.clerk)
@@ -944,7 +1093,7 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
   const finished: SwiftPosFinishedClock[] = []
   const seenFinishedGuids = new Set<string>()
   const seenFinishedStamps = new Set<string>()
-  for (const row of report.finished) {
+  for (const row of finishedSourceRows) {
     if (!row.clockOff) continue // finished rows are closed by definition
     const clockOn = parseWallClockInstant(row.clockOn, timezone)
     const clockOff = parseWallClockInstant(row.clockOff, timezone)
@@ -1015,6 +1164,8 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
     invalidCommitted,
     duplicatesDropped,
     rowsOutsideRange,
+    outOfLocation: outOfLocationCollector.summary(),
+    unmappedLocation: unmappedLocationCollector.summary(),
   }
 }
 
@@ -1233,6 +1384,21 @@ export function validateTimeClockRange(
   return { ok: true, from, to }
 }
 
+/** Legacy misattribution report (#483): a clock key already owned by another family venue. */
+export interface SwiftPosImportedElsewhereRow {
+  swiftPosClockId: string
+  venueId: string
+  venueName: string | null
+  clerk: string | null
+  clerkName: string | null
+  staffName: string | null
+}
+
+export interface SwiftPosImportedElsewhereSummary {
+  count: number
+  rows: SwiftPosImportedElsewhereRow[]
+}
+
 export interface SwiftPosTimeClockImportSummary {
   committed: number
   created: number
@@ -1244,6 +1410,8 @@ export interface SwiftPosTimeClockImportSummary {
   /** Matched committed rows still awaiting ClockOff at the POS (not imported). */
   pending: SwiftPosPendingImportRow[]
   truncated: boolean
+  /** Keys already present on another family venue — not created here (#483). */
+  importedElsewhere?: SwiftPosImportedElsewhereSummary
 }
 
 export interface SwiftPosTimeClockResponse {
@@ -1263,5 +1431,11 @@ export interface SwiftPosTimeClockResponse {
   /** False when the vendor build does not report `finished` (#445). */
   finishedSupported: boolean
   unmatchedClerks: SwiftPosUnmatchedClerk[]
+  /** Shared-family location ownership + warnings (#483, additive). */
+  locationScope?: SwiftPosLocationScopeView
+  /** Shared-family rows skipped for another venue / ambiguous location (#483). */
+  outOfLocation?: SwiftPosLocationSkipSummary
+  /** Shared-family rows skipped for an unclaimed / missing location (#483). */
+  unmappedLocation?: SwiftPosLocationSkipSummary
   import: SwiftPosTimeClockImportSummary
 }

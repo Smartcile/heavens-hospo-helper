@@ -71,6 +71,10 @@ export interface LiveStaffTimeClockState {
   matchedCount?: number
   truncatedLive?: boolean
   unmatchedClerks?: LiveStaffTimeClockUnmatchedClerk[]
+  /** Shared-family SwiftPOS clocks skipped for another/ambiguous venue (#483). */
+  outOfLocationCount?: number
+  /** Shared-family SwiftPOS clocks skipped for an unclaimed/missing location (#483). */
+  unmappedLocationCount?: number
 }
 
 export interface LiveStaffAccess {
@@ -206,6 +210,8 @@ export interface LiveStaffPositionRef {
   hourlyRate?: number | null
   positionRate?: number | null
   positionName?: string | null
+  /** Venue owning the Position — shared-staff role rate disambiguation (#483). */
+  positionVenueId?: string | null
 }
 
 export interface LiveStaffPerson {
@@ -479,8 +485,13 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
   ): number | null => {
     const roleKey = vendorRole?.trim().toUpperCase()
     if (roleKey) {
+      // #483: a shared person can hold the same-named role at two venues —
+      // only positions belonging to THIS venue (or legacy refs without a
+      // venue id) are candidates, so the venue's own role rate wins.
       const matches = (staff?.positions ?? []).filter(
-        (position) => position.positionName?.trim().toUpperCase() === roleKey,
+        (position) =>
+          (position.positionVenueId == null || position.positionVenueId === input.venueId) &&
+          position.positionName?.trim().toUpperCase() === roleKey,
       )
       if (matches.length === 1) return rateForStaff(staff, matches[0].positionId, null)
     }
@@ -912,6 +923,10 @@ function copyTimeClockState(state: LiveStaffTimeClockState): LiveStaffTimeClockS
   if (state.committedOpenCount !== undefined) out.committedOpenCount = state.committedOpenCount
   if (state.matchedCount !== undefined) out.matchedCount = state.matchedCount
   if (state.truncatedLive !== undefined) out.truncatedLive = state.truncatedLive
+  if (state.outOfLocationCount !== undefined) out.outOfLocationCount = state.outOfLocationCount
+  if (state.unmappedLocationCount !== undefined) {
+    out.unmappedLocationCount = state.unmappedLocationCount
+  }
   if (state.unmatchedClerks !== undefined) {
     out.unmatchedClerks = state.unmatchedClerks.map((clerk) => ({
       clerk: clerk.clerk,
@@ -1175,6 +1190,8 @@ function normaliseTimeClockState(raw: unknown): LiveStaffTimeClockState | null {
   if ('committedOpenCount' in raw) state.committedOpenCount = num(raw.committedOpenCount)
   if ('matchedCount' in raw) state.matchedCount = num(raw.matchedCount)
   if ('truncatedLive' in raw) state.truncatedLive = raw.truncatedLive === true
+  if ('outOfLocationCount' in raw) state.outOfLocationCount = num(raw.outOfLocationCount)
+  if ('unmappedLocationCount' in raw) state.unmappedLocationCount = num(raw.unmappedLocationCount)
   if (Array.isArray(raw.unmatchedClerks)) {
     state.unmatchedClerks = raw.unmatchedClerks.flatMap((entry) => {
       if (!isRecord(entry)) return []

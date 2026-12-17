@@ -916,6 +916,80 @@ detail; an older build's `404` keeps the build-aware `NOT_AVAILABLE` copy.
   unchanged, and the dashboard `LIVE_STAFF` widget does not consume live
   SwiftPOS clocks (imported rows flow through `TimeClock` automatically).
 
+### SwiftPOS clock location ownership + shared-family attribution (#483)
+
+A SwiftPOS clock-in belongs to the **location it was clocked in at**, not the
+venue that happened to pull the feed. `Venue.swiftPosLocationIds` is reused as
+the shared-family location → venue ownership map (the same config #443/#482
+edit under Settings → SWIFT POS → SALES → VENUE LOCATIONS).
+
+- **Modes.** One live venue with no live receivers = `SINGLE` — every clock row
+  behaves exactly as before (all locations imported). Owner + live receivers
+  (2+ venues sharing the SwiftPOS source: live, active, sharing enabled,
+  `sharedSwiftPosVenueId = owner`, SWIFTPOS scope on) = `SHARED`. In `SHARED`
+  an empty `swiftPosLocationIds` claims **nothing** (no import; the Clocks tab
+  warns `NO SWIFT POS LOCATIONS CONFIGURED FOR THIS VENUE — SET IN SETTINGS →
+  SWIFT POS → SALES`).
+- **Pure brain — `lib/swiftpos-venue-locations.ts`** (client-safe):
+  `buildSwiftPosLocationOwnership`, `resolveClockLocation` (`OWN` / `OTHER` /
+  `AMBIGUOUS` / `UNMAPPED` / `NO_LOCATION`), the mode wrapper, warnings and the
+  save-conflict helpers. Numeric `Location_Number` matches first; the
+  `locationName` fallback is used only when there is no usable numeric id and
+  is conservative (an ambiguous name is `UNMAPPED`, never guessed). A location
+  claimed by two venues is `AMBIGUOUS`, never assigned. Server loader
+  `lib/swiftpos-venue-locations.server.ts` reads the family **after** the 15 s
+  vendor cache (same as ignored clerks), so mapping edits apply immediately.
+- **Classification before matching.** `classifyTimeClockReport` takes the
+  location scope and filters live/committed/finished rows **before** clerk
+  matching and before recording unmatched clerks. `OTHER`/`AMBIGUOUS` rows go to
+  a new `outOfLocation` summary (per-location groups, capped samples);
+  `UNMAPPED`/`NO_LOCATION` go to `unmappedLocation`. Skipped rows are never
+  imported, never shown in live/finished/pending and never appear in
+  `UNMATCHED CLERKS`. `GET /api/admin/swiftpos/timeclock` adds `locationScope`
+  (mode, configured, own locations, conflicts, warnings), `outOfLocation` and
+  `unmappedLocation`.
+- **Single writer per destination.** The local `TimeClock` lookup checks
+  `swiftPosClockId` across **all family venue ids**. Own-venue rows keep the
+  existing create/update/skip path; a key already present at another family
+  venue is not created here and is reported in `import.importedElsewhere`
+  (legacy misattribution — reported only, never auto-moved/deleted). The
+  family-wide key set also feeds finished-row suppression. New rows stay on the
+  destination venue (`venueId`), resolve the paid role against that venue
+  (`resolveClockPosition`), and stamp the additive location snapshot
+  (`TimeClock.swiftPosLocationId` / `swiftPosLocationName`). No global unique
+  on `swiftPosClockId` (deferred until a cleanup exists); no migration or
+  backfill.
+- **LIVE_STAFF.** `loadSwiftPosLiveStaffClocks` applies the same scope so
+  SwiftPOS clocks are filtered to the venue's locations even with no dashboard
+  location chip selected (chip filtering stays layered on top). The widget
+  timeclock state adds `outOfLocationCount` / `unmappedLocationCount` and shows
+  a note when non-zero (local HOSPO clocks stay venue-wide). Shared staff keep
+  one `Staff.swiftPosId`; `hospoRateForSwiftPos` now filters role candidates to
+  Positions belonging to the current venue so a same-named role at two venues
+  resolves the venue's own rate (never the base-rate fallback from an ambiguous
+  match). SwiftPOS clerk **sales** scope is unchanged until #482 ships
+  attributed-location reads.
+- **Payroll.** `generatePayPeriod` includes shared operational staff from a
+  home venue that shares STAFF plus a live `StaffVenue` link to the venue, so
+  APPROVED clocks they worked here produce a per-venue `PayrollEntry` at that
+  venue's role rate. Work profile stays unfiltered for pay runs (#421).
+- **Save-time conflict.** `PUT /api/admin/venues/[id]` returns **409** (`SWIFT
+  POS LOCATION CONFLICT — LOCATION n ALREADY CLAIMED BY <venue>`) when saving
+  `swiftPosLocationIds` in a live shared family (2+ venues) claims a location
+  another family venue already owns; the response also carries `conflicts`.
+  Single-venue saves are unchanged. Existing conflicts in stored configs are
+  treated as ambiguous (no import) and shown on the Clocks tab.
+- **Clocks UI.** Read-only `SKIPPED — OTHER LOCATIONS (n)` and `UNMAPPED
+  LOCATION (n)` lists (location id/name, owning venue, capped clerk/time
+  samples, no actions) beside the import/unmatched strips; config/conflict
+  warnings with a Settings link; `ALREADY IMPORTED AT ANOTHER VENUE` in the
+  import summary; the local Clocks table shows the stamped SwiftPOS location as
+  a sub-label in ROLE when present. `normalisePosPayload` defaults all new
+  fields for old/cached payloads.
+- **Vendor requirement.** None — §5.7 already returns `location` and
+  `locationName` on live, committed and finished rows. Nothing is written to
+  SwiftPOS.
+
 ### Dashboard sales by location (#315)
 
 `GET /api/admin/swiftpos/sales/summary` is the read-only feed for the dashboard

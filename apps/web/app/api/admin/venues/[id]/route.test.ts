@@ -1405,6 +1405,69 @@ describe('PUT /api/admin/venues/[id] SwiftPOS configured locations (#443)', () =
     }
     expect(mocks.venueUpdate).not.toHaveBeenCalled()
   })
+
+  it('returns 409 naming the venue when a location is already claimed by another family venue (#483)', async () => {
+    const current = {
+      id: 'venue-1',
+      name: 'EATERY',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: null,
+      swiftPosLocationIds: ['1'],
+      swiftPosLastCheck: null,
+    }
+    const receiver = {
+      id: 'venue-2',
+      name: 'EVENTS UPSTAIRS',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: 'venue-1',
+      swiftPosLocationIds: ['2'],
+      swiftPosLastCheck: null,
+    }
+    mocks.venueFindMany.mockImplementation(
+      async (args: { where?: Record<string, unknown>; take?: number }) => {
+        if (args?.take === 1 && args?.where?.id === 'venue-1') return [current]
+        if (args?.where?.sharedSwiftPosVenueId === 'venue-1') return [receiver]
+        return []
+      },
+    )
+
+    const res = await PUT(request({ swiftPosLocationIds: ['1', '2'] }), params)
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body.error).toContain('LOCATION 2')
+    expect(body.error).toContain('EVENTS UPSTAIRS')
+    expect(body.conflicts).toEqual([
+      { locationKey: '2', venueId: 'venue-2', venueName: 'EVENTS UPSTAIRS' },
+    ])
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('keeps single-venue location saves unchanged even when other venues exist (#483)', async () => {
+    const current = {
+      id: 'venue-1',
+      name: 'EATERY',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: false,
+      sharingScopes: null,
+      sharedSwiftPosVenueId: null,
+      swiftPosLocationIds: [],
+      swiftPosLastCheck: null,
+    }
+    mocks.venueFindMany.mockImplementation(
+      async (args: { where?: Record<string, unknown>; take?: number }) =>
+        args?.take === 1 && args?.where?.id === 'venue-1' ? [current] : [],
+    )
+    const res = await PUT(request({ swiftPosLocationIds: ['1', '2'] }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toMatchObject({ swiftPosLocationIds: ['1', '2'] })
+  })
 })
 
 describe('PUT /api/admin/venues/[id] SwiftPOS master group mapping (#482)', () => {

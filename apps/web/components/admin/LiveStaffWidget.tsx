@@ -338,6 +338,24 @@ function TimeClockSection({ view }: { view: LiveStaffView }) {
           ? ` · OPEN COMMITTED ${state.committedOpenCount}`
           : ''}
       </p>
+      {(typeof state.outOfLocationCount === 'number' && state.outOfLocationCount > 0) ||
+      (typeof state.unmappedLocationCount === 'number' && state.unmappedLocationCount > 0) ? (
+        <p className="font-mono text-2xs uppercase text-warning">
+          {typeof state.outOfLocationCount === 'number' && state.outOfLocationCount > 0
+            ? `${state.outOfLocationCount} CLOCK${state.outOfLocationCount === 1 ? '' : 'S'} SKIPPED — OTHER LOCATIONS`
+            : ''}
+          {typeof state.outOfLocationCount === 'number' &&
+          state.outOfLocationCount > 0 &&
+          typeof state.unmappedLocationCount === 'number' &&
+          state.unmappedLocationCount > 0
+            ? ' · '
+            : ''}
+          {typeof state.unmappedLocationCount === 'number' && state.unmappedLocationCount > 0
+            ? `${state.unmappedLocationCount} CLOCK${state.unmappedLocationCount === 1 ? '' : 'S'} SKIPPED — UNMAPPED LOCATION`
+            : ''}
+          .
+        </p>
+      ) : null}
       {touchState === 'snapshot' && (
         <p className="font-mono text-2xs uppercase text-warning">
           SOURCE SNAPSHOT — LAST SYNCED COPY, NOT LIVE TOUCH DATA.
