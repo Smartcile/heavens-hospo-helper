@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   groupHelpArticles,
   helpContentHash,
@@ -139,6 +141,39 @@ describe('content pack', () => {
   it('survives the help sanitiser unchanged (allowlisted tags and attributes only)', () => {
     for (const article of HELP_ARTICLES) {
       expect(sanitiseHelpRichText(article.bodyHtml)).toBe(article.bodyHtml)
+    }
+  })
+
+  it('references only shipped help screenshots with descriptive alt text (#412)', () => {
+    let imageCount = 0
+    for (const article of HELP_ARTICLES) {
+      const tags = article.bodyHtml.match(/<img\b[^>]*>/g) ?? []
+      for (const tag of tags) {
+        imageCount += 1
+        const src = /\bsrc="([^"]*)"/.exec(tag)?.[1] ?? ''
+        const alt = /\balt="([^"]*)"/.exec(tag)?.[1] ?? ''
+        expect(src, `${article.slug}: image src`).toMatch(/^\/help\/[A-Za-z0-9._/-]+\.png$/)
+        expect(alt.trim().length, `${article.slug}: ${src} alt text`).toBeGreaterThan(0)
+        expect(existsSync(join(process.cwd(), 'public', src.replace(/^\//, ''))), `${article.slug}: missing ${src}`).toBe(true)
+      }
+    }
+    expect(imageCount).toBeGreaterThan(0)
+  })
+
+  it('includes every food safety records screenshot in the article (#412)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'food-safety-records')
+    expect(article).toBeTruthy()
+    const expected = [
+      'food-safety-records-tab.png',
+      'food-safety-records-add-modal.png',
+      'food-safety-records-import-preview.png',
+      'food-safety-records-methods.png',
+      'food-safety-records-certs.png',
+      'food-safety-records-mpi-lookup.png',
+    ]
+    for (const file of expected) {
+      expect(article?.bodyHtml).toContain(`<img src="/help/${file}" alt="`)
+      expect(existsSync(join(process.cwd(), 'public', 'help', file)), `missing public/help/${file}`).toBe(true)
     }
   })
 })
