@@ -12,6 +12,7 @@
 import { prisma } from '@hospo-ops/db'
 import { isKitchenStatus, type KitchenStatusValue } from '@/lib/kitchen-status'
 import {
+  DOCKET_LINE_STATE_RETENTION_DAYS,
   docketStateKey,
   type DocketSource,
 } from '@/lib/swiftpos-dockets'
@@ -107,4 +108,34 @@ export async function loadDocketLineStates(
     })
   }
   return map
+}
+
+export interface DocketLineStatePruneResult {
+  /** Live rows soft-deleted by this run. */
+  pruned: number
+  olderThanDays: number
+  cutoff: Date
+}
+
+/**
+ * Soft-delete stale `SwiftPosDocketLineState` rows (#415 item 4). The default
+ * 7-day retention stays safely beyond the 24 h paid ALL-LINES cap, so a
+ * completed straight ticket cannot resurface before its state is pruned.
+ * Soft delete only — never a hard delete; the `(venueId, updatedAt)` index
+ * covers the scan.
+ */
+export async function pruneDocketLineStates(
+  options: { olderThanDays?: number; now?: Date } = {},
+): Promise<DocketLineStatePruneResult> {
+  const requested = options.olderThanDays ?? DOCKET_LINE_STATE_RETENTION_DAYS
+  const olderThanDays = Number.isFinite(requested)
+    ? Math.max(1, Math.trunc(requested))
+    : DOCKET_LINE_STATE_RETENTION_DAYS
+  const now = options.now ?? new Date()
+  const cutoff = new Date(now.getTime() - olderThanDays * 24 * 60 * 60 * 1000)
+  const result = await prisma.swiftPosDocketLineState.updateMany({
+    where: { deletedAt: null, updatedAt: { lt: cutoff } },
+    data: { deletedAt: now },
+  })
+  return { pruned: result.count, olderThanDays, cutoff }
 }

@@ -25,9 +25,16 @@ export const STRAIGHT_DOCKET_LABEL = 'COUNTER / TAKEAWAY'
  * Open-table dockets keep `from: null` (every line on the live open sales).
  */
 export const STRAIGHT_DOCKET_ALL_LINES_HOURS = 24
-/** Paid-receipt paging: 100/page (vendor default) and a bounded page cap. */
+/** Paid-receipt paging: 100/page (vendor default), a bounded page cap and deadline. */
 export const PAID_DOCKETS_PAGE_SIZE = 100
-export const PAID_DOCKETS_MAX_PAGES = 10
+export const PAID_DOCKETS_MAX_PAGES = 5
+/** Overall deadline for the paid-receipt paging pass; partial rows are returned truncated. */
+export const PAID_DOCKETS_DEADLINE_MS = 9000
+/** Key caps for the HHH-local line-state table (PATCH validation). */
+export const DOCKET_TRANSACTION_ID_MAX_LENGTH = 64
+export const DOCKET_LINE_KEY_MAX_LENGTH = 32
+/** Stale line states are soft-deleted after this many days (beyond the 24 h paid cap). */
+export const DOCKET_LINE_STATE_RETENTION_DAYS = 7
 
 export const DOCKET_ALL_STATIONS = '__ALL__'
 export const DOCKET_UNSTATIONED = '__UNSTATIONED__'
@@ -298,8 +305,12 @@ export function parseKitchenDockets(raw: unknown): KitchenDocket[] {
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue
     const r = entry as Record<string, unknown>
-    const transactionId = num(pick(r, 'transactionId', 'TransactionId', 'TransactionID'))
+    const rawTransactionId = pick(r, 'transactionId', 'TransactionId', 'TransactionID')
+    const transactionId = num(rawTransactionId)
     if (!transactionId) continue
+    // Keep the exact vendor id string for state keys (64-bit ids lose precision
+    // as JSON numbers past 2^53); `transactionId` stays numeric for compatibility.
+    const transactionKey = str(rawTransactionId).trim() || String(transactionId)
     const rawLines = pick(r, 'lines', 'Lines')
     const parsedLines = Array.isArray(rawLines)
       ? rawLines.flatMap((l) => {
@@ -314,7 +325,7 @@ export function parseKitchenDockets(raw: unknown): KitchenDocket[] {
     if (parsedLines.length > 0 && lines.length === 0) continue
     out.push({
       transactionId,
-      transactionKey: String(transactionId),
+      transactionKey,
       source: 'OPEN_TABLE',
       tableNumber: num(pick(r, 'tableNumber', 'TableNumber')),
       tableName: str(pick(r, 'tableName', 'TableName')),
@@ -756,6 +767,38 @@ function docketAnchor(docket: KitchenDocket): string | null {
 }
 
 /**
+ * Merge open-table and straight tickets into one chronological board: oldest
+ * first by the wall-clock anchor (`opened`, else earliest line `addedAt`),
+ * unparseable anchors last, with a stable tiebreak (source, transaction key,
+ * original order). Never calls `new Date()` on the unzoned wall-clock stamps.
+ */
+export function sortDocketsOldestFirst<T extends KitchenDocket>(dockets: readonly T[]): T[] {
+  return dockets
+    .map((docket, index) => ({
+      docket,
+      index,
+      ms: wallClockMs(docketAnchor(docket)),
+      sourceRank: docketSourceOf(docket) === 'OPEN_TABLE' ? 0 : 1,
+      key: docketTransactionKey(docket),
+    }))
+    .sort((a, b) => {
+      if (a.ms === null && b.ms === null) {
+        // Both unparseable: fall through to the stable tiebreak below.
+      } else if (a.ms === null) {
+        return 1
+      } else if (b.ms === null) {
+        return -1
+      } else if (a.ms !== b.ms) {
+        return a.ms - b.ms
+      }
+      if (a.sourceRank !== b.sourceRank) return a.sourceRank - b.sourceRank
+      if (a.key !== b.key) return a.key < b.key ? -1 : 1
+      return a.index - b.index
+    })
+    .map((entry) => entry.docket)
+}
+
+/**
  * Summarise open kitchen dockets for the dashboard widget (#372).
  * All timestamps are unzoned venue wall-clock strings — the age floors at 0
  * and never calls `new Date(docket.opened)`. `nowStamp` is the venue-local
@@ -907,9 +950,11 @@ export function docketDishLines(
 }
 
 /**
- * A straight-sale ticket hides once every dish line is SERVED (anti-reshow of
- * completed table-0 receipts still inside the vendor window). A receipt with
- * no dish lines has nothing to cook, so it hides too.
+ * A straight-sale ticket is complete once every dish line is SERVED (instructions
+ * ignored). The client hides completed straight tickets from ALL/OPEN and shows
+ * them under DONE so SERVED can be tapped again to undo; the server returns them
+ * so the undo affordance exists. A receipt with no dish lines has nothing to
+ * cook and is treated as complete too.
  */
 export function shouldHideStraightDocket(docket: Pick<KitchenDocket, 'lines'>): boolean {
   const dishes = docketDishLines(docket)

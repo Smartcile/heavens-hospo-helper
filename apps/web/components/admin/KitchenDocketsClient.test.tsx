@@ -510,7 +510,11 @@ describe('KitchenDocketsClient KVS (#396)', () => {
     expect(screen.queryByText(/^BY /)).toBeNull()
   })
 
-  it('hides a straight ticket as soon as its last dish line is SERVED', async () => {
+  it('keeps a straight ticket visible while the final SERVED PATCH is in flight, then hides it from ALL once confirmed', async () => {
+    let resolvePatch!: (value: Response) => void
+    const pending = new Promise<Response>((resolve) => {
+      resolvePatch = resolve
+    })
     const ticket = straightTicket({
       lines: [
         {
@@ -555,7 +559,24 @@ describe('KitchenDocketsClient KVS (#396)', () => {
     })
     globalThis.fetch = mockGetAndPatch(
       straightPayload({ straightDockets: [ticket] }),
-      () => ({
+      () => pending,
+    )
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('TEA')).toBeTruthy())
+    const group = screen.getByRole('group', { name: 'STATUS TEA' })
+    fireEvent.click(within(group).getByRole('button', { name: 'SERVED' }))
+
+    // Optimistic SERVED is shown, but the ticket must not vanish before the
+    // PATCH confirms.
+    await waitFor(() =>
+      expect(within(group).getByRole('button', { name: 'SERVED' }).getAttribute('aria-pressed')).toBe('true'),
+    )
+    expect(screen.getByText('COUNTER / TAKEAWAY')).toBeTruthy()
+    expect(screen.getByText('TEA')).toBeTruthy()
+
+    await act(async () => {
+      resolvePatch({
         ok: true,
         status: 200,
         json: () =>
@@ -567,16 +588,122 @@ describe('KitchenDocketsClient KVS (#396)', () => {
             statusAt: '2026-10-27T05:05:00.000Z',
             byName: 'JANE',
           }),
-      } as unknown as Response),
-    )
-
-    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
-    await waitFor(() => expect(screen.getByText('TEA')).toBeTruthy())
-    const group = screen.getByRole('group', { name: 'STATUS TEA' })
-    fireEvent.click(within(group).getByRole('button', { name: 'SERVED' }))
+      } as Response)
+      await pending
+    })
 
     await waitFor(() => expect(screen.queryByText('COUNTER / TAKEAWAY')).toBeNull())
     expect(screen.getByText('SMITH')).toBeTruthy()
+  })
+
+  it('keeps a straight ticket visible and rolls back when the final SERVED PATCH fails', async () => {
+    const ticket = straightTicket()
+    globalThis.fetch = mockGetAndPatch(straightPayload({ straightDockets: [ticket] }), () => ({
+      ok: false,
+      status: 500,
+      json: () => Promise.resolve({ error: 'SAVE FAILED' }),
+    } as unknown as Response))
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FLAT WHITE')).toBeTruthy())
+    const group = screen.getByRole('group', { name: 'STATUS FLAT WHITE' })
+    fireEvent.click(within(group).getByRole('button', { name: 'SERVED' }))
+
+    await waitFor(() => expect(screen.getByText('SAVE FAILED')).toBeTruthy())
+    expect(screen.getByText('COUNTER / TAKEAWAY')).toBeTruthy()
+    expect(screen.getByText('FLAT WHITE')).toBeTruthy()
+    expect(within(group).getByRole('button', { name: 'SERVED' }).getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('shows a completed straight ticket under DONE and undoes it back to OPEN when SERVED is tapped again', async () => {
+    const completed = straightTicket({
+      lines: [
+        {
+          detailId: 1,
+          lineKey: '1',
+          addedAt: '2026-10-27 17:55:00',
+          inventoryCode: 'COFFEE',
+          description: 'FLAT WHITE',
+          quantity: 1,
+          value: 6,
+          seat: null,
+          clerk: 3,
+          printGroup: 'DRINKS',
+          pluText: '',
+          system: false,
+          instruction: false,
+          status: 'SERVED',
+          statusAt: '2026-10-27T05:00:00.000Z',
+          statusById: null,
+          statusByName: null,
+        },
+      ],
+    })
+    let patchBody: Record<string, unknown> | null = null
+    globalThis.fetch = mockGetAndPatch(
+      straightPayload({ straightDockets: [completed] }),
+      () => ({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({
+            source: 'STRAIGHT',
+            transactionId: '501',
+            lineKey: '1',
+            status: 'PENDING',
+            statusAt: null,
+            byName: null,
+          }),
+      } as unknown as Response),
+      (body) => {
+        patchBody = body
+      },
+    )
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SMITH')).toBeTruthy())
+    // Completed straight tickets are hidden from ALL (and OPEN).
+    expect(screen.queryByText('COUNTER / TAKEAWAY')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'DONE' }))
+    expect(screen.getByText('COUNTER / TAKEAWAY')).toBeTruthy()
+    const group = screen.getByRole('group', { name: 'STATUS FLAT WHITE' })
+    const servedButton = within(group).getByRole('button', { name: 'SERVED' })
+    expect(servedButton.getAttribute('aria-pressed')).toBe('true')
+
+    fireEvent.click(servedButton)
+    await waitFor(() => expect(patchBody).not.toBeNull())
+    expect(patchBody).toEqual({
+      venueId: 'v1',
+      source: 'STRAIGHT',
+      transactionId: '501',
+      lineKey: '1',
+      status: 'PENDING',
+    })
+
+    // Once the undo is confirmed the ticket leaves DONE and returns to OPEN.
+    await waitFor(() => expect(screen.queryByText('FLAT WHITE')).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'OPEN' }))
+    expect(screen.getByText('COUNTER / TAKEAWAY')).toBeTruthy()
+    expect(screen.getByText('FLAT WHITE')).toBeTruthy()
+  })
+
+  it('merges open and straight tickets oldest-first by their wall-clock anchor', async () => {
+    globalThis.fetch = mockFetch(straightPayload())
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('COUNTER / TAKEAWAY')).toBeTruthy())
+
+    // Table 3 (17:45) < COUNTER / TAKEAWAY (17:55) < SMITH (18:03).
+    const table3 = screen.getByText('Table 3')
+    const straight = screen.getByText('COUNTER / TAKEAWAY')
+    const smith = screen.getByText('SMITH')
+    expect(
+      table3.compareDocumentPosition(straight) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      straight.compareDocumentPosition(smith) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
   })
 
   it('filters tickets by station and by ALL / OPEN / DONE', async () => {

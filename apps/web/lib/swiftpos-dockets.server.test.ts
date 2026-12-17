@@ -291,6 +291,7 @@ describe('loadKitchenDockets dual feed (#396)', () => {
       CONNECTION,
       expect.any(String),
       expect.any(String),
+      expect.objectContaining({ signal: expect.anything() }),
     )
     expect(result.dockets[0]).toMatchObject({ source: 'OPEN_TABLE', transactionKey: '9001' })
     expect(result.straightDockets).toHaveLength(1)
@@ -320,7 +321,43 @@ describe('loadKitchenDockets dual feed (#396)', () => {
       CONNECTION,
       '2026-12-14 12:00',
       '2026-12-15 12:00',
+      expect.objectContaining({ signal: expect.anything() }),
     )
+  })
+
+  it('runs open dockets, paid paging and the health probe concurrently (#415)', async () => {
+    let resolveOpen!: (value: unknown) => void
+    mocks.fetchKitchenDockets.mockReturnValue(
+      new Promise((resolve) => {
+        resolveOpen = resolve
+      }),
+    )
+
+    const pending = loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    // All three vendor reads have started before the open feed resolves.
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchPaidDockets).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledTimes(1)
+
+    resolveOpen([{ transactionId: 9001, tableNumber: 12, lines: [] }])
+    const result = await pending
+    expect(result.dockets).toHaveLength(1)
+  })
+
+  it('still rejects and skips the cache when the open feed fails while paid/health settle (#415)', async () => {
+    mocks.fetchKitchenDockets.mockRejectedValue(new Error('open feed exploded'))
+
+    await expect(loadKitchenDockets({ ...baseInput, now: () => nowMs })).rejects.toThrow(
+      'open feed exploded',
+    )
+    expect(mocks.fetchPaidDockets).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledTimes(1)
+
+    // Not cached: the next call retries the vendor.
+    mocks.fetchKitchenDockets.mockResolvedValue([{ transactionId: 9001, tableNumber: 12, lines: [] }])
+    const next = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(next.cached).toBe(false)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(2)
   })
 
   it('soft-fails the paid source on a 500/404 and still returns open dockets', async () => {
@@ -397,7 +434,7 @@ describe('loadKitchenDockets dual feed (#396)', () => {
     })
   })
 
-  it('hides a straight ticket once every dish line is SERVED, ignoring instructions', async () => {
+  it('keeps a completed straight ticket in straightDockets so the client can show it under DONE for undo (#415)', async () => {
     const ticket = straightReceipt({
       lines: [
         {
@@ -447,8 +484,17 @@ describe('loadKitchenDockets dual feed (#396)', () => {
     )
 
     const result = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
-    expect(result.straightDockets).toEqual([])
     expect(result.straight.available).toBe(true)
+    expect(result.straightDockets).toHaveLength(1)
+    expect(result.straightDockets[0]).toMatchObject({
+      transactionKey: '501',
+      source: 'STRAIGHT',
+    })
+    expect(result.straightDockets[0].lines[0]).toMatchObject({ status: 'SERVED' })
+    expect(result.straightDockets[0].lines[1]).toMatchObject({
+      instruction: true,
+      status: 'PENDING',
+    })
   })
 
   it('keeps an open-table ticket even when every dish line is SERVED', async () => {

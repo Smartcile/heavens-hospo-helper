@@ -16,6 +16,7 @@ import {
   parseKitchenDockets,
   parsePaidDocketsPage,
   type KitchenDocket,
+  type PaidDocketsPage,
 } from '@/lib/swiftpos-dockets'
 import {
   parseGroupedSales,
@@ -134,13 +135,22 @@ async function throwHttpError(res: Response): Promise<never> {
   throw new SwiftPosHttpError(res.status, `${statusText}${detail ? ` — ${detail}` : ''}`)
 }
 
-/** One GET with the connection's Bearer header. The token is never in the URL. */
-async function getJson(value: SwiftPosConnection | string, path: string): Promise<unknown> {
+/**
+ * One GET with the connection's Bearer header. The token is never in the URL.
+ * An optional caller signal (e.g. a paging deadline) is combined with the
+ * per-request timeout so either can abort the fetch.
+ */
+async function getJson(
+  value: SwiftPosConnection | string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<unknown> {
   const connection = asSwiftPosConnection(value)
   const base = connection.baseUrl.replace(/\/+$/, '')
+  const timeout = AbortSignal.timeout(TIMEOUT_MS)
   const res = await fetch(`${base}${path}`, {
     headers: { Accept: 'application/json', ...swiftPosAuthHeaders(connection) },
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     cache: 'no-store',
   })
   if (!res.ok) await throwHttpError(res)
@@ -295,46 +305,80 @@ export async function fetchKitchenDockets(
 export interface PaidDocketsFetch {
   rows: KitchenDocket[]
   clearedBefore: string | null
-  /** True when the page cap was hit before `hasMore` went false. */
+  /** True when the page cap or deadline was hit before `hasMore` went false. */
   truncated: boolean
   pages: number
   total: number
+}
+
+export interface PaidDocketsFetchOptions {
+  /** Overall paging deadline; on abort, collected rows are returned truncated. */
+  signal?: AbortSignal
 }
 
 /**
  * Completed table-0 / straight sales from SwiftDOSnet's
  * `GET /api/table-tracking/paid-dockets` (#396). Read-only GET only — never
  * sends `includeCleared` and never calls `/clear` or `/restore`. Pages
- * 100/page up to a bounded cap and reports `truncated` rather than shipping an
- * unbounded list. `from` / `to` are unzoned venue-local `yyyy-MM-dd HH:mm`
- * strings from `paidDocketWindow`.
+ * 100/page up to a bounded cap, dedupes receipts by `transactionKey`, stops
+ * paging when a page yields no new receipts (guards a vendor ignoring `page`),
+ * and returns collected rows as `truncated` when the optional deadline signal
+ * aborts rather than stalling. `from` / `to` are unzoned venue-local
+ * `yyyy-MM-dd HH:mm` strings from `paidDocketWindow`.
  */
 export async function fetchPaidDockets(
   value: SwiftPosConnection | string,
   from: string,
   to: string,
+  options: PaidDocketsFetchOptions = {},
 ): Promise<PaidDocketsFetch> {
   const rows: KitchenDocket[] = []
+  const seen = new Set<string>()
   let clearedBefore: string | null = null
   let truncated = false
   let total = 0
   let pages = 0
 
   for (let page = 1; page <= PAID_DOCKETS_MAX_PAGES; page++) {
+    if (options.signal?.aborted) {
+      truncated = true
+      break
+    }
     const params = new URLSearchParams()
     if (from) params.set('from', from)
     if (to) params.set('to', to)
     params.set('limit', String(PAID_DOCKETS_PAGE_SIZE))
     params.set('page', String(page))
-    const parsed = parsePaidDocketsPage(
-      await getJson(value, `/api/table-tracking/paid-dockets?${params.toString()}`),
-    )
+    let parsed: PaidDocketsPage
+    try {
+      parsed = parsePaidDocketsPage(
+        await getJson(
+          value,
+          `/api/table-tracking/paid-dockets?${params.toString()}`,
+          options.signal,
+        ),
+      )
+    } catch (error) {
+      // The deadline is best-effort: return what we collected, flagged truncated.
+      if (options.signal?.aborted) {
+        truncated = true
+        break
+      }
+      throw error
+    }
     pages = page
-    rows.push(...parsed.rows)
+    let newRows = 0
+    for (const row of parsed.rows) {
+      const key = row.transactionKey?.trim() || String(row.transactionId)
+      if (seen.has(key)) continue
+      seen.add(key)
+      rows.push(row)
+      newRows += 1
+    }
     total = Math.max(total, parsed.total, rows.length)
     if (parsed.clearedBefore) clearedBefore = parsed.clearedBefore
     if (!parsed.hasMore) break
-    if (parsed.rows.length === 0) break
+    if (newRows === 0) break
     if (page === PAID_DOCKETS_MAX_PAGES) truncated = true
   }
 
