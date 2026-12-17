@@ -769,3 +769,145 @@ describe('SettingsClient — calendar import', () => {
     expect(screen.getByDisplayValue(LINK)).toBeTruthy()
   })
 })
+
+describe('SettingsClient — food safety temperature picker (#498)', () => {
+  const VENUE = {
+    id: 'v1',
+    name: 'TEST VENUE',
+    loadedRosterUrl: null,
+    googleCalendarUrl: null,
+    icalFeedUrl: null,
+    calendarImportEnabled: true,
+    externalRefreshMinutes: 0,
+    availabilityLockDays: 0,
+    availabilityCutoff: null,
+    availabilityPresets: null,
+    workerSessionTimeoutMinutes: 15,
+    staffCanDeleteAvailabilityComments: false,
+    sharingEnabled: false,
+    foodSafetyTemperaturePicker: null as unknown,
+  }
+
+  function response(body: unknown, status = 200) {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    } as Response
+  }
+
+  function installFetchMock(
+    venueOverrides: Record<string, unknown> = {},
+    putStatus = 200,
+    putError?: string,
+  ) {
+    const storedVenue = { ...VENUE, ...venueOverrides }
+    return vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url === '/api/admin/venues' && method === 'GET') return response([storedVenue])
+      if (url.startsWith('/api/admin/venues/') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body))
+        if (putStatus >= 400) return response({ error: putError ?? 'SAVE FAILED' }, putStatus)
+        return response({ ...storedVenue, ...body })
+      }
+      if (url.startsWith('/api/admin/api-keys')) return response([])
+      if (url.startsWith('/api/admin/settings/demo-venue')) return response({ venue: null })
+      return response({})
+    })
+  }
+
+  function section() {
+    const heading = screen.getByRole('heading', { name: 'FOOD SAFETY TEMPERATURE' })
+    return heading.closest('div') as HTMLElement
+  }
+
+  beforeEach(() => {
+    mocks.push.mockClear()
+    mocks.params = new URLSearchParams()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows the defaults and saves the four GENERAL fields', async () => {
+    const fetchMock = installFetchMock()
+    render(<SettingsClient {...props} />)
+    await screen.findByText('FOOD SAFETY TEMPERATURE')
+
+    const def = within(section()).getByLabelText('Default temperature') as HTMLInputElement
+    const min = within(section()).getByLabelText('Minimum temperature') as HTMLInputElement
+    const max = within(section()).getByLabelText('Maximum temperature') as HTMLInputElement
+    const step = within(section()).getByLabelText('Temperature step') as HTMLInputElement
+    expect(def.value).toBe('4.5')
+    expect(min.value).toBe('0')
+    expect(max.value).toBe('10')
+    expect(step.value).toBe('0.5')
+
+    fireEvent.change(def, { target: { value: '2.5' } })
+    fireEvent.change(min, { target: { value: '1' } })
+    fireEvent.change(max, { target: { value: '6' } })
+    fireEvent.change(step, { target: { value: '0.25' } })
+    fireEvent.click(within(section()).getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/venues/v1' &&
+          (init as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+        foodSafetyTemperaturePicker: { defaultC: 2.5, minC: 1, maxC: 6, stepC: 0.25 },
+      })
+    })
+    expect(await within(section()).findByText('SAVED')).toBeTruthy()
+  })
+
+  it('shows the saved venue values on load', async () => {
+    installFetchMock({
+      foodSafetyTemperaturePicker: { defaultC: 3, minC: 1, maxC: 5, stepC: 0.5 },
+    })
+    render(<SettingsClient {...props} />)
+    await screen.findByText('FOOD SAFETY TEMPERATURE')
+    await waitFor(() =>
+      expect((within(section()).getByLabelText('Default temperature') as HTMLInputElement).value).toBe('3'),
+    )
+    expect((within(section()).getByLabelText('Minimum temperature') as HTMLInputElement).value).toBe('1')
+    expect((within(section()).getByLabelText('Maximum temperature') as HTMLInputElement).value).toBe('5')
+    expect((within(section()).getByLabelText('Temperature step') as HTMLInputElement).value).toBe('0.5')
+  })
+
+  it('blocks invalid values client-side and surfaces a server error', async () => {
+    const fetchMock = installFetchMock({}, 422, 'TEMPERATURE PICKER DEFAULT MUST BE WITHIN MIN AND MAX')
+    render(<SettingsClient {...props} />)
+    await screen.findByText('FOOD SAFETY TEMPERATURE')
+
+    const def = within(section()).getByLabelText('Default temperature') as HTMLInputElement
+    const min = within(section()).getByLabelText('Minimum temperature') as HTMLInputElement
+
+    fireEvent.change(def, { target: { value: '' } })
+    fireEvent.click(within(section()).getByRole('button', { name: 'SAVE' }))
+    expect(await within(section()).findByText('ENTER NUMBERS FOR DEFAULT, MIN, MAX AND STEP')).toBeTruthy()
+
+    fireEvent.change(def, { target: { value: '4.5' } })
+    fireEvent.change(min, { target: { value: '20' } })
+    fireEvent.click(within(section()).getByRole('button', { name: 'SAVE' }))
+    expect(await within(section()).findByText('MIN MUST BE BELOW MAX')).toBeTruthy()
+
+    fireEvent.change(min, { target: { value: '0' } })
+    fireEvent.click(within(section()).getByRole('button', { name: 'SAVE' }))
+    expect(
+      await within(section()).findByText('TEMPERATURE PICKER DEFAULT MUST BE WITHIN MIN AND MAX'),
+    ).toBeTruthy()
+    expect(
+      fetchMock.mock.calls.filter(
+        ([url, init]) =>
+          String(url).startsWith('/api/admin/venues/') &&
+          (init as RequestInit | undefined)?.method === 'PUT',
+      ),
+    ).toHaveLength(1)
+  })
+})

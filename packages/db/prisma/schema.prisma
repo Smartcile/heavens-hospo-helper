@@ -576,6 +576,11 @@ model Venue {
   // from /w/food-safety; turning it off hides the worker tile and the worker
   // API rejects without deleting existing records.
   workerFoodSafetyEnabled Boolean @default(false)
+  // Worker food-safety quick temperature picker (#498): chilled band
+  // `{ defaultC, minC, maxC, stepC }` edited in Settings -> GENERAL. Null =
+  // defaults (4.5 / 0 / 10 / 0.5). The freezer band (-25..-15, default -18) is
+  // fixed in code and the picker only shows on FRIDGE_TEMP records.
+  foodSafetyTemperaturePicker Json?
   // Geo-fence for timeclock punches (centre point + allowed radius in metres).
   // Null means geo-fencing is off for this venue.
   geoLat                 Float?

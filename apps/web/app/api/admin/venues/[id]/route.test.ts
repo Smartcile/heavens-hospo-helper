@@ -469,6 +469,62 @@ describe('PUT /api/admin/venues/[id] — worker food-safety screen toggle (#406)
   })
 })
 
+describe('PUT /api/admin/venues/[id] — worker food-safety temperature picker (#498)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  const SETTING = { defaultC: 2.5, minC: 1, maxC: 6, stepC: 0.25 }
+
+  it('saves a valid picker setting and returns the stored value in the venue response', async () => {
+    mocks.venueUpdate.mockResolvedValue({
+      id: 'venue-1',
+      foodSafetyTemperaturePicker: SETTING,
+    })
+    const res = await PUT(request({ foodSafetyTemperaturePicker: SETTING }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ foodSafetyTemperaturePicker: SETTING })
+    expect((await res.json()).foodSafetyTemperaturePicker).toEqual(SETTING)
+  })
+
+  it('null clears the setting back to the defaults', async () => {
+    const res = await PUT(request({ foodSafetyTemperaturePicker: null }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ foodSafetyTemperaturePicker: 'DbNull' })
+  })
+
+  it('leaves the setting untouched when omitted', async () => {
+    await PUT(request({ loadedRosterUrl: 'https://example.org/roster' }), params)
+    expect(lastData()).not.toHaveProperty('foodSafetyTemperaturePicker')
+  })
+
+  it('rejects malformed and out-of-range payloads with 422 and writes nothing', async () => {
+    const invalid: [unknown, string][] = [
+      ['not-an-object', 'OBJECT OR NULL'],
+      [{ defaultC: 4.5, minC: 0, maxC: 10 }, 'MUST BE NUMBERS'],
+      [{ defaultC: 4.5, minC: 10, maxC: 0, stepC: 0.5 }, 'MIN MUST BE BELOW MAX'],
+      [{ defaultC: 4.5, minC: 0, maxC: 10, stepC: 0 }, 'STEP MUST BE GREATER THAN 0'],
+      [{ defaultC: 20, minC: 0, maxC: 10, stepC: 0.5 }, 'DEFAULT MUST BE WITHIN MIN AND MAX'],
+    ]
+    for (const [payload, message] of invalid) {
+      const res = await PUT(request({ foodSafetyTemperaturePicker: payload }), params)
+      expect(res.status).toBe(422)
+      expect((await res.json()).error).toContain(message)
+    }
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it("lets the venue's own manager save the setting", async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+    })
+    const res = await PUT(request({ foodSafetyTemperaturePicker: SETTING }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ foodSafetyTemperaturePicker: SETTING })
+  })
+})
+
 describe('PUT /api/admin/venues/[id] — council form contact/signatory settings (#434)', () => {
   function lastData(): Record<string, unknown> {
     const calls = mocks.venueUpdate.mock.calls

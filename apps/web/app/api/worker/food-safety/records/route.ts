@@ -69,6 +69,9 @@ export async function GET(req: NextRequest) {
     types: [...WORKER_FOOD_SAFETY_RECORD_TYPES],
     today: access.today,
     options,
+    // Resolved venue quick temperature picker (#498): the phone never calls an
+    // admin route or trusts a local default.
+    temperaturePicker: access.temperaturePicker,
   })
 }
 

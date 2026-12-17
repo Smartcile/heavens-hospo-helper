@@ -31,6 +31,7 @@ const GET_DATA = {
     inventoryItems: [],
     methods: [],
   },
+  temperaturePicker: { defaultC: 4.5, minC: 0, maxC: 10, stepC: 0.5 },
 }
 
 function json(data: unknown, status = 200): Response {
@@ -64,7 +65,7 @@ function installFetch(
       if (opts.getStatus && opts.getStatus >= 400) {
         return json(opts.getBody ?? { error: 'LOAD FAILED' }, opts.getStatus)
       }
-      return json(GET_DATA)
+      return json(opts.getBody ?? GET_DATA)
     }
     return json({})
   })
@@ -177,5 +178,127 @@ describe('WorkerFoodSafetyClient (#406)', () => {
     expect(
       await screen.findByText('FOOD SAFETY RECORDS ARE NOT ENABLED FOR THIS VENUE'),
     ).toBeTruthy()
+  })
+})
+
+describe('WorkerFoodSafetyClient — quick temperature picker (#498)', () => {
+  const tempInput = () => screen.getByLabelText('TEMPERATURE') as HTMLInputElement
+  const liveVerdict = () => screen.getByText('LIVE VERDICT').parentElement as HTMLElement
+
+  async function renderAndOpenFridge(opts: Parameters<typeof installFetch>[0] = {}) {
+    const tools = installFetch(opts)
+    render(<WorkerFoodSafetyClient />)
+    await waitFor(() => expect(screen.getByText('FRIDGE 1 · 3°C')).toBeDefined())
+    await openFridgeForm()
+    return tools
+  }
+
+  it('seeds a new FRIDGE_TEMP with the 4.5 default so SAVE is one tap', async () => {
+    const { calls } = await renderAndOpenFridge()
+
+    expect(tempInput().value).toBe('4.5')
+    expect(screen.getByRole('button', { name: '4.5' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '0' })).toBeDefined()
+    expect(screen.getByRole('button', { name: '9.5' })).toBeDefined()
+    expect(screen.getByRole('button', { name: '10' })).toBeDefined()
+    expect(liveVerdict().textContent).toContain('PASS')
+
+    fireEvent.change(screen.getByLabelText('FRIDGE / FREEZER'), { target: { value: 'FRIDGE 1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE CHECK' }))
+
+    await waitFor(() => expect(calls.some((call) => call.method === 'POST')).toBe(true))
+    const post = calls.find((call) => call.method === 'POST')
+    expect(post?.body).toEqual({
+      type: 'FRIDGE_TEMP',
+      recordDate: '2026-12-15',
+      recordTime: null,
+      notes: null,
+      data: { fridgeName: 'FRIDGE 1', temperatureC: 4.5 },
+      methodId: null,
+      supplierId: null,
+      staffId: null,
+      menuItemId: null,
+      inventoryItemId: null,
+    })
+  })
+
+  it('tapping a chip updates the numeric input and live verdict; typing an off-step value still saves', async () => {
+    const { calls } = await renderAndOpenFridge()
+    fireEvent.change(screen.getByLabelText('FRIDGE / FREEZER'), { target: { value: 'FRIDGE 1' } })
+
+    fireEvent.click(screen.getByRole('button', { name: '7.5' }))
+    expect(tempInput().value).toBe('7.5')
+    expect(screen.getByRole('button', { name: '7.5' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '4.5' }).getAttribute('aria-pressed')).toBe('false')
+    expect(liveVerdict().textContent).toContain('FAIL')
+
+    // Free typing is never blocked — an off-step value still saves.
+    fireEvent.change(tempInput(), { target: { value: '6.3' } })
+    expect(screen.getByRole('button', { name: '6.5' }).getAttribute('aria-pressed')).toBe('false')
+    fireEvent.change(tempInput(), { target: { value: '3.3' } })
+    expect(liveVerdict().textContent).toContain('PASS')
+    const chipGroup = screen.getByRole('group', { name: 'Quick temperature values' })
+    expect(chipGroup.querySelectorAll('button[aria-pressed="true"]')).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE CHECK' }))
+    await waitFor(() => expect(calls.some((call) => call.method === 'POST')).toBe(true))
+    const post = calls.find((call) => call.method === 'POST')
+    expect((post?.body as { data: Record<string, unknown> }).data).toEqual({
+      fridgeName: 'FRIDGE 1',
+      temperatureC: 3.3,
+    })
+  })
+
+  it('steps by 0.5 with the − and + buttons', async () => {
+    await renderAndOpenFridge()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Increase temperature' }))
+    expect(tempInput().value).toBe('5')
+    fireEvent.click(screen.getByRole('button', { name: 'Decrease temperature' }))
+    expect(tempInput().value).toBe('4.5')
+    fireEvent.click(screen.getByRole('button', { name: 'Decrease temperature' }))
+    expect(tempInput().value).toBe('4')
+  })
+
+  it('CHILLED ↔ FREEZER swaps the default/range only while the value is untouched', async () => {
+    await renderAndOpenFridge()
+    const typeSelect = screen.getByLabelText('TYPE')
+
+    fireEvent.change(typeSelect, { target: { value: 'CHILLED' } })
+    expect(tempInput().value).toBe('4.5')
+    fireEvent.change(typeSelect, { target: { value: 'FREEZER' } })
+    expect(tempInput().value).toBe('-18')
+    expect(screen.getByRole('button', { name: '-18' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '-25' })).toBeDefined()
+    expect(screen.getByRole('button', { name: '-15' })).toBeDefined()
+    expect(screen.queryByRole('button', { name: '4.5' })).toBeNull()
+    expect(liveVerdict().textContent).toContain('PASS')
+
+    fireEvent.change(typeSelect, { target: { value: 'CHILLED' } })
+    expect(tempInput().value).toBe('4.5')
+
+    // A value the user typed is never overwritten by a type switch.
+    fireEvent.change(tempInput(), { target: { value: '3' } })
+    fireEvent.change(typeSelect, { target: { value: 'FREEZER' } })
+    expect(tempInput().value).toBe('3')
+    expect(liveVerdict().textContent).toContain('FAIL')
+  })
+
+  it('uses the venue picker block from the worker GET instead of a local default', async () => {
+    await renderAndOpenFridge({
+      getBody: {
+        ...GET_DATA,
+        temperaturePicker: { defaultC: 2.5, minC: 1, maxC: 5, stepC: 0.25 },
+      },
+    })
+
+    expect(tempInput().value).toBe('2.5')
+    expect(screen.getByRole('button', { name: '2.5' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '1' })).toBeDefined()
+    expect(screen.getByRole('button', { name: '5' })).toBeDefined()
+    expect(screen.queryByRole('button', { name: '0' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Increase temperature' }))
+    expect(tempInput().value).toBe('2.75')
   })
 })

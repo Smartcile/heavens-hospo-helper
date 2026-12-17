@@ -156,3 +156,18 @@ describe('GET /api/admin/venues — SwiftDOSnet token redaction', () => {
     })
   })
 })
+
+describe('GET /api/admin/venues — worker food-safety temperature picker (#498)', () => {
+  it('returns the stored picker setting (or null when unset)', async () => {
+    const picker = { defaultC: 2.5, minC: 1, maxC: 6, stepC: 0.25 }
+    mocks.venueFindMany.mockResolvedValue([
+      { id: 'v1', name: 'VENUE', foodSafetyTemperaturePicker: picker, departments: [] },
+      { id: 'v2', name: 'OTHER', foodSafetyTemperaturePicker: null, departments: [] },
+    ])
+    const res = await GET()
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body[0].foodSafetyTemperaturePicker).toEqual(picker)
+    expect(body[1].foodSafetyTemperaturePicker).toBeNull()
+  })
+})
