@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/Input'
 import { Panel } from '@/components/ui/Panel'
 import { GiftCardModal } from '@/components/admin/GiftCardModal'
 import { IssueGiftCardModal } from '@/components/admin/IssueGiftCardModal'
+import { GiftCardPosLinkPanel } from '@/components/admin/GiftCardPosLinkPanel'
 import { PdfDocumentView } from '@/components/ui/PdfDocumentView'
 
 interface GiftCard {
@@ -607,6 +608,9 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
           </Panel>
         </div>
       </div>
+
+      {/* Read-only SwiftPOS member link visibility (#540 Phase 1) */}
+      <GiftCardPosLinkPanel venueId={venueId} />
 
       {/* Bulk Create Modal */}
       {showBulk && (

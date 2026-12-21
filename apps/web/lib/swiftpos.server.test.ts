@@ -6,6 +6,7 @@ import {
   fetchGroupedSales,
   fetchKitchenDockets,
   fetchLookups,
+  fetchMembers,
   fetchPaidDockets,
   fetchProductSales,
   fetchProducts,
@@ -872,6 +873,130 @@ describe('fetchTimeClock (#397)', () => {
     await expect(fetchTimeClock(CONNECTION, '2026-12-16', '2026-12-16')).rejects.toThrow(
       /SALES DB OFFLINE/,
     )
+  })
+})
+
+describe('fetchMembers (#540 Phase 1)', () => {
+  const TOKEN = 'sdos_MembersToken1234'
+  const CONNECTION = {
+    baseUrl: 'http://swift:5080/',
+    authMode: 'TOKEN' as const,
+    authToken: TOKEN,
+  }
+
+  it('GETs /api/members with Bearer auth, no token in the URL, strips PII and nulls absent #85 fields', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = []
+    globalThis.fetch = vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      return Promise.resolve(
+        jsonResponse([
+          {
+            memberNumber: 20260001,
+            firstName: 'Alice',
+            surname: 'Secret',
+            membershipType: 3,
+            membershipTypeDescription: 'GIFT CARD',
+            membershipGroup: 1,
+            membershipGroupDescription: 'GIFT CARDS',
+            membershipStatus: 1,
+            email: 'alice@example.com',
+            mobile: '0211234567',
+            homePhone: '095551234',
+            address: '1 Private Road',
+          },
+        ]),
+      )
+    }) as unknown as typeof fetch
+
+    const members = await fetchMembers(CONNECTION)
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0].url).toBe('http://swift:5080/api/members')
+    expect(calls[0].url).not.toContain(TOKEN)
+    const headers = (calls[0].init?.headers ?? {}) as Record<string, string>
+    expect(headers.Authorization).toBe(`Bearer ${TOKEN}`)
+    expect(String(calls[0].init?.method ?? 'GET').toUpperCase()).toBe('GET')
+    expect(calls[0].init?.signal).toBeInstanceOf(AbortSignal)
+    expect(members).toEqual([
+      {
+        memberNumber: 20260001,
+        membershipType: 3,
+        membershipTypeDescription: 'GIFT CARD',
+        membershipGroup: 1,
+        membershipGroupDescription: 'GIFT CARDS',
+        membershipStatus: 1,
+        accountBalance: null,
+        accountTotalSales: null,
+        accountLastSale: null,
+      },
+    ])
+    const text = JSON.stringify(members)
+    expect(text).not.toContain('Alice')
+    expect(text).not.toContain('Secret')
+    expect(text).not.toContain('alice@example.com')
+    expect(text).not.toContain('0211234567')
+    expect(text).not.toContain('095551234')
+    expect(text).not.toContain('1 Private Road')
+  })
+
+  it('parses the additive #85 fields and tolerates partial/malformed rows', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(
+        jsonResponse([
+          { memberNumber: 'bad' },
+          null,
+          {
+            memberNumber: 20260002,
+            membershipType: 4,
+            membershipStatus: 0,
+            accountBalance: 25.5,
+            accountTotalSales: '100.25',
+            accountLastSale: '2026-12-01T09:30:00',
+          },
+        ]),
+      ),
+    ) as unknown as typeof fetch
+
+    const members = await fetchMembers('http://swift:5080')
+
+    expect(members).toHaveLength(1)
+    expect(members[0]).toMatchObject({
+      memberNumber: 20260002,
+      membershipType: 4,
+      membershipStatus: 0,
+      accountBalance: 25.5,
+      accountTotalSales: 100.25,
+      accountLastSale: '2026-12-01T09:30:00',
+    })
+  })
+
+  it('maps 401 to the shared auth failure and surfaces vendor problem detail on 500', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ error: 'AUTH_INVALID' }, 401)),
+    ) as unknown as typeof fetch
+    const authFailure = await fetchMembers(CONNECTION).catch((e: unknown) => e)
+    expect(authFailure).toBeInstanceOf(SwiftPosHttpError)
+    expect(isSwiftPosAuthFailure(authFailure)).toBe(true)
+    expect(swiftPosFailureResponse(authFailure).body.error).toBe(SWIFTPOS_AUTH_FAILED_MESSAGE)
+
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(
+        jsonResponse({ title: 'Members are unavailable', detail: 'LIVE SQL OFFLINE' }, 500),
+      ),
+    ) as unknown as typeof fetch
+    await expect(fetchMembers(CONNECTION)).rejects.toThrow(/LIVE SQL OFFLINE/)
+  })
+
+  it('propagates a timeout/abort instead of returning a partial member list', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.reject(
+        Object.assign(new Error('The operation was aborted due to timeout'), {
+          name: 'TimeoutError',
+        }),
+      ),
+    ) as unknown as typeof fetch
+
+    await expect(fetchMembers(CONNECTION)).rejects.toThrow(/timeout/i)
   })
 })
 
