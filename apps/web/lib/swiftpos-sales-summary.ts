@@ -25,6 +25,11 @@ import {
   type MasterGroupAttributionStatus,
 } from './swiftpos-master-groups'
 import {
+  normalisePendingSales,
+  normaliseSwiftPosExcludedTableNumbers,
+  type PendingSalesSummary,
+} from './swiftpos-pending-sales'
+import {
   allVenuesComplete,
   allVenuesPartial,
   allVenuesTruncated,
@@ -81,6 +86,8 @@ export interface SwiftPosSalesSummaryView {
   locationScope?: SwiftPosLocationScopeInfo
   /** Additive master-group attribution metadata (#552); absent on older servers. */
   masterGroupAttribution?: MasterGroupAttributionStatus
+  /** Additive PENDING SALES block (#558); absent on older servers. */
+  pendingSales?: PendingSalesSummary
   /** Additive pace/hourly/budget block returned only when requested with `?pace=1` (#370). */
   pace?: SalesPacePayload
 }
@@ -250,6 +257,7 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
   const appliedLocations = normaliseAppliedLocationIds(o.appliedLocations)
   const locationScope = normaliseLocationScope(o.locationScope)
   const masterGroupAttribution = normaliseMasterGroupAttributionStatus(o.masterGroupAttribution)
+  const pendingSales = normalisePendingSales(o.pendingSales)
   return {
     venueId: text(o.venueId),
     venueName: text(o.venueName),
@@ -268,6 +276,7 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
     ...(appliedLocations.length > 0 ? { appliedLocations } : {}),
     ...(locationScope ? { locationScope } : {}),
     ...(masterGroupAttribution ? { masterGroupAttribution } : {}),
+    ...(pendingSales ? { pendingSales } : {}),
     ...(pace ? { pace } : {}),
   }
 }
@@ -360,6 +369,116 @@ export function summariseAllVenuesSalesPace(
     totalBudget,
     todayAchievementPercent,
     monthToDate,
+  }
+}
+
+const PENDING_FRESHNESS_RANK: Record<PendingSalesSummary['freshness']['level'], number> = {
+  LIVE: 0,
+  SNAPSHOT: 1,
+  UNKNOWN: 2,
+  STALE: 3,
+}
+
+function combinePendingFreshness(
+  blocks: readonly PendingSalesSummary[],
+): PendingSalesSummary['freshness'] {
+  let chosen = blocks[0].freshness
+  let rank = PENDING_FRESHNESS_RANK[chosen.level] ?? 0
+  for (const block of blocks.slice(1)) {
+    const nextRank = PENDING_FRESHNESS_RANK[block.freshness.level] ?? 0
+    if (nextRank > rank) {
+      chosen = block.freshness
+      rank = nextRank
+    }
+  }
+  return chosen
+}
+
+/**
+ * Combined ALL VENUES PENDING SALES block (#558) computed client-side from
+ * OK, non-shared venue rows (same double-count rule as the combined totals).
+ * Returns null when no contributing venue carries a `pendingSales` block, so
+ * legacy ALL VENUES payloads render unchanged.
+ */
+export function combineAllVenuesPendingSales(
+  rows: readonly SwiftPosSalesAllVenuesRow[],
+): PendingSalesSummary | null {
+  const contributing = rows.flatMap((row) =>
+    row.state === 'OK' && !row.sharedFrom && row.view.pendingSales
+      ? [{ view: row.view, pending: row.view.pendingSales }]
+      : [],
+  )
+  if (contributing.length === 0) return null
+  const available = contributing.filter((entry) => entry.pending.available)
+  const failed = contributing.filter((entry) => !entry.pending.available)
+  const excludedTableNumbers = normaliseSwiftPosExcludedTableNumbers(
+    contributing.flatMap((entry) => entry.pending.excludedTableNumbers),
+  )
+  if (available.length === 0) {
+    const first = failed[0].pending
+    return {
+      available: false,
+      ...(first.error ? { error: first.error } : {}),
+      total: 0,
+      tableCount: 0,
+      excludedTotal: 0,
+      excludedTableCount: 0,
+      excludedTableNumbers,
+      noLocationCount: 0,
+      tables: [],
+      fetchedAt: null,
+      freshness: combinePendingFreshness(failed.map((entry) => entry.pending)),
+    }
+  }
+  const tables = available.flatMap(({ view, pending }) => {
+    const venueLabel = view.venueName || view.venueId
+    return pending.tables.map((table) => ({
+      ...table,
+      tableKey: `${view.venueId || venueLabel}:${table.tableKey}`,
+      label: venueLabel ? `${venueLabel} · ${table.label}` : table.label,
+    }))
+  })
+  tables.sort((a, b) => {
+    const aOpened = a.opened.trim()
+    const bOpened = b.opened.trim()
+    if (aOpened !== bOpened) {
+      if (!aOpened) return 1
+      if (!bOpened) return -1
+      return aOpened < bOpened ? -1 : 1
+    }
+    return a.label.localeCompare(b.label)
+  })
+  const fetchedTimes = available
+    .map((entry) => entry.pending.fetchedAt)
+    .filter((value): value is string => Boolean(value))
+    .sort()
+  const firstFailure = failed[0]?.pending
+  const failedNames = failed
+    .map((entry) => entry.view.venueName || entry.view.venueId)
+    .filter(Boolean)
+  const error =
+    failed.length > 0
+      ? `PENDING SALES UNAVAILABLE FOR ${
+          failedNames.join(', ') || `${failed.length} VENUE${failed.length === 1 ? '' : 'S'}`
+        }${firstFailure?.error ? ` — ${firstFailure.error}` : ''}`
+      : undefined
+  return {
+    available: true,
+    ...(error ? { error } : {}),
+    total: round2(available.reduce((sum, entry) => sum + entry.pending.total, 0)),
+    tableCount: available.reduce((sum, entry) => sum + entry.pending.tableCount, 0),
+    excludedTotal: round2(available.reduce((sum, entry) => sum + entry.pending.excludedTotal, 0)),
+    excludedTableCount: available.reduce(
+      (sum, entry) => sum + entry.pending.excludedTableCount,
+      0,
+    ),
+    excludedTableNumbers,
+    noLocationCount: available.reduce((sum, entry) => sum + entry.pending.noLocationCount, 0),
+    tables,
+    fetchedAt: fetchedTimes[0] ?? null,
+    // A failed venue block still contributes its freshness marker (e.g. STALE /
+    // UNKNOWN) so the combined block never looks live when part of it is not.
+    freshness: combinePendingFreshness(contributing.map((entry) => entry.pending)),
   }
 }
 

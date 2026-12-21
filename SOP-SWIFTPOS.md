@@ -1081,6 +1081,82 @@ filter (#443 — see below), persisted per user in
 server-filtered via repeated `location=` params and limited to the venue's
 configured locations.
 
+### Dashboard PENDING SALES — open tables + excluded table numbers (#558)
+
+The dashboard **SALES TODAY — BY LOCATION** widget shows a separate **PENDING
+SALES** block below the finalised gross/net/receipts/average figures: the total
+value of items already put through on tables that are still open (not yet
+finalised). It is informational only and is **never added** to the finalised
+gross/net/receipts/avg or budget/pace figures; open tables may still receive
+discounts.
+
+- **Source + value.** `GET /api/table-tracking/kitchen-dockets` with no
+  `from`/`to` ("all open" sales; it is in the HHH read-token contract, and no
+  paired SwiftDOSnet change is needed for v1). Each open-sale header's
+  `saleTotal` (GST-inclusive, after posted discounts) is the pending value.
+  `lib/swiftpos-dockets.ts` keeps the additive `saleTotal`, `locationNumber`
+  and `locationName` fields (distinguishing a missing `saleTotal` from a real
+  `0`). Every currently open table is included — including carry-over tables
+  opened earlier — and the breakdown shows each table's `opened` wall-clock
+  time. Split tickets at the same table + POS location are grouped into one
+  row (their totals summed, with a ticket count). A payload without `saleTotal`
+  (older SwiftDOSnet build) fails soft with a readable reason rather than
+  showing `$0`. Kitchen-dockets filters cleared/system/negative lines and
+  omits open sales with no kitchen-visible lines (a known small gap; the
+  optional SwiftDOSnet#96 open-sales summary endpoint would close it later).
+- **Attribution/scope/fail-soft.** Pending sales are **POS-location scoped
+  only**: the same `locationScope` as #552 (`?location=` explicit filter, else
+  configured `swiftPosLocationIds` auto-scope) filters the open headers by
+  their POS `locationNumber`; no master-group `attribute` is sent and pending
+  figures are never master-group attributed (the widget caption says
+  `POS-LOCATION ONLY — NOT MASTER-GROUP ATTRIBUTED`). Tables with no POS
+  `locationNumber` (older Touch catalogs) stay visible when no location scope
+  is active; when a location scope is active they are left out of the scoped
+  total and counted in a visible note rather than silently dropped. Pending
+  sales are cached ~60 s in `swiftPosSalesCache` keyed by the resolved venue +
+  non-secret connection fingerprint (`?refresh=1` bypasses); the location scope
+  and exclusion list are applied after the vendor cache so saving either takes
+  effect on the next request. Only this block soft-fails on table-tracking
+  404/500/timeout or missing `saleTotal` — the finalised widget totals/status
+  never flip. The existing best-effort `/api/health` probe + `docketFreshness`
+  (cached ~10 s, UNKNOWN when unavailable) drive a clear stale/warning state
+  (`PENDING SALES MAY BE STALE — …`) when the mirrored snapshot may be stale.
+- **API response shape.** Additive `pendingSales` on each OK venue summary view
+  — plain, `?pace=1` and each OK `ALL VENUES` row:
+  `{ available, error?, total, tableCount, excludedTotal, excludedTableCount,
+  excludedTableNumbers, noLocationCount, tables: [{ transactionId, tableKey,
+  tableNumber, tableName, label, locationNumber, locationName, opened, covers,
+  clerk, saleTotal, excluded, ticketCount }], fetchedAt, freshness }`. The
+  headline `total` / `tableCount` exclude configured excluded tables; excluded
+  tables stay in `tables` with `excluded: true` and are subtotalled in
+  `excludedTotal` / `excludedTableCount`. Legacy payloads without
+  `pendingSales` render unchanged. `SALES VS BUDGET` (`SalesPaceWidget`) stays
+  finalised/budget-only. Under ADMIN ALL VENUES the widget shows a combined
+  PENDING SALES block computed from OK, non-shared venues (same double-count
+  rule as the existing totals) plus a block in each OK venue card.
+- **Exclusion settings.** Additive consumer-scoped
+  `Venue.swiftPosExcludedTableNumbers String[] @default([])` (deploy: additive
+  `prisma db push` only, no backfill) is a venue-wide list of whole positive
+  SwiftPOS table numbers matched against the feed's `tableNumber` (staff tabs
+  are left open; excluded tables' names are visible in the breakdown). Edited
+  in **Settings → SWIFT POS → SALES → PENDING SALES — EXCLUDED TABLE NUMBERS**
+  near VENUE LOCATIONS / MASTER GROUP ATTRIBUTION (chips + ADD + **SAVE
+  EXCLUDED TABLE NUMBERS**, disabled under ALL VENUES). `PUT
+  /api/admin/venues/[id]` accepts `swiftPosExcludedTableNumbers` — a strict 422
+  on anything that is not a list of whole positive table numbers; values are
+  trimmed/deduped/sorted and stay on the consuming venue (never written to a
+  shared SwiftPOS source). Excluded tables appear in the expandable breakdown
+  in a separate `EXCLUDED (N) — $Y` group with an `EXCLUDED` badge and
+  subtotal, left out of the headline PENDING SALES figure. Default with no
+  exclusions = every open table counts.
+- **Pure/server modules.** `lib/swiftpos-pending-sales.ts` (exclusion
+  validation/normalisation, per-table aggregation, tolerant client normaliser
+  + soft-fail helper) and `lib/swiftpos-pending-sales.server.ts` (cached vendor
+  read + health freshness + post-cache scope/exclusions). `pendingSales` is
+  normalised in `lib/swiftpos-sales-summary.ts`
+  (`combineAllVenuesPendingSales` for ALL VENUES). Read-only: no SwiftPOS
+  writes and no change to finalised sales/budget maths.
+
 ### Dashboard sales vs budget pace + budget achievement (#370, #442)
 
 The same route with `?pace=1` feeds the dashboard **SALES VS BUDGET** widget

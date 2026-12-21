@@ -98,11 +98,24 @@ export interface KitchenDocket {
   terminal: string
   /** Wall-clock `yyyy-MM-dd HH:mm:ss`. */
   opened: string
+  /**
+   * Open-sale header total (`saleTotal`, GST-inclusive, after posted discounts;
+   * additive SwiftDOSnet #53) used by the dashboard PENDING SALES block (#558).
+   * `0` is a real zero total; `null`/undefined means the vendor build omitted
+   * the field — never coerce a missing total to `$0`.
+   */
+  saleTotal?: number | null
   /** Paid receipts: completion wall-clock, receipt number and location (additive). */
   saleCompleted?: string | null
   receiptNumber?: number | null
-  /** Paid receipts: `Receipt.LocationNumber` (`Location_Number`) for #443 filtering. */
+  /**
+   * Paid receipts: `Receipt.LocationNumber` (`Location_Number`) for #443
+   * filtering. Open-table dockets: additive SwiftDOSnet #82 `locationNumber`
+   * used by the PENDING SALES location scope (#558).
+   */
   locationNumber?: number | null
+  /** Open-table dockets: additive SwiftDOSnet #82 location display name (#558). */
+  locationName?: string | null
   lines: DocketLine[]
   /** HHH-local whole-ticket hold (#464) — merged after the vendor read. */
   held?: boolean
@@ -348,6 +361,7 @@ export function parseKitchenDockets(raw: unknown): KitchenDocket[] {
     // reversals has nothing to cook, so it is dropped entirely.
     const lines = parsedLines.filter((line) => line.quantity >= 0)
     if (parsedLines.length > 0 && lines.length === 0) continue
+    const locationName = str(pick(r, 'locationName', 'LocationName')).trim()
     out.push({
       transactionId,
       transactionKey,
@@ -359,6 +373,10 @@ export function parseKitchenDockets(raw: unknown): KitchenDocket[] {
       clerk: str(pick(r, 'clerk', 'Clerk')),
       terminal: str(pick(r, 'terminal', 'Terminal')),
       opened: str(pick(r, 'opened', 'Opened')),
+      // Distinguish a missing `saleTotal` (older vendor build) from a real 0.
+      saleTotal: rawNumber(pick(r, 'saleTotal', 'SaleTotal')),
+      locationNumber: nullableInt(pick(r, 'locationNumber', 'LocationNumber', 'Location_Number')),
+      locationName: locationName || null,
       lines,
       hiddenReversals: parsedLines.length - lines.length,
     })

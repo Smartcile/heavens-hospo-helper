@@ -66,9 +66,12 @@ import {
 import {
   venueConfiguredLocationIds,
   venueMasterGroupLocationMap,
+  venueSwiftPosExcludedTableNumbers,
   venueSwiftPosLocations,
   venueSwiftPosLookupLocations,
 } from '@/lib/swiftpos-location-filter.server'
+import { pendingSalesUnavailable } from '@/lib/swiftpos-pending-sales'
+import { loadPendingSales } from '@/lib/swiftpos-pending-sales.server'
 import {
   buildMasterGroupAttributionStatus,
   serialiseMasterGroupAttribution,
@@ -270,6 +273,25 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
   const masterGroupMap = venueMasterGroupLocationMap(venue)
   const attribution = serialiseMasterGroupAttribution(masterGroupMap)
   const attributeParam = attribution.param
+  // Dashboard PENDING SALES block (#558): open-sale headers from the live
+  // kitchen-dockets feed, POS-location scoped only (no master-group
+  // attribution) and fail-soft — never flips the finalised widget states.
+  // Location scope and the venue's excluded table numbers are applied after
+  // its vendor cache so saving either takes effect on the next request.
+  const excludedTableNumbers = venueSwiftPosExcludedTableNumbers(venue)
+  const pendingSalesLoad = loadPendingSales({
+    connection: linked,
+    venueId: venue.id,
+    fingerprint,
+    locationScope: locationScopeInfo,
+    excludedTableNumbers,
+    force,
+  }).catch((error: unknown) =>
+    pendingSalesUnavailable({
+      error: error instanceof Error ? error.message : String(error),
+      excludedTableNumbers,
+    }),
+  )
 
   const runCachedGrouped = async (call: {
     query: Record<string, string | number | null>
@@ -355,6 +377,7 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
       map: masterGroupMap,
       vendorConfirmed: result.attributionApplied === true,
     })
+    const pendingSales = await pendingSalesLoad
     return {
       status: 200,
       body: {
@@ -367,6 +390,7 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
         locationOptions,
         locationScope: locationScopeInfo,
         masterGroupAttribution,
+        pendingSales,
         truncated: scoped.truncated,
         partial: scoped.partial,
         complete: scoped.complete,
@@ -416,11 +440,12 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
     }
   })()
 
-  const [locLoaded, hrLoaded, budgetInfo, serviceWindows] = await Promise.all([
+  const [locLoaded, hrLoaded, budgetInfo, serviceWindows, pendingSales] = await Promise.all([
     locationLoad,
     hourLoad,
     budgetLoad,
     serviceWindowsLoad,
+    pendingSalesLoad,
   ])
   const locResult = locLoaded.result
   const hrResult = hrLoaded.result
@@ -598,6 +623,7 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
       locationOptions,
       locationScope: locationScopeInfo,
       masterGroupAttribution,
+      pendingSales,
       truncated,
       partial,
       complete,
@@ -740,6 +766,7 @@ export async function GET(req: NextRequest) {
       swiftPosLastCheck: true,
       swiftPosLocationIds: true,
       swiftPosMasterGroupLocationMap: true,
+      swiftPosExcludedTableNumbers: true,
     },
   })
   if (!venue) return json({ error: 'Venue not found' }, 404)

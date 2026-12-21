@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
   averagePerReceipt,
+  combineAllVenuesPendingSales,
   parseSalesSummaryResponse,
   salesAllVenuesMetrics,
   selectLocationSales,
   summariseAllVenuesSalesPace,
   toggleLocationFilter,
+  type SwiftPosSalesSummaryAllVenuesView,
   type SwiftPosSalesSummaryView,
 } from '@/lib/swiftpos-sales-summary'
+import type { PendingSalesSummary } from '@/lib/swiftpos-pending-sales'
 import { aggregateStatus, allVenuesTotalNote } from '@/lib/dashboard-all-venues'
 
 const VIEW = {
@@ -634,5 +637,249 @@ describe('summariseAllVenuesSalesPace (#494)', () => {
       salesPartial: true,
       achievedPercent: null,
     })
+  })
+})
+
+function pending(
+  overrides: Partial<PendingSalesSummary> = {},
+): PendingSalesSummary {
+  return {
+    available: true,
+    total: 100,
+    tableCount: 1,
+    excludedTotal: 0,
+    excludedTableCount: 0,
+    excludedTableNumbers: [],
+    noLocationCount: 0,
+    tables: [
+      {
+        transactionId: 1,
+        tableKey: '1:T:5',
+        tableNumber: 5,
+        tableName: 'SMITH',
+        label: 'TABLE 5 · SMITH',
+        locationNumber: 1,
+        locationName: 'MAIN BAR',
+        opened: '2026-12-15 18:00:00',
+        covers: 2,
+        clerk: 'Jane',
+        saleTotal: 100,
+        excluded: false,
+        ticketCount: 1,
+      },
+    ],
+    fetchedAt: '2026-12-15T01:00:00.000Z',
+    freshness: {
+      level: 'LIVE',
+      vendorState: 'fresh',
+      checkedAt: '2026-12-15T01:00:00Z',
+      lastSuccessAt: '2026-12-15T00:59:00Z',
+      message: 'SYNCED 1 MIN AGO',
+    },
+    ...overrides,
+  }
+}
+
+describe('parseSalesSummaryResponse pendingSales (#558)', () => {
+  it('parses the additive pendingSales block and leaves legacy payloads untouched', () => {
+    const legacy = parseSalesSummaryResponse(200, { state: 'OK', ...VIEW })
+    expect(legacy.status).toBe('OK')
+    if (legacy.status === 'OK') expect(legacy.view.pendingSales).toBeUndefined()
+
+    const withPending = parseSalesSummaryResponse(200, {
+      state: 'OK',
+      ...VIEW,
+      pendingSales: {
+        available: true,
+        total: 150.5,
+        tableCount: 2,
+        excludedTotal: 20,
+        excludedTableCount: 1,
+        excludedTableNumbers: ['12'],
+        noLocationCount: 1,
+        tables: [
+          {
+            transactionId: 1,
+            tableKey: '1:T:5',
+            tableNumber: 5,
+            tableName: 'SMITH',
+            label: 'TABLE 5 · SMITH',
+            locationNumber: 1,
+            locationName: 'MAIN BAR',
+            opened: '2026-12-15 18:00:00',
+            covers: 2,
+            clerk: 'Jane',
+            saleTotal: 150.5,
+            excluded: false,
+            ticketCount: 1,
+          },
+          {
+            transactionId: 2,
+            tableKey: '1:T:12',
+            tableNumber: 12,
+            tableName: 'STAFF',
+            label: 'TABLE 12 · STAFF',
+            locationNumber: 1,
+            locationName: 'MAIN BAR',
+            opened: '2026-12-15 09:00:00',
+            covers: 0,
+            clerk: 'Staff',
+            saleTotal: 20,
+            excluded: true,
+            ticketCount: 1,
+          },
+        ],
+        fetchedAt: '2026-12-15T01:00:00.000Z',
+        freshness: {
+          level: 'LIVE',
+          vendorState: 'fresh',
+          checkedAt: '2026-12-15T01:00:00Z',
+          lastSuccessAt: '2026-12-15T00:59:00Z',
+          message: 'SYNCED 1 MIN AGO',
+        },
+      },
+    })
+    expect(withPending.status).toBe('OK')
+    if (withPending.status === 'OK') {
+      expect(withPending.view.pendingSales).toMatchObject({
+        available: true,
+        total: 150.5,
+        tableCount: 2,
+        excludedTotal: 20,
+        excludedTableCount: 1,
+        excludedTableNumbers: ['12'],
+        noLocationCount: 1,
+        fetchedAt: '2026-12-15T01:00:00.000Z',
+        freshness: { level: 'LIVE', message: 'SYNCED 1 MIN AGO' },
+      })
+      expect(withPending.view.pendingSales?.tables).toHaveLength(2)
+      expect(withPending.view.pendingSales?.tables[1]).toMatchObject({
+        tableNumber: 12,
+        excluded: true,
+        saleTotal: 20,
+      })
+      // Finalised totals are untouched by pending sales.
+      expect(withPending.view.totals).toEqual(VIEW.totals)
+    }
+  })
+
+  it('preserves pendingSales on each OK ALL VENUES row', () => {
+    const result = parseSalesSummaryResponse(200, {
+      state: 'ALL_VENUES',
+      venues: [
+        { state: 'OK', sharedFrom: null, ...VIEW, venueId: 'A', pendingSales: pending() },
+        { state: 'OK', sharedFrom: 'SOURCE', ...VIEW, venueId: 'B', pendingSales: pending({ total: 50 }) },
+      ],
+    })
+    expect(result.status).toBe('ALL_VENUES')
+    if (result.status !== 'ALL_VENUES') return
+    const [a, b] = result.view.venues
+    if (a.state === 'OK') expect(a.view.pendingSales?.total).toBe(100)
+    if (b.state === 'OK') expect(b.view.pendingSales?.total).toBe(50)
+  })
+})
+
+describe('combineAllVenuesPendingSales (#558)', () => {
+  const okRow = (
+    venueId: string,
+    pendingSales: PendingSalesSummary,
+    sharedFrom: string | null = null,
+  ) => ({
+    state: 'OK' as const,
+    sharedFrom,
+    view: {
+      ...(VIEW as SwiftPosSalesSummaryView),
+      venueId,
+      venueName: `VENUE ${venueId}`,
+      pendingSales,
+    },
+  })
+
+  const rows = (
+    venues: SwiftPosSalesSummaryAllVenuesView['venues'],
+  ): SwiftPosSalesSummaryAllVenuesView['venues'] => venues
+
+  it('sums OK non-shared venues, ignores shared receivers and reports unavailable venues', () => {
+    const combined = combineAllVenuesPendingSales(
+      rows([
+        okRow('A', pending({ excludedTableNumbers: ['12'], excludedTotal: 20, excludedTableCount: 1 })),
+        // Shared receiver must not double-count.
+        okRow('B', pending({ total: 9999, tableCount: 9 }), 'VENUE A'),
+        {
+          state: 'ERROR',
+          venueId: 'C',
+          venueName: 'VENUE C',
+          sharedFrom: null,
+          error: 'BOOM',
+        },
+        okRow(
+          'D',
+          pending({
+            available: false,
+            error: 'TABLE TRACKING UNAVAILABLE',
+            total: 0,
+            tableCount: 0,
+            tables: [],
+            excludedTableNumbers: ['15'],
+            freshness: {
+              level: 'UNKNOWN',
+              vendorState: null,
+              checkedAt: null,
+              lastSuccessAt: null,
+              message: 'FRESHNESS UNKNOWN',
+            },
+          }),
+        ),
+      ]),
+    )
+    expect(combined).not.toBeNull()
+    expect(combined).toMatchObject({
+      available: true,
+      total: 100,
+      tableCount: 1,
+      excludedTotal: 20,
+      excludedTableCount: 1,
+      excludedTableNumbers: ['12', '15'],
+      fetchedAt: '2026-12-15T01:00:00.000Z',
+      freshness: { level: 'UNKNOWN' },
+    })
+    expect(combined?.error).toContain('VENUE D')
+    expect(combined?.error).toContain('TABLE TRACKING UNAVAILABLE')
+    expect(combined?.tables[0]?.label).toBe('VENUE A · TABLE 5 · SMITH')
+  })
+
+  it('returns an unavailable combined block when every contributing venue failed', () => {
+    const combined = combineAllVenuesPendingSales(
+      rows([
+        okRow(
+          'A',
+          pending({
+            available: false,
+            error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+            total: 0,
+            tableCount: 0,
+            tables: [],
+          }),
+        ),
+      ]),
+    )
+    expect(combined).toMatchObject({
+      available: false,
+      error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+      total: 0,
+      tableCount: 0,
+      tables: [],
+      fetchedAt: null,
+    })
+  })
+
+  it('returns null for legacy rows without any pendingSales block', () => {
+    const okLegacy = {
+      state: 'OK' as const,
+      sharedFrom: null,
+      view: VIEW as SwiftPosSalesSummaryView,
+    }
+    expect(combineAllVenuesPendingSales([okLegacy])).toBeNull()
+    expect(combineAllVenuesPendingSales([])).toBeNull()
   })
 })

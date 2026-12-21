@@ -81,6 +81,47 @@ describe('parseKitchenDockets', () => {
     expect(dockets[0].hiddenReversals).toBe(1)
   })
 
+  it('keeps open-sale saleTotal and location fields, distinguishing 0 from missing (#558)', () => {
+    const dockets = parseKitchenDockets([
+      {
+        transactionId: 1,
+        tableNumber: 12,
+        saleTotal: 87.5,
+        locationNumber: 2,
+        locationName: 'UPSTAIRS',
+        lines: [],
+      },
+      {
+        TransactionId: 2,
+        TableNumber: 5,
+        SaleTotal: 0,
+        LocationNumber: 1,
+        LocationName: 'MAIN BAR',
+        Lines: [],
+      },
+      {
+        transactionId: 3,
+        tableNumber: 7,
+        lines: [],
+      },
+    ])
+    expect(dockets).toHaveLength(3)
+    expect(dockets[0]).toMatchObject({
+      saleTotal: 87.5,
+      locationNumber: 2,
+      locationName: 'UPSTAIRS',
+    })
+    expect(dockets[1]).toMatchObject({
+      saleTotal: 0,
+      locationNumber: 1,
+      locationName: 'MAIN BAR',
+    })
+    // Missing fields stay null — never coerced to 0 / a location.
+    expect(dockets[2].saleTotal).toBeNull()
+    expect(dockets[2].locationNumber).toBeNull()
+    expect(dockets[2].locationName).toBeNull()
+  })
+
   it('drops negative-quantity reversal lines and a docket with only reversals', () => {
     const dockets = parseKitchenDockets([
       {

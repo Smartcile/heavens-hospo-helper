@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   guardAccess: vi.fn(),
   canAccessAtVenue: vi.fn(),
   fetchGroupedSales: vi.fn(),
+  fetchKitchenDockets: vi.fn(),
+  fetchSwiftPosProbe: vi.fn(),
   resolveSwiftPosIdentity: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn(), findMany: vi.fn() },
@@ -23,7 +25,12 @@ vi.mock('@/lib/permissions', () => ({
 }))
 vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/swiftpos.server')>()
-  return { ...actual, fetchGroupedSales: mocks.fetchGroupedSales }
+  return {
+    ...actual,
+    fetchGroupedSales: mocks.fetchGroupedSales,
+    fetchKitchenDockets: mocks.fetchKitchenDockets,
+    fetchSwiftPosProbe: mocks.fetchSwiftPosProbe,
+  }
 })
 vi.mock('@/lib/swiftpos-identity.server', () => ({
   resolveSwiftPosIdentity: mocks.resolveSwiftPosIdentity,
@@ -69,6 +76,18 @@ const OK_IDENTITY = {
   authMode: 'none',
   message: 'SWIFTDOSNET — API 1 — AUTH NONE',
   canProceed: true,
+}
+
+const FRESH_HEALTH = {
+  checkedAt: '2026-12-15T01:00:00Z',
+  ok: true,
+  sources: [
+    {
+      name: 'tabletracking',
+      state: 'fresh',
+      lastSuccess: { finishedAt: '2026-12-15T01:00:00Z' },
+    },
+  ],
 }
 
 const MISMATCH_IDENTITY = {
@@ -248,6 +267,8 @@ beforeEach(() => {
   mocks.canAccessAtVenue.mockResolvedValue(true)
   mocks.resolveSwiftPosIdentity.mockResolvedValue(OK_IDENTITY)
   mocks.fetchGroupedSales.mockResolvedValue(REPORT)
+  mocks.fetchKitchenDockets.mockResolvedValue([])
+  mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 200, body: FRESH_HEALTH })
   mocks.prisma.budgetDay.findFirst.mockResolvedValue(null)
   mocks.prisma.budgetDay.findMany.mockResolvedValue([])
   mocks.prisma.service.findMany.mockResolvedValue([])
@@ -2417,6 +2438,300 @@ describe('GET /api/admin/swiftpos/sales/summary configured scope + master-group 
     expect(mocks.prisma.venue.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         select: expect.objectContaining({ swiftPosMasterGroupLocationMap: true }),
+      }),
+    )
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales/summary pending open-table sales (#558)', () => {
+  const url = '/api/admin/swiftpos/sales/summary'
+  const OPEN_DOCKETS = [
+    {
+      transactionId: 9001,
+      transactionKey: '9001',
+      source: 'OPEN_TABLE',
+      tableNumber: 12,
+      tableName: 'TABLE 12',
+      booking: 'STAFF',
+      covers: 0,
+      clerk: '7 (Jane)',
+      terminal: 'BAR',
+      opened: '2026-12-14 22:00:00',
+      saleTotal: 80,
+      locationNumber: 1,
+      locationName: 'MAIN BAR',
+      lines: [],
+    },
+    {
+      transactionId: 9002,
+      transactionKey: '9002',
+      source: 'OPEN_TABLE',
+      tableNumber: 5,
+      tableName: 'TABLE 5',
+      booking: '',
+      covers: 2,
+      clerk: '8 (Sam)',
+      terminal: 'BAR',
+      opened: '2026-12-15 12:00:00',
+      saleTotal: 125.5,
+      locationNumber: 2,
+      locationName: 'UPSTAIRS',
+      lines: [],
+    },
+  ]
+
+  it('adds pendingSales to plain and pace OK responses without touching finalised totals', async () => {
+    mocks.fetchKitchenDockets.mockResolvedValue(OPEN_DOCKETS)
+
+    const plain = await GET(request(url))
+    const body = await plain.json()
+
+    expect(plain.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.complete).toBe(true)
+    expect(body.partial).toBe(false)
+    expect(body.totals).toEqual(REPORT.totals)
+    expect(body.pendingSales).toMatchObject({
+      available: true,
+      total: 205.5,
+      tableCount: 2,
+      excludedTotal: 0,
+      excludedTableCount: 0,
+      excludedTableNumbers: [],
+      noLocationCount: 0,
+      fetchedAt: '2026-12-15T01:00:00.000Z',
+      freshness: { level: 'LIVE' },
+    })
+    expect(body.pendingSales.tables).toHaveLength(2)
+    expect(body.pendingSales.tables[0]).toMatchObject({
+      tableNumber: 12,
+      label: 'TABLE 12 · STAFF',
+      locationNumber: 1,
+      locationName: 'MAIN BAR',
+      opened: '2026-12-14 22:00:00',
+      saleTotal: 80,
+      excluded: false,
+    })
+    // Pending reads the table-tracking feed with no date window and no
+    // master-group `attribute` parameter.
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledWith(expect.any(Object), null, '')
+    expect(mocks.prisma.venue.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ swiftPosExcludedTableNumbers: true }),
+      }),
+    )
+
+    resetSwiftPosRouteCaches()
+    mocks.fetchGroupedSales.mockImplementation(
+      (_conn: unknown, query: { groupBy: string }) =>
+        Promise.resolve(query.groupBy === 'hour' ? HOUR_REPORT : REPORT),
+    )
+    const pace = await GET(request(`${url}?pace=1`))
+    const paceBody = await pace.json()
+    expect(pace.status).toBe(200)
+    expect(paceBody.state).toBe('OK')
+    expect(paceBody.pendingSales).toMatchObject({ available: true, total: 205.5, tableCount: 2 })
+    expect(paceBody.totals).toEqual(REPORT.totals)
+  })
+
+  it('scopes pendingSales by the configured or explicit POS location scope', async () => {
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      ...OPEN_DOCKETS,
+      {
+        ...OPEN_DOCKETS[0],
+        transactionId: 9003,
+        transactionKey: '9003',
+        tableNumber: 7,
+        saleTotal: 20,
+        locationNumber: null,
+        locationName: null,
+      },
+    ])
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosLastCheck: LOOKUP_CHECK, swiftPosLocationIds: ['1'] }),
+    )
+
+    const configured = await (await GET(request(url))).json()
+    expect(configured.locationScope).toEqual({ source: 'CONFIGURED', locations: [1] })
+    expect(configured.pendingSales).toMatchObject({
+      available: true,
+      total: 80,
+      tableCount: 1,
+      noLocationCount: 1,
+    })
+    expect(configured.pendingSales.tables.map((t: { tableNumber: number }) => t.tableNumber)).toEqual([
+      12,
+    ])
+    // Finalised totals are scoped by the same configured location and stay untouched.
+    expect(configured.totals.gross).toBe(1000)
+    expect(configured.complete).toBe(true)
+
+    resetSwiftPosRouteCaches()
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosLastCheck: LOOKUP_CHECK, swiftPosLocationIds: [] }),
+    )
+    const explicit = await (await GET(request(`${url}?location=2`))).json()
+    expect(explicit.locationScope).toEqual({ source: 'EXPLICIT', locations: [2] })
+    expect(explicit.pendingSales).toMatchObject({
+      available: true,
+      total: 125.5,
+      tableCount: 1,
+      noLocationCount: 1,
+    })
+    expect(explicit.pendingSales.tables.map((t: { tableNumber: number }) => t.tableNumber)).toEqual([
+      5,
+    ])
+  })
+
+  it('reflects saved excluded table numbers immediately even while the pending vendor cache is warm', async () => {
+    mocks.fetchKitchenDockets.mockResolvedValue(OPEN_DOCKETS)
+    mocks.prisma.venue.findUnique
+      .mockResolvedValueOnce(venue('A', { swiftPosLastCheck: LOOKUP_CHECK }))
+      .mockResolvedValueOnce(
+        venue('A', {
+          swiftPosLastCheck: LOOKUP_CHECK,
+          swiftPosExcludedTableNumbers: ['12'],
+        }),
+      )
+
+    const first = await (await GET(request(url))).json()
+    expect(first.pendingSales).toMatchObject({ total: 205.5, excludedTotal: 0 })
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+
+    const second = await (await GET(request(url))).json()
+    expect(second.totals).toEqual(REPORT.totals)
+    expect(second.pendingSales).toMatchObject({
+      available: true,
+      total: 125.5,
+      tableCount: 1,
+      excludedTotal: 80,
+      excludedTableCount: 1,
+      excludedTableNumbers: ['12'],
+    })
+    expect(
+      second.pendingSales.tables.find((t: { tableNumber: number }) => t.tableNumber === 12),
+    ).toMatchObject({ excluded: true, saleTotal: 80 })
+    // Exclusions are applied after the vendor cache — no second vendor read.
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+  })
+
+  it('soft-fails only pendingSales on table-tracking errors or missing saleTotal', async () => {
+    for (const rejection of [
+      new SwiftPosHttpError(404, 'SwiftDOSnet returned 404 Not Found'),
+      new SwiftPosHttpError(500, 'SwiftDOSnet returned 500 Internal Server Error'),
+      new Error('The operation was aborted due to timeout'),
+    ]) {
+      resetSwiftPosRouteCaches()
+      mocks.fetchKitchenDockets.mockRejectedValueOnce(rejection)
+      const res = await GET(request(url))
+      const body = await res.json()
+      expect(res.status).toBe(200)
+      expect(body.state).toBe('OK')
+      expect(body.complete).toBe(true)
+      expect(body.partial).toBe(false)
+      expect(body.totals).toEqual(REPORT.totals)
+      expect(body.pendingSales).toMatchObject({
+        available: false,
+        total: 0,
+        tableCount: 0,
+        tables: [],
+        fetchedAt: null,
+      })
+      expect(body.pendingSales.error).toBeTruthy()
+    }
+
+    resetSwiftPosRouteCaches()
+    mocks.fetchKitchenDockets.mockResolvedValue([{ ...OPEN_DOCKETS[0], saleTotal: null }])
+    const missing = await GET(request(url))
+    const missingBody = await missing.json()
+    expect(missing.status).toBe(200)
+    expect(missingBody.state).toBe('OK')
+    expect(missingBody.complete).toBe(true)
+    expect(missingBody.totals).toEqual(REPORT.totals)
+    expect(missingBody.pendingSales.available).toBe(false)
+    expect(missingBody.pendingSales.error).toContain('SALE TOTAL')
+    expect(missingBody.pendingSales.total).toBe(0)
+  })
+
+  it('caches pendingSales ~60 s, bypasses with refresh=1 and never caches a failed read', async () => {
+    mocks.fetchKitchenDockets.mockResolvedValue(OPEN_DOCKETS)
+    await GET(request(url))
+    await GET(request(url))
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+
+    vi.setSystemTime(new Date('2026-12-15T01:01:01Z'))
+    await GET(request(url))
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(2)
+
+    await GET(request(`${url}?refresh=1`))
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(3)
+
+    resetSwiftPosRouteCaches()
+    mocks.fetchKitchenDockets.mockRejectedValueOnce(new Error('connection refused'))
+    const failed = await (await GET(request(url))).json()
+    expect(failed.pendingSales.available).toBe(false)
+    const retried = await (await GET(request(url))).json()
+    expect(retried.pendingSales.available).toBe(true)
+    expect(retried.pendingSales.total).toBe(205.5)
+  })
+
+  it('does not read pending sales for a venue without a SwiftDOSnet connection', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(venue('A', { swiftPosBaseUrl: null }))
+    const res = await GET(request(url))
+    const body = await res.json()
+    expect(body.state).toBe('NOT_CONFIGURED')
+    expect(mocks.fetchKitchenDockets).not.toHaveBeenCalled()
+  })
+
+  it('includes each venue own pendingSales in ALL VENUES OK rows', async () => {
+    mocks.fetchKitchenDockets.mockImplementation((connection: { baseUrl?: string }) => {
+      if (connection.baseUrl?.includes('swift-a')) {
+        return Promise.resolve(OPEN_DOCKETS)
+      }
+      return Promise.resolve([
+        { ...OPEN_DOCKETS[1], transactionId: 9100, transactionKey: '9100', saleTotal: 45 },
+      ])
+    })
+    mocks.prisma.venue.findMany.mockResolvedValueOnce([
+      venue('A', {
+        swiftPosLastCheck: LOOKUP_CHECK,
+        swiftPosExcludedTableNumbers: ['12'],
+      }),
+      venue('B', { swiftPosLastCheck: LOOKUP_CHECK, swiftPosExcludedTableNumbers: [] }),
+    ])
+
+    const res = await GET(request(url, { 'admin-active-venue': 'all' }))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('ALL_VENUES')
+    expect(body.venues[0]).toMatchObject({ state: 'OK', venueId: 'A' })
+    expect(body.venues[0].pendingSales).toMatchObject({
+      available: true,
+      total: 125.5,
+      tableCount: 1,
+      excludedTotal: 80,
+      excludedTableCount: 1,
+      excludedTableNumbers: ['12'],
+    })
+    expect(body.venues[1]).toMatchObject({ state: 'OK', venueId: 'B' })
+    expect(body.venues[1].pendingSales).toMatchObject({
+      available: true,
+      total: 45,
+      tableCount: 1,
+      excludedTotal: 0,
+    })
+    expect(body.totals).toEqual({
+      gross: 2800,
+      net: 2434.8,
+      gst: 365.2,
+      receipts: 100,
+      qty: 200,
+      avg: 28,
+    })
+    expect(mocks.prisma.venue.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ swiftPosExcludedTableNumbers: true }),
       }),
     )
   })

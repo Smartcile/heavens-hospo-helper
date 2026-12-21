@@ -1597,3 +1597,99 @@ describe('PUT /api/admin/venues/[id] SwiftPOS master group mapping (#482)', () =
     expect(body.swiftPosMasterGroupLocationMap).toEqual({ '1': ['10'] })
   })
 })
+
+describe('PUT /api/admin/venues/[id] PENDING SALES excluded table numbers (#558)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('saves validated, deduped, sorted swiftPosExcludedTableNumbers', async () => {
+    const res = await PUT(
+      request({ swiftPosExcludedTableNumbers: ['12', 5, '05', '12', '20'] }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(lastData()).toMatchObject({
+      swiftPosExcludedTableNumbers: ['5', '12', '20'],
+    })
+  })
+
+  it('clears the exclusions with an empty list and leaves them untouched when omitted', async () => {
+    const cleared = await PUT(request({ swiftPosExcludedTableNumbers: [] }), params)
+    expect(cleared.status).toBe(200)
+    expect(lastData()).toMatchObject({ swiftPosExcludedTableNumbers: [] })
+
+    mocks.venueUpdate.mockClear()
+    await PUT(request({ sellsAlcohol: true }), params)
+    expect(lastData()).not.toHaveProperty('swiftPosExcludedTableNumbers')
+  })
+
+  it('rejects invalid table numbers with 422 and writes nothing', async () => {
+    for (const bad of [
+      'nope',
+      null,
+      12,
+      ['0'],
+      ['abc'],
+      [''],
+      [-1],
+      [1.5],
+      [true],
+    ]) {
+      const res = await PUT(request({ swiftPosExcludedTableNumbers: bad }), params)
+      expect(res.status).toBe(422)
+      expect((await res.json()).error).toMatch(/INVALID EXCLUDED TABLE NUMBER|MUST BE A LIST/)
+    }
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it("lets the venue's own manager save the exclusions", async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
+    })
+    const res = await PUT(request({ swiftPosExcludedTableNumbers: ['12'] }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toMatchObject({ swiftPosExcludedTableNumbers: ['12'] })
+  })
+
+  it('is consumer-scoped: a receiver keeps its own list and never writes it to the shared source', async () => {
+    const receiver = {
+      id: 'venue-1',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: 'venue-2',
+      sharedSwiftPosVenue: {
+        id: 'venue-2',
+        name: 'SOURCE VENUE',
+        isActive: true,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: { swiftpos: true },
+        sharedSwiftPosVenueId: null,
+        swiftPosBaseUrl: 'http://source:5080',
+      },
+      swiftPosBaseUrl: null,
+    }
+    mocks.venueFindUnique.mockResolvedValue(receiver)
+    mocks.venueUpdate.mockImplementation(
+      async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => ({
+        ...receiver,
+        id: where.id,
+        ...data,
+      }),
+    )
+
+    const res = await PUT(request({ swiftPosExcludedTableNumbers: ['12'] }), params)
+
+    expect(res.status).toBe(200)
+    const calls = mocks.venueUpdate.mock.calls.filter((c) => c[0].where.id === 'venue-1')
+    expect(calls).toHaveLength(1)
+    expect(calls[0][0].data).toEqual({ swiftPosExcludedTableNumbers: ['12'] })
+    expect(mocks.venueUpdate.mock.calls.some((c) => c[0].where.id === 'venue-2')).toBe(false)
+    const body = await res.json()
+    expect(body.swiftPosExcludedTableNumbers).toEqual(['12'])
+  })
+})

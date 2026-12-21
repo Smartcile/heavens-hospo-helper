@@ -37,6 +37,7 @@ export interface DashboardAccessibleVenueRow extends SwiftPosConsumerVenueRow {
   swiftPosLastCheck?: unknown
   swiftPosLocationIds?: unknown
   swiftPosMasterGroupLocationMap?: unknown
+  swiftPosExcludedTableNumbers?: unknown
   swiftPosClerkGroupMap?: unknown
 }
 
@@ -62,6 +63,7 @@ export async function loadAccessibleVenues(
       swiftPosLastCheck: true,
       swiftPosLocationIds: true,
       swiftPosMasterGroupLocationMap: true,
+      swiftPosExcludedTableNumbers: true,
       swiftPosClerkGroupMap: true,
     },
   })

@@ -558,6 +558,13 @@ model Venue {
   // /admin/sales report; covers, clocks, dockets and sales pull/runs stay
   // POS-location.
   swiftPosMasterGroupLocationMap Json?
+  // Venue-wide excluded table numbers for the dashboard PENDING SALES block
+  // (#558): whole positive SwiftPOS table numbers as strings, deduped/sorted
+  // on PUT /api/admin/venues/[id]. Excluded open tables stay in the breakdown
+  // with an EXCLUDED badge + subtotal but are left out of the headline figure.
+  // Consumer-scoped like swiftPosLocationIds (never written to a shared
+  // SwiftPOS source). Additive.
+  swiftPosExcludedTableNumbers String[] @default([])
   externalRefreshMinutes Int       @default(0) // 0 = manual refresh only
   lastExternalSyncAt     DateTime? // last successful calendar import
   // Roster availability cut-off: staff cannot add/edit availability on dates

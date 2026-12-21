@@ -922,6 +922,29 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   attribution map (#552). No schema change. The widget links to the reports area
   (`SALES REPORT →` → `/admin/sales`), where #84 also reconciles header
   adjustments / tips.
+- **PENDING SALES (open tables)** — the dashboard **SALES TODAY — BY
+  LOCATION** widget shows a separate informational **PENDING SALES** block
+  beneath the finalised gross/net/receipts/avg figures: the `saleTotal` (GST
+  inclusive, after posted discounts) of every currently open table read live
+  from SwiftDOSnet's `kitchen-dockets` feed (carry-over tables included, with
+  their opened time). It is never added to the finalised sales or budget
+  figures and may still receive discounts; `SALES VS BUDGET` stays
+  finalised-only. Pending sales are POS-location scoped only (same location
+  scope as the widget, never master-group attributed) and the block fails soft
+  on its own (with a stale/warning state from the `/api/health`
+  table-tracking freshness check) so finalised totals still render. Expand the
+  breakdown to see each table's label, POS location, opened time and total;
+  split tickets at the same table are grouped. Settings → SWIFT POS → SALES →
+  **PENDING SALES — EXCLUDED TABLE NUMBERS** stores a venue-wide,
+  consumer-scoped list of SwiftPOS table numbers (`Venue.swiftPosExcludedTableNumbers`,
+  additive `prisma db push`) such as staff tabs: excluded tables are left out
+  of the headline PENDING SALES figure but shown separately in the breakdown
+  with an `EXCLUDED` badge and excluded subtotal. `PUT /api/admin/venues/[id]`
+  validates whole positive table numbers strictly (422 on bad input,
+  deduped/sorted). Under ADMIN ALL VENUES each OK venue card has its own block
+  plus a combined PENDING SALES total excluding `SHARED FROM` receivers. No
+  SwiftDOSnet change is required for v1; `/api/health` freshness still flags a
+  mirrored/stale snapshot.
 - **Master group attribution** — Settings → SWIFT POS → SALES → **VENUE
   LOCATIONS** also has a **MASTER GROUP ATTRIBUTION** block: map SwiftPOS
   master groups (from the product master via `GET /api/admin/swiftpos/master-groups`)

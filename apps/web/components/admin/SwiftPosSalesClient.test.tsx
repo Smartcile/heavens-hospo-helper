@@ -1884,3 +1884,144 @@ describe('SwiftPosSalesClient - set menu composition (#461)', () => {
     expect(screen.queryByText('SET MENU / COMPOSITION')).toBeNull()
   })
 })
+
+describe('SwiftPosSalesClient — PENDING SALES excluded table numbers (#558)', () => {
+  it('loads saved exclusions, adds a table number and saves the sorted list', async () => {
+    const fetchMock = useFetch({
+      health: { snapshot: snapshot('OK') },
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosExcludedTableNumbers: ['12'],
+        },
+      ],
+      putResponses: [{ id: 'v1', swiftPosExcludedTableNumbers: ['5', '12'] }],
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() =>
+      expect(screen.getByText('PENDING SALES — EXCLUDED TABLE NUMBERS')).toBeTruthy(),
+    )
+    expect(screen.getByText('1 EXCLUDED')).toBeTruthy()
+    expect(
+      screen.getByRole('button', { name: 'REMOVE TABLE 12 FROM EXCLUDED' }),
+    ).toBeTruthy()
+
+    const input = screen.getByLabelText('EXCLUDED TABLE NUMBER') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '5' } })
+    fireEvent.click(screen.getByText('ADD'))
+    expect(
+      screen.getByRole('button', { name: 'REMOVE TABLE 5 FROM EXCLUDED' }),
+    ).toBeTruthy()
+    expect(input.value).toBe('')
+
+    fireEvent.click(screen.getByText('SAVE EXCLUDED TABLE NUMBERS'))
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/venues/v1' && init?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String(put?.[1]?.body))).toEqual({
+        swiftPosExcludedTableNumbers: ['5', '12'],
+      })
+    })
+    await waitFor(() =>
+      expect(pushToast).toHaveBeenCalledWith('EXCLUDED TABLE NUMBERS SAVED', 'success'),
+    )
+  })
+
+  it('clears the list and removes a chip', async () => {
+    const fetchMock = useFetch({
+      health: { snapshot: snapshot('OK') },
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosExcludedTableNumbers: ['12'],
+        },
+      ],
+      putResponses: [{ id: 'v1', swiftPosExcludedTableNumbers: [] }],
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'REMOVE TABLE 12 FROM EXCLUDED' }),
+      ).toBeTruthy(),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'REMOVE TABLE 12 FROM EXCLUDED' }))
+    expect(screen.getByText('NONE EXCLUDED')).toBeTruthy()
+    fireEvent.click(screen.getByText('SAVE EXCLUDED TABLE NUMBERS'))
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/venues/v1' && init?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String(put?.[1]?.body))).toEqual({
+        swiftPosExcludedTableNumbers: [],
+      })
+    })
+  })
+
+  it('rejects invalid table input client-side and shows a 422 save error', async () => {
+    const fetchMock = useFetch({
+      health: { snapshot: snapshot('OK') },
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosExcludedTableNumbers: ['12'],
+        },
+      ],
+      putResponses: [{ error: 'INVALID EXCLUDED TABLE NUMBER: 0 — USE A POSITIVE WHOLE TABLE NUMBER' }],
+      venueSaveOk: false,
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByText('PENDING SALES — EXCLUDED TABLE NUMBERS')).toBeTruthy(),
+    )
+
+    const input = screen.getByLabelText('EXCLUDED TABLE NUMBER') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'abc' } })
+    fireEvent.click(screen.getByText('ADD'))
+    expect(pushToast).toHaveBeenCalledWith(
+      expect.stringContaining('INVALID EXCLUDED TABLE NUMBER'),
+      'error',
+    )
+    expect(screen.queryByRole('button', { name: 'REMOVE TABLE ABC FROM EXCLUDED' })).toBeNull()
+
+    fireEvent.click(screen.getByText('SAVE EXCLUDED TABLE NUMBERS'))
+    await waitFor(() =>
+      expect(pushToast).toHaveBeenCalledWith(
+        'INVALID EXCLUDED TABLE NUMBER: 0 — USE A POSITIVE WHOLE TABLE NUMBER',
+        'error',
+      ),
+    )
+    const put = fetchMock.mock.calls.find(
+      ([url, init]) => String(url) === '/api/admin/venues/v1' && init?.method === 'PUT',
+    )
+    expect(put).toBeTruthy()
+  })
+
+  it('disables the exclusion editor under ALL VENUES', async () => {
+    useFetch({ health: { snapshot: snapshot('OK') } })
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="" />)
+    await waitFor(() => expect(screen.getByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy())
+    expect(
+      (screen.getByText('SAVE EXCLUDED TABLE NUMBERS') as HTMLButtonElement).disabled,
+    ).toBe(true)
+    expect((screen.getByLabelText('EXCLUDED TABLE NUMBER') as HTMLInputElement).disabled).toBe(
+      true,
+    )
+  })
+})
