@@ -42,6 +42,7 @@ export const KNOWN_SURFACES: readonly string[] = [
   'components/admin/BreachNoticesPanel.tsx',
   'components/worker/WorkerBreachNoticeClient.tsx',
   'components/admin/IvvyBeoPanel.tsx',
+  'components/admin/CelebrationCardModal.tsx',
 ]
 
 /** Viewer imports that satisfy a `KNOWN_SURFACES` entry. */
@@ -60,6 +61,7 @@ export const KNOWN_INLINE_ROUTES: readonly string[] = [
   'app/api/worker/breach-notices/[id]/pdf/route.ts',
   'app/api/admin/ivvy/beos/[id]/pdf/route.ts',
   'app/api/admin/gift-cards/[id]/print-pdf/route.ts',
+  'app/api/admin/celebrations/card-pdf/route.ts',
 ]
 
 /**

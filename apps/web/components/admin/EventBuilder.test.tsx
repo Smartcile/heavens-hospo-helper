@@ -3,10 +3,18 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { EventBuilder, type EventDetail } from '@/components/admin/EventBuilder'
 
 const pdfMocks = vi.hoisted(() => ({ PdfViewerModal: vi.fn() }))
+const celebrationMocks = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[] }))
 
 vi.mock('@/components/ui/PdfViewerModal', () => ({
   PdfViewerModal: (props: Record<string, unknown>) => {
     pdfMocks.PdfViewerModal(props)
+    return null
+  },
+}))
+
+vi.mock('@/components/admin/CelebrationCardModal', () => ({
+  CelebrationCardModal: (props: Record<string, unknown>) => {
+    celebrationMocks.calls.push(props)
     return null
   },
 }))
@@ -76,6 +84,7 @@ function renderBuilder() {
 describe('EventBuilder', () => {
   beforeEach(() => {
     pdfMocks.PdfViewerModal.mockReset()
+    celebrationMocks.calls.length = 0
     // The builder saves the event, then its blocks, then re-reads the event to
     // pick up real block ids — so the mock answers all three.
     globalThis.fetch = vi.fn((url: string) =>
@@ -220,6 +229,21 @@ describe('EventBuilder', () => {
     expect(target).toMatchObject({
       url: '/api/admin/events/e1/pdf?variant=FULL&inline=1',
       downloadUrl: '/api/admin/events/e1/pdf?variant=FULL',
+    })
+  })
+
+  it('opens the celebration card modal from the action row for the event', () => {
+    renderBuilder()
+    fireEvent.click(screen.getByText('CELEBRATION CARD'))
+    const open = celebrationMocks.calls.find((c) => c.isOpen === true)
+    expect(open).toBeTruthy()
+    expect(open?.subject).toMatchObject({
+      type: 'EVENT',
+      id: 'e1',
+      venueId: 'v1',
+      name: 'SMITH WEDDING',
+      eventDate: '2026-11-14',
+      eventType: 'WEDDING',
     })
   })
 

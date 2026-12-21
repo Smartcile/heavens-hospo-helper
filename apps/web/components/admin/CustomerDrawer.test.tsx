@@ -2,6 +2,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { CustomerDrawer } from './CustomerDrawer'
 
+const celebrationMocks = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[] }))
+
+vi.mock('@/components/admin/CelebrationCardModal', () => ({
+  CelebrationCardModal: (props: Record<string, unknown>) => {
+    celebrationMocks.calls.push(props)
+    return null
+  },
+}))
+
 const detail = {
   customer: {
     id: 'c1',
@@ -119,6 +128,7 @@ function installFetch() {
 
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
+  celebrationMocks.calls.length = 0
   mockDetail = detail
   failUrlFragment = null
   installFetch()
@@ -262,6 +272,24 @@ describe('CustomerDrawer', () => {
 
     fireEvent.click(screen.getByText('MERGE INTO…'))
     expect(await screen.findByText('COULD NOT LOAD CUSTOMERS')).toBeTruthy()
+  })
+
+  it('opens the celebration card modal for the customer', async () => {
+    render(<CustomerDrawer isOpen onClose={() => {}} customerId="c1" />)
+    await screen.findByText('SUE LANE')
+
+    fireEvent.click(screen.getByRole('button', { name: 'CELEBRATION CARD' }))
+    await waitFor(() => {
+      const open = celebrationMocks.calls.find((c) => c.isOpen === true)
+      expect(open).toBeTruthy()
+      expect(open?.subject).toMatchObject({
+        type: 'CUSTOMER',
+        id: 'c1',
+        venueId: 'v1',
+        name: 'SUE LANE',
+        email: 'sue@example.com',
+      })
+    })
   })
 
   it('falls back to the contact search for an unlinked booking', async () => {

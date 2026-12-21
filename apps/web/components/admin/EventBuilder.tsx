@@ -15,6 +15,7 @@ import { roomSetupLabel } from '@/lib/room-setup'
 import { BeoBlockLibrary, BEO_BLOCK_DRAG_PREFIX } from '@/components/admin/BeoBlockLibrary'
 import { BeoBlockReferences } from '@/components/admin/BeoBlockReferences'
 import { EventPromptModal, type EventPromptApply } from '@/components/admin/EventPromptModal'
+import { CelebrationCardModal } from '@/components/admin/CelebrationCardModal'
 import type { EventPromptEvent } from '@/lib/event-prompt'
 import {
   BEO_BLOCKS,
@@ -240,6 +241,7 @@ export function EventBuilder({
   const [shareMsg, setShareMsg] = useState('')
   const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
   const [promptOpen, setPromptOpen] = useState(false)
+  const [celebrateOpen, setCelebrateOpen] = useState(false)
 
   function patch(p: Partial<Draft>) {
     setDraft((d) => ({ ...d, ...p }))
@@ -803,6 +805,13 @@ export function EventBuilder({
               ATTACHED BEO
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setCelebrateOpen(true)}
+            className="font-mono text-xs uppercase tracking-wider border border-grey-mid text-white px-2 py-1 hover:border-white transition-colors"
+          >
+            CELEBRATION CARD
+          </button>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1017,6 +1026,21 @@ export function EventBuilder({
       </Modal>
 
       {pdfTarget && <PdfViewerModal target={pdfTarget} onClose={() => setPdfTarget(null)} />}
+
+      <CelebrationCardModal
+        isOpen={celebrateOpen}
+        onClose={() => setCelebrateOpen(false)}
+        subject={{
+          type: 'EVENT',
+          id: event.id,
+          venueId,
+          name: draft.name,
+          contactName: draft.contactName,
+          email: draft.contactEmail,
+          eventDate: draft.eventDate,
+          eventType: draft.eventType,
+        }}
+      />
     </div>
   )
 }

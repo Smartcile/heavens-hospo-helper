@@ -41,7 +41,7 @@ export interface PrintSheetInput {
   makeQr?: PrintQrMaker
 }
 
-type FontStyle = 'normal' | 'bold' | 'italic' | 'bolditalic'
+export type FontStyle = 'normal' | 'bold' | 'italic' | 'bolditalic'
 
 interface TextStyle {
   fontSize: number
@@ -65,7 +65,7 @@ async function defaultQr(value: string): Promise<string> {
   })
 }
 
-async function safeLoadImage(
+export async function safeLoadImage(
   loader: PrintImageLoader | undefined,
   file: string,
 ): Promise<PrintImageAsset | null> {
@@ -137,7 +137,7 @@ function wrapText(doc: jsPDF, raw: string, maxWidthMm: number): string[] {
   return lines
 }
 
-interface WrappedDrawOptions {
+export interface WrappedDrawOptions {
   x: number
   /** Top edge of the first line (mm from page top). */
   top: number
@@ -152,7 +152,7 @@ interface WrappedDrawOptions {
 }
 
 /** Draw wrapped, pdfSafe text bounded by `maxBottom`; returns the next top y. */
-function drawWrapped(doc: jsPDF, raw: string | null | undefined, opts: WrappedDrawOptions): number {
+export function drawWrapped(doc: jsPDF, raw: string | null | undefined, opts: WrappedDrawOptions): number {
   if (!raw || !raw.trim()) return opts.top
   const lineH = opts.fontSize * PT_TO_MM * 1.25
   if (opts.top + lineH > opts.maxBottom + 0.001) return opts.top
@@ -209,7 +209,7 @@ function drawImageFit(
   return { w, h }
 }
 
-function withPanelClip(doc: jsPDF, rect: PrintRect, draw: () => void): void {
+export function withPanelClip(doc: jsPDF, rect: PrintRect, draw: () => void): void {
   doc.saveGraphicsState()
   doc.rect(rect.x, rect.y, rect.w, rect.h)
   doc.clip()
@@ -221,14 +221,14 @@ function withPanelClip(doc: jsPDF, rect: PrintRect, draw: () => void): void {
   }
 }
 
-function contactLine(parts: (string | null | undefined)[]): string {
+export function contactLine(parts: (string | null | undefined)[]): string {
   return parts
     .map((p) => (p ?? '').trim())
     .filter(Boolean)
     .join('  ·  ')
 }
 
-function drawStub(
+export function drawStub(
   doc: jsPDF,
   geo: PrintGeometry,
   branding: ReturnType<typeof resolvePrintBranding>,

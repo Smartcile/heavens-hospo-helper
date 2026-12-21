@@ -1356,6 +1356,33 @@ media writes, all venue-scoped.
 
 ---
 
+## CELEBRATION CARDS
+
+Printable celebration cards render on demand through
+`POST /api/admin/celebrations/card-pdf` (PDF only, stateless — no new table, no
+history, no #108 printer plumbing). Open **CELEBRATION CARD** from the customer
+drawer or the BEO builder action row; the modal pre-fills the recipient/contact
+name and event date, and lets you pick an occasion (`BIRTHDAY`, `ANNIVERSARY`,
+`WEDDING`, `OTHER` with custom copy), edit the recipient, date and message,
+choose a saved `PrintProfile` (its paper/orientation/margin/stub geometry and
+the venue's PRINT BRANDING are reused), and see a debounced live preview before
+opening the in-app PDF viewer for print/share/download.
+
+An optional gift voucher can be attached: pick an existing `ISSUED` / `SENT`
+voucher from the venue, or use the explicit **ISSUE NEW + ATTACH** button (it
+calls the existing `POST /api/admin/gift-cards/issue-next` premade claim flow
+first, then previews the combined sheet). Opening or previewing the modal never
+issues a voucher, and rendering never changes the voucher's number, amount,
+redeemed amount, status, PDF snapshot or history. The voucher sits on the
+detachable stub (dotted cut line) while the celebration card fills the remainder;
+with no voucher attached the stub carries the venue branding, occasion and
+recipient. Rendering requires `performance.giftcards.view` plus
+`customers.customers.view` (customer subject) or `events.events.view` (event
+subject); new-voucher issuance still requires `performance.giftcards.issue` via
+the existing issue endpoint. No schema change.
+
+---
+
 ## CUSTOM ACCESS ROLES
 
 **Team > Roster & Pay > STAFF > ACCESS ROLES** (ADMIN only) lets you define
