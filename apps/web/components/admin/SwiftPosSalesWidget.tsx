@@ -12,7 +12,7 @@
 // shows a scope caption; legacy payloads without `appliedLocations` still
 // fall back to client-side row filtering.
 
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Panel } from '@/components/ui/Panel'
 import { MetricLabel } from '@/components/ui/InfoTip'
@@ -25,6 +25,7 @@ import {
 } from '@/lib/dashboard-all-venues'
 import {
   averagePerReceipt,
+  combineAllVenuesPendingSales,
   salesAllVenuesMetrics,
   selectLocationSales,
   type SwiftPosSalesSummaryAllVenuesView,
@@ -37,6 +38,12 @@ import {
   masterGroupAttributionWarning,
   type MasterGroupAttributionStatus,
 } from '@/lib/swiftpos-master-groups'
+import {
+  PENDING_SALES_CAPTION,
+  PENDING_SALES_LOCATION_CAPTION,
+  type PendingSalesSummary,
+  type PendingSalesTable,
+} from '@/lib/swiftpos-pending-sales'
 
 const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
 
@@ -142,6 +149,166 @@ function AttributionNote({ status }: { status?: MasterGroupAttributionStatus }) 
   )
 }
 
+function pendingLocationLabel(table: PendingSalesTable): string {
+  const name = table.locationName?.trim()
+  if (name) return name
+  if (table.locationNumber !== null && table.locationNumber !== undefined) {
+    return `LOCATION ${table.locationNumber}`
+  }
+  return 'NO LOCATION'
+}
+
+/** Opened wall-clock `yyyy-MM-dd HH:mm:ss` → `yyyy-MM-dd HH:mm` (carry-over date visible). */
+function formatPendingOpened(value: string): string {
+  const trimmed = value.trim()
+  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/.exec(trimmed)
+  if (match) return `${match[1]} ${match[2]}`
+  return trimmed || '—'
+}
+
+function PendingSalesRow({ table }: { table: PendingSalesTable }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border border-grey-mid p-1.5 font-mono text-2xs">
+      <span className="text-white uppercase truncate">
+        {table.excluded && (
+          <span className="mr-1.5 border border-warning px-1 text-warning">EXCLUDED</span>
+        )}
+        {table.label}
+        {table.ticketCount > 1 && (
+          <span className="text-grey-light"> · {table.ticketCount} TICKETS</span>
+        )}
+      </span>
+      <span className="text-grey-light uppercase shrink-0 text-right">
+        {pendingLocationLabel(table)} · OPENED {formatPendingOpened(table.opened)} ·{' '}
+        <span className="text-white">{money(table.saleTotal)}</span>
+      </span>
+    </div>
+  )
+}
+
+/**
+ * Separate PENDING SALES block (#558) shown on SALES TODAY — BY LOCATION only.
+ * Informational open-table value; never added to the finalised totals/budget.
+ */
+function PendingSalesBlock({
+  pending,
+  timezone,
+}: {
+  pending?: PendingSalesSummary | null
+  timezone?: string | null
+}) {
+  const [open, setOpen] = useState(false)
+  if (!pending) return null
+  const tables = pending.tables ?? []
+  const included = tables.filter((table) => !table.excluded)
+  const excluded = tables.filter((table) => table.excluded)
+  const freshnessWarning = pending.freshness.level !== 'LIVE'
+  const fetchedAt = pending.fetchedAt
+    ? formatVenueClock(pending.fetchedAt, timezone)
+    : null
+
+  return (
+    <div className="border border-grey-mid p-3 space-y-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h4 className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+          PENDING SALES
+        </h4>
+        <span className="font-mono text-2xs uppercase text-grey-light">
+          {PENDING_SALES_LOCATION_CAPTION}
+        </span>
+      </div>
+
+      {pending.available ? (
+        <>
+          <div className="flex flex-wrap items-baseline gap-2">
+            <span className="font-mono text-sm text-white font-bold">{money(pending.total)}</span>
+            <span className="font-mono text-2xs uppercase text-grey-light">
+              {count(pending.tableCount)} OPEN {pending.tableCount === 1 ? 'TABLE' : 'TABLES'}
+            </span>
+            {fetchedAt && (
+              <span className="font-mono text-2xs uppercase text-grey-light">
+                · UPDATED {fetchedAt}
+              </span>
+            )}
+          </div>
+          <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+            {PENDING_SALES_CAPTION}
+          </p>
+        </>
+      ) : (
+        <p role="status" className="font-mono text-2xs uppercase text-warning">
+          PENDING SALES UNAVAILABLE — {pending.error || 'TABLE TRACKING UNAVAILABLE'}
+        </p>
+      )}
+
+      {pending.available && pending.error && (
+        <p role="status" className="font-mono text-2xs uppercase text-warning">
+          {pending.error}
+        </p>
+      )}
+
+      {freshnessWarning && (
+        <p role="status" className="font-mono text-2xs uppercase text-warning">
+          {pending.available ? 'PENDING SALES MAY BE STALE — ' : 'PENDING SALES FRESHNESS — '}
+          {pending.freshness.message}
+        </p>
+      )}
+
+      {pending.available && pending.noLocationCount > 0 && (
+        <p className="font-mono text-2xs uppercase text-warning">
+          {pending.noLocationCount} OPEN{' '}
+          {pending.noLocationCount === 1 ? 'TABLE HAS' : 'TABLES HAVE'} NO POS LOCATION — NOT
+          INCLUDED IN THIS LOCATION-SCOPED TOTAL.
+        </p>
+      )}
+
+      {pending.available && tables.length === 0 && (
+        <p className="font-mono text-2xs uppercase text-grey-light">NO OPEN TABLES.</p>
+      )}
+
+      {tables.length > 0 && (
+        <div className="space-y-2">
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((value) => !value)}
+            className="border border-grey-mid px-2 py-1 font-mono text-2xs uppercase text-white hover:border-white"
+          >
+            {open
+              ? 'HIDE OPEN TABLES'
+              : `VIEW ${tables.length} OPEN ${tables.length === 1 ? 'TABLE' : 'TABLES'}`}
+          </button>
+          {open && (
+            <div className="space-y-2">
+              {included.length > 0 && (
+                <div className="space-y-1">
+                  {included.map((table) => (
+                    <PendingSalesRow key={table.tableKey} table={table} />
+                  ))}
+                </div>
+              )}
+              {excluded.length > 0 && (
+                <div className="border border-warning/60 p-2 space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-2xs uppercase text-warning">
+                    <span>
+                      EXCLUDED ({count(pending.excludedTableCount)}) —{' '}
+                      {money(pending.excludedTotal)}
+                    </span>
+                    <span className="text-grey-light">NOT INCLUDED IN PENDING SALES ABOVE</span>
+                  </div>
+                  {excluded.map((table) => (
+                    <PendingSalesRow key={table.tableKey} table={table} />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function rowLabel(row: SwiftPosGroupedSalesRow, view: SwiftPosSalesSummaryView): string {
   if (row.label.trim()) return row.label.trim()
   const option = view.locationOptions.find((entry) => entry.id === row.key)
@@ -190,6 +357,7 @@ function AllVenuesSalesPanel({
       ? formatClockTime(lastUpdatedAt)
       : null
   const avg = averagePerReceipt(view.totals)
+  const combinedPending = combineAllVenuesPendingSales(view.venues)
 
   return (
     <Panel padding="lg" className="h-full space-y-4">
@@ -252,6 +420,8 @@ function AllVenuesSalesPanel({
           </div>
         </div>
       </div>
+
+      <PendingSalesBlock pending={combinedPending} timezone={firstVenue?.timezone} />
 
       {view.venues.length === 0 ? (
         <p className="font-mono text-xs uppercase text-grey-light">NO VENUES AVAILABLE.</p>
@@ -350,6 +520,10 @@ function AllVenuesSalesPanel({
                     PARTIAL — TOTALS MAY BE INCOMPLETE.
                   </p>
                 )}
+                <PendingSalesBlock
+                  pending={venueView.pendingSales}
+                  timezone={venueView.timezone}
+                />
               </div>
             )
           })}
@@ -576,6 +750,8 @@ export function SwiftPosSalesWidget({
           ))}
         </div>
       )}
+
+      <PendingSalesBlock pending={view.pendingSales} timezone={view.timezone} />
     </Panel>
   )
 }

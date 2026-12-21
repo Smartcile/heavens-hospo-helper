@@ -6,6 +6,7 @@ import type {
   SwiftPosSalesSummaryAllVenuesView,
   SwiftPosSalesSummaryView,
 } from '@/lib/swiftpos-sales-summary'
+import type { PendingSalesSummary } from '@/lib/swiftpos-pending-sales'
 import { WIDGET_HELP } from '@/lib/widget-help'
 
 function view(overrides: Partial<SwiftPosSalesSummaryView> = {}): SwiftPosSalesSummaryView {
@@ -474,5 +475,219 @@ describe('SwiftPosSalesWidget — ALL VENUES (#494)', () => {
     renderOk()
     expect(screen.getByText('COMPLETE')).toBeTruthy()
     expect(screen.queryByText('COMBINED TOTAL — ALL VENUES')).toBeNull()
+  })
+})
+
+function pendingSales(overrides: Partial<PendingSalesSummary> = {}): PendingSalesSummary {
+  return {
+    available: true,
+    total: 150.5,
+    tableCount: 2,
+    excludedTotal: 20,
+    excludedTableCount: 1,
+    excludedTableNumbers: ['12'],
+    noLocationCount: 0,
+    tables: [
+      {
+        transactionId: 1,
+        tableKey: '1:T:5',
+        tableNumber: 5,
+        tableName: 'SMITH',
+        label: 'TABLE 5 · SMITH',
+        locationNumber: 1,
+        locationName: 'MAIN BAR',
+        opened: '2026-12-15 18:00:00',
+        covers: 2,
+        clerk: 'Jane',
+        saleTotal: 150.5,
+        excluded: false,
+        ticketCount: 2,
+      },
+      {
+        transactionId: 2,
+        tableKey: '1:T:12',
+        tableNumber: 12,
+        tableName: 'STAFF',
+        label: 'TABLE 12 · STAFF',
+        locationNumber: 2,
+        locationName: null,
+        opened: '2026-12-14 22:15:00',
+        covers: 0,
+        clerk: 'Staff',
+        saleTotal: 20,
+        excluded: true,
+        ticketCount: 1,
+      },
+    ],
+    fetchedAt: '2026-12-15T01:00:00.000Z',
+    freshness: {
+      level: 'LIVE',
+      vendorState: 'fresh',
+      checkedAt: '2026-12-15T01:00:00Z',
+      lastSuccessAt: '2026-12-15T00:59:00Z',
+      message: 'SYNCED 1 MIN AGO',
+    },
+    ...overrides,
+  }
+}
+
+describe('SwiftPosSalesWidget — PENDING SALES (#558)', () => {
+  it('renders a separate PENDING SALES block, expandable breakdown and excluded group', () => {
+    renderOk({ pendingSales: pendingSales() })
+
+    expect(screen.getByText('PENDING SALES')).toBeTruthy()
+    expect(screen.getByText('$150.50')).toBeTruthy()
+    expect(screen.getByText('2 OPEN TABLES')).toBeTruthy()
+    expect(
+      screen.getByText(
+        'OPEN TABLES — UNFINALISED · NOT INCLUDED IN SALES ABOVE · MAY STILL RECEIVE DISCOUNTS',
+      ),
+    ).toBeTruthy()
+    expect(screen.getByText('POS-LOCATION ONLY — NOT MASTER-GROUP ATTRIBUTED')).toBeTruthy()
+    // Finalised totals are unchanged and separate.
+    expect(screen.getByText('$5000.00')).toBeTruthy()
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+
+    // Breakdown is collapsed until expanded.
+    expect(screen.queryByText('TABLE 5 · SMITH')).toBeNull()
+    const toggle = screen.getByRole('button', { name: 'VIEW 2 OPEN TABLES' })
+    fireEvent.click(toggle)
+    expect(screen.getByText('TABLE 5 · SMITH')).toBeTruthy()
+    expect(screen.getByText(/2 TICKETS/)).toBeTruthy()
+    expect(screen.getByText(/MAIN BAR · OPENED 2026-12-15 18:00/)).toBeTruthy()
+    // Excluded table is visibly grouped separately with badge + subtotal.
+    expect(screen.getByText('EXCLUDED (1) — $20.00')).toBeTruthy()
+    expect(screen.getByText('EXCLUDED')).toBeTruthy()
+    expect(screen.getByText('TABLE 12 · STAFF')).toBeTruthy()
+    expect(screen.getByText(/LOCATION 2 · OPENED 2026-12-14 22:15/)).toBeTruthy()
+    expect(screen.queryByText('PENDING SALES MAY BE STALE — SYNCED 1 MIN AGO')).toBeNull()
+  })
+
+  it('notes open tables with no POS location when a location scope is active', () => {
+    renderOk({ pendingSales: pendingSales({ noLocationCount: 1 }) })
+    expect(
+      screen.getByText(
+        '1 OPEN TABLE HAS NO POS LOCATION — NOT INCLUDED IN THIS LOCATION-SCOPED TOTAL.',
+      ),
+    ).toBeTruthy()
+  })
+
+  it('soft-fails the block with a warning while keeping the finalised totals and status', () => {
+    renderOk({
+      pendingSales: pendingSales({
+        available: false,
+        error: 'SwiftDOSnet returned 404 Not Found',
+        total: 0,
+        tableCount: 0,
+        excludedTotal: 0,
+        excludedTableCount: 0,
+        tables: [],
+        fetchedAt: null,
+        freshness: {
+          level: 'SNAPSHOT',
+          vendorState: 'disabled',
+          checkedAt: null,
+          lastSuccessAt: null,
+          message: 'TABLETRACKING IS DISABLED — MIRROR ONLY',
+        },
+      }),
+    })
+    expect(screen.getByText('PENDING SALES')).toBeTruthy()
+    expect(
+      screen.getByText('PENDING SALES UNAVAILABLE — SwiftDOSnet returned 404 Not Found'),
+    ).toBeTruthy()
+    expect(
+      screen.getByText('PENDING SALES FRESHNESS — TABLETRACKING IS DISABLED — MIRROR ONLY'),
+    ).toBeTruthy()
+    expect(screen.getByText('$5000.00')).toBeTruthy()
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+  })
+
+  it('shows a clear stale warning when the snapshot may be stale', () => {
+    renderOk({
+      pendingSales: pendingSales({
+        freshness: {
+          level: 'STALE',
+          vendorState: 'stale',
+          checkedAt: '2026-12-15T01:00:00Z',
+          lastSuccessAt: '2026-12-15T00:30:00Z',
+          message: 'TABLETRACKING IS STALE — DOCKETS MAY BE THE LAST MIRRORED SNAPSHOT',
+        },
+      }),
+    })
+    expect(
+      screen.getByText(
+        'PENDING SALES MAY BE STALE — TABLETRACKING IS STALE — DOCKETS MAY BE THE LAST MIRRORED SNAPSHOT',
+      ),
+    ).toBeTruthy()
+  })
+
+  it('renders legacy payloads without pendingSales unchanged', () => {
+    renderOk()
+    expect(screen.queryByText('PENDING SALES')).toBeNull()
+  })
+
+  it('shows combined + per-venue pending blocks in ALL VENUES and excludes shared receivers', () => {
+    const base = view({
+      venueId: 'v1',
+      venueName: 'VENUE ONE',
+      fetchedAt: '2026-12-15T01:01:00.000Z',
+      rows: [],
+      pendingSales: pendingSales({ total: 100, tableCount: 1, excludedTotal: 0, excludedTableCount: 0, tables: [] }),
+    })
+    const shared = view({
+      venueId: 'v2',
+      venueName: 'VENUE TWO',
+      fetchedAt: '2026-12-15T01:02:00.000Z',
+      rows: [],
+      pendingSales: pendingSales({ total: 9999, tableCount: 9, tables: [] }),
+    })
+    const failed = view({
+      venueId: 'v3',
+      venueName: 'VENUE THREE',
+      fetchedAt: '2026-12-15T01:03:00.000Z',
+      rows: [],
+      pendingSales: pendingSales({
+        available: false,
+        error: 'TABLE TRACKING UNAVAILABLE',
+        total: 0,
+        tableCount: 0,
+        excludedTotal: 0,
+        excludedTableCount: 0,
+        tables: [],
+        fetchedAt: null,
+      }),
+    })
+    render(
+      <SwiftPosSalesWidget
+        result={{
+          status: 'ALL_VENUES',
+          view: {
+            generatedAt: '2026-12-15T01:10:00.000Z',
+            refreshMinutes: 5,
+            appliedLocations: [],
+            venues: [
+              { state: 'OK', sharedFrom: null, view: base },
+              { state: 'OK', sharedFrom: 'VENUE ONE', view: shared },
+              { state: 'OK', sharedFrom: null, view: failed },
+            ],
+            totals: base.totals,
+            partial: false,
+            complete: true,
+            truncated: false,
+          },
+        }}
+        lastUpdatedAt={new Date(2026, 11, 15, 1, 10).getTime()}
+      />,
+    )
+
+    // Combined block (headline 100, not 100 + 9999 shared receiver), plus each OK venue block.
+    expect(screen.getAllByText('PENDING SALES').length).toBe(4)
+    expect(screen.queryByText('$10099.00')).toBeNull()
+    expect(screen.getAllByText('$100.00').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('$9999.00')).toBeTruthy()
+    expect(
+      screen.getByText(/PENDING SALES UNAVAILABLE FOR VENUE THREE — TABLE TRACKING UNAVAILABLE/),
+    ).toBeTruthy()
   })
 })

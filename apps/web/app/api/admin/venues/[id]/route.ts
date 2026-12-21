@@ -32,6 +32,7 @@ import { parseVenueLocationIdsInput } from '@/lib/swiftpos-location-filter'
 import { formatSwiftPosLocationConflictError } from '@/lib/swiftpos-venue-locations'
 import { findSwiftPosLocationSaveConflict } from '@/lib/swiftpos-venue-locations.server'
 import { parseMasterGroupLocationMapInput } from '@/lib/swiftpos-master-groups'
+import { parseVenueExcludedTableNumbersInput } from '@/lib/swiftpos-pending-sales'
 import { parseTemperaturePickerSetting } from '@/lib/food-safety-temperature'
 
 interface Params {
@@ -92,6 +93,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     swiftPosSalesPullTime,
     swiftPosLocationIds,
     swiftPosMasterGroupLocationMap,
+    swiftPosExcludedTableNumbers,
     externalRefreshMinutes,
     availabilityLockDays,
     availabilityCutoff,
@@ -477,6 +479,15 @@ export async function PUT(req: NextRequest, { params }: Params) {
       Object.keys(parsed.map).length === 0
         ? Prisma.DbNull
         : (parsed.map as unknown as Prisma.InputJsonValue)
+  }
+  // PENDING SALES excluded table numbers (#558) — CONSUMER-scoped like
+  // swiftPosLocationIds / the master-group map (never written to a shared
+  // SwiftPOS source). Strict 422 on anything that is not a whole positive
+  // table number; values are deduped/sorted on save.
+  if (swiftPosExcludedTableNumbers !== undefined) {
+    const parsed = parseVenueExcludedTableNumbersInput(swiftPosExcludedTableNumbers)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
+    data.swiftPosExcludedTableNumbers = parsed.tableNumbers
   }
   if (swiftPosInvalidateCheck) {
     swiftPosData.swiftPosLastCheckAt = null
