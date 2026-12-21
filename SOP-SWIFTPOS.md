@@ -75,15 +75,18 @@ Endpoints HHH consumes: `/api/version`, `/api/lookups`, `/api/products`,
 `/api/timeclock` (#397, paired SwiftDOSnet#64 — live Touch open clocks plus
 committed main-DB clocks in a date range; the additive read-only `finished`
 list of clocked-out Touch clocks awaiting commit is paired SwiftDOSnet#81, #445)
-and read-only **`/api/members`** (#540 Phase 1, paired SwiftDOSnet#85 — gift
-cards are matched to SwiftPOS members by card/member number; contact/name PII
-is stripped on read and never included in admin responses or logs. The additive
-`accountBalance` / `accountTotalSales` / `accountLastSale` fields stay optional
-and nullable until #85 ships. Nothing is written to SwiftPOS — no balance,
-credit or voucher updates. Read-only **`/api/members/types`** (#550, paired
-SwiftDOSnet#90) exposes the member type/status labels (`MemberTypeTable` +
-optional `MemberStatusTable`; both keys always present, `statuses: []` while the
-status table is empty) for the Settings → SWIFT POS → MEMBERS mapping dropdowns.
+and read-only **`/api/members`** (#540 Phase 1; account fields paired
+SwiftDOSnet#85, member points paired SwiftDOSnet#91 — gift cards are matched to
+SwiftPOS members by card/member number; contact/name PII is stripped on read
+and never included in admin responses or logs. The additive `accountBalance` /
+`accountTotalSales` / `accountLastSale` (#85) and `pointsBalance` (raw
+`Member_Points`, #91) fields are optional and nullable so older builds keep
+working; `0` is a real value and a missing/null field is shown as `NOT PROVIDED`.
+Nothing is written to SwiftPOS — no balance, credit or voucher updates. Read-only
+**`/api/members/types`** (#550, paired SwiftDOSnet#90) exposes the member
+type/status labels (`MemberTypeTable` + optional `MemberStatusTable`; both keys
+always present, `statuses: []` while the status table is empty) for the
+Settings → SWIFT POS → MEMBERS mapping dropdowns.
 The connection check additionally probes **`/api/health`** (the vendor's own per-source
 freshness verdict) with **`/api/status`** (`lastSyncAt`) as the fallback.
 For diagnostics only, additive `/api/version` fields (`build`, `loginRequired`,
@@ -105,6 +108,17 @@ called.
 > `— SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)`; update SwiftDOSnet to
 > v2.2.1 or newer when the time-clock path probe is missing/404 or reports
 > `SCOPE_DENIED`.
+
+> **Gift cards → SWIFT POS LINK (READ-ONLY):** on `/admin/gift-cards` the
+> panel matches each local gift card to its SwiftPOS member by card/member
+> number and shows LINKED / NOT IN SWIFT POS / NOT CONNECTED, the POS
+> `Membership_Type` + description (with `Membership_Group`), the last-known
+> `POINTS BALANCE` and `ACCOUNT BALANCE` (both `$x.xx`), mismatch flags,
+> matched/unmatched counts and a REFRESH action. A linked card whose field is
+> null/absent shows `NOT PROVIDED` for that field, with a pending note while the
+> connected SwiftDOSnet build does not return it (account fields #85, points
+> #91); `$0.00` is a real value and hides the note. Read-only — no write or
+> top-up controls.
 
 ### Identity outcomes (one brain: `parseSwiftPosVersion`)
 

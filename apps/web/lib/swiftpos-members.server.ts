@@ -3,9 +3,10 @@
 // One vendor read (`GET /api/members`) is shared for ~60 s in the #374 route
 // cache, keyed by resolved venue + non-secret connection fingerprint. Local
 // gift cards + their GIFT CARDS memberships are read fresh AFTER the cache and
-// matched by member number. SwiftPOS is authoritative for the balance; HHH
-// only reads it. The additive `Account_*` fields land with SwiftDOSnet#85 and
-// stay nullable until then.
+// matched by member number. SwiftPOS is authoritative for the balances; HHH
+// only reads them. The additive `Account_*` fields land with SwiftDOSnet#85 and
+// `pointsBalance` (raw Member_Points) lands with SwiftDOSnet#91; all stay
+// nullable so older builds keep working.
 //
 // Read-only: nothing is written to SwiftPOS and no local row is mutated (no
 // snapshot is persisted in Phase 1). Connection / upstream failures become a

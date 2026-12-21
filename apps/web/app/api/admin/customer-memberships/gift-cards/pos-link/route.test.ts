@@ -93,6 +93,7 @@ const RAW_MEMBER = {
   accountBalance: 50,
   accountTotalSales: 0,
   accountLastSale: '2026-12-01T10:00:00',
+  pointsBalance: 47.5,
 }
 
 const OK_IDENTITY = {
@@ -207,7 +208,14 @@ describe('GET /api/admin/customer-memberships/gift-cards/pos-link guards + venue
       venueName: 'VENUE V2',
       state: 'OK',
       error: null,
-      summary: { cards: 1, matched: 1, unmatched: 0, notConnected: 0, balanceProvided: true },
+      summary: {
+        cards: 1,
+        matched: 1,
+        unmatched: 0,
+        notConnected: 0,
+        balanceProvided: true,
+        pointsProvided: true,
+      },
     })
     expect(body.cards[0]).toMatchObject({
       number: '20260001',
@@ -215,6 +223,7 @@ describe('GET /api/admin/customer-memberships/gift-cards/pos-link guards + venue
       member: {
         memberNumber: 20260001,
         accountBalance: 50,
+        pointsBalance: 47.5,
       },
     })
     expect(mocks.prisma.venue.findFirst).toHaveBeenCalledWith(

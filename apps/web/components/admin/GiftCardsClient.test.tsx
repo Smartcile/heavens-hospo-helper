@@ -389,6 +389,7 @@ describe('GiftCardsClient', () => {
             posMembersMatched: 0,
             posMembersUnmatched: 0,
             balanceProvided: false,
+            pointsProvided: false,
           },
           cards: [],
         })
