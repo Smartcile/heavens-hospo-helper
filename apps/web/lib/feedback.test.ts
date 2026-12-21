@@ -20,6 +20,7 @@ import {
   parseFeedbackDay,
   parseFeedbackHistory,
   parseFeedbackRating,
+  parseFeedbackRatingsCell,
   parseFeedbackSubscores,
   ratingRatio,
   summariseFeedbackCounts,
@@ -243,6 +244,95 @@ describe('feedback ratings', () => {
     expect(result.rating).toBeNull()
     expect(result.warning).toBe(`RATING "${'x'.repeat(40)}" IS NOT NUMERIC - LEFT BLANK`)
     expect(result.warning).not.toContain('x'.repeat(41))
+  })
+
+  it('parses a ResDiary composite ratings cell into an averaged overall + subscores', () => {
+    const full = parseFeedbackRatingsCell(
+      'Likely To Recommend Rating: 5, Food And Drink Rating: 5, Atmosphere Rating: 5, Service: 5, Value For Money Rating: 4',
+      5,
+    )
+    expect(full).toEqual({
+      rating: 4.8,
+      scale: 5,
+      subscores: { 'Food And Drink': 5, Atmosphere: 5, Service: 5, 'Value For Money': 4 },
+      warnings: [],
+    })
+
+    const mixed = parseFeedbackRatingsCell(
+      'Likely To Recommend Rating: 3, Food And Drink Rating: 3, Atmosphere Rating: 5, Service: 3, Value For Money Rating: 3',
+      5,
+    )
+    expect(mixed.rating).toBe(3.4)
+
+    // Labels are matched case-insensitively and a trailing " Rating" stripped.
+    // Extra labelled dimensions are kept as subscores; fractional values round
+    // the same way parseFeedbackRating does (1 dp on the average).
+    const extra = parseFeedbackRatingsCell(
+      'likely to recommend rating: 5, food and drink rating: 4.5, atmosphere rating: 4.6, service rating: 4.6, value for money rating: 4.6, Ambience Rating: 4',
+      5,
+    )
+    expect(extra.rating).toBe(4.7)
+    expect(extra.subscores).toEqual({
+      'Food And Drink': 4.5,
+      Atmosphere: 4.6,
+      Service: 4.6,
+      'Value For Money': 4.6,
+      Ambience: 4,
+    })
+    expect(extra.warnings).toEqual([])
+  })
+
+  it('falls back to a plain rating and warns instead of guessing missing or invalid dimensions', () => {
+    expect(parseFeedbackRatingsCell('', 5)).toEqual({ rating: null, scale: 5, subscores: null, warnings: [] })
+    expect(parseFeedbackRatingsCell(null, 5)).toEqual({ rating: null, scale: 5, subscores: null, warnings: [] })
+    expect(parseFeedbackRatingsCell('4', 5)).toEqual({ rating: 4, scale: 5, subscores: null, warnings: [] })
+    expect(parseFeedbackRatingsCell('9', 5).rating).toBeNull()
+    expect(parseFeedbackRatingsCell('9', 5).warnings[0]).toContain('OUTSIDE 1-5')
+
+    // Missing canonical dimension: overall null + warning, valid subscores kept.
+    const missing = parseFeedbackRatingsCell(
+      'Likely To Recommend Rating: 5, Food And Drink Rating: 5, Atmosphere Rating: 5, Service: 5',
+      5,
+    )
+    expect(missing.rating).toBeNull()
+    expect(missing.warnings).toEqual([
+      'RATING DIMENSIONS MISSING (Value For Money) - OVERALL RATING LEFT BLANK',
+    ])
+    expect(missing.subscores).toEqual({ 'Food And Drink': 5, Atmosphere: 5, Service: 5 })
+
+    // Invalid dimension value is omitted with a warning and blanks the overall.
+    const malformed = parseFeedbackRatingsCell(
+      'Likely To Recommend Rating: 5, Food And Drink Rating: nope, Atmosphere Rating: 5, Service: 5, Value For Money Rating: 5',
+      5,
+    )
+    expect(malformed.rating).toBeNull()
+    expect(malformed.warnings.some((warning) => warning.includes('Food And Drink') && warning.includes('OMITTED'))).toBe(
+      true,
+    )
+    expect(malformed.subscores).toEqual({ Atmosphere: 5, Service: 5, 'Value For Money': 5 })
+
+    const outOfRange = parseFeedbackRatingsCell(
+      'Likely To Recommend Rating: 5, Food And Drink Rating: 9, Atmosphere Rating: 5, Service: 5, Value For Money Rating: 5',
+      5,
+    )
+    expect(outOfRange.rating).toBeNull()
+    expect(outOfRange.warnings.some((warning) => warning.includes('OUTSIDE 1-5') && warning.includes('OMITTED'))).toBe(
+      true,
+    )
+    expect(outOfRange.subscores?.['Food And Drink']).toBeUndefined()
+
+    // A segment without a colon is ignored with a warning; a duplicate label
+    // keeps the first value.
+    const noisy = parseFeedbackRatingsCell(
+      'Likely To Recommend Rating: 5, Food And Drink Rating: 5, Atmosphere Rating: 5, Service: 5, Value For Money Rating: 5, garbage, Atmosphere Rating: 1',
+      5,
+    )
+    expect(noisy.rating).toBe(5)
+    expect(noisy.subscores?.Atmosphere).toBe(5)
+    expect(noisy.warnings).toEqual([
+      'RATING SEGMENT "garbage" IS NOT "LABEL: VALUE" - IGNORED',
+      'RATING DIMENSION "Atmosphere" APPEARS MORE THAN ONCE - FIRST VALUE USED',
+    ])
   })
 
   it('formats ratings and ratios safely', () => {

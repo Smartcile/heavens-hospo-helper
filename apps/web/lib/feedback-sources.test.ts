@@ -11,7 +11,8 @@ import {
   parseFeedbackCsv,
   type FeedbackImportValues,
 } from '@/lib/feedback-sources'
-import { buildFeedbackIdempotencyKey } from '@/lib/feedback'
+import { buildFeedbackIdempotencyKey, buildFeedbackImportIdempotencyKey } from '@/lib/feedback'
+import { RESDIARY_REPORT_FIXTURE } from '@/lib/__fixtures__/feedback-resdiary-report'
 import type { ImportRow } from '@/lib/import/types'
 
 function parseRows(
@@ -101,6 +102,147 @@ describe('parseFeedbackCsv', () => {
       body: 'Great food\nLovely staff',
     })
     expect(result.rows[1].values.body).toBe('Short note\nExtra detail\nAnother line')
+  })
+
+  it('parses the real ResDiary feedback report export (dates, averaged rating, subscores)', () => {
+    const result = parseFeedbackCsv(RESDIARY_REPORT_FIXTURE, { preset: 'RESDIARY' })
+    if ('error' in result) throw new Error(result.error)
+    expect(result.rows).toHaveLength(10)
+    expect(result.issues).toEqual([])
+    expect(result.rows.every((row) => row.action === 'CREATE' && row.include && row.issues.length === 0)).toBe(true)
+
+    // Review Date/Time -> receivedAt, Visit Date/Time -> serviceDate; author
+    // stays the Customer Name even when Display Name is Anonymous.
+    expect(result.rows[0].values).toMatchObject({
+      source: 'RESDIARY',
+      preset: 'RESDIARY',
+      authorLabel: 'Joy Diamond',
+      rating: 5,
+      ratingScale: 5,
+      subscores: { 'Food And Drink': 5, Atmosphere: 5, Service: 5, 'Value For Money': 5 },
+      receivedAt: '2026-01-03',
+      serviceDate: '2026-01-03',
+      body: 'Love coming to Akarana Eatery, great food, great service, great views, will definitely be back again and recommend to my friends.',
+    })
+    expect(result.rows[0].values.raw).toMatchObject({
+      'Venue Name': 'Akarana Eatery',
+      'Display Name': 'Anonymous',
+      'Customer Name': 'Joy Diamond',
+      Ratings:
+        'Likely To Recommend Rating: 5, Food And Drink Rating: 5, Atmosphere Rating: 5, Service: 5, Value For Money Rating: 5',
+    })
+    expect(result.rows[0].values.externalId).toBeNull()
+
+    // Review datetime is 2026-01-07T23:03:47 but visit is 2026-01-06; the
+    // calendar day must not shift or swap columns.
+    expect(result.rows[1].values).toMatchObject({
+      authorLabel: 'Estelle Swan',
+      receivedAt: '2026-01-07',
+      serviceDate: '2026-01-06',
+      rating: 5,
+    })
+
+    // Overall = average of the five dimensions (1 dp); the other four are subscores.
+    expect(result.rows[2].values).toMatchObject({
+      authorLabel: 'Rowena Dunn',
+      rating: 4.8,
+      ratingScale: 5,
+      subscores: { 'Food And Drink': 5, Atmosphere: 5, Service: 5, 'Value For Money': 4 },
+    })
+    expect(result.rows[3].values.body).toBe('Excellent site and service\nHappy to recommend to all')
+    expect(result.rows[4].values).toMatchObject({
+      authorLabel: 'Christine Scott',
+      rating: 3.4,
+      subscores: { 'Food And Drink': 3, Atmosphere: 5, Service: 3, 'Value For Money': 3 },
+    })
+    expect(result.rows[5].values.body).toContain('(Too much oil on top of risotto')
+    expect(result.rows[5].values.rating).toBe(4.8)
+    expect(result.rows[6].values).toMatchObject({
+      authorLabel: 'jacki richardson',
+      rating: 2.6,
+      receivedAt: '2026-01-28',
+      serviceDate: '2026-01-26',
+    })
+    expect(result.rows[7].values.rating).toBe(3.4)
+    expect(result.rows[8].values).toMatchObject({ authorLabel: 'David Smith', rating: 5 })
+    expect(result.rows[8].values.raw).toMatchObject({ 'Display Name': 'FullName' })
+    expect(result.rows[9].values).toMatchObject({
+      authorLabel: 'Lynette McManemin',
+      rating: 3.2,
+      receivedAt: '2026-03-31',
+      serviceDate: '2026-03-28',
+    })
+  })
+
+  it('marks every row of the real ResDiary report as already imported on re-import', () => {
+    const first = parseRows(RESDIARY_REPORT_FIXTURE, 'RESDIARY')
+    const existing = feedbackImportRefsToExisting(
+      first.map((row, index) => ({
+        id: `f${index}`,
+        idempotencyKey: buildFeedbackImportIdempotencyKey({
+          source: row.values.source,
+          externalId: row.values.externalId,
+          authorLabel: row.values.authorLabel,
+          authorEmail: row.values.authorEmail,
+          rating: row.values.rating,
+          ratingScale: row.values.ratingScale,
+          receivedAt: row.values.receivedAt,
+          body: row.values.body,
+          sourceUrl: row.values.sourceUrl,
+        }),
+      })),
+    )
+
+    const second = parseRows(RESDIARY_REPORT_FIXTURE, 'RESDIARY', existing)
+    expect(second).toHaveLength(10)
+    for (const row of second) {
+      expect(row.action).toBe('SKIP')
+      expect(row.include).toBe(false)
+      expect(row.match?.status).toBe('MATCH')
+      expect(row.issues[0]).toMatchObject({ code: 'DUPLICATE', severity: 'WARNING' })
+      expect(row.issues[0].message).toContain('ALREADY IMPORTED')
+    }
+  })
+
+  it('handles ResDiary ratings cells that are plain or have invalid dimensions', () => {
+    const header = 'Venue Name,Visit Date/Time,Customer Name,Review Date/Time,Review Comments,Ratings,Display Name'
+    const plain = parseFeedbackCsv(
+      [
+        header,
+        'Akarana Eatery,2026-12-01T12:00:00,Jane Doe,2026-12-02T09:00:00,Great meal,5,FirstName',
+      ].join('\n'),
+      { preset: 'RESDIARY' },
+    )
+    if ('error' in plain) throw new Error(plain.error)
+    expect(plain.rows[0].values).toMatchObject({
+      authorLabel: 'Jane Doe',
+      rating: 5,
+      ratingScale: 5,
+      subscores: null,
+      receivedAt: '2026-12-02',
+      serviceDate: '2026-12-01',
+    })
+
+    const malformed = parseFeedbackCsv(
+      [
+        header,
+        'Akarana Eatery,2026-12-01T12:00:00,Jane Doe,2026-12-02T09:00:00,Great meal,"Likely To Recommend Rating: 5, Food And Drink Rating: 9, Atmosphere Rating: 5, Service Rating: 5, Value For Money Rating: 4",Anonymous',
+      ].join('\n'),
+      { preset: 'RESDIARY' },
+    )
+    if ('error' in malformed) throw new Error(malformed.error)
+    expect(malformed.rows[0].action).toBe('CREATE')
+    expect(malformed.rows[0].values.rating).toBeNull()
+    expect(malformed.rows[0].values.subscores).toEqual({ Atmosphere: 5, Service: 5, 'Value For Money': 4 })
+    expect(malformed.rows[0].issues).toHaveLength(2)
+    expect(malformed.rows[0].issues[0]).toMatchObject({
+      code: 'UNKNOWN_RATING',
+      severity: 'WARNING',
+      field: 'rating',
+    })
+    expect(malformed.rows[0].issues[0].message).toContain('Food And Drink')
+    expect(malformed.rows[0].issues[0].message).toContain('OUTSIDE 1-5')
+    expect(malformed.rows[0].issues[1].message).toContain('RATING DIMENSIONS MISSING (Food And Drink)')
   })
 
   it('leaves unknown ratings blank with a warning instead of inventing one', () => {
