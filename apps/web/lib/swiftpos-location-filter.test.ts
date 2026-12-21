@@ -134,11 +134,20 @@ describe('mergeGroupedSalesCalls', () => {
   const success = (
     rows: { key: string; gross: number; net: number; gst: number; receipts: number; qty: number }[],
     totals: { gross: number; net: number; gst: number; receipts: number; qty: number },
-    extra: Partial<{ truncated: boolean; partial: boolean; complete: boolean; durationMs: number }> = {},
+    extra: Partial<{
+      truncated: boolean
+      partial: boolean
+      complete: boolean
+      durationMs: number
+      totalsSource: 'VENDOR' | 'ROWS'
+      adjustments: { gross: number; net: number; gst: number } | null
+    }> = {},
   ): GroupedSalesCallResult => ({
     ok: true,
     rows: rows.map((row) => ({ ...row, label: row.key, avg: null })),
     totals: { ...totals, avg: null },
+    ...(extra.totalsSource ? { totalsSource: extra.totalsSource } : {}),
+    ...(extra.adjustments !== undefined ? { adjustments: extra.adjustments } : {}),
     truncated: extra.truncated ?? false,
     partial: extra.partial ?? false,
     complete: extra.complete ?? true,
@@ -210,6 +219,41 @@ describe('mergeGroupedSalesCalls', () => {
     if (!merged.ok) return
     expect(merged.truncated).toBe(true)
     expect(merged.complete).toBe(false)
+  })
+
+  it('sums adjustments only when every successful call supplied one', () => {
+    const summed = mergeGroupedSalesCalls([
+      success(
+        [{ key: '1', gross: 100, net: 90, gst: 10, receipts: 2, qty: 4 }],
+        { gross: 100, net: 90, gst: 10, receipts: 2, qty: 4 },
+        { adjustments: { gross: 5, net: 5, gst: 0 }, totalsSource: 'VENDOR' },
+      ),
+      success(
+        [{ key: '1', gross: 50, net: 45, gst: 5, receipts: 1, qty: 2 }],
+        { gross: 50, net: 45, gst: 5, receipts: 1, qty: 2 },
+        { adjustments: { gross: 0.5, net: 0.5, gst: 0 }, totalsSource: 'VENDOR' },
+      ),
+    ])
+    expect(summed.ok).toBe(true)
+    if (!summed.ok) return
+    expect(summed.adjustments).toEqual({ gross: 5.5, net: 5.5, gst: 0 })
+    expect(summed.totalsSource).toBe('VENDOR')
+
+    const mixed = mergeGroupedSalesCalls([
+      success(
+        [{ key: '1', gross: 100, net: 90, gst: 10, receipts: 2, qty: 4 }],
+        { gross: 100, net: 90, gst: 10, receipts: 2, qty: 4 },
+        { adjustments: { gross: 5, net: 5, gst: 0 }, totalsSource: 'ROWS' },
+      ),
+      success(
+        [{ key: '1', gross: 50, net: 45, gst: 5, receipts: 1, qty: 2 }],
+        { gross: 50, net: 45, gst: 5, receipts: 1, qty: 2 },
+      ),
+    ])
+    expect(mixed.ok).toBe(true)
+    if (!mixed.ok) return
+    expect(mixed.adjustments).toBeNull()
+    expect(mixed.totalsSource).toBe('ROWS')
   })
 
   it('fails the merge on a global auth failure or when every call fails', () => {

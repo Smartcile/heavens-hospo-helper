@@ -13,6 +13,7 @@ import {
 } from '@/lib/swiftpos.server'
 import {
   summariseGroupedSales,
+  type SwiftPosGroupedSalesAdjustments,
   type SwiftPosGroupedSalesReport,
   type SwiftPosGroupedSalesRow,
   type SwiftPosGroupedSalesTotals,
@@ -25,6 +26,8 @@ export interface SwiftPosLocationSalesSuccess {
   rows: SwiftPosGroupedSalesRow[]
   totals: SwiftPosGroupedSalesTotals
   totalsSource: 'VENDOR' | 'ROWS'
+  /** Additive header residual (#84); null when the vendor omitted it. */
+  adjustments?: SwiftPosGroupedSalesAdjustments | null
   truncated: boolean
   partial: boolean
   complete: boolean
@@ -44,11 +47,11 @@ export type SwiftPosLocationSalesResult =
   | SwiftPosLocationSalesSuccess
   | SwiftPosLocationSalesFailure
 
-async function runSwiftPosGroupedSales(options: {
+export async function runSwiftPosGroupedSales(options: {
   connection: SwiftPosConnection
   from: string
   to: string
-  groupBy: 'location' | 'hour' | 'day'
+  groupBy: string
   /** Optional single SwiftPOS `Location_Number` filter (#443). */
   location?: number | null
 }): Promise<SwiftPosLocationSalesResult> {
@@ -89,6 +92,7 @@ async function runSwiftPosGroupedSales(options: {
     rows: parsed.rows,
     totals: summary.totals,
     totalsSource: summary.totalsSource,
+    adjustments: parsed.adjustments ?? null,
     truncated: parsed.truncated,
     partial: summary.partial,
     complete: summary.complete,

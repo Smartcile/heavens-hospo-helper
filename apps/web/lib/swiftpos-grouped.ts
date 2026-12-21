@@ -5,9 +5,12 @@
 //
 // Vendor contract (SwiftDOSnet docs §5.2/§7): rows are
 // `{ key, label, gross, net, gst, receipts, qty, avg }` with `totals` always
-// covering the full filtered set and `truncated` authoritative. Non-temporal
-// groups (location) cap at 1,000 rows, so truncated rows must never be summed
-// into a "complete" total — the vendor `totals` wins.
+// covering the full filtered set, `truncated` authoritative and an additive
+// nullable `adjustments: { gross, net, gst }` header residual (#84: receipt
+// header Sale_Total minus counted revenue lines — Tips Held + rounding; omitted
+// on older builds and with product/category line filters). Non-temporal groups
+// (location) cap at 1,000 rows, so truncated rows must never be summed into a
+// "complete" total — the vendor `totals` wins.
 
 import { SWIFTPOS_SALES_ROW_CAP } from './swiftpos'
 
@@ -33,11 +36,25 @@ export interface SwiftPosGroupedSalesTotals {
   avg: number | null
 }
 
+/**
+ * Additive receipt-header residual (#84): `totals.gross + adjustments.gross =
+ * SUM(Sale_Total)` over the matching receipts. At this venue it is Tips Held
+ * plus cent rounding. Absent/null on older vendor builds (or with product /
+ * category line filters) — never invented locally.
+ */
+export interface SwiftPosGroupedSalesAdjustments {
+  gross: number
+  net: number
+  gst: number
+}
+
 export interface SwiftPosGroupedSalesReport {
   groupBy: string
   rows: SwiftPosGroupedSalesRow[]
   /** Vendor full-set totals, or null when the response omitted them. */
   totals: SwiftPosGroupedSalesTotals | null
+  /** Additive header residual; null/absent must keep working (older builds). */
+  adjustments: SwiftPosGroupedSalesAdjustments | null
   truncated: boolean
   /** True when the response `groupBy` is missing or differs from requested. */
   groupByMismatch: boolean
@@ -129,12 +146,51 @@ function parseGroupedTotals(raw: unknown): SwiftPosGroupedSalesTotals | null {
   }
 }
 
+function parseGroupedAdjustments(raw: unknown): SwiftPosGroupedSalesAdjustments | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  // A bare `{}` / all-null block is not an adjustments object. An explicit
+  // `{ gross: 0, net: 0, gst: 0 }` IS present (headers reconciled exactly).
+  const hasRecognised = (['gross', 'net', 'gst'] as const).some((field) => {
+    const key = field[0].toUpperCase() + field.slice(1)
+    return pick(o, field, key) !== undefined
+  })
+  if (!hasRecognised) return null
+  return {
+    gross: num(pick(o, 'gross', 'Gross')),
+    net: num(pick(o, 'net', 'Net')),
+    gst: num(pick(o, 'gst', 'Gst')),
+  }
+}
+
+/**
+ * Sum per-call adjustments. Null unless every entry supplied an object, so a
+ * mixed old/new build (or a line-filtered call) never invents a partial
+ * residual.
+ */
+export function sumGroupedSalesAdjustments(
+  list: readonly (SwiftPosGroupedSalesAdjustments | null | undefined)[],
+): SwiftPosGroupedSalesAdjustments | null {
+  if (list.length === 0 || list.some((entry) => !entry)) return null
+  let gross = 0
+  let net = 0
+  let gst = 0
+  for (const entry of list) {
+    if (!entry) return null
+    gross += entry.gross
+    net += entry.net
+    gst += entry.gst
+  }
+  return { gross: round2(gross), net: round2(net), gst: round2(gst) }
+}
+
 /**
  * Parse a grouped sales response for the requested `groupBy`. Tolerant of
  * camelCase/PascalCase, a bare rows array, missing/null numbers and malformed
  * rows. Rows without a `key` are dropped. `groupByMismatch` flags contract
  * drift (the vendor silently falls back to `day` for an unknown groupBy), so
- * day rows are never rendered as locations or hours.
+ * day rows are never rendered as locations or hours. The additive
+ * `adjustments` block is optional: absent/null stays null.
  */
 export function parseGroupedSales(
   raw: unknown,
@@ -157,6 +213,7 @@ export function parseGroupedSales(
     groupBy,
     rows,
     totals: parseGroupedTotals(pick(o, 'totals', 'Totals')),
+    adjustments: parseGroupedAdjustments(pick(o, 'adjustments', 'Adjustments')),
     truncated: parseTruncated(
       pick(o, 'truncated', 'Truncated'),
       rowList.length,

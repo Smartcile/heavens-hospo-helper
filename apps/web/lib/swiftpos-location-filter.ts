@@ -14,7 +14,9 @@
 import type { SwiftPosClerkSale, SwiftPosClerkSalesTotals } from './swiftpos'
 import type { SwiftPosLookupOption } from './swiftpos-connection'
 import {
+  sumGroupedSalesAdjustments,
   sumGroupedSalesRows,
+  type SwiftPosGroupedSalesAdjustments,
   type SwiftPosGroupedSalesRow,
   type SwiftPosGroupedSalesTotals,
 } from './swiftpos-grouped'
@@ -307,6 +309,10 @@ export interface GroupedSalesCallSuccess {
   ok: true
   rows: SwiftPosGroupedSalesRow[]
   totals: SwiftPosGroupedSalesTotals
+  /** Vendor totals vs row sums (optional for older callers). */
+  totalsSource?: 'VENDOR' | 'ROWS'
+  /** Additive header residual (#84), when this call supplied one. */
+  adjustments?: SwiftPosGroupedSalesAdjustments | null
   truncated: boolean
   partial: boolean
   complete: boolean
@@ -319,6 +325,8 @@ export interface MergedGroupedSales {
   ok: true
   rows: SwiftPosGroupedSalesRow[]
   totals: SwiftPosGroupedSalesTotals
+  totalsSource: 'VENDOR' | 'ROWS'
+  adjustments: SwiftPosGroupedSalesAdjustments | null
   truncated: boolean
   partial: boolean
   complete: boolean
@@ -411,6 +419,17 @@ export function mergeGroupedSalesCalls(
     avg: receipts > 0 ? round2(gross / receipts) : null,
   }
 
+  // Adjustments are envelope-level header residuals: sum them only when every
+  // successful call supplied one (an older build or a line-filtered call makes
+  // the merged residual unknown → null, never invented).
+  const adjustments = successes.every((success) => success.adjustments != null)
+    ? sumGroupedSalesAdjustments(successes.map((success) => success.adjustments))
+    : null
+  const totalsSource: 'VENDOR' | 'ROWS' = successes.some(
+    (success) => success.totalsSource === 'ROWS',
+  )
+    ? 'ROWS'
+    : 'VENDOR'
   const failed = results.length - successes.length
   const truncated = successes.some((success) => success.truncated)
   const partial = failed > 0 || successes.some((success) => success.partial)
@@ -423,6 +442,8 @@ export function mergeGroupedSalesCalls(
     ok: true,
     rows,
     totals,
+    totalsSource,
+    adjustments,
     truncated,
     partial,
     complete,

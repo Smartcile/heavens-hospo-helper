@@ -81,6 +81,9 @@ describe('SwiftPosSalesWidget — OK state', () => {
     renderOk()
 
     expect(screen.getByText('SALES TODAY — BY LOCATION')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'SALES REPORT →' }).getAttribute('href')).toBe(
+      '/admin/sales',
+    )
     expect(screen.getByText('TRADING DAY 2026-12-15 · 06:00–06:00')).toBeTruthy()
     expect(screen.getByText('LAST UPDATED 01:05')).toBeTruthy()
     expect(screen.getByText('COMPLETE')).toBeTruthy()

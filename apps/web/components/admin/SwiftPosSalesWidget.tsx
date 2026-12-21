@@ -79,11 +79,19 @@ function Header({
           <p className="font-mono text-2xs uppercase mt-0.5 text-grey-light">LAST UPDATED {updated}</p>
         )}
       </div>
-      {status && (
-        <span className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${statusClass}`}>
-          {status}
-        </span>
-      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {status && (
+          <span className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${statusClass}`}>
+            {status}
+          </span>
+        )}
+        <Link
+          href="/admin/sales"
+          className="font-mono text-2xs uppercase text-white border border-grey-mid px-2 py-1 hover:border-white"
+        >
+          SALES REPORT →
+        </Link>
+      </div>
     </div>
   )
 }

@@ -87,6 +87,9 @@ describe('SalesPaceWidget — OK state', () => {
     renderOk()
 
     expect(screen.getByText('SALES VS BUDGET')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'SALES REPORT →' }).getAttribute('href')).toBe(
+      '/admin/sales',
+    )
     expect(screen.getByText('TRADING DAY 2026-12-15 · 06:00–06:00')).toBeTruthy()
     expect(screen.getByText(/LINEAR PACE — ASSUMES EVEN SALES/)).toBeTruthy()
     expect(screen.getByText(/50% ELAPSED AS OF 12:00/)).toBeTruthy()

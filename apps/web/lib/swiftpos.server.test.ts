@@ -743,6 +743,7 @@ describe('fetchGroupedSales', () => {
             },
           ],
           totals: { Gross: 250, Net: 217.39, Gst: 32.61, Receipts: 8, Qty: 14, Avg: 31.25 },
+          adjustments: { gross: 10, net: 8.7, gst: 1.3 },
           truncated: false,
         }),
       )
@@ -769,6 +770,7 @@ describe('fetchGroupedSales', () => {
       },
     ])
     expect(result.totals?.gross).toBe(250)
+    expect(result.adjustments).toEqual({ gross: 10, net: 8.7, gst: 1.3 })
     expect(result.truncated).toBe(false)
     expect(calls).toHaveLength(1)
     const params = new URL(calls[0].url).searchParams

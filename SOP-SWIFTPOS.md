@@ -1283,6 +1283,93 @@ clocks, dockets and the scheduled sales pull stay POS-location/venue-wide.
   partial/truncated/complete flags propagate). Renamed groups keep their id
   key; removed keys stay saved and render `UNKNOWN MASTER GROUP`.
 
+### Date-range sales reports + analytics under-count audit (#541)
+
+Performance → **Sales** (`/admin/sales`, `SalesReportClient`) is the date-range
+reports area beside the dashboard widgets. It is read-only and backed by
+`GET /api/admin/swiftpos/sales/report` (`ops.inventory.view`).
+
+- **Page.** Venue-trading-day date presets + custom range, the vendor `groupBy`
+  whitelist (`day`, `week`, `month`, `hour`, `dow`, `location`, `terminal`,
+  `clerk`, `membertype`, `product`, `category`, `printgroup`, `media`),
+  repeated `location=` filter chips (shared #443 parser), summary cards (gross
+  GST incl / net / GST / receipts / avg / qty + additive header adjustments
+  when present), share-% table, inline-SVG chart (temporal vertical bars sorted
+  chronologically/numerically; ranked dimensions top 20 horizontal bars),
+  COMPLETE/PARTIAL/TRUNCATED + venue-local fetched caption, warnings, a
+  **RECONCILE** view (totals by day / location / tender-media from the same
+  endpoint, including envelope adjustments) and the **HOW THESE NUMBERS WORK**
+  explainer (receipt vs sold-time buckets, gross/net/GST + receipts/qty/avg
+  definitions, counted-line exclusions, date-only trading-day caveat,
+  largest-tender attribution, configured locations/shared-venue rules,
+  tips/header adjustments). Dashboard `SALES TODAY — BY LOCATION` and
+  `SALES VS BUDGET` widgets link here (`SALES REPORT →`).
+- **Route guards + query.** Session → `ops.inventory.view` → strict venue scope
+  (`requireScopedVenueId`: MANAGER locked to the active venue; ADMIN accessible
+  venue; ADMIN ALL VENUES with no venue answers 200
+  `{ state: 'SELECT_VENUE' }`) → grant at the resolved venue → strict
+  repeated-location validation (422 before venue/vendor reads) → venue/source
+  → query validation (400) → identity check BEFORE the shared ~60 s
+  `swiftPosSalesCache` (scope `swiftpos:sales-report`, key = venue +
+  from/to/groupBy/location + non-secret fingerprint, success-only,
+  single-flight, `?refresh=1` bypass, original `fetchedAt` + `cached`).
+  `from`/`to` are `YYYY-MM-DD` (blank = venue-local current trading day,
+  ordered, max **366** days; a range >31 days adds the shared wide-range
+  warning); repeated/unknown params are strict 400s. `location` values are
+  validated 1–32767, deduped/sorted, max 16 — one vendor call per selected
+  location (bounded concurrency 4, cached per location), merged with
+  partial/truncated propagation and global-auth abort.
+- **Response states + honesty.** Expected states are 200 `{ state }`: `OK`,
+  `NOT_CONFIGURED`, `SELECT_VENUE`, `AUTH_FAILED` (identity blocked or vendor
+  401/403; includes `authFailed`/`vendorCode`), `ERROR` (contract drift); a
+  vendor 5xx/network failure is 502 `{ state: 'ERROR' }`. Vendor `totals`
+  always win (a truncated 1,000-row page is never summed into a complete
+  total; missing vendor totals on a truncated page sets `partial: true`); a
+  `groupBy` mismatch is refused instead of rendered under the wrong
+  dimension. The additive nullable `adjustments: { gross, net, gst }`
+  (SwiftDOSnet #84) is parsed optionally and surfaced when present — absent/
+  null on older builds keeps working (and the page says header adjustments
+  cannot be reconciled). Configured `swiftPosLocationIds` limit
+  `locationOptions` and scope location-grouped rows/totals when they exclude
+  a lookup location (out-of-config rows dropped, totals recomputed from kept
+  rows, adjustments omitted because a header residual cannot be attributed to
+  a location subset); a non-location breakdown with configured locations and
+  no filter warns that it counts every location on the source connection.
+  Shared SwiftPOS receivers use the source connection/settings and report
+  `sharedFrom`, while configured locations stay consumer-scoped. Nothing is
+  written to SwiftPOS or SwiftDOSnet; no schema change.
+- **Discrepancy audit (20 Dec backups, read-only throwaway restore in #541).**
+  SwiftDOSnet `/api/analytics/sales` under-counted money taken: 1–20 Dec
+  receipt-header `Sale_Total` **$311,374.00** (5,142 receipts) vs analytics
+  gross **$238,677.85** (4,317) = **-$72,696.15 / -23.35%**; 19 Dec $19,368.45
+  vs $15,405.00 (-20.46%); 20 Dec $13,980.97 vs $13,264.70 (-5.12%); daily
+  under-counts ranged 3.19%–53.54%. EFTPOS + CASH + Room Charge + Redemption
+  equalled `Sale_Total` on 19–20 Dec. The month-to-date reconciliation was:
+  analytics gross $238,677.85 + PG0 real sales (Events etc.) $63,408.36 + PG0
+  instruction/paid modifiers $12,796.50 − zero-qty negative lines $3,608.71 +
+  Tips Held $100.00 = **$311,374.00**. Root cause was vendor
+  `SalesAnalytics.BuildWhere` dropping print groups 0/20, `Qty = 0` lines and
+  tips; **Smartcile/SwiftDOSnet#84 (PR #86)** split the revenue-line predicate
+  (Events/Global Group + paid modifiers + zero-qty discount/correction lines
+  now count; zero-priced PG0/20 instructions, cleared/wastage zero/zero lines
+  and `Ø` codes stay out; voids keep the old rule), added the additive
+  nullable `adjustments` envelope block and keys unassigned `printgroup`
+  categories as `"0"` (label `Unassigned`). Reconciliation identity after #84:
+  `totals.gross + adjustments.gross = SUM(Sale_Total)` (likewise net with
+  `Sale_Total_Ex`, gst with `TaxTotal`); at this venue the residual is Tips
+  Held plus cent rounding, is envelope-level/independent of `groupBy`, and is
+  omitted/null for older builds and `category`/`product` line filters. HHH
+  remains an HTTP consumer and does not read SQL directly; once #84 is
+  deployed the dashboard `SALES TODAY`, `SALES VS BUDGET`, month-to-date and
+  meeting metrics rise to reconcile with receipt/tender totals. **Caveats:**
+  the 06:00 boundary was immaterial in the Dec audit (1 receipt between
+  00:00–06:00, $0.00) but vendor bounds are date-only and cannot re-bucket
+  00:00–06:00 lines; the vendor buckets temporal groups on sold time while
+  filtering on receipt time (332 lines / $7,315.00 moved across days in the
+  audit month, so a day bucket can sit adjacent while totals reconcile by
+  receipt range); `media` attributes a receipt to its largest tender only, so
+  split tenders are not apportioned.
+
 ---
 
 ## 7 · HHH setup
@@ -1503,6 +1590,19 @@ On the HHH node and on the venue NUC:
   in place (a complete day returns **409 `ALREADY PULLED`**). Verify SwiftPOS's
   06:00 day boundary against its own day-end report (vendor `from`/`to` are
   date-only — see §6).
+- **Sales reports area (#541):** Performance → **Sales** (`/admin/sales`) opens
+  on the venue trading day; the date presets, custom range, groupBy selector
+  and location chips all re-query `GET /api/admin/swiftpos/sales/report`.
+  Verify COMPLETE/PARTIAL/TRUNCATED + FETCHED, the share-% table + inline SVG
+  chart, the HOW THESE NUMBERS WORK explainer, and **RECONCILE** (day /
+  location / tender-media totals from the same endpoint). On a SwiftDOSnet
+  build with #84, confirm `GROSS + ADJUSTMENTS` reconciles to receipt/tender
+  totals and that `totals.gross + adjustments.gross = SUM(Sale_Total)` for
+  the range; on an older build the page says header adjustments cannot be
+  reconciled. A bad date/groupBy is a 400; an invalid/over-cap location is a
+  422; a `groupBy` mismatch never renders as the wrong dimension; an identity
+  mismatch returns AUTH_FAILED with no vendor call. Both dashboard sales
+  widgets show **SALES REPORT →** linking here.
 - Save `sqlserver://…` and `http://host:1433` → **422**; point at a dummy HTTP
   service → identity `MISMATCH` and data routes **409**.
 - Break the link (stop SwiftDOSnet) and press TEST CONNECTION → red strip and,
@@ -1539,7 +1639,9 @@ no live venue data leaves the site.
 ## 10 · Read-only and safety notes
 
 - Every POS call is **read-only**. Nothing writes to SwiftPOS or SwiftDOSnet;
-  stock drawdown is a report, never a deduction (#116).
+  stock drawdown is a report, never a deduction (#116). `/admin/sales` and
+  `GET /api/admin/swiftpos/sales/report` (#541) use GET `/api/analytics/sales`
+  only, are cached ~60 s, and expose no token/base URL.
 - **MENU LINKS → IMPORT (#379, #465)** creates local `Recipe` /
   `InventoryItem` + `MenuItem` rows from the product master already fetched by
   the menu-links page; the `RETAIL` target (#465) also creates a 1:1 EACH
