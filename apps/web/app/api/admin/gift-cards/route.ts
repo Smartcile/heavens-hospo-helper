@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { prisma } from '@hospo-ops/db'
+import { prisma, type Prisma, type GiftCardStatus } from '@hospo-ops/db'
 import { premadeCards } from '@/lib/gift-cards'
 import { giftCardSortValue } from '@/lib/gift-card-numbers'
 import { guardAccess } from '@/lib/permissions'
@@ -19,13 +19,13 @@ export async function GET(req: NextRequest) {
   const search = url.searchParams.get('search')
   const year = url.searchParams.get('year')
 
-  const where: Record<string, unknown> = { deletedAt: null }
+  const where: Prisma.GiftCardWhereInput = { deletedAt: null }
 
   const scoped = resolveScopedVenueId(session, req, url.searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   where.venueId = scoped.venueId
 
-  if (status) where.status = status.toUpperCase()
+  if (status) where.status = status.toUpperCase() as GiftCardStatus
   if (year) where.number = { startsWith: year }
   if (search) {
     where.OR = [
@@ -36,7 +36,7 @@ export async function GET(req: NextRequest) {
   }
 
   const cards = await prisma.giftCard.findMany({
-    where: where as any,
+    where,
     orderBy: { number: 'desc' },
     take: 500,
     include: { wooOrder: { select: { orderNumber: true } } },

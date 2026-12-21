@@ -405,6 +405,43 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
     setSaving(false)
   }
 
+  async function handleExportSelected() {
+    const ids = [...selectedIds]
+    if (ids.length === 0) return
+    setBulkError('')
+    setBulkNotice('')
+    setSaving(true)
+    try {
+      const params = new URLSearchParams({ venueId })
+      const r = await fetch(`/api/admin/gift-cards/export?${params.toString()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cardIds: ids }),
+      })
+      if (r.ok) {
+        const blob = await r.blob()
+        const url = URL.createObjectURL(blob)
+        const disposition = r.headers?.get?.('Content-Disposition') ?? ''
+        const filename =
+          /filename="([^"]+)"/.exec(disposition)?.[1] ??
+          `gift-cards-swiftpos-${new Date().toISOString().slice(0, 10)}.csv`
+        const a = document.createElement('a')
+        a.href = url
+        // csv-download-ok: gift card SwiftPOS selected export
+        a.download = filename
+        a.click()
+        URL.revokeObjectURL(url)
+      } else {
+        const err = await r.json().catch(() => null)
+        setBulkError(err?.error ?? 'EXPORT FAILED')
+      }
+    } catch {
+      setBulkError('EXPORT FAILED')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   async function handleUpload() {
     if (!templateFile) return
     setTemplateError('')
@@ -518,26 +555,34 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
     ]),
   ).sort((a, b) => a - b)
   const exportParams = new URLSearchParams({ venueId })
-  if (selectedIds.size > 0) {
-    exportParams.set('ids', [...selectedIds].join(','))
-  } else {
-    if (statusFilter) exportParams.set('status', statusFilter)
-    if (debouncedSearch) exportParams.set('search', debouncedSearch)
-    if (yearFilter) exportParams.set('year', yearFilter)
-  }
+  if (statusFilter) exportParams.set('status', statusFilter)
+  if (debouncedSearch) exportParams.set('search', debouncedSearch)
+  if (yearFilter) exportParams.set('year', yearFilter)
   const exportHref = `/api/admin/gift-cards/export?${exportParams.toString()}`
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest text-white">GIFT CARDS</h1>
-        <a
-          href={exportHref}
-          className="btn btn-sm btn-ghost"
-          title="EXPORT SELECTED CARDS — OR THE FILTERED LIST — AS A SWIFT POS GIFT-CARD CSV"
-        >
-          SWIFT POS CSV
-        </a>
+        {selectedIds.size > 0 ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={handleExportSelected}
+            disabled={saving}
+            title="EXPORT THE SELECTED CARDS AS A SWIFT POS GIFT-CARD CSV"
+          >
+            SWIFT POS CSV
+          </Button>
+        ) : (
+          <a
+            href={exportHref}
+            className="btn btn-sm btn-ghost"
+            title="EXPORT THE FILTERED CARDS AS A SWIFT POS GIFT-CARD CSV"
+          >
+            SWIFT POS CSV
+          </a>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

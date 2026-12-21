@@ -804,7 +804,7 @@ describe('GiftCardsClient', () => {
     expect(checkboxFor('20260003').checked).toBe(true)
   })
 
-  it('builds the SWIFT POS CSV button URL from selected cards, otherwise the current filters', async () => {
+  it('SWIFT POS CSV link exports the current filters when no cards are selected', async () => {
     const many = [
       makeCard({ id: 'c1', number: '20260001', status: 'DRAFT' }),
       makeCard({ id: 'c2', number: '20260002', status: 'ISSUED' }),
@@ -825,26 +825,68 @@ describe('GiftCardsClient', () => {
     expect(initial.searchParams.get('venueId')).toBe('v1')
     expect(initial.searchParams.get('year')).toBe('2026')
     expect(initial.searchParams.get('ids')).toBeNull()
+    expect(initial.searchParams.get('status')).toBeNull()
 
-    // Any checked card wins — export the selected ids only.
-    fireEvent.click(checkboxFor('20260001'))
-    fireEvent.click(checkboxFor('20260002'))
-    await waitFor(() => {
-      const selected = new URL(link.getAttribute('href') ?? '', 'http://localhost')
-      expect(selected.searchParams.get('ids')).toBe('c1,c2')
-      expect(selected.searchParams.get('status')).toBeNull()
-      expect(selected.searchParams.get('year')).toBeNull()
-    })
-
-    // Unselecting falls back to the active filters.
-    fireEvent.click(checkboxFor('20260001'))
-    fireEvent.click(checkboxFor('20260002'))
     fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'DRAFT' } })
     await waitFor(() => {
-      const filtered = new URL(link.getAttribute('href') ?? '', 'http://localhost')
+      const current = screen.getByRole('link', { name: 'SWIFT POS CSV' }) as HTMLAnchorElement
+      const filtered = new URL(current.getAttribute('href') ?? '', 'http://localhost')
       expect(filtered.searchParams.get('ids')).toBeNull()
       expect(filtered.searchParams.get('status')).toBe('DRAFT')
       expect(filtered.searchParams.get('venueId')).toBe('v1')
     })
+  })
+
+  it('SWIFT POS CSV posts selected card ids as a CSV blob download (safe for large selections)', async () => {
+    const many = [
+      makeCard({ id: 'c1', number: '20260001', status: 'DRAFT' }),
+      makeCard({ id: 'c2', number: '20260002', status: 'ISSUED' }),
+    ]
+    const exportPost = vi.fn()
+    const createObjectURL = vi.fn(() => 'blob:csv')
+    const revokeObjectURL = vi.fn()
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/api/admin/gift-cards/export') && init?.method === 'POST') {
+        exportPost(init, url)
+        return {
+          ok: true,
+          blob: async () => new Blob(['csv']),
+          headers: {
+            get: () => 'attachment; filename="gift-cards-swiftpos-2026-12-21.csv"',
+          },
+        } as unknown as Response
+      }
+      if (url.includes('/api/admin/gift-cards?') && !url.includes('next-number')) return mockResponse(many)
+      if (url.includes('/api/admin/gift-card-templates')) return mockResponse([])
+      return mockResponse({ draft: null })
+    })
+
+    render(<GiftCardsClient venueId="v1" defaultYear="2026" />)
+    await waitFor(() => expect(screen.getByTitle('OPEN 20260002')).toBeTruthy())
+    expect(screen.getByRole('link', { name: 'SWIFT POS CSV' })).toBeTruthy()
+
+    // Selecting any card switches the header link to the POST/blob download path.
+    fireEvent.click(checkboxFor('20260001'))
+    fireEvent.click(checkboxFor('20260002'))
+    expect(screen.queryByRole('link', { name: 'SWIFT POS CSV' })).toBeNull()
+    const exportButton = screen.getByRole('button', { name: 'SWIFT POS CSV' })
+
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL })
+    fireEvent.click(exportButton)
+
+    await waitFor(() => expect(exportPost).toHaveBeenCalledTimes(1))
+    expect(exportPost.mock.calls[0][1]).toBe('/api/admin/gift-cards/export?venueId=v1')
+    expect(exportPost.mock.calls[0][0].method).toBe('POST')
+    expect(JSON.parse(exportPost.mock.calls[0][0].body as string)).toEqual({ cardIds: ['c1', 'c2'] })
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalled())
+    expect(revokeObjectURL).toHaveBeenCalled()
+    expect(anchorClick).toHaveBeenCalled()
+
+    // Unselecting returns to the filtered GET link.
+    fireEvent.click(checkboxFor('20260001'))
+    fireEvent.click(checkboxFor('20260002'))
+    expect(await screen.findByRole('link', { name: 'SWIFT POS CSV' })).toBeTruthy()
   })
 })
