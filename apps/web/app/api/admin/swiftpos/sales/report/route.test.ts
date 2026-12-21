@@ -1,0 +1,842 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { NextRequest } from 'next/server'
+
+const mocks = vi.hoisted(() => ({
+  getServerSession: vi.fn(),
+  guardAccess: vi.fn(),
+  canAccessAtVenue: vi.fn(),
+  fetchGroupedSales: vi.fn(),
+  resolveSwiftPosIdentity: vi.fn(),
+  prisma: {
+    venue: { findUnique: vi.fn() },
+  },
+}))
+
+vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
+vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
+vi.mock('@/lib/permissions', () => ({
+  guardAccess: mocks.guardAccess,
+  canAccessAtVenue: mocks.canAccessAtVenue,
+}))
+vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/swiftpos.server')>()
+  return { ...actual, fetchGroupedSales: mocks.fetchGroupedSales }
+})
+vi.mock('@/lib/swiftpos-identity.server', () => ({
+  resolveSwiftPosIdentity: mocks.resolveSwiftPosIdentity,
+}))
+
+import { GET } from './route'
+import { SwiftPosHttpError } from '@/lib/swiftpos.server'
+import { encryptSecret } from '@/lib/secret-encryption.server'
+import { resetSwiftPosRouteCaches } from '@/lib/swiftpos-route-cache.server'
+
+function session(role: 'ADMIN' | 'MANAGER' | 'STAFF', homeVenueId: string, availableVenueIds: string[]) {
+  return {
+    user: { id: 'staff-1', role, venueId: homeVenueId, availableVenueIds },
+  }
+}
+
+function request(path: string, cookies?: Record<string, string>): NextRequest {
+  return {
+    nextUrl: new URL(`http://localhost${path}`),
+    cookies: {
+      get: (name: string) => (cookies?.[name] ? { value: cookies[name] } : undefined),
+    },
+  } as unknown as NextRequest
+}
+
+const venue = (id: string, overrides: Record<string, unknown> = {}) => ({
+  id,
+  name: `VENUE ${id}`,
+  swiftPosBaseUrl: `http://swift-${id.toLowerCase()}:5080`,
+  swiftPosAuthMode: 'NONE',
+  swiftPosAuthToken: null,
+  swiftPosTokenUpdatedAt: null,
+  timezone: 'Pacific/Auckland',
+  swiftPosTradingDayStart: '06:00',
+  swiftPosSalesRefreshMinutes: 5,
+  swiftPosLastCheck: null,
+  swiftPosLocationIds: [],
+  ...overrides,
+})
+
+const OK_IDENTITY = {
+  status: 'OK',
+  service: 'SwiftDOSNet',
+  apiVersion: '1',
+  authMode: 'none',
+  message: 'SWIFTDOSNET — API 1 — AUTH NONE',
+  canProceed: true,
+}
+
+const MISMATCH_IDENTITY = {
+  status: 'MISMATCH',
+  service: 'OtherPOS',
+  apiVersion: '1',
+  authMode: 'none',
+  message: 'NOT A SWIFTDOSNET ENDPOINT',
+  canProceed: false,
+}
+
+const ROWS = [
+  {
+    key: '1',
+    label: 'MAIN BAR',
+    gross: 1000,
+    net: 869.57,
+    gst: 130.43,
+    receipts: 40,
+    qty: 80,
+    avg: 25,
+  },
+  {
+    key: '2',
+    label: 'UPSTAIRS',
+    gross: 400,
+    net: 347.83,
+    gst: 52.17,
+    receipts: 10,
+    qty: 20,
+    avg: 40,
+  },
+]
+
+const TOTALS = {
+  gross: 1400,
+  net: 1217.4,
+  gst: 182.6,
+  receipts: 50,
+  qty: 100,
+  avg: 28,
+}
+
+const ADJUSTMENTS = { gross: 10, net: 10, gst: 0 }
+
+const REPORT = {
+  groupBy: 'day',
+  rows: ROWS,
+  totals: TOTALS,
+  adjustments: ADJUSTMENTS,
+  truncated: false,
+  groupByMismatch: false,
+}
+
+const LOOKUP_CHECK = {
+  options: {
+    locations: [
+      { id: '1', name: 'MAIN BAR' },
+      { id: '2', name: 'UPSTAIRS' },
+    ],
+    terminals: [],
+  },
+}
+
+const TODAY_AUTO = { groupBy: 'day', from: '2026-12-15', to: '2026-12-15' }
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  resetSwiftPosRouteCaches()
+  vi.useFakeTimers()
+  // 14:00 on 15 Dec in Pacific/Auckland (NZDT) — trading day 2026-12-15.
+  vi.setSystemTime(new Date('2026-12-15T01:00:00Z'))
+  mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+  mocks.guardAccess.mockResolvedValue(null)
+  mocks.canAccessAtVenue.mockResolvedValue(true)
+  mocks.resolveSwiftPosIdentity.mockResolvedValue(OK_IDENTITY)
+  mocks.fetchGroupedSales.mockImplementation(
+    (_connection: unknown, query: { groupBy: string }) =>
+      Promise.resolve({ ...REPORT, groupBy: query.groupBy }),
+  )
+  mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
+    Promise.resolve(venue(where.id, { swiftPosLastCheck: LOOKUP_CHECK })),
+  )
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+const REPORT_URL = '/api/admin/swiftpos/sales/report'
+
+describe('GET /api/admin/swiftpos/sales/report guards and venue scope', () => {
+  it('requires a session', async () => {
+    mocks.getServerSession.mockResolvedValue(null)
+    expect((await GET(request(REPORT_URL))).status).toBe(401)
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+
+  it('returns the guardAccess denial with no venue or vendor call', async () => {
+    mocks.guardAccess.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 }),
+    )
+    const res = await GET(request(REPORT_URL))
+    expect(res.status).toBe(403)
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+
+  it('checks ops.inventory.view at the resolved venue before any vendor call', async () => {
+    mocks.canAccessAtVenue.mockResolvedValueOnce(false)
+    const res = await GET(request(`${REPORT_URL}?venueId=B`))
+    expect(res.status).toBe(403)
+    expect(mocks.canAccessAtVenue).toHaveBeenCalledWith(expect.anything(), 'B', 'ops.inventory.view')
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+
+  it('uses the manager active venue and refuses an explicit other venue', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+
+    const res = await GET(request(REPORT_URL, { 'admin-active-venue': 'B' }))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.venueId).toBe('B')
+    expect(body.venueName).toBe('VENUE B')
+    expect(mocks.prisma.venue.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'B' } }),
+    )
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-b:5080' }),
+      TODAY_AUTO,
+    )
+
+    const refused = await GET(
+      request(`${REPORT_URL}?venueId=A`, { 'admin-active-venue': 'B' }),
+    )
+    expect(refused.status).toBe(403)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets an admin read an accessible venue and refuses an inaccessible one', async () => {
+    const ok = await GET(request(`${REPORT_URL}?venueId=B`))
+    expect(ok.status).toBe(200)
+    expect((await ok.json()).venueId).toBe('B')
+
+    const refused = await GET(request(`${REPORT_URL}?venueId=C`))
+    expect(refused.status).toBe(403)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns SELECT_VENUE for an ADMIN ALL scope with no venue', async () => {
+    const res = await GET(request(REPORT_URL, { 'admin-active-venue': 'all' }))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('SELECT_VENUE')
+    expect(body.code).toBe('VENUE_REQUIRED')
+    expect(body.needsVenue).toBe(true)
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+
+  it('returns 404 when the venue does not exist', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(null)
+    const res = await GET(request(REPORT_URL))
+    expect(res.status).toBe(404)
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+
+  it('returns NOT_CONFIGURED (200) when the venue has no SwiftDOSnet URL', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(venue('A', { swiftPosBaseUrl: null }))
+    const res = await GET(request(REPORT_URL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('NOT_CONFIGURED')
+    expect(body.error).toContain('SWIFT POS NOT CONNECTED')
+    expect(body.today).toBe('2026-12-15')
+    expect(body.tradingDay.label).toBe('TRADING DAY 2026-12-15 · 06:00–06:00')
+    expect(mocks.resolveSwiftPosIdentity).not.toHaveBeenCalled()
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+
+  it('returns AUTH_FAILED on identity mismatch before the cache or vendor call', async () => {
+    mocks.resolveSwiftPosIdentity.mockResolvedValue(MISMATCH_IDENTITY)
+    const res = await GET(request(REPORT_URL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('AUTH_FAILED')
+    expect(body.error).toBe('NOT A SWIFTDOSNET ENDPOINT')
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+
+  it('re-checks identity before a cached hit: a later MISMATCH returns AUTH_FAILED with no vendor call', async () => {
+    const first = await GET(request(REPORT_URL))
+    expect(first.status).toBe(200)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(1)
+
+    mocks.resolveSwiftPosIdentity.mockResolvedValue(MISMATCH_IDENTITY)
+    const second = await GET(request(REPORT_URL))
+    const body = await second.json()
+    expect(second.status).toBe(200)
+    expect(body.state).toBe('AUTH_FAILED')
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales/report query validation + trading day', () => {
+  it('rejects bad / reversed / over-wide dates and unknown or repeated params before any vendor call', async () => {
+    const cases: Array<[string, RegExp]> = [
+      ['?from=2026-13-01', /FROM MUST BE A YYYY-MM-DD DATE/],
+      ['?to=2026-02-30', /TO MUST BE A YYYY-MM-DD DATE/],
+      ['?from=2026-12-10&to=2026-12-01', /FROM MUST NOT BE AFTER TO/],
+      ['?from=2024-01-01&to=2025-01-02', /DATE RANGE TOO WIDE/],
+      ['?groupBy=weekday', /GROUPBY MUST BE ONE OF/],
+      ['?from=2026-12-01&from=2026-12-02', /FROM MUST BE A SINGLE VALUE/],
+      ['?groupBy=day&groupBy=hour', /GROUPBY MUST BE A SINGLE VALUE/],
+    ]
+    for (const [query, expected] of cases) {
+      const res = await GET(request(`${REPORT_URL}${query}`))
+      expect(res.status).toBe(400)
+      const body = await res.json()
+      expect(String(body.error)).toMatch(expected)
+    }
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+
+  it('rejects an invalid or over-cap location with 422 before any venue or vendor read', async () => {
+    for (const query of ['?location=abc', '?location=0', '?location=32768']) {
+      const res = await GET(request(`${REPORT_URL}${query}`))
+      expect(res.status).toBe(422)
+      const body = await res.json()
+      expect(body.error).toMatch(/INVALID LOCATION/)
+    }
+    const overCap = Array.from({ length: 17 }, (_, i) => `location=${i + 1}`).join('&')
+    const tooMany = await GET(request(`${REPORT_URL}?${overCap}`))
+    expect(tooMany.status).toBe(422)
+    expect((await tooMany.json()).error).toMatch(/TOO MANY LOCATIONS/)
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+
+  it('defaults blank dates to the venue trading day (before 06:00 is the previous day)', async () => {
+    // 05:30 on 16 Dec local (NZDT) → still the 15 Dec trading day.
+    vi.setSystemTime(new Date('2026-12-15T16:30:00Z'))
+    const res = await GET(request(REPORT_URL))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.from).toBe('2026-12-15')
+    expect(body.to).toBe('2026-12-15')
+    expect(body.today).toBe('2026-12-15')
+    expect(body.timezone).toBe('Pacific/Auckland')
+    expect(body.tradingDay).toEqual({
+      date: '2026-12-15',
+      start: '06:00',
+      label: 'TRADING DAY 2026-12-15 · 06:00–06:00',
+      defaulted: true,
+    })
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledWith(expect.any(Object), TODAY_AUTO)
+  })
+
+  it('honours the venue trading-day start and keeps explicit dates unchanged', async () => {
+    vi.setSystemTime(new Date('2026-12-15T18:00:00Z')) // 07:00 local 16 Dec
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosTradingDayStart: '08:00',
+        swiftPosLastCheck: LOOKUP_CHECK,
+      }),
+    )
+
+    const blank = await GET(request(REPORT_URL))
+    const blankBody = await blank.json()
+    expect(blankBody.from).toBe('2026-12-15')
+    expect(blankBody.tradingDay.start).toBe('08:00')
+    expect(blankBody.tradingDay.label).toBe('TRADING DAY 2026-12-15 · 08:00–08:00')
+
+    const explicit = await GET(request(`${REPORT_URL}?from=2026-11-01&to=2026-11-02&groupBy=PRODUCT`))
+    const explicitBody = await explicit.json()
+    expect(explicitBody.from).toBe('2026-11-01')
+    expect(explicitBody.to).toBe('2026-11-02')
+    expect(explicitBody.groupBy).toBe('product')
+    expect(explicitBody.tradingDay.defaulted).toBe(false)
+    expect(mocks.fetchGroupedSales).toHaveBeenLastCalledWith(expect.any(Object), {
+      groupBy: 'product',
+      from: '2026-11-01',
+      to: '2026-11-02',
+    })
+  })
+
+  it('accepts every whitelisted groupBy and echoes it', async () => {
+    for (const groupBy of [
+      'day',
+      'week',
+      'month',
+      'hour',
+      'dow',
+      'location',
+      'terminal',
+      'clerk',
+      'membertype',
+      'product',
+      'category',
+      'printgroup',
+      'media',
+    ]) {
+      resetSwiftPosRouteCaches()
+      const res = await GET(request(`${REPORT_URL}?groupBy=${groupBy}`))
+      const body = await res.json()
+      expect(res.status).toBe(200)
+      expect(body.state).toBe('OK')
+      expect(body.groupBy).toBe(groupBy)
+    }
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales/report payload, totals and adjustments', () => {
+  it('returns the full OK payload shape with vendor totals and adjustments', async () => {
+    const res = await GET(request(REPORT_URL))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(body).toMatchObject({
+      state: 'OK',
+      venueId: 'A',
+      venueName: 'VENUE A',
+      sharedFrom: null,
+      from: '2026-12-15',
+      to: '2026-12-15',
+      groupBy: 'day',
+      timezone: 'Pacific/Auckland',
+      today: '2026-12-15',
+      appliedLocations: [],
+      filter: { locations: [] },
+      locationOptions: LOOKUP_CHECK.options.locations,
+      rows: ROWS,
+      totals: TOTALS,
+      totalsSource: 'VENDOR',
+      adjustments: ADJUSTMENTS,
+      truncated: false,
+      partial: false,
+      complete: true,
+      warnings: [],
+      cached: false,
+    })
+    expect(typeof body.fetchedAt).toBe('string')
+    expect(Number.isNaN(new Date(body.fetchedAt).getTime())).toBe(false)
+    const text = JSON.stringify(body)
+    expect(text).not.toContain('http://swift-')
+    expect(text).not.toContain('authToken')
+  })
+
+  it('keeps vendor totals when rows are truncated — never sums the capped page', async () => {
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      rows: [ROWS[0]],
+      totals: { ...TOTALS, gross: 9999 },
+      truncated: true,
+    })
+    const res = await GET(request(REPORT_URL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.rows).toHaveLength(1)
+    expect(body.totals.gross).toBe(9999)
+    expect(body.totalsSource).toBe('VENDOR')
+    expect(body.truncated).toBe(true)
+    expect(body.partial).toBe(false)
+    expect(body.complete).toBe(false)
+  })
+
+  it('flags partial + incomplete when a truncated response has no vendor totals', async () => {
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      rows: [ROWS[0]],
+      totals: null,
+      truncated: true,
+    })
+    const res = await GET(request(REPORT_URL))
+    const body = await res.json()
+    expect(body.state).toBe('OK')
+    expect(body.totalsSource).toBe('ROWS')
+    expect(body.totals.gross).toBe(1000)
+    expect(body.truncated).toBe(true)
+    expect(body.partial).toBe(true)
+    expect(body.complete).toBe(false)
+  })
+
+  it('passes through null/absent adjustments for older vendor builds and keeps an exact zero block', async () => {
+    mocks.fetchGroupedSales.mockResolvedValueOnce({ ...REPORT, adjustments: null })
+    let res = await GET(request(REPORT_URL))
+    expect((await res.json()).adjustments).toBeNull()
+
+    const withoutField = { ...REPORT }
+    delete (withoutField as { adjustments?: unknown }).adjustments
+    resetSwiftPosRouteCaches()
+    mocks.fetchGroupedSales.mockResolvedValueOnce(withoutField)
+    res = await GET(request(REPORT_URL))
+    expect((await res.json()).adjustments).toBeNull()
+
+    resetSwiftPosRouteCaches()
+    mocks.fetchGroupedSales.mockResolvedValueOnce({
+      ...REPORT,
+      adjustments: { gross: 0, net: 0, gst: 0 },
+    })
+    res = await GET(request(REPORT_URL))
+    expect((await res.json()).adjustments).toEqual({ gross: 0, net: 0, gst: 0 })
+  })
+
+  it('warns on a range wider than 31 days and warns when configured locations are not applied', async () => {
+    const wide = await GET(request(`${REPORT_URL}?from=2026-11-01&to=2026-12-15`))
+    const wideBody = await wide.json()
+    expect(wideBody.warnings).toHaveLength(1)
+    expect(wideBody.warnings[0]).toContain('WIDE RANGE')
+
+    resetSwiftPosRouteCaches()
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosLastCheck: LOOKUP_CHECK,
+        swiftPosLocationIds: ['1'],
+      }),
+    )
+    const configured = await GET(request(`${REPORT_URL}?groupBy=hour`))
+    const configuredBody = await configured.json()
+    expect(configuredBody.warnings.join(' ')).toContain('VENUE LOCATIONS CONFIGURED (1)')
+    expect(configuredBody.adjustments).toEqual(ADJUSTMENTS)
+    expect(configuredBody.totals).toEqual(TOTALS)
+    expect(configuredBody.totalsSource).toBe('VENDOR')
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales/report vendor errors + contract drift', () => {
+  it('maps a vendor auth failure to 200 AUTH_FAILED with the vendor code and no vendor body', async () => {
+    mocks.fetchGroupedSales.mockRejectedValue(
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', 'AUTH_INVALID'),
+    )
+    const res = await GET(request(REPORT_URL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('AUTH_FAILED')
+    expect(body.authFailed).toBe(true)
+    expect(body.vendorCode).toBe('AUTH_INVALID')
+    expect(body.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(body).not.toHaveProperty('rows')
+  })
+
+  it('maps a vendor 5xx to 502 unavailable, never an empty OK report, and does not cache it', async () => {
+    mocks.fetchGroupedSales.mockRejectedValueOnce(
+      new SwiftPosHttpError(503, 'SwiftDOSnet returned 503 Service Unavailable — SQL is down'),
+    )
+    const failed = await GET(request(REPORT_URL))
+    const failedBody = await failed.json()
+    expect(failed.status).toBe(502)
+    expect(failedBody.state).toBe('ERROR')
+    expect(failedBody.error).toContain('COULD NOT REACH SWIFTDOSNET')
+    expect(failedBody.error).toContain('SQL is down')
+    expect(failedBody).not.toHaveProperty('rows')
+
+    const second = await GET(request(REPORT_URL))
+    expect(second.status).toBe(200)
+    expect((await second.json()).state).toBe('OK')
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+  })
+
+  it('flags groupBy contract drift instead of rendering the wrong dimension', async () => {
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      groupBy: 'day',
+      groupByMismatch: true,
+    })
+    const res = await GET(request(`${REPORT_URL}?groupBy=location`))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('ERROR')
+    expect(body.error).toContain('GROUPBY DAY INSTEAD OF LOCATION')
+    expect(body).not.toHaveProperty('rows')
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales/report cache', () => {
+  it('serves a repeated report from cache and keeps fetchedAt + guards', async () => {
+    const first = await GET(request(REPORT_URL))
+    const firstBody = await first.json()
+    const second = await GET(request(REPORT_URL))
+    const secondBody = await second.json()
+
+    expect(first.status).toBe(200)
+    expect(second.status).toBe(200)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(1)
+    expect(mocks.getServerSession).toHaveBeenCalledTimes(2)
+    expect(mocks.guardAccess).toHaveBeenCalledTimes(2)
+    expect(mocks.resolveSwiftPosIdentity).toHaveBeenCalledTimes(2)
+    expect(firstBody.cached).toBe(false)
+    expect(secondBody.cached).toBe(true)
+    expect(secondBody.fetchedAt).toBe(firstBody.fetchedAt)
+    expect(secondBody.totals).toEqual(firstBody.totals)
+    expect(secondBody.adjustments).toEqual(firstBody.adjustments)
+  })
+
+  it('?refresh=1 bypasses the cache and updates the stored entry', async () => {
+    await GET(request(REPORT_URL))
+    await GET(request(REPORT_URL))
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(1)
+
+    await GET(request(`${REPORT_URL}?refresh=1`))
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+
+    await GET(request(REPORT_URL))
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+  })
+
+  it('misses for a different venue, date, groupBy or selected location', async () => {
+    await GET(request(REPORT_URL))
+    await GET(request(`${REPORT_URL}?venueId=B`))
+    await GET(request(`${REPORT_URL}?from=2026-12-01&to=2026-12-15`))
+    await GET(request(`${REPORT_URL}?groupBy=hour`))
+    await GET(request(`${REPORT_URL}?location=1`))
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(5)
+  })
+
+  it('misses when the stored credential changes and never echoes the token or base URL', async () => {
+    const tokenA = 'sdos_ReportTokenAAAA'
+    const tokenB = 'sdos_ReportTokenBBBB'
+    mocks.prisma.venue.findUnique.mockResolvedValueOnce(
+      venue('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: encryptSecret(tokenA) }),
+    )
+    const first = await GET(request(REPORT_URL))
+    const firstText = JSON.stringify(await first.json())
+
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: encryptSecret(tokenB) }),
+    )
+    const second = await GET(request(REPORT_URL))
+    const secondText = JSON.stringify(await second.json())
+
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchGroupedSales).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ authToken: tokenA }),
+      expect.any(Object),
+    )
+    expect(mocks.fetchGroupedSales).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ authToken: tokenB }),
+      expect.any(Object),
+    )
+    for (const text of [firstText, secondText]) {
+      expect(text).not.toContain(tokenA)
+      expect(text).not.toContain(tokenB)
+      expect(text).not.toContain('http://swift-')
+    }
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales/report location filter + configured locations', () => {
+  const LOC1_TOTALS = { gross: 1000, net: 869.57, gst: 130.43, receipts: 40, qty: 80, avg: 25 }
+  const LOC2_TOTALS = { gross: 400, net: 347.83, gst: 52.17, receipts: 10, qty: 20, avg: 40 }
+
+  it('fans out one vendor call per selected location, merges rows/totals/adjustments and caches per location', async () => {
+    mocks.fetchGroupedSales.mockImplementation(
+      (_connection: unknown, query: { groupBy: string; location?: number }) =>
+        Promise.resolve({
+          ...REPORT,
+          groupBy: query.groupBy,
+          rows: query.location === 1 ? [ROWS[0]] : [ROWS[1]],
+          totals: query.location === 1 ? LOC1_TOTALS : LOC2_TOTALS,
+          adjustments:
+            query.location === 1
+              ? { gross: 3, net: 3, gst: 0 }
+              : { gross: 2, net: 2, gst: 0 },
+        }),
+    )
+
+    const res = await GET(request(`${REPORT_URL}?location=2&location=1`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.appliedLocations).toEqual([1, 2])
+    expect(body.filter).toEqual({ locations: [1, 2] })
+    expect(body.rows).toEqual([ROWS[0], ROWS[1]])
+    expect(body.totals).toEqual(TOTALS)
+    expect(body.adjustments).toEqual({ gross: 5, net: 5, gst: 0 })
+    expect(body.complete).toBe(true)
+    expect(body.totalsSource).toBe('VENDOR')
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchGroupedSales.mock.calls.map((call) => call[1])).toEqual([
+      expect.objectContaining({ groupBy: 'day', from: '2026-12-15', to: '2026-12-15', location: 1 }),
+      expect.objectContaining({ groupBy: 'day', from: '2026-12-15', to: '2026-12-15', location: 2 }),
+    ])
+
+    const again = await GET(request(`${REPORT_URL}?location=1&location=2`))
+    expect((await again.json()).cached).toBe(true)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+
+    const subset = await GET(request(`${REPORT_URL}?location=2`))
+    const subsetBody = await subset.json()
+    expect(subsetBody.rows).toEqual([ROWS[1]])
+    expect(subsetBody.totals.gross).toBe(400)
+    expect(subsetBody.adjustments).toEqual({ gross: 2, net: 2, gst: 0 })
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+  })
+
+  it('marks one failed location call partial/incomplete and aborts on auth', async () => {
+    mocks.fetchGroupedSales.mockImplementation(
+      (_connection: unknown, query: { location?: number }) =>
+        query.location === 2
+          ? Promise.reject(new SwiftPosHttpError(503, 'SwiftDOSnet returned 503'))
+          : Promise.resolve({ ...REPORT, rows: [ROWS[0]], totals: LOC1_TOTALS }),
+    )
+    const partial = await GET(request(`${REPORT_URL}?location=1&location=2`))
+    const partialBody = await partial.json()
+    expect(partial.status).toBe(200)
+    expect(partialBody.state).toBe('OK')
+    expect(partialBody.partial).toBe(true)
+    expect(partialBody.complete).toBe(false)
+    expect(partialBody.totals.gross).toBe(1000)
+    expect(partialBody.rows).toEqual([ROWS[0]])
+    expect(partialBody.adjustments).toEqual(ADJUSTMENTS)
+
+    resetSwiftPosRouteCaches()
+    mocks.fetchGroupedSales.mockRejectedValue(
+      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden', 'SCOPE_DENIED'),
+    )
+    const auth = await GET(request(`${REPORT_URL}?location=1&location=2`))
+    const authBody = await auth.json()
+    expect(auth.status).toBe(200)
+    expect(authBody.state).toBe('AUTH_FAILED')
+    expect(authBody.authFailed).toBe(true)
+    expect(authBody.vendorCode).toBe('SCOPE_DENIED')
+    expect(authBody).not.toHaveProperty('rows')
+  })
+
+  it('returns 502 when every location call fails', async () => {
+    mocks.fetchGroupedSales.mockRejectedValue(new Error('connection refused'))
+    const res = await GET(request(`${REPORT_URL}?location=1&location=2`))
+    const body = await res.json()
+    expect(res.status).toBe(502)
+    expect(body.state).toBe('ERROR')
+    expect(body.error).toContain('COULD NOT REACH SWIFTDOSNET')
+  })
+
+  it('restricts unfiltered location rows/totals to the venue configured locations and drops unattributable adjustments', async () => {
+    const outsideRow = {
+      key: '3',
+      label: 'OUTSIDE',
+      gross: 900,
+      net: 782.61,
+      gst: 117.39,
+      receipts: 9,
+      qty: 18,
+      avg: 100,
+    }
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosLastCheck: LOOKUP_CHECK,
+        swiftPosLocationIds: ['1'],
+      }),
+    )
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      groupBy: 'location',
+      rows: [ROWS[0], outsideRow],
+      totals: {
+        gross: 2300,
+        net: 2000,
+        gst: 300,
+        receipts: 59,
+        qty: 118,
+        avg: 38.98,
+      },
+    })
+
+    const res = await GET(request(`${REPORT_URL}?groupBy=location`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.locationOptions).toEqual([{ id: '1', name: 'MAIN BAR' }])
+    expect(body.rows).toEqual([ROWS[0]])
+    expect(body.totals).toEqual(LOC1_TOTALS)
+    expect(body.totalsSource).toBe('ROWS')
+    expect(body.adjustments).toBeNull()
+    expect(body.complete).toBe(true)
+    expect(body.warnings.join(' ')).toContain('LIMITED TO THE VENUE CONFIGURED LOCATIONS')
+    expect(body.warnings.join(' ')).toContain('HEADER ADJUSTMENTS CANNOT BE ATTRIBUTED')
+  })
+
+  it('leaves totals untouched when the configured list covers every lookup location', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosLastCheck: LOOKUP_CHECK,
+        swiftPosLocationIds: ['1', '2'],
+      }),
+    )
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      groupBy: 'location',
+      totals: { ...TOTALS, gross: 9999 },
+    })
+    const res = await GET(request(`${REPORT_URL}?groupBy=location`))
+    const body = await res.json()
+    expect(body.rows).toEqual(ROWS)
+    expect(body.totals.gross).toBe(9999)
+    expect(body.totalsSource).toBe('VENDOR')
+    expect(body.adjustments).toEqual(ADJUSTMENTS)
+    expect(body.warnings).toEqual([])
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales/report — shared SwiftPOS source (#423)', () => {
+  const SOURCE = {
+    id: 'SRC',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosBaseUrl: 'http://swift-source:5080',
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
+    swiftPosTradingDayStart: '07:00',
+    swiftPosSalesPullTime: '07:15',
+    swiftPosSalesRefreshMinutes: 10,
+    swiftPosDocketRefreshSeconds: 15,
+  }
+  const sharedVenue = (overrides: Record<string, unknown> = {}) =>
+    venue('A', {
+      swiftPosBaseUrl: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: 'SRC',
+      sharedSwiftPosVenue: SOURCE,
+      swiftPosLastCheck: LOOKUP_CHECK,
+      swiftPosLocationIds: ['2'],
+      ...overrides,
+    })
+
+  it('reads through the source connection, keeps consumer location config and reports sharedFrom', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(sharedVenue())
+    const res = await GET(request(REPORT_URL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.sharedFrom).toBe('SOURCE VENUE')
+    expect(body.tradingDay.start).toBe('07:00')
+    expect(body.locationOptions).toEqual([{ id: '2', name: 'UPSTAIRS' }])
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-source:5080' }),
+      expect.objectContaining({ groupBy: 'day' }),
+    )
+  })
+
+  it('fails closed with 409 when the shared source has not enabled SWIFTPOS', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      sharedVenue({ sharedSwiftPosVenue: { ...SOURCE, sharingScopes: null } }),
+    )
+    const res = await GET(request(REPORT_URL))
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body.state).toBe('ERROR')
+    expect(body.error).toContain('NOT SHARING SWIFTPOS')
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+})
+

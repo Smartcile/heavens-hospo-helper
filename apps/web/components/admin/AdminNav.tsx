@@ -34,6 +34,7 @@ const NAV_ITEM_AREAS: Record<string, string> = {
   '/admin/notices': 'notices',
   '/admin/compliance': 'compliance',
   '/admin/reports': 'performance',
+  '/admin/sales': 'performance',
   '/admin/parking': 'performance',
   '/admin/budget': 'performance',
   '/admin/gift-cards': 'performance',
@@ -75,6 +76,7 @@ const NAV_GROUPS: NavGroup[] = [
   ] },
   { label: 'Performance', href: '/admin/reports', items: [
     { href: '/admin/reports', label: 'Reports' },
+    { href: '/admin/sales', label: 'Sales' },
     { href: '/admin/parking', label: 'Parking' },
     { href: '/admin/budget', label: 'Budget' },
     { href: '/admin/tips', label: 'Tips' },

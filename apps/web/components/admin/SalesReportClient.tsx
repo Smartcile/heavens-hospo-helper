@@ -1,0 +1,922 @@
+'use client'
+
+// /admin/sales — SwiftPOS date-range sales reports area (#541).
+//
+// Read-only front end for GET /api/admin/swiftpos/sales/report: venue-aware
+// date presets + custom range, groupBy whitelist, location filter, summary
+// cards (+ additive header adjustments from SwiftDOSnet #84), share-% table,
+// inline-SVG chart, completeness/fetch caption, warnings, the RECONCILE view
+// (totals by day / location / media from the same endpoint) and the static
+// HOW THESE NUMBERS WORK explainer. Nothing is written to SwiftPOS.
+
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import Link from 'next/link'
+import { Button } from '@/components/ui/Button'
+import { DateInput } from '@/components/ui/DateInput'
+import { Select } from '@/components/ui/Select'
+import { SalesReportChart } from '@/components/admin/SalesReportChart'
+import { SalesReportExplainer } from '@/components/admin/SalesReportExplainer'
+import { describeLocationFilter } from '@/lib/swiftpos-location-filter'
+import type { SwiftPosGroupedSalesRow } from '@/lib/swiftpos-grouped'
+import {
+  SALES_DATE_PRESETS,
+  SWIFTPOS_SALES_REPORT_GROUPS,
+  SWIFTPOS_SALES_REPORT_GROUP_LABELS,
+  formatSalesReportCount,
+  formatSalesReportFetchedAt,
+  formatSalesReportMoney,
+  formatSalesReportShare,
+  formatSalesReportSignedMoney,
+  reconciledHeaderGross,
+  salesDatePresetRange,
+  salesReportAverage,
+  salesReportGroupLabel,
+  salesReportRowLabel,
+  salesReportStatus,
+  type SalesDatePreset,
+  type SalesDatePresetKey,
+  type SalesReportLocationOption,
+  type SalesReportView,
+  type SwiftPosSalesReportGroupBy,
+} from '@/lib/swiftpos-sales-report'
+
+interface ReportDefaults {
+  today?: string
+  timezone?: string
+  from?: string
+  to?: string
+}
+
+type ReportResult =
+  | { kind: 'ok'; view: SalesReportView }
+  | { kind: 'select-venue'; message: string; meta?: ReportDefaults }
+  | { kind: 'not-configured'; message: string; meta?: ReportDefaults }
+  | { kind: 'auth-failed'; message: string; meta?: ReportDefaults }
+  | { kind: 'no-access'; message: string; meta?: ReportDefaults }
+  | { kind: 'error'; message: string; meta?: ReportDefaults }
+
+type NonOkReportResult = Exclude<ReportResult, { kind: 'ok' }>
+
+type ReconcileKey = 'day' | 'location' | 'media'
+type ReconcileResults = Record<ReconcileKey, ReportResult | null>
+
+const RECONCILE_GROUPS: ReadonlyArray<{ key: ReconcileKey; label: string }> = [
+  { key: 'day', label: 'BY DAY' },
+  { key: 'location', label: 'BY LOCATION' },
+  { key: 'media', label: 'BY TENDER / MEDIA' },
+]
+
+const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function readDefaults(body: Record<string, unknown> | null): ReportDefaults | undefined {
+  if (!body) return undefined
+  const today = text(body.today)
+  const timezone = text(body.timezone)
+  const from = text(body.from)
+  const to = text(body.to)
+  if (!today && !timezone && !from && !to) return undefined
+  return {
+    ...(today ? { today } : {}),
+    ...(timezone ? { timezone } : {}),
+    ...(from ? { from } : {}),
+    ...(to ? { to } : {}),
+  }
+}
+
+function normaliseView(raw: Record<string, unknown>): SalesReportView {
+  const view = raw as unknown as SalesReportView
+  return {
+    ...view,
+    rows: Array.isArray(view.rows) ? view.rows : [],
+    locationOptions: Array.isArray(view.locationOptions) ? view.locationOptions : [],
+    appliedLocations: Array.isArray(view.appliedLocations) ? view.appliedLocations : [],
+    warnings: Array.isArray(view.warnings) ? view.warnings.filter((w) => typeof w === 'string') : [],
+    adjustments: isRecord(view.adjustments)
+      ? {
+          gross: Number(view.adjustments.gross) || 0,
+          net: Number(view.adjustments.net) || 0,
+          gst: Number(view.adjustments.gst) || 0,
+        }
+      : null,
+  }
+}
+
+async function requestReport(params: {
+  venueId: string
+  from: string
+  to: string
+  groupBy: string
+  locations: readonly string[]
+  refresh?: boolean
+}): Promise<ReportResult> {
+  if (!params.venueId) {
+    return { kind: 'select-venue', message: 'SELECT A VENUE IN THE LEFT PANEL' }
+  }
+  const query = new URLSearchParams()
+  query.set('venueId', params.venueId)
+  if (params.from) query.set('from', params.from)
+  if (params.to) query.set('to', params.to)
+  query.set('groupBy', params.groupBy)
+  for (const location of params.locations) query.append('location', location)
+  if (params.refresh) query.set('refresh', '1')
+
+  let res: Response
+  try {
+    res = await fetch(`/api/admin/swiftpos/sales/report?${query.toString()}`)
+  } catch {
+    return { kind: 'error', message: 'COULD NOT REACH THE SERVER' }
+  }
+  const parsed = (await res.json().catch(() => null)) as unknown
+  const body = isRecord(parsed) ? parsed : null
+  const state = body ? text(body.state).toUpperCase() : ''
+  const message = body ? text(body.error) || text(body.message) : ''
+  const meta = readDefaults(body)
+
+  if (res.status === 401 || res.status === 403) {
+    return { kind: 'no-access', message: 'NO ACCESS TO SWIFT POS SALES.', meta }
+  }
+  if (state === 'SELECT_VENUE' || body?.needsVenue === true || body?.code === 'VENUE_REQUIRED') {
+    return {
+      kind: 'select-venue',
+      message: message || 'SELECT A VENUE IN THE LEFT PANEL',
+      meta,
+    }
+  }
+  if (state === 'NOT_CONFIGURED') {
+    return {
+      kind: 'not-configured',
+      message:
+        message ||
+        'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS',
+      meta,
+    }
+  }
+  if (state === 'AUTH_FAILED') {
+    return {
+      kind: 'auth-failed',
+      message: message || 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+      meta,
+    }
+  }
+  if (state === 'ERROR') {
+    return {
+      kind: 'error',
+      message: message || 'COULD NOT LOAD SWIFT POS SALES REPORT',
+      meta,
+    }
+  }
+  if (!res.ok) {
+    return {
+      kind: 'error',
+      message: message || `SALES REPORT FAILED (HTTP ${res.status})`,
+      meta,
+    }
+  }
+  if (state !== 'OK' || !body || !Array.isArray(body.rows) || !isRecord(body.totals)) {
+    return {
+      kind: 'error',
+      message: message || 'SALES REPORT RESPONSE WAS INCOMPLETE',
+      meta,
+    }
+  }
+  return { kind: 'ok', view: normaliseView(body) }
+}
+
+function SettingsLink() {
+  return (
+    <Link
+      href={SETTINGS_HREF}
+      className="inline-block font-mono text-2xs uppercase text-white border border-grey-mid px-2 py-1 hover:border-white"
+    >
+      SETTINGS → SWIFT POS
+    </Link>
+  )
+}
+
+function Notice({
+  children,
+  tone = 'neutral',
+}: {
+  children: ReactNode
+  tone?: 'neutral' | 'warning' | 'danger'
+}) {
+  const toneClass =
+    tone === 'danger'
+      ? 'border-danger'
+      : tone === 'warning'
+        ? 'border-warning'
+        : 'border-grey-mid'
+  return (
+    <div className={`border ${toneClass} p-3 space-y-2`}>
+      {children}
+    </div>
+  )
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">{label}</div>
+      <div className="font-mono text-sm text-white">{value}</div>
+    </div>
+  )
+}
+
+function statusBadgeClass(status: 'COMPLETE' | 'PARTIAL' | 'TRUNCATED'): string {
+  if (status === 'COMPLETE') return 'border-success text-success'
+  if (status === 'PARTIAL') return 'border-warning text-warning'
+  return 'border-danger text-danger'
+}
+
+function NonOkNotice({ result }: { result: NonOkReportResult }) {
+  if (result.kind === 'select-venue') {
+    return (
+      <Notice tone="warning">
+        <p className="font-mono text-xs uppercase text-warning">{result.message}</p>
+      </Notice>
+    )
+  }
+  if (result.kind === 'not-configured') {
+    return (
+      <Notice>
+        <p className="font-mono text-xs uppercase text-grey-light">{result.message}</p>
+        <SettingsLink />
+      </Notice>
+    )
+  }
+  if (result.kind === 'auth-failed') {
+    return (
+      <Notice tone="warning">
+        <p className="font-mono text-xs uppercase text-warning">{result.message}</p>
+        <SettingsLink />
+      </Notice>
+    )
+  }
+  if (result.kind === 'no-access') {
+    return (
+      <Notice>
+        <p className="font-mono text-xs uppercase text-grey-light">
+          {result.message || 'NO ACCESS TO SWIFT POS SALES.'}
+        </p>
+      </Notice>
+    )
+  }
+  return (
+    <Notice tone="danger">
+      <p className="font-mono text-xs uppercase text-danger">{result.message}</p>
+    </Notice>
+  )
+}
+
+function RowsTable({ view }: { view: SalesReportView }) {
+  const groupLabel = salesReportGroupLabel(view.groupBy)
+  return (
+    <div className="border border-grey-mid">
+      <div className="px-3 py-2 border-b border-grey-mid">
+        <div className="font-mono text-xs uppercase tracking-wider text-white">
+          SALES BY {groupLabel} ({view.rows.length})
+        </div>
+        <div className="font-mono text-2xs uppercase text-grey-light mt-0.5">
+          SHARE % = ROW GROSS ÷ TOTAL GROSS. VENDOR TOTALS WIN — A CAPPED 1,000-ROW PAGE IS
+          NEVER SUMMED INTO A COMPLETE TOTAL.
+        </div>
+      </div>
+      {view.rows.length === 0 ? (
+        <p className="font-mono text-xs uppercase text-grey-light px-3 py-2">
+          NO SALES FOR THIS RANGE.
+        </p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse font-mono text-xs">
+            <thead>
+              <tr className="bg-grey-dark/40">
+                {['LABEL', 'GROSS', 'SHARE', 'NET', 'GST', 'RECEIPTS', 'AVG', 'QTY'].map((head) => (
+                  <th
+                    key={head}
+                    className="text-left uppercase tracking-wider text-grey-light px-3 py-1.5 border-b border-grey-mid whitespace-nowrap"
+                  >
+                    {head}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {view.rows.map((row) => (
+                <tr key={row.key} className="border-b border-grey-mid text-white">
+                  <td className="px-3 py-1.5 align-top">
+                    {salesReportRowLabel(row, view.locationOptions)}
+                  </td>
+                  <td className="px-3 py-1.5 align-top">
+                    {formatSalesReportMoney(row.gross)}
+                  </td>
+                  <td className="px-3 py-1.5 align-top">
+                    {formatSalesReportShare(row.gross, view.totals.gross)}
+                  </td>
+                  <td className="px-3 py-1.5 align-top">{formatSalesReportMoney(row.net)}</td>
+                  <td className="px-3 py-1.5 align-top">{formatSalesReportMoney(row.gst)}</td>
+                  <td className="px-3 py-1.5 align-top">
+                    {formatSalesReportCount(row.receipts)}
+                  </td>
+                  <td className="px-3 py-1.5 align-top">{formatSalesReportMoney(row.avg)}</td>
+                  <td className="px-3 py-1.5 align-top">{formatSalesReportCount(row.qty)}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="text-white">
+                <td className="px-3 py-1.5 uppercase">TOTAL</td>
+                <td className="px-3 py-1.5">{formatSalesReportMoney(view.totals.gross)}</td>
+                <td className="px-3 py-1.5">
+                  {formatSalesReportShare(view.totals.gross, view.totals.gross)}
+                </td>
+                <td className="px-3 py-1.5">{formatSalesReportMoney(view.totals.net)}</td>
+                <td className="px-3 py-1.5">{formatSalesReportMoney(view.totals.gst)}</td>
+                <td className="px-3 py-1.5">
+                  {formatSalesReportCount(view.totals.receipts)}
+                </td>
+                <td className="px-3 py-1.5">
+                  {formatSalesReportMoney(salesReportAverage(view.totals))}
+                </td>
+                <td className="px-3 py-1.5">{formatSalesReportCount(view.totals.qty)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AdjustmentsBlock({ view }: { view: SalesReportView }) {
+  if (!view.adjustments) {
+    return (
+      <p className="font-mono text-2xs uppercase text-warning">
+        HEADER ADJUSTMENTS NOT REPORTED — THIS SWIFTDOSNET BUILD CANNOT RECONCILE TIPS / HEADER
+        RESIDUAL; TOTALS ARE COUNTED REVENUE LINES ONLY.
+      </p>
+    )
+  }
+  const reconciled = reconciledHeaderGross(view.totals.gross, view.adjustments)
+  return (
+    <div className="border border-grey-mid p-3 space-y-2">
+      <h3 className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+        HEADER ADJUSTMENTS — TIPS / ROUNDING
+      </h3>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <Stat
+          label="ADJUSTMENTS GROSS"
+          value={formatSalesReportSignedMoney(view.adjustments.gross)}
+        />
+        <Stat
+          label="ADJUSTMENTS NET"
+          value={formatSalesReportSignedMoney(view.adjustments.net)}
+        />
+        <Stat
+          label="ADJUSTMENTS GST"
+          value={formatSalesReportSignedMoney(view.adjustments.gst)}
+        />
+        <Stat label="GROSS + ADJUSTMENTS" value={formatSalesReportMoney(reconciled)} />
+      </div>
+      <p className="font-mono text-2xs uppercase text-grey-light">
+        HEADER RESIDUAL = RECEIPT HEADER SALE_TOTAL MINUS COUNTED REVENUE LINES (SWIFTDOSNET
+        #84). TOTALS.GROSS + ADJUSTMENTS.GROSS = RECEIPT / TENDER TOTAL.
+      </p>
+    </div>
+  )
+}
+
+function Warnings({ view }: { view: SalesReportView }) {
+  const status = salesReportStatus(view)
+  return (
+    <div className="space-y-1">
+      {view.warnings.map((warning) => (
+        <p key={warning} role="status" className="font-mono text-2xs uppercase text-warning">
+          {warning}
+        </p>
+      ))}
+      {status === 'TRUNCATED' && (
+        <p className="font-mono text-2xs uppercase text-warning">
+          {view.totalsSource === 'ROWS'
+            ? 'TRUNCATED — THE POS RETURNED ITS 1,000-ROW LIMIT FOR THIS GROUPING AND TOTALS ARE SUMMED FROM THE VISIBLE ROWS ONLY; THIS REPORT IS INCOMPLETE.'
+            : view.partial
+              ? 'TRUNCATED — THE POS RETURNED ITS 1,000-ROW LIMIT AND ONE OR MORE LOCATION CALLS FAILED OR TOTALS ARE INCOMPLETE; THIS REPORT IS NOT COMPLETE.'
+              : 'TRUNCATED — THE POS RETURNED ITS 1,000-ROW LIMIT FOR THIS GROUPING; ROWS MAY BE INCOMPLETE. TOTALS ARE THE POS FULL-SET TOTALS WHEN PROVIDED.'}
+        </p>
+      )}
+      {(status === 'PARTIAL' || view.partial) && (
+        <p className="font-mono text-2xs uppercase text-warning">
+          PARTIAL — ONE OR MORE LOCATION CALLS FAILED OR THE POS DID NOT RETURN FULL TOTALS;
+          TOTALS MAY BE INCOMPLETE.
+        </p>
+      )}
+    </div>
+  )
+}
+
+function ReportViewPanel({ view }: { view: SalesReportView }) {
+  const status = salesReportStatus(view)
+  const groupLabel = salesReportGroupLabel(view.groupBy)
+  const scopeLabel = describeLocationFilter(
+    view.appliedLocations.map((id) => String(id)),
+    view.locationOptions,
+  )
+  const chartRows: SwiftPosGroupedSalesRow[] = view.rows.map((row) => ({
+    ...row,
+    label: salesReportRowLabel(row, view.locationOptions),
+  }))
+
+  return (
+    <div className="space-y-3">
+      <div className="border border-grey-mid p-3 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="font-mono text-sm uppercase tracking-wider text-white">
+              SALES REPORT — {groupLabel}
+            </h2>
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              {view.venueName || view.venueId}
+              {view.sharedFrom ? ` · SHARED FROM ${view.sharedFrom}` : ''}
+            </p>
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              FETCHED {formatSalesReportFetchedAt(view.fetchedAt, view.timezone)}
+              {view.cached ? ' · CACHED' : ''}
+            </p>
+          </div>
+          <span
+            className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${statusBadgeClass(status)}`}
+          >
+            {status}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 font-mono text-2xs uppercase text-grey-light">
+          <span>
+            RANGE {view.from} → {view.to}
+          </span>
+          <span>GROUP BY {groupLabel}</span>
+          <span>SCOPE {scopeLabel}</span>
+          <span>
+            {view.tradingDay.label}
+            {view.tradingDay.defaulted ? ' · DEFAULTED' : ''}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <Stat label="GROSS (GST INCL)" value={formatSalesReportMoney(view.totals.gross)} />
+          <Stat label="NET" value={formatSalesReportMoney(view.totals.net)} />
+          <Stat label="GST" value={formatSalesReportMoney(view.totals.gst)} />
+          <Stat label="RECEIPTS" value={formatSalesReportCount(view.totals.receipts)} />
+          <Stat label="AVG" value={formatSalesReportMoney(salesReportAverage(view.totals))} />
+          <Stat label="QTY" value={formatSalesReportCount(view.totals.qty)} />
+        </div>
+        <Warnings view={view} />
+      </div>
+
+      <AdjustmentsBlock view={view} />
+
+      <div className="border border-grey-mid p-3 space-y-2">
+        <h3 className="font-mono text-xs uppercase tracking-wider text-white">
+          GROSS BY {groupLabel} — CHART
+        </h3>
+        <SalesReportChart rows={chartRows} groupBy={view.groupBy} />
+      </div>
+
+      <RowsTable view={view} />
+    </div>
+  )
+}
+
+function ReconcileSection({
+  label,
+  result,
+}: {
+  label: string
+  result: ReportResult | null
+}) {
+  if (!result) {
+    return (
+      <div className="border border-grey-mid p-3">
+        <h3 className="font-mono text-xs uppercase tracking-wider text-white">
+          RECONCILE — {label}
+        </h3>
+        <p className="font-mono text-xs uppercase text-grey-light mt-2">PULLING…</p>
+      </div>
+    )
+  }
+  if (result.kind !== 'ok') {
+    return (
+      <div className="border border-grey-mid p-3 space-y-2">
+        <h3 className="font-mono text-xs uppercase tracking-wider text-white">
+          RECONCILE — {label}
+        </h3>
+        <NonOkNotice result={result} />
+      </div>
+    )
+  }
+  const view = result.view
+  const status = salesReportStatus(view)
+  const reconciled = reconciledHeaderGross(view.totals.gross, view.adjustments)
+  return (
+    <div className="border border-grey-mid p-3 space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="font-mono text-xs uppercase tracking-wider text-white">
+            RECONCILE — {label}
+          </h3>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            FETCHED {formatSalesReportFetchedAt(view.fetchedAt, view.timezone)}
+            {view.cached ? ' · CACHED' : ''}
+          </p>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            RANGE {view.from} → {view.to}
+          </p>
+        </div>
+        <span
+          className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${statusBadgeClass(status)}`}
+        >
+          {status}
+        </span>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <Stat label="GROSS (GST INCL)" value={formatSalesReportMoney(view.totals.gross)} />
+        <Stat
+          label="ADJUSTMENTS GROSS"
+          value={
+            view.adjustments
+              ? formatSalesReportSignedMoney(view.adjustments.gross)
+              : '—'
+          }
+        />
+        <Stat
+          label="GROSS + ADJUSTMENTS"
+          value={view.adjustments ? formatSalesReportMoney(reconciled) : '—'}
+        />
+        <Stat label="NET" value={formatSalesReportMoney(view.totals.net)} />
+        <Stat label="GST" value={formatSalesReportMoney(view.totals.gst)} />
+        <Stat label="RECEIPTS" value={formatSalesReportCount(view.totals.receipts)} />
+      </div>
+      {view.adjustments ? (
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          ADJUSTMENTS NET {formatSalesReportSignedMoney(view.adjustments.net)} · GST{' '}
+          {formatSalesReportSignedMoney(view.adjustments.gst)} · ENVELOPE-LEVEL HEADER RESIDUAL
+          (TIPS / ROUNDING).
+        </p>
+      ) : (
+        <p className="font-mono text-2xs uppercase text-warning">
+          ADJUSTMENTS NOT REPORTED — OLDER SWIFTDOSNET BUILD OR A RESTRICTED LOCATION SUBSET;
+          HEADER RESIDUAL CANNOT BE RECONCILED ON THIS BREAKDOWN.
+        </p>
+      )}
+      <Warnings view={view} />
+      <RowsTable view={view} />
+    </div>
+  )
+}
+
+function ReconcilePanel({ results }: { results: ReconcileResults | null }) {
+  if (!results) {
+    return (
+      <div className="border border-grey-mid p-3">
+        <p className="font-mono text-xs uppercase text-grey-light">
+          RUN RECONCILE TO LOAD TOTALS BY DAY, LOCATION AND TENDER / MEDIA FOR THE SELECTED
+          RANGE.
+        </p>
+      </div>
+    )
+  }
+  return (
+    <div className="space-y-3">
+      <div className="border border-grey-mid p-3 space-y-1">
+        <h2 className="font-mono text-xs uppercase tracking-wider text-white">
+          RECONCILE — TOTALS BY DAY, LOCATION AND TENDER / MEDIA
+        </h2>
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          THESE ARE THE SAME SWIFTDOSNET TOTALS USED BY THE REPORT AND DASHBOARD; HHH DOES NOT
+          READ OR RECONSTRUCT THE SWIFTPOS GUI REPORT. COMPARE THE DAY ROWS TO SWIFTPOS FOR THE
+          SAME RECEIPT RANGE. HEADER ADJUSTMENTS ARE ENVELOPE-LEVEL AND DO NOT CHANGE BY
+          GROUPBY.
+        </p>
+      </div>
+      {RECONCILE_GROUPS.map((entry) => (
+        <ReconcileSection
+          key={entry.key}
+          label={entry.label}
+          result={results[entry.key]}
+        />
+      ))}
+    </div>
+  )
+}
+
+export function SalesReportClient({ venueId }: { venueId: string }) {
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const [preset, setPreset] = useState<SalesDatePreset>('today')
+  const [groupBy, setGroupBy] = useState<SwiftPosSalesReportGroupBy>('day')
+  const [locations, setLocations] = useState<string[]>([])
+  const [today, setToday] = useState('')
+  const [locationOptions, setLocationOptions] = useState<SalesReportLocationOption[]>([])
+  const [viewMode, setViewMode] = useState<'report' | 'reconcile'>('report')
+  const [result, setResult] = useState<ReportResult | null>(null)
+  const [reconcile, setReconcile] = useState<ReconcileResults | null>(null)
+  const [loading, setLoading] = useState(false)
+
+  const applyDefaults = useCallback((next: ReportResult) => {
+    const meta =
+      next.kind === 'ok'
+        ? { today: next.view.today, timezone: next.view.timezone }
+        : next.meta
+    if (meta?.today) setToday(meta.today)
+    if (next.kind === 'ok') {
+      setLocationOptions(next.view.locationOptions)
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    setResult(null)
+    setReconcile(null)
+    if (!venueId) {
+      setResult({ kind: 'select-venue', message: 'SELECT A VENUE IN THE LEFT PANEL' })
+      return
+    }
+    setLoading(true)
+    void requestReport({ venueId, from: '', to: '', groupBy: 'day', locations: [] }).then(
+      (next) => {
+        if (cancelled) return
+        setLoading(false)
+        applyDefaults(next)
+        if (next.kind === 'ok') {
+          setFrom(next.view.from)
+          setTo(next.view.to)
+          setPreset('today')
+          setGroupBy('day')
+          setLocationOptions(next.view.locationOptions)
+        } else if (next.meta?.from && next.meta?.to) {
+          setFrom(next.meta.from)
+          setTo(next.meta.to)
+          setPreset('today')
+        }
+        setResult(next)
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [venueId, applyDefaults])
+
+  async function run(force = false) {
+    if (!venueId) {
+      setResult({ kind: 'select-venue', message: 'SELECT A VENUE IN THE LEFT PANEL' })
+      return
+    }
+    setLoading(true)
+    try {
+      if (viewMode === 'reconcile') {
+        const results = await Promise.all(
+          RECONCILE_GROUPS.map((entry) =>
+            requestReport({
+              venueId,
+              from,
+              to,
+              groupBy: entry.key,
+              locations,
+              refresh: force,
+            }),
+          ),
+        )
+        setReconcile({ day: results[0], location: results[1], media: results[2] })
+        for (const next of results) applyDefaults(next)
+      } else {
+        const next = await requestReport({
+          venueId,
+          from,
+          to,
+          groupBy,
+          locations,
+          refresh: force,
+        })
+        applyDefaults(next)
+        setResult(next)
+      }
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  function choosePreset(key: SalesDatePresetKey) {
+    setPreset(key)
+    const range = salesDatePresetRange(key, today)
+    if (range.from && range.to) {
+      setFrom(range.from)
+      setTo(range.to)
+    }
+  }
+
+  function toggleLocation(id: string) {
+    setLocations((prev) =>
+      prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id],
+    )
+  }
+
+  return (
+    <div className="space-y-4">
+      <header className="space-y-1">
+        <h1 className="font-mono text-xl uppercase tracking-widest text-white">SALES REPORTS</h1>
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          SWIFT POS DATE-RANGE SALES — READ-ONLY. EVERY NUMBER COMES FROM THE SWIFT POS
+          CONNECTION; NOTHING IS WRITTEN BACK.
+        </p>
+      </header>
+
+      <div className="border border-grey-mid p-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1" role="group" aria-label="REPORT VIEW">
+            <button
+              type="button"
+              aria-pressed={viewMode === 'report'}
+              onClick={() => setViewMode('report')}
+              className={`font-mono text-2xs uppercase border px-2 py-1 transition-colors ${
+                viewMode === 'report'
+                  ? 'border-white text-white'
+                  : 'border-grey-mid text-grey-light hover:border-white hover:text-white'
+              }`}
+            >
+              REPORT
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === 'reconcile'}
+              onClick={() => setViewMode('reconcile')}
+              className={`font-mono text-2xs uppercase border px-2 py-1 transition-colors ${
+                viewMode === 'reconcile'
+                  ? 'border-white text-white'
+                  : 'border-grey-mid text-grey-light hover:border-white hover:text-white'
+              }`}
+            >
+              RECONCILE
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1" role="group" aria-label="DATE PRESETS">
+            {SALES_DATE_PRESETS.map((entry) => (
+              <button
+                key={entry.key}
+                type="button"
+                aria-pressed={preset === entry.key}
+                disabled={!today}
+                onClick={() => choosePreset(entry.key)}
+                className={`font-mono text-2xs uppercase border px-2 py-0.5 transition-colors disabled:opacity-40 ${
+                  preset === entry.key
+                    ? 'border-white text-white'
+                    : 'border-grey-mid text-grey-light hover:border-white hover:text-white'
+                }`}
+              >
+                {entry.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label className="font-mono text-xs uppercase text-grey-light block mb-1">
+              From
+            </label>
+            <DateInput
+              value={from}
+              aria-label="FROM DATE"
+              onChange={(event) => {
+                setFrom(event.target.value)
+                setPreset('custom')
+              }}
+            />
+          </div>
+          <div>
+            <label className="font-mono text-xs uppercase text-grey-light block mb-1">To</label>
+            <DateInput
+              value={to}
+              aria-label="TO DATE"
+              onChange={(event) => {
+                setTo(event.target.value)
+                setPreset('custom')
+              }}
+            />
+          </div>
+          <Select
+            label="GROUP BY"
+            aria-label="GROUP BY"
+            value={groupBy}
+            onChange={(event) =>
+              setGroupBy(event.target.value as SwiftPosSalesReportGroupBy)
+            }
+            options={SWIFTPOS_SALES_REPORT_GROUPS.map((group) => ({
+              value: group,
+              label: SWIFTPOS_SALES_REPORT_GROUP_LABELS[group],
+            }))}
+            className="w-48"
+          />
+          <Button
+            size="sm"
+            onClick={() => void run(false)}
+            loading={loading}
+            disabled={!venueId}
+          >
+            {viewMode === 'reconcile' ? '↻ RUN RECONCILE' : '↻ RUN REPORT'}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => void run(true)}
+            loading={loading}
+            disabled={!venueId}
+          >
+            ↻ REFRESH
+          </Button>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            BLANK DATES = VENUE TRADING DAY{today ? ` (${today})` : ''} · MAX 366 DAYS
+          </span>
+        </div>
+
+        {locationOptions.length > 0 && (
+          <div className="space-y-2" role="group" aria-label="LOCATION FILTER">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="font-mono text-xs uppercase tracking-wider text-grey-light">
+                LOCATION FILTER
+              </h2>
+              <span className="font-mono text-2xs uppercase text-grey-light">
+                {locations.length === 0
+                  ? 'ALL LOCATIONS'
+                  : `${locations.length} SELECTED — APPLIES TO THE REPORT`}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                aria-pressed={locations.length === 0}
+                onClick={() => setLocations([])}
+                className={`font-mono text-2xs uppercase border px-2 py-0.5 transition-colors ${
+                  locations.length === 0
+                    ? 'border-white text-white'
+                    : 'border-grey-mid text-grey-light hover:border-white hover:text-white'
+                }`}
+              >
+                ALL
+              </button>
+              {locationOptions.map((option) => {
+                const active = locations.includes(option.id)
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => toggleLocation(option.id)}
+                    className={`font-mono text-2xs uppercase border px-2 py-0.5 transition-colors ${
+                      active
+                        ? 'border-white text-white'
+                        : 'border-grey-mid text-grey-light hover:border-white hover:text-white'
+                    }`}
+                  >
+                    {option.name || `LOCATION ${option.id}`}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+        <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+          DAY / WEEK / MONTH / HOUR BUCKETS USE THE LINE SOLD TIME WHILE THE RANGE FILTER USES
+          RECEIPT TIME; TENDER / MEDIA ATTRIBUTES A RECEIPT TO ITS LARGEST TENDER. SEE HOW
+          THESE NUMBERS WORK BELOW.
+        </p>
+      </div>
+
+      {loading && result === null && (
+        <p className="font-mono text-2xs uppercase text-grey-light loading-cursor">
+          PULLING SALES REPORT…
+        </p>
+      )}
+
+      {viewMode === 'report' ? (
+        result === null ? (
+          <p className="font-mono text-xs uppercase text-grey-light loading-cursor">
+            LOADING SALES REPORT…
+          </p>
+        ) : result.kind === 'ok' ? (
+          <ReportViewPanel view={result.view} />
+        ) : (
+          <NonOkNotice result={result} />
+        )
+      ) : (
+        <ReconcilePanel results={reconcile} />
+      )}
+
+      <SalesReportExplainer />
+    </div>
+  )
+}

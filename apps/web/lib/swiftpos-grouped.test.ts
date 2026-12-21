@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   parseGroupedSales,
+  sumGroupedSalesAdjustments,
   sumGroupedSalesRows,
   summariseGroupedSales,
   type SwiftPosGroupedSalesRow,
@@ -164,6 +165,40 @@ describe('parseGroupedSales', () => {
     ).toBe(false)
   })
 
+  it('parses the additive adjustments block (#84) and tolerates older builds without it', () => {
+    const withAdjustments = parseGroupedSales(
+      {
+        groupBy: 'day',
+        rows: [],
+        totals: { gross: 100, net: 86.96, gst: 13.04, receipts: 1, qty: 1, avg: 100 },
+        adjustments: { gross: 10, net: 8.7, gst: 1.3 },
+      },
+      'day',
+    )
+    expect(withAdjustments.adjustments).toEqual({ gross: 10, net: 8.7, gst: 1.3 })
+
+    const pascal = parseGroupedSales(
+      { groupBy: 'day', rows: [], Adjustments: { Gross: '0.5', Net: '0.43', Gst: '0.07' } },
+      'day',
+    )
+    expect(pascal.adjustments).toEqual({ gross: 0.5, net: 0.43, gst: 0.07 })
+
+    // An explicit zero residual means headers reconciled exactly — keep it.
+    const zero = parseGroupedSales(
+      { groupBy: 'day', rows: [], adjustments: { gross: 0, net: 0, gst: 0 } },
+      'day',
+    )
+    expect(zero.adjustments).toEqual({ gross: 0, net: 0, gst: 0 })
+
+    for (const value of [undefined, null, 'nope', [], {}, { gross: null, net: null, gst: null }]) {
+      const parsed = parseGroupedSales(
+        { groupBy: 'day', rows: [], ...(value !== undefined ? { adjustments: value } : {}) },
+        'day',
+      )
+      expect(parsed.adjustments).toBeNull()
+    }
+  })
+
   it('returns null totals and empty rows for junk input', () => {
     const report = parseGroupedSales(null, 'location')
     expect(report.rows).toEqual([])
@@ -242,5 +277,21 @@ describe('summariseGroupedSales', () => {
       avg: null,
     })
     expect(sumGroupedSalesRows([{ ...rows[0], receipts: 0 }]).avg).toBeNull()
+  })
+})
+
+describe('sumGroupedSalesAdjustments', () => {
+  it('sums supplied residuals (rounded to cents) and returns null if any is missing', () => {
+    expect(sumGroupedSalesAdjustments([])).toBeNull()
+    expect(
+      sumGroupedSalesAdjustments([
+        { gross: 10.005, net: 8.7, gst: 1.3 },
+        { gross: 0.5, net: 0.43, gst: 0.07 },
+      ]),
+    ).toEqual({ gross: 10.51, net: 9.13, gst: 1.37 })
+    expect(
+      sumGroupedSalesAdjustments([{ gross: 1, net: 1, gst: 0 }, null]),
+    ).toBeNull()
+    expect(sumGroupedSalesAdjustments([undefined])).toBeNull()
   })
 })

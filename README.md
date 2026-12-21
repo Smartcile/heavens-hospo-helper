@@ -841,13 +841,38 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   clerk, with optional location/terminal/clerk/table filters, an optional
   comparison window and a previous/delta table. Covers are a receipt-header
   fact (counter and takeaway receipts carry none); null ratios show as `—`.
+- **Sales reports area / analytics under-count reconciliation (#541)** —
+  **Performance → Sales** (`/admin/sales`) is the read-only SwiftPOS
+  date-range reports area backed by `GET /api/admin/swiftpos/sales/report`
+  (`ops.inventory.view`, strict venue scope, identity guard, ~60 s cache).
+  Venue-trading-day date presets + custom range, groupBy over the vendor
+  whitelist (`day`, `week`, `month`, `hour`, `dow`, `location`, `terminal`,
+  `clerk`, `membertype`, `product`, `category`, `printgroup`, `media`),
+  repeated `location=` chips (per-location fan-out, max 16 / 4 concurrent),
+  summary cards (gross GST incl / net / GST / receipts / avg / qty), share-%
+  table, inline-SVG chart, COMPLETE/PARTIAL/TRUNCATED + fetched caption,
+  warnings, a **RECONCILE** view (day / location / tender-media totals from the
+  same endpoint) and **HOW THESE NUMBERS WORK** caveats. Additive header
+  adjustments from SwiftDOSnet #84 (`adjustments: { gross, net, gst }`, Tips
+  Held + rounding; `totals.gross + adjustments.gross = receipt header /
+  tender total`) display when present; older builds stay supported and say
+  adjustments cannot be reconciled. The Dec 2026 backup audit proved the old
+  vendor analytics under-count (1–20 Dec receipt headers $311,374.00 vs
+  analytics $238,677.85, -23.35%) caused by dropped print-group-0 Events /
+  paid modifiers, zero-qty negative lines and Tips Held; #84 (PR #86) fixed
+  the predicate and added `adjustments` (unassigned print groups keyed `"0"`).
+  Sold-time vs receipt-time bucketing, date-only trading-day bounds,
+  largest-tender media attribution and configured/shared venue location rules
+  are explained on the page and in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md) §6.
 - **Dashboard sales by location / SALES REFRESH (MIN)** — the dashboard
   **SALES TODAY — BY LOCATION** widget shows today's SwiftPOS sales per POS
   location (gross GST inclusive, net, receipts, average) with client-side
   location chips saved per login. The venue sets **SALES REFRESH (MIN)** in
   Settings → SWIFT POS (default 5, 1–60 minutes); manual REFRESH bypasses the
   ~60 s server cache and the widget shows PARTIAL/TRUNCATED honestly. Hidden
-  without `ops.inventory.view`. Under ADMIN **ALL VENUES** the dashboard's
+  without `ops.inventory.view`. Both this widget and **SALES VS BUDGET** link
+  to the reports area via **SALES REPORT →** (`/admin/sales`). Under ADMIN
+  **ALL VENUES** the dashboard's
   SwiftPOS widgets (`SALES TODAY — BY LOCATION`, `SALES VS BUDGET`,
   `COVERS VS BOOKINGS`, `LIVE STAFF`) return a per-accessible-venue breakdown
   with a combined total strip instead of `SELECT A VENUE` — reusing the
@@ -869,7 +894,9 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   SERVICES. The trading-day date key/scheduled pull boundary stays
   `Venue.swiftPosTradingDayStart` (shown alongside services when they differ),
   the hourly chart shades the open hours, and vendor `from`/`to` reads stay
-  date-only. No schema change.
+  date-only. No schema change. The widget links to the reports area
+  (`SALES REPORT →` → `/admin/sales`), where #84 also reconciles header
+  adjustments / tips.
 - **Master group attribution** — Settings → SWIFT POS → SALES → **VENUE
   LOCATIONS** also has a **MASTER GROUP ATTRIBUTION** block: map SwiftPOS
   master groups (from the product master via `GET /api/admin/swiftpos/master-groups`)

@@ -1,0 +1,429 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { SalesReportClient } from '@/components/admin/SalesReportClient'
+import type { SalesReportView } from '@/lib/swiftpos-sales-report'
+
+interface Reply {
+  status?: number
+  body: unknown
+}
+
+function jsonReply(reply: Reply): Promise<Response> {
+  const status = reply.status ?? 200
+  return Promise.resolve({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => reply.body,
+  } as Response)
+}
+
+function setupFetch(
+  handler: Reply | ((url: URL) => Reply),
+): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn((input: string) => {
+    const url = new URL(String(input), 'http://localhost')
+    const reply = typeof handler === 'function' ? handler(url) : handler
+    return jsonReply(reply)
+  })
+  globalThis.fetch = fetchMock as unknown as typeof fetch
+  return fetchMock
+}
+
+function view(
+  overrides: Partial<SalesReportView> = {},
+): SalesReportView & { state: 'OK' } {
+  return {
+    state: 'OK',
+    venueId: 'v1',
+    venueName: 'TEST VENUE',
+    sharedFrom: null,
+    from: '2026-12-14',
+    to: '2026-12-15',
+    groupBy: 'day',
+    timezone: 'Pacific/Auckland',
+    today: '2026-12-15',
+    tradingDay: {
+      date: '2026-12-15',
+      start: '06:00',
+      label: 'TRADING DAY 2026-12-15 · 06:00–06:00',
+      defaulted: true,
+    },
+    locationOptions: [
+      { id: '1', name: 'MAIN BAR' },
+      { id: '2', name: 'UPSTAIRS' },
+    ],
+    appliedLocations: [],
+    filter: { locations: [] },
+    rows: [
+      {
+        key: '2026-12-14',
+        label: '2026-12-14',
+        gross: 600,
+        net: 521.74,
+        gst: 78.26,
+        receipts: 12,
+        qty: 24,
+        avg: 50,
+      },
+      {
+        key: '2026-12-15',
+        label: '2026-12-15',
+        gross: 400,
+        net: 347.83,
+        gst: 52.17,
+        receipts: 8,
+        qty: 16,
+        avg: 50,
+      },
+    ],
+    totals: {
+      gross: 1000,
+      net: 869.57,
+      gst: 130.43,
+      receipts: 20,
+      qty: 40,
+      avg: 50,
+    },
+    totalsSource: 'VENDOR',
+    adjustments: { gross: 10, net: 10, gst: 0 },
+    truncated: false,
+    partial: false,
+    complete: true,
+    warnings: [],
+    fetchedAt: '2026-12-15T01:02:03.000Z',
+    cached: false,
+    ...overrides,
+  }
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+describe('SalesReportClient — report states, chart and explainer', () => {
+  it('auto-loads the venue trading day, renders summary cards, share table, chart, status, adjustments and explainer', async () => {
+    const fetchMock = setupFetch({ body: view() })
+    render(<SalesReportClient venueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    const initial = fetchMock.mock.calls[0]
+    const initialUrl = new URL(String(initial[0]), 'http://localhost')
+    expect(initialUrl.pathname).toBe('/api/admin/swiftpos/sales/report')
+    expect(initialUrl.searchParams.get('venueId')).toBe('v1')
+    expect(initialUrl.searchParams.get('groupBy')).toBe('day')
+    expect(initialUrl.searchParams.has('from')).toBe(false)
+    expect(initialUrl.searchParams.has('to')).toBe(false)
+    expect(initialUrl.searchParams.has('refresh')).toBe(false)
+
+    // Initial load fills the date inputs from the venue trading day response.
+    expect((screen.getByLabelText('FROM DATE') as HTMLInputElement).value).toBe('2026-12-14')
+    expect((screen.getByLabelText('TO DATE') as HTMLInputElement).value).toBe('2026-12-15')
+    expect(screen.getByText(/BLANK DATES = VENUE TRADING DAY \(2026-12-15\)/)).toBeTruthy()
+
+    // Summary cards (+ adjustments).
+    expect(screen.getByText('GROSS (GST INCL)')).toBeTruthy()
+    expect(screen.getAllByText('$1000.00').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('$869.57').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('$130.43').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('$50.00').length).toBeGreaterThan(0)
+    expect(screen.getByText('HEADER ADJUSTMENTS — TIPS / ROUNDING')).toBeTruthy()
+    expect(screen.getAllByText('+$10.00').length).toBeGreaterThan(0)
+    expect(screen.getByText('$1010.00')).toBeTruthy()
+
+    // Share % table.
+    const table = screen.getByRole('table')
+    const day1 = within(table).getByText('2026-12-14').closest('tr')
+    expect(day1?.textContent).toContain('60.0%')
+    const day2 = within(table).getByText('2026-12-15').closest('tr')
+    expect(day2?.textContent).toContain('40.0%')
+
+    // Status + venue-local fetched caption + trading day label.
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+    expect(screen.getByText('FETCHED 2026-12-15 14:02')).toBeTruthy()
+    expect(screen.getByText(/TRADING DAY 2026-12-15 · 06:00–06:00/)).toBeTruthy()
+    expect(screen.getByText('SCOPE ALL LOCATIONS')).toBeTruthy()
+
+    // Inline-SVG chart (no dependency) with accessible title + per-bar tooltips.
+    const chart = screen.getByRole('img', { name: 'SALES BY DAY — GROSS CHART' })
+    expect(chart.querySelector('title')?.textContent).toContain('2026-12-14=$600.00')
+    expect(chart.querySelectorAll('rect').length).toBe(2)
+    const barTitles = Array.from(chart.querySelectorAll('rect title')).map((node) => node.textContent)
+    expect(barTitles.some((text) => text?.includes('2026-12-14: $600.00 gross'))).toBe(true)
+
+    // HOW THESE NUMBERS WORK explainer covers every caveat.
+    expect(screen.getByText('HOW THESE NUMBERS WORK')).toBeTruthy()
+    for (const heading of [
+      'RECEIPT TIME VS SOLD TIME',
+      'GROSS, NET, GST AND RECEIPTS',
+      'COUNTED LINES AND EXCLUSIONS',
+      'TRADING DAY AND DATE-ONLY BOUNDS',
+      'TENDER / MEDIA — LARGEST TENDER ONLY',
+      'LOCATIONS AND SHARED SWIFT POS',
+      'TIPS AND HEADER ADJUSTMENTS',
+    ]) {
+      expect(screen.getByText(heading)).toBeTruthy()
+    }
+    expect(screen.getByText(/332 LINES \/ \$7,315\.00/)).toBeTruthy()
+    expect(screen.getByText(/TOTALS\.GROSS \+ ADJUSTMENTS\.GROSS = RECEIPT HEADER \/ TENDER TOTAL/)).toBeTruthy()
+  })
+
+  it('uses venue-aware presets, custom dates, groupBy and repeated location params in the request URL', async () => {
+    const fetchMock = setupFetch((url) => ({
+      body: view({
+        groupBy: url.searchParams.get('groupBy') ?? 'day',
+        appliedLocations: url.searchParams.getAll('location').map(Number),
+      }),
+    }))
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    // Presets use the venue trading-day key from the API (2026-12-15), not the browser clock.
+    fireEvent.click(screen.getByRole('button', { name: 'TODAY' }))
+    expect((screen.getByLabelText('FROM DATE') as HTMLInputElement).value).toBe('2026-12-15')
+    expect((screen.getByLabelText('TO DATE') as HTMLInputElement).value).toBe('2026-12-15')
+    fireEvent.click(screen.getByRole('button', { name: 'THIS MONTH' }))
+    expect((screen.getByLabelText('FROM DATE') as HTMLInputElement).value).toBe('2026-12-01')
+    expect((screen.getByLabelText('TO DATE') as HTMLInputElement).value).toBe('2026-12-15')
+
+    fireEvent.click(screen.getByRole('button', { name: 'YESTERDAY' }))
+    expect((screen.getByLabelText('FROM DATE') as HTMLInputElement).value).toBe('2026-12-14')
+    expect((screen.getByLabelText('TO DATE') as HTMLInputElement).value).toBe('2026-12-14')
+
+    fireEvent.change(screen.getByLabelText('GROUP BY'), { target: { value: 'location' } })
+    fireEvent.click(screen.getByRole('button', { name: 'MAIN BAR' }))
+    fireEvent.click(screen.getByRole('button', { name: 'UPSTAIRS' }))
+    fireEvent.click(screen.getByText('↻ RUN REPORT'))
+
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(2))
+    const runUrl = new URL(String(fetchMock.mock.calls[1][0]), 'http://localhost')
+    expect(runUrl.searchParams.get('venueId')).toBe('v1')
+    expect(runUrl.searchParams.get('from')).toBe('2026-12-14')
+    expect(runUrl.searchParams.get('to')).toBe('2026-12-14')
+    expect(runUrl.searchParams.get('groupBy')).toBe('location')
+    expect(runUrl.searchParams.getAll('location')).toEqual(['1', '2'])
+    expect(runUrl.searchParams.has('refresh')).toBe(false)
+
+    // Custom range switches to custom and refreshes with refresh=1.
+    fireEvent.change(screen.getByLabelText('FROM DATE'), { target: { value: '2026-12-10' } })
+    fireEvent.change(screen.getByLabelText('TO DATE'), { target: { value: '2026-12-11' } })
+    fireEvent.click(screen.getByRole('button', { name: 'MAIN BAR' }))
+    fireEvent.click(screen.getByText('↻ REFRESH'))
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(3))
+    const refreshUrl = new URL(String(fetchMock.mock.calls[2][0]), 'http://localhost')
+    expect(refreshUrl.searchParams.get('from')).toBe('2026-12-10')
+    expect(refreshUrl.searchParams.get('to')).toBe('2026-12-11')
+    expect(refreshUrl.searchParams.getAll('location')).toEqual(['2'])
+    expect(refreshUrl.searchParams.get('refresh')).toBe('1')
+  })
+
+  it('shows warnings, PARTIAL and TRUNCATED captions and the missing-adjustments caveat', async () => {
+    setupFetch({
+      body: view({
+        partial: true,
+        complete: false,
+        warnings: ['WIDE RANGE — 45 DAYS. THE POS RETURNS AT MOST 1,000 ROWS PER CALL.'],
+        adjustments: null,
+      }),
+    })
+    const { unmount } = render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+    expect(screen.getByText('PARTIAL')).toBeTruthy()
+    expect(screen.getByText(/WIDE RANGE — 45 DAYS/)).toBeTruthy()
+    expect(screen.getByText(/PARTIAL — ONE OR MORE LOCATION CALLS FAILED/)).toBeTruthy()
+    expect(screen.getByText(/HEADER ADJUSTMENTS NOT REPORTED/)).toBeTruthy()
+    unmount()
+
+    setupFetch({
+      body: view({
+        truncated: true,
+        complete: false,
+        rows: [view().rows[0]],
+        totalsSource: 'VENDOR',
+      }),
+    })
+    const truncated = render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('TRUNCATED')).toBeTruthy())
+    expect(screen.getByText(/TOTALS ARE THE POS FULL-SET TOTALS WHEN PROVIDED/)).toBeTruthy()
+    // Vendor totals still win over the single returned row.
+    expect(screen.getAllByText('$1000.00').length).toBeGreaterThan(0)
+    truncated.unmount()
+
+    setupFetch({
+      body: view({
+        truncated: true,
+        partial: true,
+        complete: false,
+        totalsSource: 'ROWS',
+      }),
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('TRUNCATED')).toBeTruthy())
+    expect(screen.getByText(/TOTALS ARE SUMMED FROM THE VISIBLE ROWS ONLY/)).toBeTruthy()
+  })
+
+  it('renders non-OK states (select venue, no access, not configured, auth failed, server error, validation error)', async () => {
+    const select = render(<SalesReportClient venueId="" />)
+    await waitFor(() => expect(screen.getByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy())
+    select.unmount()
+
+    setupFetch({ status: 403, body: { error: 'Forbidden' } })
+    const denied = render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('NO ACCESS TO SWIFT POS SALES.')).toBeTruthy())
+    denied.unmount()
+
+    setupFetch({
+      body: {
+        state: 'NOT_CONFIGURED',
+        error: 'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS',
+        today: '2026-12-15',
+        timezone: 'Pacific/Auckland',
+        from: '2026-12-15',
+        to: '2026-12-15',
+      },
+    })
+    const notConfigured = render(<SalesReportClient venueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByText(/SWIFT POS NOT CONNECTED/)).toBeTruthy(),
+    )
+    expect(screen.getByRole('link', { name: 'SETTINGS → SWIFT POS' }).getAttribute('href')).toBe(
+      '/admin/settings?tab=swiftpos',
+    )
+    notConfigured.unmount()
+
+    setupFetch({ body: { state: 'AUTH_FAILED', error: 'NOT A SWIFTDOSNET ENDPOINT' } })
+    const auth = render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('NOT A SWIFTDOSNET ENDPOINT')).toBeTruthy())
+    auth.unmount()
+
+    setupFetch({
+      body: {
+        state: 'ERROR',
+        error: 'SWIFTDOSNET RETURNED GROUPBY DAY INSTEAD OF LOCATION — CHECK THE VENDOR CONTRACT',
+      },
+    })
+    const drift = render(<SalesReportClient venueId="v1" />)
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          'SWIFTDOSNET RETURNED GROUPBY DAY INSTEAD OF LOCATION — CHECK THE VENDOR CONTRACT',
+        ),
+      ).toBeTruthy(),
+    )
+    drift.unmount()
+
+    let call = 0
+    setupFetch(() => {
+      call += 1
+      return call === 1 ? { body: view() } : { status: 400, body: { error: 'FROM MUST NOT BE AFTER TO' } }
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+    fireEvent.change(screen.getByLabelText('FROM DATE'), { target: { value: '2026-12-20' } })
+    fireEvent.click(screen.getByText('↻ RUN REPORT'))
+    await waitFor(() => expect(screen.getByText('FROM MUST NOT BE AFTER TO')).toBeTruthy())
+  })
+
+  it('reconcile view fetches day, location and media from the same endpoint and shows adjustments + comparison note', async () => {
+    const fetchMock = setupFetch((url) => {
+      const groupBy = url.searchParams.get('groupBy') ?? 'day'
+      if (groupBy === 'location') {
+        return {
+          body: view({
+            groupBy: 'location',
+            from: '2026-12-14',
+            to: '2026-12-15',
+            rows: [
+              {
+                key: '1',
+                label: 'MAIN BAR',
+                gross: 1000,
+                net: 869.57,
+                gst: 130.43,
+                receipts: 20,
+                qty: 40,
+                avg: 50,
+              },
+            ],
+            totals: {
+              gross: 1000,
+              net: 869.57,
+              gst: 130.43,
+              receipts: 20,
+              qty: 40,
+              avg: 50,
+            },
+          }),
+        }
+      }
+      if (groupBy === 'media') {
+        return {
+          body: view({
+            groupBy: 'media',
+            from: '2026-12-14',
+            to: '2026-12-15',
+            rows: [
+              {
+                key: '1',
+                label: 'EFTPOS',
+                gross: 1000,
+                net: 869.57,
+                gst: 130.43,
+                receipts: 20,
+                qty: 40,
+                avg: 50,
+              },
+            ],
+            totals: {
+              gross: 1000,
+              net: 869.57,
+              gst: 130.43,
+              receipts: 20,
+              qty: 40,
+              avg: 50,
+            },
+            adjustments: null,
+          }),
+        }
+      }
+      return { body: view() }
+    })
+
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'RECONCILE' }))
+    expect(
+      screen.getByText(/RUN RECONCILE TO LOAD TOTALS BY DAY, LOCATION AND TENDER \/ MEDIA/),
+    ).toBeTruthy()
+    fireEvent.click(screen.getByText('↻ RUN RECONCILE'))
+
+    await waitFor(() => expect(screen.getByText('RECONCILE — BY DAY')).toBeTruthy())
+    expect(screen.getByText('RECONCILE — BY LOCATION')).toBeTruthy()
+    expect(screen.getByText('RECONCILE — BY TENDER / MEDIA')).toBeTruthy()
+    expect(screen.getByText(/HHH DOES NOT READ OR RECONSTRUCT THE SWIFTPOS GUI REPORT/)).toBeTruthy()
+
+    // Initial call + three reconcile calls, all with the selected range and no refresh.
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(4))
+    const reconcileUrls = fetchMock.mock.calls
+      .slice(1)
+      .map(([input]) => new URL(String(input), 'http://localhost'))
+    expect(reconcileUrls.map((u) => u.searchParams.get('groupBy'))).toEqual([
+      'day',
+      'location',
+      'media',
+    ])
+    for (const url of reconcileUrls) {
+      expect(url.pathname).toBe('/api/admin/swiftpos/sales/report')
+      expect(url.searchParams.get('from')).toBe('2026-12-14')
+      expect(url.searchParams.get('to')).toBe('2026-12-15')
+    }
+
+    // Adjustments come from the same endpoint; a missing block is called out.
+    expect(screen.getAllByText('$1010.00').length).toBe(2)
+    expect(screen.getByText(/ADJUSTMENTS NOT REPORTED/)).toBeTruthy()
+    expect(screen.getAllByText('MAIN BAR').length).toBeGreaterThan(0)
+    expect(screen.getByText('EFTPOS')).toBeTruthy()
+  })
+})

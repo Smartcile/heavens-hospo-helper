@@ -88,6 +88,9 @@ describe('AdminNav', () => {
     expect(linkHref('Events')).toBe('/admin/events?tab=enquiries')
     toggleGroup('Setup & config')
     expect(linkHref('Settings')).toBe('/admin/settings?tab=general')
+    // Sales reports area lives under Performance (#541).
+    toggleGroup('Performance')
+    expect(linkHref('Sales')).toBe('/admin/sales')
     // Floor Plans moved under Events → Rooms & Plans.
     expect(linkHref('Floor Plans')).toBeNull()
     toggleGroup('Events')
