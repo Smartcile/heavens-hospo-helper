@@ -21,6 +21,7 @@ import { FeedbackCaptureModal, type FeedbackVenueOption } from '@/components/adm
 import { FeedbackDetail } from '@/components/admin/FeedbackDetail'
 import { FeedbackImportModal } from '@/components/admin/FeedbackImportModal'
 import { FeedbackReportsPanel } from '@/components/admin/FeedbackReportsPanel'
+import { FeedbackConnectorsPanel } from '@/components/admin/FeedbackConnectorsPanel'
 
 interface InboxResponse {
   venueId: string | null
@@ -54,9 +55,11 @@ export function FeedbackClient({
   venues: FeedbackVenueOption[]
   today: string
   role: string
-  initialTab?: 'inbox' | 'reports'
+  initialTab?: 'inbox' | 'reports' | 'sources'
 }) {
-  const [tab, setTab] = useState<'INBOX' | 'REPORTS'>(initialTab === 'reports' ? 'REPORTS' : 'INBOX')
+  const [tab, setTab] = useState<'INBOX' | 'REPORTS' | 'SOURCES'>(
+    initialTab === 'reports' ? 'REPORTS' : initialTab === 'sources' ? 'SOURCES' : 'INBOX',
+  )
   const defaultVenueFilter = venueId || 'all'
   const [venueFilter, setVenueFilter] = useState(defaultVenueFilter)
   const [source, setSource] = useState('')
@@ -207,7 +210,7 @@ export function FeedbackClient({
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {role === 'ADMIN' && venues.length > 1 && (
+          {role === 'ADMIN' && venues.length > 1 && tab !== 'SOURCES' && (
             <Select
               label="VENUE"
               aria-label="VENUE FILTER"
@@ -232,10 +235,19 @@ export function FeedbackClient({
           <Button size="sm" variant={tab === 'REPORTS' ? 'primary' : 'ghost'} onClick={() => setTab('REPORTS')}>
             REPORTS
           </Button>
+          <Button size="sm" variant={tab === 'SOURCES' ? 'primary' : 'ghost'} onClick={() => setTab('SOURCES')}>
+            SOURCES
+          </Button>
         </div>
       </div>
 
-      {tab === 'REPORTS' ? (
+      {tab === 'SOURCES' ? (
+        <FeedbackConnectorsPanel
+          venueId={role === 'ADMIN' ? (venueFilter === 'all' ? '' : venueFilter) : venueId}
+          venues={venues}
+          role={role}
+        />
+      ) : tab === 'REPORTS' ? (
         <FeedbackReportsPanel venueId={scopeVenue} />
       ) : selectedId ? (
         <FeedbackDetail

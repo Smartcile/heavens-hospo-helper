@@ -33,7 +33,7 @@ export default async function FeedbackPage({
   const activeVenue = venueRows.find((venue) => venue.id === pageVenueId)
   const today = getTodayDate(activeVenue?.timezone ?? process.env.DEFAULT_TIMEZONE).toISOString().slice(0, 10)
   const tabRaw = Array.isArray(searchParams?.tab) ? searchParams?.tab[0] : searchParams?.tab
-  const initialTab = tabRaw === 'reports' ? 'reports' : 'inbox'
+  const initialTab = tabRaw === 'reports' ? 'reports' : tabRaw === 'sources' ? 'sources' : 'inbox'
 
   return (
     <div className="min-h-screen bg-black p-4 md:p-6 space-y-4">
