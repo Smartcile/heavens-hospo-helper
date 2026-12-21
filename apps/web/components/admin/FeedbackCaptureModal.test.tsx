@@ -114,4 +114,68 @@ describe('FeedbackCaptureModal', () => {
     })
     expect(onSaved).toHaveBeenCalledWith('f10')
   })
+
+  it('leaves the received date blank when the email has no Date header and blocks save until chosen', async () => {
+    const fetchMock = vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(async () => json({ item: { id: 'f11' } }, 201))
+    render(
+      <FeedbackCaptureModal
+        isOpen
+        onClose={() => {}}
+        venueId="v1"
+        venues={[{ id: 'v1', name: 'Demo' }]}
+        today="2026-12-21"
+        onSaved={() => {}}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'EMAIL / .EML' }))
+    const rawEmail = [
+      'From: Jane Doe <jane@example.com>',
+      'Subject: No date here',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'Lovely meal and view',
+    ].join('\r\n')
+    fireEvent.change(screen.getByLabelText('EMAIL CONTENT'), { target: { value: rawEmail } })
+    fireEvent.click(screen.getByRole('button', { name: 'PARSE EMAIL' }))
+
+    expect((screen.getByLabelText('RECEIVED DATE') as HTMLInputElement).value).toBe('')
+    expect(screen.getByText(/NO DATE HEADER FOUND - PICK THE RECEIVED DATE BEFORE SAVING/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE FEEDBACK' }))
+    expect(await screen.findByText('RECEIVED DATE IS REQUIRED - PICK THE DATE BEFORE SAVING')).toBeTruthy()
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText('RECEIVED DATE'), { target: { value: '2026-12-19' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE FEEDBACK' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body)) as Record<string, unknown>
+    expect(body.receivedAt).toBe('2026-12-19')
+  })
+
+  it('leaves the received date blank when the email Date header is not recognised', () => {
+    render(
+      <FeedbackCaptureModal
+        isOpen
+        onClose={() => {}}
+        venueId="v1"
+        venues={[{ id: 'v1', name: 'Demo' }]}
+        today="2026-12-21"
+        onSaved={() => {}}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'EMAIL / .EML' }))
+    const rawEmail = [
+      'From: Jane Doe <jane@example.com>',
+      'Date: sometime last week',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'Lovely meal and view',
+    ].join('\r\n')
+    fireEvent.change(screen.getByLabelText('EMAIL CONTENT'), { target: { value: rawEmail } })
+    fireEvent.click(screen.getByRole('button', { name: 'PARSE EMAIL' }))
+    expect((screen.getByLabelText('RECEIVED DATE') as HTMLInputElement).value).toBe('')
+    expect(screen.getByText(/EMAIL DATE NOT RECOGNISED - PICK THE RECEIVED DATE BEFORE SAVING/)).toBeTruthy()
+  })
 })

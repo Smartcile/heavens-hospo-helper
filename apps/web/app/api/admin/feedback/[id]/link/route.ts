@@ -5,7 +5,11 @@ import { prisma } from '@hospo-ops/db'
 import type { Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { feedbackDayKey, parseFeedbackHistory, type FeedbackHistoryEntry } from '@/lib/feedback'
-import { isFeedbackLinkMethod, type FeedbackLinkKind } from '@/lib/feedback-links'
+import {
+  FEEDBACK_LINK_FIELDS,
+  isFeedbackLinkMethod,
+  type FeedbackLinkKind,
+} from '@/lib/feedback-links'
 import {
   FEEDBACK_ITEM_INCLUDE,
   feedbackActor,
@@ -13,13 +17,6 @@ import {
   feedbackVenueAllowed,
   serialiseFeedbackItem,
 } from '@/lib/feedback.server'
-
-const LINK_FIELDS: Record<FeedbackLinkKind, 'customerId' | 'bookingId' | 'eventId' | 'wooOrderId'> = {
-  CUSTOMER: 'customerId',
-  BOOKING: 'bookingId',
-  EVENT: 'eventId',
-  WOO_ORDER: 'wooOrderId',
-}
 
 function hasValue(body: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(body, key) && body[key] !== undefined
@@ -51,7 +48,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     return NextResponse.json({ error: 'INVALID REQUEST' }, { status: 400 })
   }
 
-  const hasAnyLinkField = Object.values(LINK_FIELDS).some((field) => hasValue(body, field))
+  const hasAnyLinkField = Object.values(FEEDBACK_LINK_FIELDS).some((field) => hasValue(body, field))
   if (!hasAnyLinkField) {
     return NextResponse.json({ error: 'NO LINK CHANGES PROVIDED' }, { status: 400 })
   }
@@ -91,8 +88,8 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     WOO_ORDER: 'WOO ORDER',
   }
 
-  for (const kind of Object.keys(LINK_FIELDS) as FeedbackLinkKind[]) {
-    const field = LINK_FIELDS[kind]
+  for (const kind of Object.keys(FEEDBACK_LINK_FIELDS) as FeedbackLinkKind[]) {
+    const field = FEEDBACK_LINK_FIELDS[kind]
     if (!hasValue(body, field)) continue
     const nextId = idOrNull(body[field])
     if (nextId === 'INVALID') {

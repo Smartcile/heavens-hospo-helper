@@ -172,11 +172,55 @@ describe('GET /api/admin/feedback', () => {
     expect((await GET(getReq('theme=NOPE'))).status).toBe(400)
     expect((await GET(getReq('rating=0'))).status).toBe(400)
     expect((await GET(getReq('rating=1.5'))).status).toBe(400)
+    expect((await GET(getReq('ratingScale=0'))).status).toBe(400)
+    expect((await GET(getReq('ratingScale=1.5'))).status).toBe(400)
+    expect((await GET(getReq('ratingScale=101'))).status).toBe(400)
     expect((await GET(getReq('from=not-a-date'))).status).toBe(400)
     expect((await GET(getReq('to=not-a-date'))).status).toBe(400)
     expect((await GET(getReq('risk=maybe'))).status).toBe(400)
     expect((await GET(getReq('linked=maybe'))).status).toBe(400)
     expect(prisma.feedbackItem.findMany).not.toHaveBeenCalled()
+  })
+
+  it('describes RISK/CLEAR in the risk filter error copy', async () => {
+    const res = await GET(getReq('risk=maybe'))
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe('RISK FILTER MUST BE RISK/CLEAR OR 1/0')
+  })
+
+  it('filters ratings by value and scale together', async () => {
+    prisma.feedbackItem.findMany.mockResolvedValue([row({ rating: 8, ratingScale: 10 })])
+    const res = await GET(getReq('venueId=v1&rating=8&ratingScale=10'))
+    expect(res.status).toBe(200)
+    const where = prisma.feedbackItem.findMany.mock.calls[0][0].where
+    expect(where).toMatchObject({ rating: 8, ratingScale: 10 })
+    const body = await res.json()
+    expect(body.filters).toMatchObject({ rating: 8, ratingScale: 10 })
+    expect(body.items[0]).toMatchObject({ rating: 8, ratingScale: 10 })
+  })
+
+  it('excludes soft-deleted items by default and includes them on request', async () => {
+    await GET(getReq('venueId=v1'))
+    expect(prisma.feedbackItem.findMany.mock.calls[0][0].where).toMatchObject({ deletedAt: null })
+
+    prisma.feedbackItem.findMany.mockResolvedValue([
+      row({ id: 'f-deleted', deletedAt: new Date('2026-12-02T00:00:00.000Z'), payload: { subject: 'Hidden' } }),
+    ])
+    const res = await GET(getReq('venueId=v1&includeDeleted=1'))
+    expect(res.status).toBe(200)
+    const where = prisma.feedbackItem.findMany.mock.calls[1][0].where
+    expect(where.deletedAt).toBeUndefined()
+    const body = await res.json()
+    expect(body.filters.includeDeleted).toBe(true)
+    expect(body.items[0].deletedAt).toBe('2026-12-02T00:00:00.000Z')
+    expect(body.items[0]).not.toHaveProperty('payload')
+  })
+
+  it('omits raw payload data from inbox list items', async () => {
+    prisma.feedbackItem.findMany.mockResolvedValue([row({ payload: { subject: 'Email subject', raw: 'row' } })])
+    const res = await GET(getReq('venueId=v1'))
+    const body = await res.json()
+    expect(body.items[0]).not.toHaveProperty('payload')
   })
 
   it('applies SQL filters plus post-query theme/search filters and returns counts + permissions', async () => {
@@ -370,6 +414,23 @@ describe('POST /api/admin/feedback', () => {
     expect(data.riskReason).toBe('CUSTOMER ALLEGATION - MANUALLY FLAGGED (NOT CONFIRMED)')
     expect(data.payload).toEqual({ subject: 'Feedback', messageId: '<abc@example.com>' })
     expect(data.history[0].note).toBe('CAPTURED FROM EMAIL')
+  })
+
+  it('scans the email subject for risk wording alongside the body', async () => {
+    await POST(
+      postReq({
+        ...validBody,
+        source: 'EMAIL',
+        rating: null,
+        ratingScale: null,
+        body: 'Lovely meal and view',
+        payload: { subject: 'I got food poisoning here', messageId: '<abc@example.com>' },
+      }),
+    )
+    const data = prisma.feedbackItem.create.mock.calls[0][0].data
+    expect(data.riskFlag).toBe(true)
+    expect(data.riskReason).toContain('FOOD POISONING')
+    expect(data.riskReason).toContain('CUSTOMER ALLEGATION')
   })
 
   it('turns a unique-constraint race into a 409', async () => {

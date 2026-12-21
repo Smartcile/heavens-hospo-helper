@@ -47,6 +47,7 @@ function makeItem(overrides: Partial<FeedbackItemView> = {}): FeedbackItemView {
     links: { customer: null, booking: null, event: null, wooOrder: null },
     createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-01T00:00:00.000Z',
+    deletedAt: null,
     ...overrides,
   }
 }
@@ -147,6 +148,118 @@ describe('FeedbackClient (inbox)', () => {
       const urls = fetchMock.mock.calls.map((call) => String(call[0]))
       expect(urls.some((url) => url.includes('venueId=all'))).toBe(true)
     })
+  })
+
+  it('offers scale-aware rating filter options and sends rating plus scale', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback?')) return json(inboxPayload(makeItem()))
+      return json({}, 404)
+    })
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="ADMIN"
+        initialTab="inbox"
+      />,
+    )
+    await screen.findByText('Lovely view and fresh fish')
+    const ratingSelect = screen.getByLabelText('RATING FILTER') as HTMLSelectElement
+    const labels = Array.from(ratingSelect.options).map((option) => option.label)
+    expect(labels).toContain('5/5')
+    expect(labels).toContain('5/10')
+    expect(labels).toContain('10/10')
+    expect(labels).not.toContain('5 STAR')
+
+    fireEvent.change(ratingSelect, { target: { value: '5|10' } })
+    await waitFor(() => {
+      const urls = fetchMock.mock.calls.map((call) => String(call[0]))
+      expect(urls.some((url) => url.includes('rating=5') && url.includes('ratingScale=10'))).toBe(true)
+    })
+  })
+
+  it('shows soft-deleted items with SHOW DELETED and restores them from the inbox', async () => {
+    let includeDeletedRequested = false
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url === '/api/admin/feedback/f1' && method === 'PATCH') {
+        return json({ item: makeItem({ deletedAt: null }) })
+      }
+      if (url.startsWith('/api/admin/feedback?')) {
+        if (url.includes('includeDeleted=1')) {
+          includeDeletedRequested = true
+          return json(inboxPayload(makeItem({ deletedAt: '2026-12-02T00:00:00.000Z' })))
+        }
+        return json(inboxPayload(makeItem()))
+      }
+      return json({}, 404)
+    })
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="ADMIN"
+        initialTab="inbox"
+      />,
+    )
+    await screen.findByText('Lovely view and fresh fish')
+
+    fireEvent.click(screen.getByLabelText('SHOW DELETED'))
+    await waitFor(() => expect(includeDeletedRequested).toBe(true))
+    const rowWrap = await screen.findByTestId('feedback-row-wrap-f1')
+    expect(within(rowWrap).getByText('DELETED')).toBeTruthy()
+    fireEvent.click(within(rowWrap).getByRole('button', { name: 'RESTORE FEEDBACK f1' }))
+
+    await waitFor(() => {
+      const patchCall = fetchMock.mock.calls.find(
+        (call) => String(call[0]) === '/api/admin/feedback/f1' && (call[1] as RequestInit)?.method === 'PATCH',
+      )
+      expect(patchCall).toBeTruthy()
+      expect(JSON.parse(String((patchCall![1] as RequestInit).body))).toEqual({ action: 'RESTORE' })
+    })
+  })
+
+  it('ignores an older inbox response when filters change rapidly', async () => {
+    let resolveStale: ((value: Response) => void) | null = null
+    vi.spyOn(global, 'fetch').mockImplementation((input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback?')) {
+        if (url.includes('source=GOOGLE')) {
+          return new Promise<Response>((resolve) => {
+            resolveStale = resolve
+          })
+        }
+        if (url.includes('source=OTHER')) {
+          return Promise.resolve(json(inboxPayload(makeItem({ id: 'newer', body: 'NEWER RESULT' }))))
+        }
+        return Promise.resolve(json(inboxPayload(makeItem())))
+      }
+      return Promise.resolve(json({}, 404))
+    })
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="ADMIN"
+        initialTab="inbox"
+      />,
+    )
+    await screen.findByText('Lovely view and fresh fish')
+
+    fireEvent.change(screen.getByLabelText('SOURCE FILTER'), { target: { value: 'GOOGLE' } })
+    await waitFor(() => expect(resolveStale).not.toBeNull())
+    fireEvent.change(screen.getByLabelText('SOURCE FILTER'), { target: { value: 'OTHER' } })
+    expect(await screen.findByText('NEWER RESULT')).toBeTruthy()
+
+    resolveStale!(json(inboxPayload(makeItem({ id: 'stale', body: 'STALE RESULT' }))))
+    await waitFor(() => expect(screen.queryByText('STALE RESULT')).toBeNull())
+    expect(screen.getByText('NEWER RESULT')).toBeTruthy()
+    expect(screen.queryByText('Lovely view and fresh fish')).toBeNull()
   })
 
   it('opens the detail view when a row is clicked', async () => {

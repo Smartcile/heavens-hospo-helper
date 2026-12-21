@@ -8,6 +8,8 @@ import { canAccess, guardAccess } from '@/lib/permissions'
 import {
   allowedTransitions,
   canTransition,
+  cleanFeedbackLine,
+  cleanFeedbackText,
   feedbackDayKey,
   isFeedbackStatus,
   openFollowUps,
@@ -18,8 +20,6 @@ import {
 } from '@/lib/feedback'
 import {
   FEEDBACK_ITEM_INCLUDE,
-  cleanFeedbackLine,
-  cleanFeedbackText,
   feedbackActor,
   feedbackHistoryEntry,
   feedbackVenueAllowed,
@@ -37,9 +37,10 @@ async function loadItem(
   session: Session,
   req: NextRequest,
   id: string,
+  options: { includeDeleted?: boolean } = {},
 ): Promise<{ ok: true; item: LoadedFeedback } | { ok: false; error: NextResponse }> {
   const item = await prisma.feedbackItem.findFirst({
-    where: { id, deletedAt: null },
+    where: { id, ...(options.includeDeleted ? {} : { deletedAt: null }) },
     include: FEEDBACK_ITEM_INCLUDE,
   })
   if (!item) return { ok: false, error: NextResponse.json({ error: 'NOT FOUND' }, { status: 404 }) }
@@ -75,7 +76,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const denied = await guardAccess(session, req, 'feedback.inbox.view')
   if (denied) return denied
 
-  const loaded = await loadItem(session, req, params.id)
+  const loaded = await loadItem(session, req, params.id, { includeDeleted: true })
   if (!loaded.ok) return loaded.error
   const { item } = loaded
 
@@ -113,6 +114,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   }
 
   const recognizedKeys = [
+    'action',
     'status',
     'assigneeId',
     'dueAt',
@@ -125,6 +127,42 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   ]
   if (!recognizedKeys.some((key) => hasValue(body, key))) {
     return NextResponse.json({ error: 'NO CHANGES PROVIDED' }, { status: 400 })
+  }
+
+  if (hasValue(body, 'action')) {
+    const action = String(body.action ?? '').trim().toUpperCase()
+    if (action !== 'RESTORE') {
+      return NextResponse.json({ error: 'UNKNOWN FEEDBACK ACTION' }, { status: 400 })
+    }
+    if (recognizedKeys.some((key) => key !== 'action' && hasValue(body, key))) {
+      return NextResponse.json({ error: 'RESTORE CANNOT BE COMBINED WITH OTHER CHANGES' }, { status: 400 })
+    }
+    const restoreDenied = await guardAccess(session, req, 'feedback.inbox.triage')
+    if (restoreDenied) return restoreDenied
+    const loadedForRestore = await loadItem(session, req, params.id, { includeDeleted: true })
+    if (!loadedForRestore.ok) return loadedForRestore.error
+    const deletedItem = loadedForRestore.item
+    if (!deletedItem.deletedAt) {
+      return NextResponse.json({ item: serialiseFeedbackItem(deletedItem) })
+    }
+    const actor = feedbackActor(session)
+    const restoredHistory = [
+      ...parseFeedbackHistory(deletedItem.history),
+      feedbackHistoryEntry('RESTORED', actor, { note: 'RESTORED FROM DELETED' }),
+    ]
+    try {
+      const restored = await prisma.feedbackItem.update({
+        where: { id: deletedItem.id },
+        data: {
+          deletedAt: null,
+          history: restoredHistory as unknown as Prisma.InputJsonValue,
+        },
+        include: FEEDBACK_ITEM_INCLUDE,
+      })
+      return NextResponse.json({ item: serialiseFeedbackItem(restored) })
+    } catch {
+      return NextResponse.json({ error: 'COULD NOT RESTORE FEEDBACK' }, { status: 500 })
+    }
   }
 
   const hasStatus = hasValue(body, 'status')

@@ -12,7 +12,10 @@ import { headerKey } from '@/lib/import/markdown-table'
 import { normaliseImportKey } from '@/lib/import/similarity'
 import type { ImportExisting, ImportIssue, ImportParseResult, ImportRow } from '@/lib/import/types'
 import {
-  buildFeedbackIdempotencyKey,
+  FEEDBACK_MAX_BODY,
+  buildFeedbackImportIdempotencyKey,
+  cleanFeedbackLine,
+  cleanFeedbackText,
   parseFeedbackDay,
   parseFeedbackRating,
   type FeedbackSource,
@@ -327,11 +330,11 @@ export function parseFeedbackCsv(
     values.ratingScale = def.defaultScale
     values.raw = rawRecord
 
-    values.authorLabel = textOrNull(cellAt(cellsInOrder, indexes.author))
-    values.authorEmail = textOrNull(cellAt(cellsInOrder, indexes.email))?.toLowerCase() ?? null
-    values.authorPhone = textOrNull(cellAt(cellsInOrder, indexes.phone))
+    values.authorLabel = cleanFeedbackLine(cellAt(cellsInOrder, indexes.author), 200) || null
+    values.authorEmail = cleanFeedbackLine(cellAt(cellsInOrder, indexes.email), 254).toLowerCase() || null
+    values.authorPhone = cleanFeedbackLine(cellAt(cellsInOrder, indexes.phone), 40) || null
     values.sourceUrl = textOrNull(cellAt(cellsInOrder, indexes.sourceUrl))
-    values.externalId = textOrNull(cellAt(cellsInOrder, indexes.externalId))
+    values.externalId = cleanFeedbackLine(cellAt(cellsInOrder, indexes.externalId), 200) || null
 
     let body = textOrNull(cellAt(cellsInOrder, indexes.body)) ?? ''
     const title = textOrNull(cellAt(cellsInOrder, indexes.title))
@@ -345,7 +348,7 @@ export function parseFeedbackCsv(
     if (title && !body.toLowerCase().includes(title.toLowerCase())) {
       body = body ? `${title}\n${body}` : title
     }
-    values.body = body.trim()
+    values.body = cleanFeedbackText(body, FEEDBACK_MAX_BODY * 2)
 
     const row: ImportRow<FeedbackImportValues> = {
       id,
@@ -402,7 +405,7 @@ export function parseFeedbackCsv(
       return
     }
 
-    const key = buildFeedbackIdempotencyKey({
+    const key = buildFeedbackImportIdempotencyKey({
       source: values.source,
       externalId: values.externalId,
       authorLabel: values.authorLabel,

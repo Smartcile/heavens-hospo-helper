@@ -8,7 +8,10 @@ import { buildFeedbackReports } from '@/lib/feedback-reports'
 import {
   analyseFeedbackThemes,
   buildFeedbackAnalysisPrompt,
+  feedbackAnalysisPromptSample,
 } from '@/lib/feedback-themes'
+
+const MAX_REPORT_ITEMS = 20_000
 
 /**
  * GET /api/admin/feedback/reports?venueId=
@@ -27,7 +30,7 @@ export async function GET(req: NextRequest) {
   const scope = resolveFeedbackReadVenueIds(session, req)
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
-  const [items, menuRows, staffRows, venues] = await Promise.all([
+  const [fetchedItems, menuRows, staffRows, venues] = await Promise.all([
     prisma.feedbackItem.findMany({
       where: { venueId: { in: scope.venueIds }, deletedAt: null },
       select: {
@@ -45,8 +48,8 @@ export async function GET(req: NextRequest) {
         history: true,
         deletedAt: true,
       },
-      orderBy: { receivedAt: 'asc' },
-      take: 20_000,
+      orderBy: [{ receivedAt: 'desc' }, { createdAt: 'desc' }],
+      take: MAX_REPORT_ITEMS + 1,
     }),
     prisma.menuItem.findMany({
       where: { venueId: { in: scope.venueIds }, deletedAt: null },
@@ -64,6 +67,8 @@ export async function GET(req: NextRequest) {
     }),
   ])
 
+  const itemsTruncated = fetchedItems.length > MAX_REPORT_ITEMS
+  const items = itemsTruncated ? fetchedItems.slice(0, MAX_REPORT_ITEMS) : fetchedItems
   const reports = buildFeedbackReports(items)
   const dishes = menuRows.map((row) => row.name)
   const staffNames: string[] = []
@@ -77,6 +82,7 @@ export async function GET(req: NextRequest) {
   const singleVenueName =
     scope.venueIds.length === 1 ? venues.find((venue) => venue.id === scope.venueIds[0])?.name : undefined
   const prompt = buildFeedbackAnalysisPrompt(items, { venueName: singleVenueName })
+  const promptSample = feedbackAnalysisPromptSample(items)
 
   return NextResponse.json({
     venueId: scope.venueId,
@@ -85,6 +91,8 @@ export async function GET(req: NextRequest) {
     reports,
     analysis,
     prompt,
+    promptSample,
+    itemsTruncated,
     generatedAt: new Date().toISOString(),
   })
 }

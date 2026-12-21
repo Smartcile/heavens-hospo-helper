@@ -47,8 +47,8 @@ function parseLinkedFilter(raw: string | null): 'LINKED' | 'UNLINKED' | null | '
 }
 
 /**
- * GET /api/admin/feedback?venueId=&source=&status=&from=&to=&rating=&theme=&
- *     risk=&linked=&search=
+ * GET /api/admin/feedback?venueId=&source=&status=&from=&to=&rating=&
+ *     ratingScale=&theme=&risk=&linked=&includeDeleted=&search=
  *
  * MANAGER is locked to the active venue; ADMIN may pick an accessible venue or
  * aggregate every accessible venue (`venueId=all`, or under the ALL cookie).
@@ -87,6 +87,15 @@ export async function GET(req: NextRequest) {
     }
     rating = parsed
   }
+  let ratingScale: number | null = null
+  const ratingScaleRaw = (searchParams.get('ratingScale') ?? '').trim()
+  if (ratingScaleRaw) {
+    const parsed = Number(ratingScaleRaw)
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+      return NextResponse.json({ error: 'RATING SCALE FILTER MUST BE A WHOLE NUMBER FROM 1 TO 100' }, { status: 400 })
+    }
+    ratingScale = parsed
+  }
 
   let fromDay: string | null = null
   const fromRaw = (searchParams.get('from') ?? '').trim()
@@ -103,21 +112,24 @@ export async function GET(req: NextRequest) {
 
   const riskFilter = parseBooleanFilter(searchParams.get('risk'))
   if (riskFilter === 'INVALID') {
-    return NextResponse.json({ error: 'RISK FILTER MUST BE 1/0 OR LINKED/UNLINKED' }, { status: 400 })
+    return NextResponse.json({ error: 'RISK FILTER MUST BE RISK/CLEAR OR 1/0' }, { status: 400 })
   }
   const linkedFilter = parseLinkedFilter(searchParams.get('linked'))
   if (linkedFilter === 'INVALID') {
     return NextResponse.json({ error: 'LINKED FILTER MUST BE 1/0 OR LINKED/UNLINKED' }, { status: 400 })
   }
+  const includeDeletedRaw = (searchParams.get('includeDeleted') ?? '').trim().toLowerCase()
+  const includeDeleted = includeDeletedRaw === '1' || includeDeletedRaw === 'true' || includeDeletedRaw === 'yes'
   const search = (searchParams.get('search') ?? '').trim().slice(0, 200).toLowerCase()
 
   const where: Prisma.FeedbackItemWhereInput = {
     venueId: { in: scope.venueIds },
-    deletedAt: null,
+    ...(includeDeleted ? {} : { deletedAt: null }),
   }
   if (sourceRaw) where.source = sourceRaw as FeedbackSource
   if (statusRaw) where.status = statusRaw as FeedbackStatus
   if (rating != null) where.rating = rating
+  if (ratingScale != null) where.ratingScale = ratingScale
   if (riskFilter != null) where.riskFlag = riskFilter
   if (fromDay || toDay) {
     const receivedAt: Prisma.DateTimeFilter = {}
@@ -167,7 +179,7 @@ export async function GET(req: NextRequest) {
 
   const counts = summariseFeedbackCounts(rows)
   const truncated = fetched.length >= MAX_FETCH || rows.length > MAX_RETURN
-  const items = rows.slice(0, MAX_RETURN).map(serialiseFeedbackItem)
+  const items = rows.slice(0, MAX_RETURN).map((row) => serialiseFeedbackItem(row, { includePayload: false }))
 
   const [canTriage, canImport, canRespond] = await Promise.all([
     canAccess(session, req, 'feedback.inbox.triage'),
@@ -188,11 +200,13 @@ export async function GET(req: NextRequest) {
       source: (sourceRaw || null) as FeedbackSource | null,
       status: (statusRaw || null) as FeedbackStatus | null,
       rating,
+      ratingScale,
       theme: themeRaw || null,
       from: fromDay,
       to: toDay,
       risk: riskFilter,
       linked: linkedFilter,
+      includeDeleted,
       search,
     },
   })

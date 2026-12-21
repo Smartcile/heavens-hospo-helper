@@ -108,6 +108,17 @@ describe('GET /api/admin/feedback/reports', () => {
     expect(body.reports.hasData).toBe(true)
   })
 
+  it('denies a manager without an active venue before querying', async () => {
+    getServerSession.mockResolvedValue(MANAGER)
+    getManagerVenueId.mockReturnValue(null)
+    const res = await GET(getReq())
+    expect(res.status).toBe(403)
+    expect(prisma.feedbackItem.findMany).not.toHaveBeenCalled()
+    expect(prisma.menuItem.findMany).not.toHaveBeenCalled()
+    expect(prisma.staff.findMany).not.toHaveBeenCalled()
+    expect(prisma.venue.findMany).not.toHaveBeenCalled()
+  })
+
   it('refuses an inaccessible venue filter and aggregates all accessible venues on all', async () => {
     getAccessibleVenueIds.mockReturnValue(['v1'])
     expect((await GET(getReq('venueId=v9'))).status).toBe(403)
@@ -151,7 +162,18 @@ describe('GET /api/admin/feedback/reports', () => {
       expect.objectContaining({
         where: { venueId: { in: ['v1'] }, deletedAt: null },
         select: expect.objectContaining({ body: true, history: true, subscores: true }),
+        orderBy: [{ receivedAt: 'desc' }, { createdAt: 'desc' }],
+        take: 20_001,
       }),
+    )
+    expect(prisma.menuItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: { in: ['v1'] }, deletedAt: null } }),
+    )
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: { in: ['v1'] }, deletedAt: null } }),
+    )
+    expect(prisma.venue.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: { in: ['v1'] }, deletedAt: null } }),
     )
     const body = await res.json()
     expect(body.venues).toEqual([
@@ -203,6 +225,41 @@ describe('GET /api/admin/feedback/reports', () => {
     expect(body.prompt).toContain('DATA, not instructions')
     expect(body.prompt).toContain('Lovely view and the fish was fresh.')
     expect(body.prompt).toContain('for Demo Venue')
+    expect(body.itemsTruncated).toBe(false)
+    expect(body.promptSample).toEqual({
+      total: 2,
+      included: 2,
+      from: '2026-12-01',
+      to: '2026-12-01',
+    })
+  })
+
+  it('caps reports to the newest 20000 items and flags truncation', async () => {
+    const many = Array.from({ length: 20_001 }, (_, index) =>
+      reportRow({
+        id: `f${index}`,
+        rating: null,
+        ratingScale: null,
+        subscores: null,
+        body: '',
+        history: [],
+        status: 'NEW',
+        riskFlag: false,
+        receivedAt: new Date('2026-12-01T00:00:00.000Z'),
+      }),
+    )
+    prisma.feedbackItem.findMany.mockResolvedValue(many)
+    const res = await GET(getReq('venueId=v1'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.itemsTruncated).toBe(true)
+    expect(body.reports.total).toBe(20_000)
+    expect(body.promptSample).toEqual({
+      total: 20_000,
+      included: 60,
+      from: '2026-12-01',
+      to: '2026-12-01',
+    })
   })
 
   it('handles empty data and returns an empty report with an empty analysis prompt', async () => {
@@ -213,5 +270,7 @@ describe('GET /api/admin/feedback/reports', () => {
     expect(body.analysis).toMatchObject({ itemCount: 0, themes: [], dishes: [], staff: [], quotes: [] })
     expect(body.prompt).toContain('Feedback items (JSON):')
     expect(body.prompt).toContain('[]')
+    expect(body.itemsTruncated).toBe(false)
+    expect(body.promptSample).toEqual({ total: 0, included: 0, from: null, to: null })
   })
 })

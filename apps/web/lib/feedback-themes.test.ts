@@ -3,6 +3,7 @@ import {
   FEEDBACK_THEMES,
   analyseFeedbackThemes,
   buildFeedbackAnalysisPrompt,
+  feedbackAnalysisPromptSample,
   matchesFeedbackTheme,
   parseFeedbackAnalysisAnswer,
   type ThemeAnalysisItem,
@@ -122,6 +123,27 @@ describe('deterministic feedback theme analysis', () => {
     expect(analysis.quotes.every((quote) => quote.excerpt.length <= 240)).toBe(true)
   })
 
+  it('counts multi-word names once per item without dropping later names', () => {
+    const items: ThemeAnalysisItem[] = [
+      { id: 'i1', source: 'GOOGLE', rating: 5, ratingScale: 5, body: 'Aroha Ngata served us. Aroha Ngata was great.' },
+      { id: 'i2', source: 'GOOGLE', rating: 5, ratingScale: 5, body: 'Annie was nice.' },
+    ]
+    const analysis = analyseFeedbackThemes(items, { staff: ['Aroha Ngata', 'Ann', 'Aroha'] })
+    expect(analysis.staff).toEqual([
+      { name: 'Aroha', total: 1, sources: [{ source: 'GOOGLE', count: 1 }] },
+      { name: 'Aroha Ngata', total: 1, sources: [{ source: 'GOOGLE', count: 1 }] },
+    ])
+
+    const manyNames = Array.from({ length: 300 }, (_, index) => `Person${index}`)
+    const bound = analyseFeedbackThemes(
+      [{ id: 'i3', source: 'GOOGLE', rating: 5, ratingScale: 5, body: 'Person299 was wonderful.' }],
+      { staff: manyNames },
+    )
+    expect(bound.staff).toEqual([
+      { name: 'Person299', total: 1, sources: [{ source: 'GOOGLE', count: 1 }] },
+    ])
+  })
+
   it('returns empty aggregates for empty input', () => {
     const analysis = analyseFeedbackThemes([], { dishes: ['Fish'], staff: ['Aroha'] })
     expect(analysis.itemCount).toBe(0)
@@ -146,6 +168,24 @@ describe('optional copy-paste wording analysis prompt', () => {
     expect(prompt).toContain('"source": "GOOGLE"')
     expect(prompt).toContain('"source": "TRIPADVISOR"')
     expect(prompt).not.toContain('The view was terrible')
+  })
+
+  it('orders the prompt newest-first and states the sample size and range', () => {
+    const items: ThemeAnalysisItem[] = [
+      { id: 'old', source: 'GOOGLE', rating: 5, ratingScale: 5, receivedAt: '2026-11-01T00:00:00.000Z', body: 'OLDEST BODY' },
+      { id: 'new', source: 'GOOGLE', rating: 5, ratingScale: 5, receivedAt: '2026-12-21T00:00:00.000Z', body: 'NEWEST BODY' },
+      { id: 'mid', source: 'GOOGLE', rating: 5, ratingScale: 5, receivedAt: '2026-12-10T00:00:00.000Z', body: 'MIDDLE BODY' },
+    ]
+    const prompt = buildFeedbackAnalysisPrompt(items, { maxItems: 2 })
+    expect(prompt).toContain('Sample: newest 2 of 3 feedback items, 2026-12-10 to 2026-12-21 (newest first).')
+    expect(prompt.indexOf('NEWEST BODY')).toBeLessThan(prompt.indexOf('MIDDLE BODY'))
+    expect(prompt).not.toContain('OLDEST BODY')
+    expect(feedbackAnalysisPromptSample(items, { maxItems: 2 })).toEqual({
+      total: 3,
+      included: 2,
+      from: '2026-12-10',
+      to: '2026-12-21',
+    })
   })
 
   it('parses a fenced JSON answer tolerantly and forces allegations to true', () => {

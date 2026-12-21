@@ -1255,27 +1255,36 @@ Set the venue's payroll defaults (minimum wage, ACC, tax code, overtime…) at
 **Admin → Performance → Feedback** (`/admin/feedback`) collects customer feedback in
 one venue-scoped place: manual/paste entry, email paste or `.eml` upload, and CSV
 preview/commit with Google, TripAdvisor, ResDiary and generic presets. CSV imports
-are idempotent (re-importing the same file skips existing rows); unknown ratings are
-left blank with a warning, and rows without a recognised date or review text are
-skipped rather than inventing values.
+are idempotent (re-importing the same file skips existing rows, including
+soft-deleted ones — preview and commit derive the same normalised key); unknown
+ratings are left blank with a warning, and rows without a recognised date or review
+text are skipped rather than inventing values. Email capture shows the subject,
+sender and Date header; when the Date header is missing or not recognised the
+received date is left blank and must be picked before saving (never defaulted to
+today), and the email subject is scanned for risk wording alongside the body.
 
-The inbox filters by venue, source, status, date, rating, theme, risk and linked
-record. A detail view handles status transitions
-(`NEW` → `TRIAGED` → `NEEDS_RESPONSE` → `RESPONDED` → `RESOLVED` / `ARCHIVED`),
-assignee, due date, notes, follow-up raise/close log, a health/safety or legal
-**risk flag** (stored as a customer allegation, never a confirmed incident), and
-**LOG RESPONSE** (records a response posted elsewhere — the app never posts
-publicly). Record links to a Customer, Booking, Event or WooOrder are
-suggest-then-confirm: suggestions match normalised email or phone only (never a
-first name) and are re-validated in the venue before linking.
+The inbox filters by venue, source, status, date, scale-aware rating (5-point and
+10-point values, e.g. `5/10`), theme, risk and linked record; **SHOW DELETED**
+includes soft-deleted rows with **RESTORE**. A detail view shows email metadata,
+status transitions (`NEW` → `TRIAGED` → `NEEDS_RESPONSE` → `RESPONDED` → `RESOLVED`
+/ `ARCHIVED`), assignee, due date, notes, follow-up raise/close log, a
+health/safety or legal **risk flag** (stored as a customer allegation, never a
+confirmed incident), and **LOG RESPONSE** (records a response posted elsewhere —
+the app never posts publicly). Record links to a Customer, Booking, Event or
+WooOrder are suggest-then-confirm: suggestions match normalised email or phone only
+(never a first name) and are re-validated in the venue before linking.
 
 The **REPORTS** tab stays inside Feedback (the existing `/admin/reports` suite is
 untouched). It shows readable inline-SVG charts per source — volume, rating
 distribution, trend over time, response rate, follow-up closure, urgent/risk count
-— with sample sizes and never blends raw scores across sources. Deterministic
-wording analysis counts themes, known dishes/staff and recurring phrases, and lists
-source-labelled quotes; an optional copy-paste LLM prompt (with a tolerant answer
-parser) is offered for deeper analysis without any backend model call.
+— with sample sizes and never blends raw scores across sources. Response rate
+counts logged `RESPONSE` history entries; a bare `RESPONDED` status does not count.
+Reports use at most the newest 20,000 items (with a truncation notice when older
+items are excluded). Deterministic wording analysis counts themes, known
+dishes/staff and recurring phrases, and lists source-labelled quotes; an optional
+copy-paste LLM prompt (with a tolerant answer parser, newest-first sample capped at
+60 items, and its sample size/date range stated) is offered for deeper analysis
+without any backend model call.
 
 Permissions: `feedback.inbox.view`, `feedback.inbox.triage`,
 `feedback.inbox.import`, `feedback.inbox.respond`. Restricted managers need the

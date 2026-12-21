@@ -5,16 +5,13 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { feedbackActor, feedbackHistoryEntry } from '@/lib/feedback.server'
 import {
   FEEDBACK_MAX_BODY,
   FEEDBACK_MAX_ROWS,
+  buildFeedbackImportIdempotencyKey,
   cleanFeedbackLine,
   cleanFeedbackText,
-  feedbackActor,
-  feedbackHistoryEntry,
-} from '@/lib/feedback.server'
-import {
-  buildFeedbackIdempotencyKey,
   dayKeyToDate,
   detectFeedbackRisk,
   normaliseFeedbackSourceUrl,
@@ -117,9 +114,10 @@ export async function GET(req: NextRequest) {
  * POST /api/admin/feedback/import — commit reviewed CSV rows.
  *
  * The server re-derives every idempotency key (never trusts a client key) and
- * re-checks against existing rows in the venue inside the transaction, so
- * posting the same CSV twice creates nothing the second time. Only CREATE is
- * supported; UPDATE/REVIVE/SKIP rows are skipped with a warning.
+ * re-checks against existing rows in the venue inside the transaction — keys
+ * of soft-deleted rows are included, so re-import skips them as ALREADY
+ * IMPORTED. Restoring a deleted item is explicit via the inbox UI. Only CREATE
+ * is supported; UPDATE/REVIVE/SKIP rows are skipped with a warning.
  */
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -231,7 +229,7 @@ export async function POST(req: NextRequest) {
           const { payload, dropped } = sanitisePayload(v.raw)
           if (dropped) warn(`ROW ${index + 1}: ORIGINAL CSV ROW WAS TOO LARGE TO STORE AS PAYLOAD`)
 
-          const idempotencyKey = buildFeedbackIdempotencyKey({
+          const idempotencyKey = buildFeedbackImportIdempotencyKey({
             source: def.source,
             externalId,
             authorLabel,

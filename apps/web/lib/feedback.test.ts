@@ -5,6 +5,7 @@ import {
   allowedTransitions,
   appendFeedbackHistory,
   buildFeedbackIdempotencyKey,
+  buildFeedbackImportIdempotencyKey,
   canTransition,
   dayKeyToDate,
   detectFeedbackRisk,
@@ -154,9 +155,15 @@ describe('feedback history + follow-ups', () => {
     expect(summariseFollowUps([])).toEqual({ total: 0, closed: 0, open: 0, closureRate: null })
   })
 
-  it('counts a logged response from RESPONDED or a RESPONSE history entry, not a bare RESOLVE', () => {
-    expect(hasLoggedResponse({ status: 'RESPONDED', history: [] })).toBe(true)
+  it('counts a logged response only from a RESPONSE history entry, not a bare RESPONDED status', () => {
+    expect(hasLoggedResponse({ status: 'RESPONDED', history: [] })).toBe(false)
     expect(hasLoggedResponse({ status: 'NEW', history: [{ at: at(1), type: 'RESPONSE', note: 'Replied' }] })).toBe(true)
+    expect(
+      hasLoggedResponse({
+        status: 'RESPONDED',
+        history: [{ at: at(1), type: 'RESPONSE', note: 'Replied' }],
+      }),
+    ).toBe(true)
     expect(
       hasLoggedResponse({
         status: 'RESOLVED',
@@ -230,6 +237,14 @@ describe('feedback ratings', () => {
     expect(noScale.warning).toContain('HAS NO RATING SCALE')
   })
 
+  it('caps the raw rating text quoted in warnings', () => {
+    const longRaw = 'x'.repeat(80)
+    const result = parseFeedbackRating(longRaw, 5)
+    expect(result.rating).toBeNull()
+    expect(result.warning).toBe(`RATING "${'x'.repeat(40)}" IS NOT NUMERIC - LEFT BLANK`)
+    expect(result.warning).not.toContain('x'.repeat(41))
+  })
+
   it('formats ratings and ratios safely', () => {
     expect(formatRating(4, 5)).toBe('4/5')
     expect(formatRating(4.5, 5)).toBe('4.5/5')
@@ -297,6 +312,70 @@ describe('feedback idempotency key', () => {
     expect(buildFeedbackIdempotencyKey({ ...base, receivedAt: '2026-12-02' })).not.toBe(a)
     expect(buildFeedbackIdempotencyKey({ ...base, source: 'TRIPADVISOR' })).not.toBe(a)
     expect(buildFeedbackIdempotencyKey({ ...base, externalId: 'x' })).not.toBe(a)
+  })
+
+  it('normalises noisy import fields the same way the commit route does', () => {
+    expect(
+      buildFeedbackImportIdempotencyKey({
+        source: 'google',
+        externalId: '  g-1 ',
+        authorLabel: '  Jane\tDoe ',
+        authorEmail: ' JANE@EXAMPLE.COM ',
+        rating: 5,
+        ratingScale: 5,
+        receivedAt: '2026-12-01',
+        body: ' Lovely   meal ',
+        sourceUrl: 'https://Example.com/r/1',
+      }),
+    ).toBe('GOOGLE:ext:g-1')
+
+    const noisy = buildFeedbackImportIdempotencyKey({
+      source: 'GOOGLE',
+      externalId: null,
+      authorLabel: '  Jane\tDoe ',
+      authorEmail: ' JANE@EXAMPLE.COM ',
+      rating: 5,
+      ratingScale: 5,
+      receivedAt: '2026-12-01',
+      body: ' Lovely   meal ',
+      sourceUrl: 'https://Example.com/r/1',
+    })
+    const clean = buildFeedbackIdempotencyKey({
+      source: 'GOOGLE',
+      externalId: null,
+      authorLabel: 'Jane Doe',
+      authorEmail: 'jane@example.com',
+      rating: 5,
+      ratingScale: 5,
+      receivedAt: '2026-12-01',
+      body: 'Lovely meal',
+      sourceUrl: 'https://example.com/r/1',
+    })
+    expect(noisy).toBe(clean)
+
+    const invalid = buildFeedbackImportIdempotencyKey({
+      source: 'GOOGLE',
+      externalId: null,
+      authorLabel: 'Jane Doe',
+      authorEmail: 'not-an-email',
+      rating: 5,
+      ratingScale: 5,
+      receivedAt: '2026-12-01',
+      body: 'Lovely meal',
+      sourceUrl: 'javascript:alert(1)',
+    })
+    const blanked = buildFeedbackIdempotencyKey({
+      source: 'GOOGLE',
+      externalId: null,
+      authorLabel: 'Jane Doe',
+      authorEmail: null,
+      rating: 5,
+      ratingScale: 5,
+      receivedAt: '2026-12-01',
+      body: 'Lovely meal',
+      sourceUrl: null,
+    })
+    expect(invalid).toBe(blanked)
   })
 })
 
