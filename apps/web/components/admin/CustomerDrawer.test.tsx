@@ -2,6 +2,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { CustomerDrawer } from './CustomerDrawer'
 
+const celebrationMocks = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[] }))
+
+vi.mock('@/components/admin/CelebrationCardModal', () => ({
+  CelebrationCardModal: (props: Record<string, unknown>) => {
+    celebrationMocks.calls.push(props)
+    return null
+  },
+}))
+
 const detail = {
   customer: {
     id: 'c1',
@@ -22,6 +31,7 @@ const detail = {
   },
   counts: { bookings: 1, orders: 1, events: 1, memberships: 1 },
   canEdit: true,
+  canCelebrate: true,
   timeline: {
     bookings: [
       {
@@ -119,6 +129,7 @@ function installFetch() {
 
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
+  celebrationMocks.calls.length = 0
   mockDetail = detail
   failUrlFragment = null
   installFetch()
@@ -262,6 +273,46 @@ describe('CustomerDrawer', () => {
 
     fireEvent.click(screen.getByText('MERGE INTO…'))
     expect(await screen.findByText('COULD NOT LOAD CUSTOMERS')).toBeTruthy()
+  })
+
+  it('opens the celebration card modal for the customer', async () => {
+    render(<CustomerDrawer isOpen onClose={() => {}} customerId="c1" />)
+    await screen.findByText('SUE LANE')
+
+    fireEvent.click(screen.getByRole('button', { name: 'CELEBRATION CARD' }))
+    await waitFor(() => {
+      const open = celebrationMocks.calls.find((c) => c.isOpen === true)
+      expect(open).toBeTruthy()
+      expect(open?.subject).toMatchObject({
+        type: 'CUSTOMER',
+        id: 'c1',
+        venueId: 'v1',
+        name: 'SUE LANE',
+        email: 'sue@example.com',
+      })
+    })
+  })
+
+  it('shows CELEBRATION CARD for a view-only manager with gift-card view (no edit grant)', async () => {
+    mockDetail = { ...detail, canEdit: false, canCelebrate: true }
+    render(<CustomerDrawer isOpen onClose={() => {}} customerId="c1" />)
+    await screen.findByText('SUE LANE')
+
+    expect(screen.queryByRole('button', { name: 'EDIT' })).toBeNull()
+    const celebrate = screen.getByRole('button', { name: 'CELEBRATION CARD' })
+    fireEvent.click(celebrate)
+    await waitFor(() => {
+      expect(celebrationMocks.calls.some((c) => c.isOpen === true)).toBe(true)
+    })
+  })
+
+  it('hides CELEBRATION CARD when performance.giftcards.view is absent', async () => {
+    mockDetail = { ...detail, canEdit: true, canCelebrate: false }
+    render(<CustomerDrawer isOpen onClose={() => {}} customerId="c1" />)
+    await screen.findByText('SUE LANE')
+
+    expect(screen.getByRole('button', { name: 'EDIT' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'CELEBRATION CARD' })).toBeNull()
   })
 
   it('falls back to the contact search for an unlinked booking', async () => {

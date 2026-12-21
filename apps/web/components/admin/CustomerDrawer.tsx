@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { pushToast } from '@/components/ui/Toast'
+import { CelebrationCardModal } from '@/components/admin/CelebrationCardModal'
 
 interface CustomerSummary {
   id: string
@@ -29,6 +30,7 @@ interface CustomerDetail {
   }
   counts: { bookings: number; orders: number; events: number; memberships: number }
   canEdit: boolean
+  canCelebrate?: boolean
   timeline: {
     bookings: Array<{
       id: string
@@ -124,6 +126,7 @@ export function CustomerDrawer({
 
   const [busy, setBusy] = useState('')
   const [confirmHide, setConfirmHide] = useState(false)
+  const [celebrateOpen, setCelebrateOpen] = useState(false)
 
   const [mergeStep, setMergeStep] = useState<'idle' | 'pick' | 'confirm'>('idle')
   const [mergeCandidates, setMergeCandidates] = useState<CustomerSummary[]>([])
@@ -163,6 +166,7 @@ export function CustomerDrawer({
     setFallbackBookings([])
     setEditOpen(false)
     setConfirmHide(false)
+    setCelebrateOpen(false)
     setMergeStep('idle')
     setMergeTarget(null)
     setMergeCandidates([])
@@ -353,10 +357,17 @@ export function CustomerDrawer({
 
   const counts = detail?.counts
   const canEdit = Boolean(detail?.canEdit)
+  const canCelebrate = Boolean(detail?.canCelebrate)
   const hidden = Boolean(detail?.customer.hidden)
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="CUSTOMER DETAILS" size="lg">
+    <>
+    <Modal
+      isOpen={isOpen}
+      onClose={celebrateOpen ? () => setCelebrateOpen(false) : onClose}
+      title="CUSTOMER DETAILS"
+      size="lg"
+    >
       <div className="space-y-4">
         {loading ? (
           <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
@@ -381,18 +392,27 @@ export function CustomerDrawer({
                   {counts.bookings} BOOKINGS · {counts.orders} ORDERS · {counts.events} EVENTS · {counts.memberships} MEMBERSHIPS
                 </div>
               )}
-              {canEdit && (
+              {(canEdit || canCelebrate) && (
                 <div className="flex flex-wrap gap-2 pt-2">
                   {!hidden && (
                     <>
-                      <Button size="sm" variant="ghost" onClick={() => setEditOpen((v) => !v)}>EDIT</Button>
-                      <Button size="sm" variant="ghost" onClick={() => void openMergePicker()}>MERGE INTO…</Button>
-                      <Button size="sm" variant="danger" onClick={() => setConfirmHide(true)} disabled={busy !== ''}>
-                        HIDE
-                      </Button>
+                      {canEdit && (
+                        <Button size="sm" variant="ghost" onClick={() => setEditOpen((v) => !v)}>EDIT</Button>
+                      )}
+                      {canCelebrate && (
+                        <Button size="sm" variant="ghost" onClick={() => setCelebrateOpen(true)}>CELEBRATION CARD</Button>
+                      )}
+                      {canEdit && (
+                        <>
+                          <Button size="sm" variant="ghost" onClick={() => void openMergePicker()}>MERGE INTO…</Button>
+                          <Button size="sm" variant="danger" onClick={() => setConfirmHide(true)} disabled={busy !== ''}>
+                            HIDE
+                          </Button>
+                        </>
+                      )}
                     </>
                   )}
-                  {hidden && (
+                  {hidden && canEdit && (
                     <Button size="sm" variant="ghost" onClick={() => void restore()} loading={busy === 'restore'}>
                       RESTORE
                     </Button>
@@ -656,5 +676,21 @@ export function CustomerDrawer({
         )}
       </div>
     </Modal>
+    <CelebrationCardModal
+      isOpen={celebrateOpen && Boolean(detail)}
+      onClose={() => setCelebrateOpen(false)}
+      subject={
+        detail
+          ? {
+              type: 'CUSTOMER',
+              id: detail.customer.id,
+              venueId: detail.customer.venueId,
+              name: detail.customer.name,
+              email: detail.customer.email,
+            }
+          : null
+      }
+    />
+    </>
   )
 }

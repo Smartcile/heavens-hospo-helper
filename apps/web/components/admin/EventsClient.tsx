@@ -23,11 +23,13 @@ interface EventsClientProps {
   grantedAreas?: string[] | null
   /** Active venue timezone, for the BEO lead-time "today". */
   venueTimezone?: string | null
+  /** Server-computed: events view + performance.giftcards.view at the venue. */
+  canCelebrate?: boolean
 }
 
 const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-export function EventsClient({ role, sessionVenueId, defaultVenueId, grantedAreas, venueTimezone }: EventsClientProps) {
+export function EventsClient({ role, sessionVenueId, defaultVenueId, grantedAreas, venueTimezone, canCelebrate }: EventsClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const canSeeRooms = !grantedAreas || grantedAreas.includes('floorplans')
@@ -78,6 +80,7 @@ export function EventsClient({ role, sessionVenueId, defaultVenueId, grantedArea
           <EventsPlanner
             {...venueProps}
             venueTimezone={venueTimezone}
+            canCelebrate={canCelebrate}
             initialEventId={openEventId}
             onInitialOpened={() => setOpenEventId(null)}
           />
