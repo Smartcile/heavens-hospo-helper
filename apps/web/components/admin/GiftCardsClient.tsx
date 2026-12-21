@@ -7,6 +7,7 @@ import { Panel } from '@/components/ui/Panel'
 import { GiftCardModal } from '@/components/admin/GiftCardModal'
 import { IssueGiftCardModal } from '@/components/admin/IssueGiftCardModal'
 import { GiftCardPosLinkPanel } from '@/components/admin/GiftCardPosLinkPanel'
+import { PrintProfilesPanel } from '@/components/admin/PrintProfilesPanel'
 import { PdfDocumentView } from '@/components/ui/PdfDocumentView'
 import { giftCardCreateYears } from '@/lib/gift-card-numbers'
 
@@ -871,6 +872,9 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
         </div>
       </div>
 
+      {/* A5 voucher print profiles + advert page builder (#538) */}
+      <PrintProfilesPanel venueId={venueId} />
+
       {/* Read-only SwiftPOS member link visibility (#540 Phase 1) */}
       <GiftCardPosLinkPanel venueId={venueId} />
 
@@ -1011,6 +1015,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
       {openCardId && (
         <GiftCardModal
           cardId={openCardId}
+          venueId={venueId}
           onClose={() => setOpenCardId(null)}
           onChanged={() => refreshAll()}
         />

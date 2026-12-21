@@ -20,6 +20,11 @@ import {
 export interface AdminVenueSerializable {
   id: string
   name?: string | null
+  brandName?: string | null
+  brandPhone?: string | null
+  brandEmail?: string | null
+  brandWebsite?: string | null
+  brandLogoFile?: string | null
   latitude?: number | null
   longitude?: number | null
   locationLabel?: string | null

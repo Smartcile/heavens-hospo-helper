@@ -34,6 +34,7 @@ import { findSwiftPosLocationSaveConflict } from '@/lib/swiftpos-venue-locations
 import { parseMasterGroupLocationMapInput } from '@/lib/swiftpos-master-groups'
 import { parseVenueExcludedTableNumbersInput } from '@/lib/swiftpos-pending-sales'
 import { parseTemperaturePickerSetting } from '@/lib/food-safety-temperature'
+import { normaliseImageFileRef } from '@/lib/print-blocks'
 
 interface Params {
   params: { id: string }
@@ -79,6 +80,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
     address,
     timezone,
     isActive,
+    brandName,
+    brandPhone,
+    brandEmail,
+    brandWebsite,
+    brandLogoFile,
     loadedRosterUrl,
     googleCalendarUrl,
     icalFeedUrl,
@@ -200,6 +206,51 @@ export async function PUT(req: NextRequest, { params }: Params) {
     data.foodSafetyTemperaturePicker = parsed.value
       ? (parsed.value as unknown as Prisma.InputJsonValue)
       : Prisma.DbNull
+  }
+  // Print branding (#538): optional overrides printed on A5 voucher/adverts.
+  // Blank/null clears; malformed values are rejected before anything is written.
+  const brandTextFields: [string, unknown, string, number][] = [
+    ['brandName', brandName, 'PRINT BRAND NAME', 100],
+    ['brandPhone', brandPhone, 'PRINT BRAND PHONE', 60],
+    ['brandWebsite', brandWebsite, 'PRINT BRAND WEBSITE', 200],
+  ]
+  for (const [key, value, label, max] of brandTextFields) {
+    if (value === undefined) continue
+    if (value !== null && typeof value !== 'string') {
+      return NextResponse.json({ error: `${label} MUST BE TEXT` }, { status: 422 })
+    }
+    const clean = typeof value === 'string' ? value.trim() : ''
+    if (clean.length > max) {
+      return NextResponse.json(
+        { error: `${label} MUST BE ${max} CHARACTERS OR FEWER` },
+        { status: 422 },
+      )
+    }
+    data[key] = clean || null
+  }
+  if (brandEmail !== undefined) {
+    if (brandEmail !== null && typeof brandEmail !== 'string') {
+      return NextResponse.json({ error: 'PRINT BRAND EMAIL MUST BE TEXT' }, { status: 422 })
+    }
+    const clean = typeof brandEmail === 'string' ? brandEmail.trim() : ''
+    if (clean && (clean.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean))) {
+      return NextResponse.json({ error: 'PRINT BRAND EMAIL IS NOT A VALID EMAIL' }, { status: 422 })
+    }
+    data.brandEmail = clean || null
+  }
+  if (brandLogoFile !== undefined) {
+    if (brandLogoFile === null || brandLogoFile === '') {
+      data.brandLogoFile = null
+    } else {
+      const file = normaliseImageFileRef(brandLogoFile)
+      if (!file) {
+        return NextResponse.json(
+          { error: 'PRINT BRAND LOGO MUST BE AN UPLOADED PNG/JPEG/WEBP IMAGE' },
+          { status: 422 },
+        )
+      }
+      data.brandLogoFile = file
+    }
   }
   // Council Notice of Management Change form settings (#434): trim, cap,
   // blank -> null, omitted untouched. Same admin / own-manager access as the

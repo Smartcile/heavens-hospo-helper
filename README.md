@@ -1323,6 +1323,39 @@ staff `FollowUp` system is unchanged.
 
 ---
 
+## GIFT CARDS — A5 VOUCHER PRINT PROFILES
+
+`/admin/gift-cards` includes an **A5 PRINT PROFILES** panel for reusable,
+venue-scoped voucher sheets. A profile controls paper (`A5`/`A4`), orientation,
+margin, stub ratio and side (`LEFT`/`RIGHT`), remainder preset
+(`ADVERT`/`VOUCHER`/`MESSAGE`/`BLANK`), a single default flag, and an ordered
+page builder for the advert area: **TEXT** (allowlisted `{{brand.name}}`,
+`{{card.number}}`, `{{card.amount}}`, `{{card.customer}}`, `{{card.issueDate}}`,
+`{{card.message}}` and reserved celebration tokens), **FIELD** (picked internal
+data key), **OFFER**, **URL** (http/https printed as text, never fetched),
+**IMAGE** (uploaded PNG/JPEG/WEBP only via `POST /api/admin/print-media`, no
+remote fetch) and **QR** (generated locally from a URL or text). A debounced
+live preview renders the draft with sample card data.
+
+Open a gift card and choose **PRINT LAYOUT** to view/print the stored PDF or a
+saved profile through the existing in-app PDF viewer. The A5 sheet renders on
+the fly from the card's **current saved values** with the voucher details on the
+detachable stub, a dotted cut line and the advert/remainder beside it — it never
+rewrites `GiftCard.pdfPath`, history, amounts or status (`UPDATE PDF` is still
+the only action that replaces the stored snapshot). **BULK PRINT** continues to
+print the stored PDFs. Print branding (brand name, phone, email, website and
+raster logo) is edited in **Settings → GENERAL → PRINT BRANDING**; blank fields
+fall back to the venue name/address. Output is PDF only (the browser print
+dialog); no direct printer plumbing is involved. Deploy is additive: `prisma db
+push` creates the `PrintProfile` table + enums and the nullable `Venue.brand*`
+columns; no backfill is required.
+
+Permissions mirror gift-card templates: `performance.giftcards.view` for
+profiles/preview/print rendering, `performance.giftcards.issue` for profile and
+media writes, all venue-scoped.
+
+---
+
 ## CUSTOM ACCESS ROLES
 
 **Team > Roster & Pay > STAFF > ACCESS ROLES** (ADMIN only) lets you define
