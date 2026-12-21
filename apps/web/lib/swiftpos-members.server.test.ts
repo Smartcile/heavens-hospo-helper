@@ -79,6 +79,7 @@ const RAW_MEMBER = {
   accountBalance: 50,
   accountTotalSales: 0,
   accountLastSale: '2026-12-01T10:00:00',
+  pointsBalance: 47.5,
 }
 
 const CARD_ROW = {
@@ -141,6 +142,7 @@ describe('loadGiftCardPosLinkReport (#540 Phase 1)', () => {
       posMembersMatched: 1,
       posMembersUnmatched: 0,
       balanceProvided: true,
+      pointsProvided: true,
     })
     expect(result.report.cards[0]).toMatchObject({
       cardId: 'gc-1',
@@ -156,6 +158,7 @@ describe('loadGiftCardPosLinkReport (#540 Phase 1)', () => {
     expect(result.report.cards[0].member?.accountBalance).toBe(50)
     expect(result.report.cards[0].member?.accountTotalSales).toBe(0)
     expect(result.report.cards[0].member?.accountLastSale).toBe('2026-12-01T10:00:00')
+    expect(result.report.cards[0].member?.pointsBalance).toBe(47.5)
 
     // Every local read is scoped to the resolved venue (and excludes deleted rows).
     expect(mocks.prisma.venue.findFirst).toHaveBeenCalledWith(
@@ -188,6 +191,26 @@ describe('loadGiftCardPosLinkReport (#540 Phase 1)', () => {
     for (const value of ['Alice', 'Secret', 'alice@example.com', '0211234567', '095551234', '1 Private Road']) {
       expect(text).not.toContain(value)
     }
+  })
+
+  it('tolerates an old SwiftDOSnet build without pointsBalance', async () => {
+    const oldMember: Record<string, unknown> = { ...RAW_MEMBER }
+    delete oldMember.pointsBalance
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse([oldMember])),
+    ) as unknown as typeof fetch
+
+    const result = await loadGiftCardPosLinkReport({ venueId: 'v1' })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.report.state).toBe('OK')
+    expect(result.report.summary).toMatchObject({
+      balanceProvided: true,
+      pointsProvided: false,
+    })
+    expect(result.report.cards[0].member?.pointsBalance).toBeNull()
+    expect(result.report.cards[0].member?.accountBalance).toBe(50)
   })
 
   it('sends the decrypted Bearer token on the members GET but never exposes it', async () => {
@@ -244,6 +267,10 @@ describe('loadGiftCardPosLinkReport (#540 Phase 1)', () => {
       expect(failed.report.state).toBe('UNAVAILABLE')
       expect(failed.report.error).toContain('LIVE SQL OFFLINE')
       expect(failed.report.cards[0].linkState).toBe('NOT_CONNECTED')
+      expect(failed.report.summary).toMatchObject({
+        balanceProvided: false,
+        pointsProvided: false,
+      })
     }
 
     fetchMock.mockImplementation(() => Promise.resolve(jsonResponse([RAW_MEMBER])))
@@ -267,6 +294,10 @@ describe('loadGiftCardPosLinkReport (#540 Phase 1)', () => {
     })
     expect(result.report.cards[0].linkState).toBe('NOT_CONNECTED')
     expect(result.report.summary.notConnected).toBe(1)
+    expect(result.report.summary).toMatchObject({
+      balanceProvided: false,
+      pointsProvided: false,
+    })
     expect(globalThis.fetch).not.toHaveBeenCalled()
     expect(mocks.resolveSwiftPosIdentity).not.toHaveBeenCalled()
   })

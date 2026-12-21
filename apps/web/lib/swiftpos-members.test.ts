@@ -22,6 +22,7 @@ function member(overrides: Partial<SwiftPosMember> = {}): SwiftPosMember {
     accountBalance: 50,
     accountTotalSales: 0,
     accountLastSale: null,
+    pointsBalance: 50,
     ...overrides,
   }
 }
@@ -91,6 +92,7 @@ describe('stripSwiftPosMemberPii', () => {
       accountBalance: 50,
       accountTotalSales: 120,
       accountLastSale: '2026-12-01T10:00:00',
+      pointsBalance: 50,
       firstName: 'Alice',
       FirstName: 'Alice',
       Member_Firstname: 'Alice',
@@ -123,6 +125,7 @@ describe('stripSwiftPosMemberPii', () => {
       accountBalance: 50,
       accountTotalSales: 120,
       accountLastSale: '2026-12-01T10:00:00',
+      pointsBalance: 50,
     })
     expect(raw.email).toBe('alice@example.com')
   })
@@ -147,6 +150,7 @@ describe('parseSwiftPosMembers', () => {
         accountBalance: '50.0000',
         accountTotalSales: 120.5,
         accountLastSale: '2026-12-01T10:00:00',
+        pointsBalance: '75.5000',
       },
       {
         Member_Number: '20260002',
@@ -160,6 +164,7 @@ describe('parseSwiftPosMembers', () => {
         Member_Internet_Address: 'bob@example.com',
         Member_Mobile: '0277654321',
         Member_Home_Phone: '095558888',
+        PointsBalance: 0,
       },
     ]
 
@@ -176,6 +181,7 @@ describe('parseSwiftPosMembers', () => {
         accountBalance: 50,
         accountTotalSales: 120.5,
         accountLastSale: '2026-12-01T10:00:00',
+        pointsBalance: 75.5,
       },
       {
         memberNumber: 20260002,
@@ -187,6 +193,7 @@ describe('parseSwiftPosMembers', () => {
         accountBalance: null,
         accountTotalSales: null,
         accountLastSale: null,
+        pointsBalance: 0,
       },
     ])
     const text = JSON.stringify(parsed)
@@ -216,6 +223,7 @@ describe('parseSwiftPosMembers', () => {
         'membershipStatus',
         'membershipType',
         'membershipTypeDescription',
+        'pointsBalance',
       ].sort(),
     )
   })
@@ -249,6 +257,7 @@ describe('parseSwiftPosMembers', () => {
       accountBalance: null,
       accountTotalSales: null,
       accountLastSale: null,
+      pointsBalance: null,
     })
     expect(parsed[1]).toMatchObject({
       membershipType: null,
@@ -262,6 +271,32 @@ describe('parseSwiftPosMembers', () => {
       accountTotalSales: null,
       accountLastSale: '2026-12-01T10:00:00',
     })
+  })
+
+  it('parses optional pointsBalance and nulls absent, null and malformed values', () => {
+    const parsed = parseSwiftPosMembers([
+      { memberNumber: 1, pointsBalance: 49.5 },
+      { memberNumber: 2, PointsBalance: '50.25' },
+      { memberNumber: 3, pointsBalance: 0 },
+      { memberNumber: 4, points_balance: '0.00' },
+      { memberNumber: 5, pointsBalance: -12.5 },
+      { memberNumber: 6, pointsBalance: null },
+      { memberNumber: 7, pointsBalance: 'not-a-number' },
+      { memberNumber: 8, pointsBalance: Number.POSITIVE_INFINITY },
+      { memberNumber: 9 },
+    ])
+
+    expect(parsed.map((row) => row.pointsBalance)).toEqual([
+      49.5,
+      50.25,
+      0,
+      0,
+      -12.5,
+      null,
+      null,
+      null,
+      null,
+    ])
   })
 
   it('skips malformed rows and tolerates wrapped envelopes', () => {
@@ -338,6 +373,7 @@ describe('buildGiftCardPosLinkReport', () => {
       posMembersMatched: 1,
       posMembersUnmatched: 0,
       balanceProvided: true,
+      pointsProvided: true,
     })
     expect(result.cards[0]).toMatchObject({
       cardId: 'gc-1',
@@ -502,6 +538,7 @@ describe('buildGiftCardPosLinkReport', () => {
       posMembersMatched: 0,
       posMembersUnmatched: 0,
       balanceProvided: false,
+      pointsProvided: false,
     })
   })
 
@@ -560,5 +597,34 @@ describe('buildGiftCardPosLinkReport', () => {
     })
     expect(zero.summary.balanceProvided).toBe(true)
     expect(zero.cards[0].member?.accountBalance).toBe(0)
+  })
+
+  it('reports pointsProvided only when at least one member has a non-null pointsBalance', () => {
+    const absent = buildGiftCardPosLinkReport({
+      cards: [card()],
+      members: [member({ pointsBalance: null })],
+      mapping: MAPPING,
+    })
+    expect(absent.summary.pointsProvided).toBe(false)
+    expect(absent.cards[0].member?.pointsBalance).toBeNull()
+
+    const zero = buildGiftCardPosLinkReport({
+      cards: [card()],
+      members: [
+        member({ pointsBalance: 0 }),
+        member({ memberNumber: 20269999, pointsBalance: null }),
+      ],
+      mapping: MAPPING,
+    })
+    expect(zero.summary.pointsProvided).toBe(true)
+    expect(zero.cards[0].member?.pointsBalance).toBe(0)
+
+    const disconnected = buildGiftCardPosLinkReport({
+      cards: [card()],
+      members: [member({ pointsBalance: 50 })],
+      connected: false,
+      mapping: MAPPING,
+    })
+    expect(disconnected.summary.pointsProvided).toBe(false)
   })
 })

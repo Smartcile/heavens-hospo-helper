@@ -31,6 +31,7 @@ const LINKED_CARD: GiftCardPosLinkReport['cards'][number] = {
     accountBalance: 50,
     accountTotalSales: 0,
     accountLastSale: null,
+    pointsBalance: 50,
   },
   category: {
     type: { code: 3, description: 'GIFT CARD', label: 'TYPE 3 — GIFT CARD' },
@@ -81,6 +82,7 @@ function report(overrides: Partial<GiftCardPosLinkReport> = {}): GiftCardPosLink
       posMembersMatched: 1,
       posMembersUnmatched: 0,
       balanceProvided: true,
+      pointsProvided: true,
     },
     cards: [LINKED_CARD, UNMATCHED_CARD],
     ...overrides,
@@ -98,7 +100,7 @@ afterEach(() => {
 })
 
 describe('GiftCardPosLinkPanel', () => {
-  it('renders LINKED / NOT IN SWIFT POS badges, category/group, balance and summary counts', async () => {
+  it('renders LINKED / NOT IN SWIFT POS badges, category/group, both balances and summary counts', async () => {
     render(<GiftCardPosLinkPanel venueId="v1" />)
 
     expect(await screen.findByText('20260001')).toBeInTheDocument()
@@ -109,7 +111,8 @@ describe('GiftCardPosLinkPanel', () => {
     expect(screen.getByText('DRAFT')).toBeInTheDocument()
     expect(screen.getByText('CATEGORY: TYPE 3 — GIFT CARD')).toBeInTheDocument()
     expect(screen.getByText('GROUP: GROUP 1 — GIFT CARDS')).toBeInTheDocument()
-    expect(screen.getByText('BALANCE: $50.00')).toBeInTheDocument()
+    expect(screen.getByText('POINTS BALANCE: $50.00')).toBeInTheDocument()
+    expect(screen.getByText('ACCOUNT BALANCE: $50.00')).toBeInTheDocument()
 
     expect(screen.getByText('MATCHED: 1')).toBeInTheDocument()
     expect(screen.getByText('UNMATCHED: 1')).toBeInTheDocument()
@@ -147,6 +150,7 @@ describe('GiftCardPosLinkPanel', () => {
             posMembersMatched: 0,
             posMembersUnmatched: 0,
             balanceProvided: false,
+            pointsProvided: false,
           },
         }),
       ),
@@ -161,26 +165,97 @@ describe('GiftCardPosLinkPanel', () => {
     expect(screen.getByText('UNMATCHED: 0')).toBeInTheDocument()
   })
 
-  it('shows NOT PROVIDED for the balance and the #85 note while the fields are absent', async () => {
-    const linkedNoBalance: GiftCardPosLinkReport['cards'][number] = {
+  it('shows NOT PROVIDED for both balances and both notes while the fields are absent', async () => {
+    const linkedNoBalances: GiftCardPosLinkReport['cards'][number] = {
       ...LINKED_CARD,
-      member: { ...LINKED_CARD.member!, accountBalance: null },
+      member: { ...LINKED_CARD.member!, accountBalance: null, pointsBalance: null },
     }
     fetchMock.mockImplementation(() =>
       jsonResponse(
         report({
-          cards: [linkedNoBalance],
-          summary: { ...report().summary, cards: 1, unmatched: 0, balanceProvided: false },
+          cards: [linkedNoBalances],
+          summary: {
+            ...report().summary,
+            cards: 1,
+            unmatched: 0,
+            balanceProvided: false,
+            pointsProvided: false,
+          },
         }),
       ),
     )
 
     render(<GiftCardPosLinkPanel venueId="v1" />)
 
-    expect(await screen.findByText('BALANCE: NOT PROVIDED')).toBeInTheDocument()
+    expect(await screen.findByText('POINTS BALANCE: NOT PROVIDED')).toBeInTheDocument()
+    expect(screen.getByText('ACCOUNT BALANCE: NOT PROVIDED')).toBeInTheDocument()
     expect(
       screen.getByText('ACCOUNT BALANCE: NOT PROVIDED — SWIFTDOSNET MEMBER FIELDS (#85) PENDING'),
     ).toBeInTheDocument()
+    expect(
+      screen.getByText('POINTS BALANCE: NOT PROVIDED — SWIFTDOSNET MEMBER FIELDS (#91) PENDING'),
+    ).toBeInTheDocument()
+  })
+
+  it('shows ACCOUNT BALANCE $0.00 and only the #91 note when points are absent', async () => {
+    const linkedNoPoints: GiftCardPosLinkReport['cards'][number] = {
+      ...LINKED_CARD,
+      member: { ...LINKED_CARD.member!, accountBalance: 0, pointsBalance: null },
+    }
+    fetchMock.mockImplementation(() =>
+      jsonResponse(
+        report({
+          cards: [linkedNoPoints],
+          summary: {
+            ...report().summary,
+            cards: 1,
+            unmatched: 0,
+            balanceProvided: true,
+            pointsProvided: false,
+          },
+        }),
+      ),
+    )
+
+    render(<GiftCardPosLinkPanel venueId="v1" />)
+
+    expect(await screen.findByText('ACCOUNT BALANCE: $0.00')).toBeInTheDocument()
+    expect(screen.getByText('POINTS BALANCE: NOT PROVIDED')).toBeInTheDocument()
+    expect(
+      screen.getByText('POINTS BALANCE: NOT PROVIDED — SWIFTDOSNET MEMBER FIELDS (#91) PENDING'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('ACCOUNT BALANCE: NOT PROVIDED — SWIFTDOSNET MEMBER FIELDS (#85) PENDING'),
+    ).toBeNull()
+  })
+
+  it('treats zero points as provided, renders $0.00 and hides the #91 note', async () => {
+    const linkedZeroPoints: GiftCardPosLinkReport['cards'][number] = {
+      ...LINKED_CARD,
+      member: { ...LINKED_CARD.member!, accountBalance: 0, pointsBalance: 0 },
+    }
+    fetchMock.mockImplementation(() =>
+      jsonResponse(
+        report({
+          cards: [linkedZeroPoints],
+          summary: {
+            ...report().summary,
+            cards: 1,
+            unmatched: 0,
+            balanceProvided: true,
+            pointsProvided: true,
+          },
+        }),
+      ),
+    )
+
+    render(<GiftCardPosLinkPanel venueId="v1" />)
+
+    expect(await screen.findByText('POINTS BALANCE: $0.00')).toBeInTheDocument()
+    expect(screen.getByText('ACCOUNT BALANCE: $0.00')).toBeInTheDocument()
+    expect(
+      screen.queryByText('POINTS BALANCE: NOT PROVIDED — SWIFTDOSNET MEMBER FIELDS (#91) PENDING'),
+    ).toBeNull()
   })
 
   it('shows the NOT CONNECTED state banner and per-card NOT CONNECTED badge', async () => {
@@ -203,6 +278,7 @@ describe('GiftCardPosLinkPanel', () => {
             unmatched: 0,
             notConnected: 1,
             balanceProvided: false,
+            pointsProvided: false,
           },
         }),
       ),
