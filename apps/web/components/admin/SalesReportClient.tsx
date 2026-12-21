@@ -12,10 +12,12 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
-import { DateInput } from '@/components/ui/DateInput'
 import { Select } from '@/components/ui/Select'
+import { DateNav } from '@/components/admin/DateNav'
 import { SalesReportChart } from '@/components/admin/SalesReportChart'
 import { SalesReportExplainer } from '@/components/admin/SalesReportExplainer'
+import { localDayKey } from '@/lib/date-nav'
+import { isSalesDateKey } from '@/lib/swiftpos'
 import { describeLocationFilter } from '@/lib/swiftpos-location-filter'
 import type { SwiftPosGroupedSalesRow } from '@/lib/swiftpos-grouped'
 import {
@@ -725,14 +727,37 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
     )
   }
 
+  const anchorDay = isSalesDateKey(from)
+    ? from
+    : isSalesDateKey(today)
+      ? today
+      : localDayKey()
+  const validRange =
+    isSalesDateKey(from) && isSalesDateKey(to) ? { start: from, end: to } : undefined
+  const validToday = isSalesDateKey(today) ? today : undefined
+
   return (
     <div className="space-y-4">
-      <header className="space-y-1">
-        <h1 className="font-mono text-xl uppercase tracking-widest text-white">SALES REPORTS</h1>
-        <p className="font-mono text-2xs uppercase text-grey-light">
-          SWIFT POS DATE-RANGE SALES — READ-ONLY. EVERY NUMBER COMES FROM THE SWIFT POS
-          CONNECTION; NOTHING IS WRITTEN BACK.
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <h1 className="font-mono text-xl uppercase tracking-widest text-white">SALES REPORTS</h1>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            SWIFT POS DATE-RANGE SALES — READ-ONLY. EVERY NUMBER COMES FROM THE SWIFT POS
+            CONNECTION; NOTHING IS WRITTEN BACK.
+          </p>
+        </div>
+        <div className="text-right">
+          <DateNav
+            date={anchorDay}
+            range={validRange}
+            today={validToday}
+            onChange={(_, r) => {
+              setFrom(r.start)
+              setTo(r.end)
+              setPreset('custom')
+            }}
+          />
+        </div>
       </header>
 
       <div className="border border-grey-mid p-3 space-y-3">
@@ -784,30 +809,6 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
         </div>
 
         <div className="flex flex-wrap items-end gap-3">
-          <div>
-            <label className="font-mono text-xs uppercase text-grey-light block mb-1">
-              From
-            </label>
-            <DateInput
-              value={from}
-              aria-label="FROM DATE"
-              onChange={(event) => {
-                setFrom(event.target.value)
-                setPreset('custom')
-              }}
-            />
-          </div>
-          <div>
-            <label className="font-mono text-xs uppercase text-grey-light block mb-1">To</label>
-            <DateInput
-              value={to}
-              aria-label="TO DATE"
-              onChange={(event) => {
-                setTo(event.target.value)
-                setPreset('custom')
-              }}
-            />
-          </div>
           <Select
             label="GROUP BY"
             aria-label="GROUP BY"

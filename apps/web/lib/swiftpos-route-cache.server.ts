@@ -28,6 +28,8 @@ export const SWIFTPOS_DOCKETS_HEALTH_CACHE_TTL_MS = 10_000
 export const SWIFTPOS_MASTER_GROUPS_CACHE_TTL_MS = 5 * 60_000
 /** SwiftPOS member master (#540 Phase 1); a live read shared for ~60 s like sales/covers. */
 export const SWIFTPOS_MEMBERS_CACHE_TTL_MS = 60_000
+/** SwiftPOS member type/status labels for the mapping editor (#550); the master rarely changes. */
+export const SWIFTPOS_MEMBER_LOOKUPS_CACHE_TTL_MS = 5 * 60_000
 
 export const swiftPosSalesCache = createTtlCache()
 export const swiftPosCoversCache = createTtlCache()
@@ -37,6 +39,7 @@ export const swiftPosLiveStaffCache = createTtlCache()
 export const swiftPosTimeClockCache = createTtlCache()
 export const swiftPosMasterGroupsCache = createTtlCache()
 export const swiftPosMembersCache = createTtlCache()
+export const swiftPosMemberLookupsCache = createTtlCache()
 
 /** Test helper — module-level caches must not leak between route tests. */
 export function resetSwiftPosRouteCaches(): void {
@@ -48,4 +51,5 @@ export function resetSwiftPosRouteCaches(): void {
   swiftPosTimeClockCache.clear()
   swiftPosMasterGroupsCache.clear()
   swiftPosMembersCache.clear()
+  swiftPosMemberLookupsCache.clear()
 }

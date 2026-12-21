@@ -34,6 +34,10 @@ import {
 } from '@/lib/swiftpos-timeclock'
 import { parseSwiftPosMembers, type SwiftPosMember } from '@/lib/swiftpos-members'
 import {
+  parseSwiftPosMemberLookups,
+  type SwiftPosMemberLookups,
+} from '@/lib/swiftpos-member-lookups'
+import {
   SWIFTPOS_AUTH_FAILED_MESSAGE,
   asSwiftPosConnection,
   parseSwiftPosAuthError,
@@ -509,4 +513,19 @@ export async function fetchMembers(
 ): Promise<SwiftPosMember[]> {
   const raw = await getJson(value, '/api/members')
   return parseSwiftPosMembers(raw)
+}
+
+/**
+ * Read-only SwiftPOS member type/status lookup labels (#550, paired
+ * Smartcile/SwiftDOSnet#90): `GET /api/members/types`. Follows the shared
+ * connection/auth/timeout/getJson stack; the parser is tolerant and bounds
+ * labels. Throws `SwiftPosHttpError` so a 404 (older build) stays
+ * distinguishable from auth (401/403) and an outage. Nothing is written to
+ * SwiftPOS.
+ */
+export async function fetchMemberTypes(
+  value: SwiftPosConnection | string,
+): Promise<SwiftPosMemberLookups> {
+  const raw = await getJson(value, '/api/members/types')
+  return parseSwiftPosMemberLookups(raw)
 }

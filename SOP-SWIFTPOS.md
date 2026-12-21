@@ -82,7 +82,11 @@ and never included in admin responses or logs. The additive `accountBalance` /
 `accountTotalSales` / `accountLastSale` (#85) and `pointsBalance` (raw
 `Member_Points`, #91) fields are optional and nullable so older builds keep
 working; `0` is a real value and a missing/null field is shown as `NOT PROVIDED`.
-Nothing is written to SwiftPOS — no balance, credit or voucher updates.
+Nothing is written to SwiftPOS — no balance, credit or voucher updates. Read-only
+**`/api/members/types`** (#550, paired SwiftDOSnet#90) exposes the member
+type/status labels (`MemberTypeTable` + optional `MemberStatusTable`; both keys
+always present, `statuses: []` while the status table is empty) for the
+Settings → SWIFT POS → MEMBERS mapping dropdowns.
 The connection check additionally probes **`/api/health`** (the vendor's own per-source
 freshness verdict) with **`/api/status`** (`lastSyncAt`) as the fallback.
 For diagnostics only, additive `/api/version` fields (`build`, `loginRequired`,
@@ -1296,13 +1300,61 @@ clocks, dockets and the scheduled sales pull stay POS-location/venue-wide.
   partial/truncated/complete flags propagate). Renamed groups keep their id
   key; removed keys stay saved and render `UNKNOWN MASTER GROUP`.
 
+### Member mapping lookups — SwiftPOS types + statuses (#550)
+
+Settings → SWIFT POS → **MEMBERS** (`SwiftPosMembersPanel`) no longer asks staff
+to type four blind number codes: **ACTIVE TYPE** / **REMOVED TYPE** become
+dropdowns populated from SwiftPOS membership types (value + description, group
+description in parentheses when present, sorted numerically), with a small
+search/filter input so the full `MemberTypeTable` list (999 rows in the live
+snapshot) stays usable. The currently selected option is always kept while
+filtering, and a saved code missing from the live list is appended as
+`<code> - SAVED (NOT IN SWIFTPOS LIST)`.
+
+- **Lookup route:** new read-only
+  `GET /api/admin/swiftpos/members/lookups?venueId=&refresh=1` (guard
+  `customers.customers.view`, strict venue scope + `canAccessAtVenue`, shared
+  SwiftPOS source via `resolveSwiftPosVenue`, identity check before the cache,
+  ~5 min fingerprint-keyed cache in `swiftPosMemberLookupsCache`, `?refresh=1`
+  bypass). Body: `{ state, venueId, venueName, types, statuses, cached,
+  error?, authFailed?, vendorCode?, build? }` with `state` ∈ `OK |
+  NOT_CONNECTED | AUTH_FAILED | NOT_AVAILABLE | UNAVAILABLE | ERROR`. Vendor
+  `GET /api/members/types` 404 (older SwiftDOSnet build) → `NOT_AVAILABLE` with
+  the running build; 401/403 → `AUTH_FAILED`; identity `MISMATCH` /
+  `AUTH_REQUIRED` fails closed; a broken shared link returns 409 `ERROR`;
+  unreachable/invalid responses → `UNAVAILABLE`. Tokens and raw vendor bodies
+  are never echoed. Existing `GET/PUT /api/admin/swiftpos/members` are
+  unchanged.
+- **Pure brain:** `lib/swiftpos-member-lookups.ts` — tolerant parser
+  (camel/Pascal, nested wrapper, drop malformed/empty codes, dedupe, numeric
+  sort, bounded labels), `memberTypeOptions` / `memberStatusOptions` option
+  builders (description fallback `TYPE <code>` / `STATUS <code>`,
+  saved-not-in-list append), `filterMemberTypeOptions` and
+  `memberLookupFallbackNotice`. `fetchMemberTypes` in `lib/swiftpos.server.ts`
+  follows the shared connection/auth/timeout GET stack.
+- **Statuses:** `MemberStatusTable` is empty on today's venues, so **ACTIVE
+  STATUS** / **REMOVED STATUS** stay number inputs with the note `NO MEMBER
+  STATUS LABELS IN SWIFTPOS — ENTER THE CODE`; no labels are guessed. If
+  SwiftDOSnet returns status rows later the panel renders labelled selects
+  automatically.
+- **Degraded states:** when the lookup is not connected, auth fails, the vendor
+  endpoint is missing (`NOT_AVAILABLE` — check the SwiftDOSnet build) or
+  unreachable, all four fields stay number inputs with one clear notice and
+  saving keeps working. Lookups load independently of the group list, so a
+  lookup failure never hides the databases or blocks saving.
+- **No schema/export change:** `CustomerGroup.swiftPos*` columns,
+  `normaliseSwiftPosMapping`, the PUT validation (0–999 integer) and the
+  exported CSV format are unchanged. Saved mappings are never auto-corrected
+  or rewritten.
+
 ### Date-range sales reports + analytics under-count audit (#541)
 
 Performance → **Sales** (`/admin/sales`, `SalesReportClient`) is the date-range
 reports area beside the dashboard widgets. It is read-only and backed by
 `GET /api/admin/swiftpos/sales/report` (`ops.inventory.view`).
 
-- **Page.** Venue-trading-day date presets + custom range, the vendor `groupBy`
+- **Page.** Shared header-right `DateNav` calendar picker (range mode) +
+  venue-trading-day date presets, the vendor `groupBy`
   whitelist (`day`, `week`, `month`, `hour`, `dow`, `location`, `terminal`,
   `clerk`, `membertype`, `product`, `category`, `printgroup`, `media`),
   repeated `location=` filter chips (shared #443 parser), summary cards (gross
@@ -1592,6 +1644,15 @@ On the HHH node and on the venue NUC:
 - Rotation panel: saving a new token stamps `LAST UPDATED` and shows green
   `AUTH TOKEN`; a >90-day stamp shows the amber rotation reminder; CLEAR TOKEN
   resets it; the raw token never appears.
+- **Member mapping lookups (#550):** Settings → SWIFT POS → MEMBERS loads
+  `GET /api/admin/swiftpos/members/lookups`: on a SwiftDOSnet build with #90
+  the type dropdowns show labels such as `4 - Gift Cards` with the search box,
+  statuses stay numeric with `NO MEMBER STATUS LABELS IN SWIFTPOS — ENTER THE
+  CODE` while `MemberStatusTable` is empty, and a saved mapping such as
+  `4 / 1 / 4 / 0` saves unchanged (a saved code absent from the live list
+  appears as `SAVED (NOT IN SWIFTPOS LIST)`). On an older build
+  (`NOT_AVAILABLE`), disconnected venue or auth failure all four fields are
+  number inputs with the clear notice and saving still works.
 - SALES with **two locations selected** → the report shows `BY LOCATION /
   TERMINAL`, merged totals, `CALLS` and `COMPLETE`. Pick a range wider than 31
   days → the `WIDE RANGE` warning. Select enough values to exceed 16
@@ -1604,8 +1665,9 @@ On the HHH node and on the venue NUC:
   06:00 day boundary against its own day-end report (vendor `from`/`to` are
   date-only — see §6).
 - **Sales reports area (#541):** Performance → **Sales** (`/admin/sales`) opens
-  on the venue trading day; the date presets, custom range, groupBy selector
-  and location chips all re-query `GET /api/admin/swiftpos/sales/report`.
+  on the venue trading day; the shared `DateNav` calendar picker, date presets,
+  groupBy selector and location chips all re-query
+  `GET /api/admin/swiftpos/sales/report`.
   Verify COMPLETE/PARTIAL/TRUNCATED + FETCHED, the share-% table + inline SVG
   chart, the HOW THESE NUMBERS WORK explainer, and **RECONCILE** (day /
   location / tender-media totals from the same endpoint). On a SwiftDOSnet

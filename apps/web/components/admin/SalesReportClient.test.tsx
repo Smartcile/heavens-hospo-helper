@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { SalesReportClient } from '@/components/admin/SalesReportClient'
+import { formatDateLong, formatDateRange } from '@/lib/date-nav'
 import type { SalesReportView } from '@/lib/swiftpos-sales-report'
 
 interface Reply {
@@ -96,6 +97,12 @@ function view(
   }
 }
 
+function monthPanel(index = 0): HTMLElement {
+  const panel = document.querySelector(`[data-month-index="${index}"]`)
+  if (!panel) throw new Error(`MONTH PANEL ${index} NOT FOUND`)
+  return panel as HTMLElement
+}
+
 afterEach(() => {
   vi.restoreAllMocks()
   vi.useRealTimers()
@@ -117,10 +124,19 @@ describe('SalesReportClient — report states, chart and explainer', () => {
     expect(initialUrl.searchParams.has('to')).toBe(false)
     expect(initialUrl.searchParams.has('refresh')).toBe(false)
 
-    // Initial load fills the date inputs from the venue trading day response.
-    expect((screen.getByLabelText('FROM DATE') as HTMLInputElement).value).toBe('2026-12-14')
-    expect((screen.getByLabelText('TO DATE') as HTMLInputElement).value).toBe('2026-12-15')
+    // Initial load fills the shared DateNav range from the venue trading day response.
+    const dateNav = screen.getByTitle('SELECT DATE')
+    expect(dateNav.textContent).toBe(
+      formatDateRange({ start: '2026-12-14', end: '2026-12-15' }),
+    )
     expect(screen.getByText(/BLANK DATES = VENUE TRADING DAY \(2026-12-15\)/)).toBeTruthy()
+
+    // The popover marks the venue's today (2026-12-15), not the browser clock.
+    fireEvent.click(dateNav)
+    expect(
+      within(monthPanel(0)).getByText('15').getAttribute('aria-current'),
+    ).toBe('date')
+    fireEvent.keyDown(window, { key: 'Escape' })
 
     // Summary cards (+ adjustments).
     expect(screen.getByText('GROSS (GST INCL)')).toBeTruthy()
@@ -180,16 +196,31 @@ describe('SalesReportClient — report states, chart and explainer', () => {
     await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
 
     // Presets use the venue trading-day key from the API (2026-12-15), not the browser clock.
-    fireEvent.click(screen.getByRole('button', { name: 'TODAY' }))
-    expect((screen.getByLabelText('FROM DATE') as HTMLInputElement).value).toBe('2026-12-15')
-    expect((screen.getByLabelText('TO DATE') as HTMLInputElement).value).toBe('2026-12-15')
-    fireEvent.click(screen.getByRole('button', { name: 'THIS MONTH' }))
-    expect((screen.getByLabelText('FROM DATE') as HTMLInputElement).value).toBe('2026-12-01')
-    expect((screen.getByLabelText('TO DATE') as HTMLInputElement).value).toBe('2026-12-15')
+    const presets = screen.getByRole('group', { name: 'DATE PRESETS' })
+    expect(
+      within(presets).getByRole('button', { name: 'TODAY' }).getAttribute('aria-pressed'),
+    ).toBe('true')
+    fireEvent.click(within(presets).getByRole('button', { name: 'TODAY' }))
+    expect(
+      within(presets).getByRole('button', { name: 'TODAY' }).getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(screen.getByTitle('SELECT DATE').textContent).toBe(formatDateLong('2026-12-15'))
+    fireEvent.click(within(presets).getByRole('button', { name: 'THIS MONTH' }))
+    expect(
+      within(presets).getByRole('button', { name: 'THIS MONTH' }).getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(screen.getByTitle('SELECT DATE').textContent).toBe(
+      formatDateRange({ start: '2026-12-01', end: '2026-12-15' }),
+    )
 
-    fireEvent.click(screen.getByRole('button', { name: 'YESTERDAY' }))
-    expect((screen.getByLabelText('FROM DATE') as HTMLInputElement).value).toBe('2026-12-14')
-    expect((screen.getByLabelText('TO DATE') as HTMLInputElement).value).toBe('2026-12-14')
+    fireEvent.click(within(presets).getByRole('button', { name: 'YESTERDAY' }))
+    expect(
+      within(presets).getByRole('button', { name: 'YESTERDAY' }).getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(
+      within(presets).getByRole('button', { name: 'THIS MONTH' }).getAttribute('aria-pressed'),
+    ).toBe('false')
+    expect(screen.getByTitle('SELECT DATE').textContent).toBe(formatDateLong('2026-12-14'))
 
     fireEvent.change(screen.getByLabelText('GROUP BY'), { target: { value: 'location' } })
     fireEvent.click(screen.getByRole('button', { name: 'MAIN BAR' }))
@@ -205,9 +236,20 @@ describe('SalesReportClient — report states, chart and explainer', () => {
     expect(runUrl.searchParams.getAll('location')).toEqual(['1', '2'])
     expect(runUrl.searchParams.has('refresh')).toBe(false)
 
-    // Custom range switches to custom and refreshes with refresh=1.
-    fireEvent.change(screen.getByLabelText('FROM DATE'), { target: { value: '2026-12-10' } })
-    fireEvent.change(screen.getByLabelText('TO DATE'), { target: { value: '2026-12-11' } })
+    // Custom range via the shared DateNav popover switches to custom and refreshes with refresh=1.
+    fireEvent.click(screen.getByText('SELECT'))
+    fireEvent.click(screen.getByText('CUSTOM'))
+    fireEvent.click(within(monthPanel(0)).getByText('10'))
+    fireEvent.click(within(monthPanel(0)).getByText('11'))
+    fireEvent.click(screen.getByText('APPLY'))
+    expect(screen.getByTitle('SELECT DATE').textContent).toBe(
+      formatDateRange({ start: '2026-12-10', end: '2026-12-11' }),
+    )
+    expect(
+      within(presets)
+        .getAllByRole('button')
+        .every((button) => button.getAttribute('aria-pressed') === 'false'),
+    ).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'MAIN BAR' }))
     fireEvent.click(screen.getByText('↻ REFRESH'))
     await waitFor(() => expect(fetchMock.mock.calls.length).toBe(3))
@@ -320,7 +362,9 @@ describe('SalesReportClient — report states, chart and explainer', () => {
     })
     render(<SalesReportClient venueId="v1" />)
     await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
-    fireEvent.change(screen.getByLabelText('FROM DATE'), { target: { value: '2026-12-20' } })
+    fireEvent.click(screen.getByText('SELECT'))
+    fireEvent.click(within(monthPanel(0)).getByText('20'))
+    fireEvent.click(screen.getByText('APPLY'))
     fireEvent.click(screen.getByText('↻ RUN REPORT'))
     await waitFor(() => expect(screen.getByText('FROM MUST NOT BE AFTER TO')).toBeTruthy())
   })
