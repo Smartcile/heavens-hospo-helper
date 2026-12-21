@@ -59,4 +59,50 @@ describe('SalesReportChart', () => {
     const empty = render(<SalesReportChart rows={[]} groupBy="day" />)
     expect(empty.container.querySelector('svg')).toBeNull()
   })
+
+  it('renders a single temporal bar and zero-height bars for negative/zero values', () => {
+    const single = render(
+      <SalesReportChart rows={[row('2026-12-15', '2026-12-15', 42)]} groupBy="day" />,
+    )
+    const singleSvg = single.getByRole('img', { name: 'SALES BY DAY — GROSS CHART' })
+    const singleRects = Array.from(singleSvg.querySelectorAll('rect'))
+    expect(singleRects).toHaveLength(1)
+    expect(Number(singleRects[0].getAttribute('height'))).toBeGreaterThan(0)
+    expect(singleSvg.querySelector('title')?.textContent).toContain('2026-12-15=$42.00')
+    single.unmount()
+
+    render(
+      <SalesReportChart
+        rows={[row('2026-12-14', '2026-12-14', -25), row('2026-12-15', '2026-12-15', 0)]}
+        groupBy="day"
+      />,
+    )
+    const svg = screen.getByRole('img', { name: 'SALES BY DAY — GROSS CHART' })
+    const rects = Array.from(svg.querySelectorAll('rect'))
+    expect(rects.map((rect) => rect.getAttribute('height'))).toEqual(['0', '0'])
+    expect(svg.querySelector('title')?.textContent).toContain('2026-12-14=$-25.00')
+    expect(Array.from(svg.querySelectorAll('rect title')).map((node) => node.textContent)).toContain(
+      '2026-12-14: $-25.00 gross · 1 receipts',
+    )
+  })
+
+  it('renders negative ranked values with the real figure in the label and title', () => {
+    render(
+      <SalesReportChart
+        rows={[row('a', 'NEGATIVE', -5), row('b', 'ZERO', 0)]}
+        groupBy="product"
+      />,
+    )
+    const svg = screen.getByRole('img', { name: 'SALES BY PRODUCT — GROSS CHART' })
+    expect(Array.from(svg.querySelectorAll('g')).map((g) => g.getAttribute('data-key'))).toEqual([
+      'b',
+      'a',
+    ])
+    expect(svg.textContent).toContain('$-5.00')
+    expect(svg.querySelectorAll('rect')).toHaveLength(2)
+    expect(Array.from(svg.querySelectorAll('rect')).map((rect) => rect.getAttribute('width'))).toEqual([
+      '0',
+      '0',
+    ])
+  })
 })

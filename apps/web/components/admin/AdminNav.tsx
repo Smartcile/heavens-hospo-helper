@@ -34,7 +34,7 @@ const NAV_ITEM_AREAS: Record<string, string> = {
   '/admin/notices': 'notices',
   '/admin/compliance': 'compliance',
   '/admin/reports': 'performance',
-  '/admin/sales': 'performance',
+  '/admin/sales': 'ops',
   '/admin/parking': 'performance',
   '/admin/budget': 'performance',
   '/admin/gift-cards': 'performance',

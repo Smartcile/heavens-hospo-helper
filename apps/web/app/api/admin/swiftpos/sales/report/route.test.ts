@@ -174,6 +174,11 @@ describe('GET /api/admin/swiftpos/sales/report guards and venue scope', () => {
     )
     const res = await GET(request(REPORT_URL))
     expect(res.status).toBe(403)
+    expect(mocks.guardAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      'ops.inventory.view',
+    )
     expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
     expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
   })
@@ -295,6 +300,18 @@ describe('GET /api/admin/swiftpos/sales/report query validation + trading day', 
       expect(String(body.error)).toMatch(expected)
     }
     expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+
+  it('ignores unrelated query keys but rejects a repeated to date before any vendor call', async () => {
+    const unknown = await GET(request(`${REPORT_URL}?from=2026-12-01&to=2026-12-01&unknown=1`))
+    expect(unknown.status).toBe(200)
+    expect((await unknown.json()).state).toBe('OK')
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(1)
+
+    const repeatedTo = await GET(request(`${REPORT_URL}?to=2026-12-01&to=2026-12-02`))
+    expect(repeatedTo.status).toBe(400)
+    expect(String((await repeatedTo.json()).error)).toMatch(/TO MUST BE A SINGLE VALUE/)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(1)
   })
 
   it('rejects an invalid or over-cap location with 422 before any venue or vendor read', async () => {
@@ -458,6 +475,22 @@ describe('GET /api/admin/swiftpos/sales/report payload, totals and adjustments',
     expect(body.truncated).toBe(true)
     expect(body.partial).toBe(true)
     expect(body.complete).toBe(false)
+  })
+
+  it('returns row-summed totals with adjustments so the client can suppress the combined identity', async () => {
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      totals: null,
+      adjustments: ADJUSTMENTS,
+    })
+    const res = await GET(request(REPORT_URL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.totalsSource).toBe('ROWS')
+    expect(body.totals.gross).toBe(1400)
+    expect(body.adjustments).toEqual(ADJUSTMENTS)
+    expect(body.complete).toBe(true)
   })
 
   it('passes through null/absent adjustments for older vendor builds and keeps an exact zero block', async () => {
@@ -712,6 +745,31 @@ describe('GET /api/admin/swiftpos/sales/report location filter + configured loca
     expect(res.status).toBe(502)
     expect(body.state).toBe('ERROR')
     expect(body.error).toContain('COULD NOT REACH SWIFTDOSNET')
+  })
+
+  it('marks a mixed CONTRACT failure among location calls partial while keeping successful locations', async () => {
+    mocks.fetchGroupedSales.mockImplementation(
+      (_connection: unknown, query: { groupBy: string; location?: number }) =>
+        query.location === 2
+          ? Promise.resolve({ ...REPORT, groupBy: 'day', groupByMismatch: true })
+          : Promise.resolve({
+              ...REPORT,
+              groupBy: query.groupBy,
+              rows: [ROWS[0]],
+              totals: LOC1_TOTALS,
+              adjustments: { gross: 3, net: 3, gst: 0 },
+            }),
+    )
+    const res = await GET(request(`${REPORT_URL}?location=1&location=2`))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.partial).toBe(true)
+    expect(body.complete).toBe(false)
+    expect(body.rows).toEqual([ROWS[0]])
+    expect(body.totals).toEqual(LOC1_TOTALS)
+    expect(body.totalsSource).toBe('VENDOR')
+    expect(body.adjustments).toEqual({ gross: 3, net: 3, gst: 0 })
   })
 
   it('restricts unfiltered location rows/totals to the venue configured locations and drops unattributable adjustments', async () => {

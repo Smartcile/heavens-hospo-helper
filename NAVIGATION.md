@@ -17,17 +17,17 @@ with its default sub-tab, e.g. OPS HUB → Menu & Services → MENUS & CATEGORIE
 ┌──────────────────────────────────────────────────────────────┐
 │ BRAND / VENUE SWITCHER  (top of sidebar — sets active venue) │
 ├──────────────────────────────────────────────────────────────┤
-│ ▾ DASHBOARD (the "Now")                                       │
+│ ▾ DASHBOARD (the "Now")                                      │
 │     OVERVIEW          /admin                                 │
 │     CALENDAR          /admin/calendar                        │
 │     KITCHEN           /w/kitchen (worker view)               │
-│ ▾ OPS HUB (the "Doing")                                       │
+│ ▾ OPS HUB (the "Doing")                                      │
 │     MENU & SERVICES   /admin/ops?tab=menu                    │
 │     BOOKINGS          /admin/ops?tab=bookings                │
 │     ORDERS            /admin/ops?tab=orders                  │
 │     CUSTOMERS         /admin/ops?tab=customers               │
 │     INVENTORY & STKTE /admin/ops?tab=inventory               │
-│ ▾ EVENTS (the "Events")                                       │
+│ ▾ EVENTS (the "Events")                                      │
 │     ENQUIRIES         /admin/events?tab=enquiries            │
 │     BEO PLANNER       /admin/events?tab=events               │
 │     PIPELINE          /admin/events?tab=pipeline             │
@@ -43,14 +43,14 @@ with its default sub-tab, e.g. OPS HUB → Menu & Services → MENUS & CATEGORIE
 │                       FOLLOW-UPS                             │
 │     TRAINING          /admin/training — PLAYBOOK·PATHWAYS    │
 │     NOTICES           /admin/notices                         │
-│ ▾ COMPLIANCE (the "Safe")                                      │
-│     FOOD SAFETY       /admin/compliance — TASKS·DELIVERIES·   │
+│ ▾ COMPLIANCE (the "Safe")                                    │
+│     FOOD SAFETY       /admin/compliance — TASKS·DELIVERIES·  │
 │                       RECORDS·PROVEN METHODS·SUPPLIER CERTS· │
-│                       ALERTS·LOGGERS                          │
-│ ▾ PERFORMANCE (the "Results")                                 │
-│     REPORTS · SALES · BUDGET · TIPS · GIFT CARDS · FEEDBACK     │
-│ ▾ SETUP & CONFIG (the "Plumbing" — bottom)                    │
-│     SETTINGS          /admin/settings - 14 tabs (below)       │
+│                       ALERTS·LOGGERS                         │
+│ ▾ PERFORMANCE (the "Results")                                │
+│     REPORTS · SALES · BUDGET · TIPS · GIFT CARDS · FEEDBACK  │
+│ ▾ SETUP & CONFIG (the "Plumbing" — bottom)                   │
+│     SETTINGS          /admin/settings - 14 tabs (below)      │
 │ SIGN OUT                                                     │
 └──────────────────────────────────────────────────────────────┘
 ```

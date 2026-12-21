@@ -144,6 +144,42 @@ describe('AdminNav', () => {
     expect(queryByText('Inventory & Stocktake')).toBeNull()
   })
 
+  it('restricted manager with ops sees Sales (gated as ops), not other Performance items (#565)', () => {
+    const { queryByText, getByText } = render(
+      <AdminNav
+        role="MANAGER"
+        venueId="v1"
+        defaultVenueId={undefined}
+        availableVenueIds={[]}
+        grantedAreas={['ops']}
+      />,
+    )
+    expect(getByText('Performance')).toBeTruthy()
+    // The group header follows the only visible Performance item (Sales).
+    expect(linkHref('Performance')).toBe('/admin/sales')
+    toggleGroup('Performance')
+    expect(getByText('Sales')).toBeTruthy()
+    expect(linkHref('Sales')).toBe('/admin/sales')
+    expect(queryByText('Reports')).toBeNull()
+    expect(queryByText('Budget')).toBeNull()
+    expect(queryByText('Gift Cards')).toBeNull()
+  })
+
+  it('restricted manager with performance does not see the ops-gated Sales link (#565)', () => {
+    const { queryByText } = render(
+      <AdminNav
+        role="MANAGER"
+        venueId="v1"
+        defaultVenueId={undefined}
+        availableVenueIds={[]}
+        grantedAreas={['performance']}
+      />,
+    )
+    toggleGroup('Performance')
+    expect(queryByText('Reports')).toBeTruthy()
+    expect(queryByText('Sales')).toBeNull()
+  })
+
   it('restricted manager with events sees every events-area item', () => {
     const { queryByText, getByText } = render(
       <AdminNav

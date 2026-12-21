@@ -43,6 +43,7 @@ import {
   salesReportRowLabel,
   salesReportScopeLocationIds,
   salesReportStatus,
+  sortSalesReportRows,
   type SalesDatePreset,
   type SalesDatePresetKey,
   type SalesReportLocationOption,
@@ -295,18 +296,19 @@ function NonOkNotice({ result }: { result: NonOkReportResult }) {
 
 function RowsTable({ view }: { view: SalesReportView }) {
   const groupLabel = salesReportGroupLabel(view.groupBy)
+  const rows = sortSalesReportRows(view.rows, view.groupBy)
   return (
     <div className="border border-grey-mid">
       <div className="px-3 py-2 border-b border-grey-mid">
         <div className="font-mono text-xs uppercase tracking-wider text-white">
-          SALES BY {groupLabel} ({view.rows.length})
+          SALES BY {groupLabel} ({rows.length})
         </div>
         <div className="font-mono text-2xs uppercase text-grey-light mt-0.5">
           SHARE % = ROW GROSS ÷ TOTAL GROSS. VENDOR TOTALS WIN — A CAPPED 1,000-ROW PAGE IS
           NEVER SUMMED INTO A COMPLETE TOTAL.
         </div>
       </div>
-      {view.rows.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="font-mono text-xs uppercase text-grey-light px-3 py-2">
           NO SALES FOR THIS RANGE.
         </p>
@@ -318,6 +320,7 @@ function RowsTable({ view }: { view: SalesReportView }) {
                 {['LABEL', 'GROSS', 'SHARE', 'NET', 'GST', 'RECEIPTS', 'AVG', 'QTY'].map((head) => (
                   <th
                     key={head}
+                    scope="col"
                     className="text-left uppercase tracking-wider text-grey-light px-3 py-1.5 border-b border-grey-mid whitespace-nowrap"
                   >
                     {head}
@@ -326,7 +329,7 @@ function RowsTable({ view }: { view: SalesReportView }) {
               </tr>
             </thead>
             <tbody>
-              {view.rows.map((row) => (
+              {rows.map((row) => (
                 <tr key={row.key} className="border-b border-grey-mid text-white">
                   <td className="px-3 py-1.5 align-top">
                     {salesReportRowLabel(row, view.locationOptions)}
@@ -399,6 +402,14 @@ function AdjustmentsBlock({ view }: { view: SalesReportView }) {
         </p>
       )
     }
+    if (view.totalsSource === 'ROWS') {
+      return (
+        <p className="font-mono text-2xs uppercase text-warning">
+          HEADER ADJUSTMENTS NOT REPORTED — TOTALS ARE SUMMED FROM A RESTRICTED LOCATION SUBSET
+          OR VISIBLE ROWS; HEADER RESIDUAL CANNOT BE RECONCILED AGAINST ROW-SUMMED TOTALS.
+        </p>
+      )
+    }
     return (
       <p className="font-mono text-2xs uppercase text-warning">
         HEADER ADJUSTMENTS NOT REPORTED — THIS SWIFTDOSNET BUILD CANNOT RECONCILE TIPS / HEADER
@@ -406,7 +417,11 @@ function AdjustmentsBlock({ view }: { view: SalesReportView }) {
       </p>
     )
   }
-  const reconciled = reconciledHeaderGross(view.totals.gross, view.adjustments)
+  const reconciled = reconciledHeaderGross(
+    view.totals.gross,
+    view.adjustments,
+    view.totalsSource,
+  )
   return (
     <div className="border border-grey-mid p-3 space-y-2">
       <h3 className="font-mono text-2xs uppercase tracking-wider text-grey-light">
@@ -425,12 +440,28 @@ function AdjustmentsBlock({ view }: { view: SalesReportView }) {
           label="ADJUSTMENTS GST"
           value={formatSalesReportSignedMoney(view.adjustments.gst)}
         />
-        <Stat label="GROSS + ADJUSTMENTS" value={formatSalesReportMoney(reconciled)} />
+        {reconciled !== null && (
+          <Stat label="GROSS + ADJUSTMENTS" value={formatSalesReportMoney(reconciled)} />
+        )}
       </div>
-      <p className="font-mono text-2xs uppercase text-grey-light">
-        HEADER RESIDUAL = RECEIPT HEADER SALE_TOTAL MINUS COUNTED REVENUE LINES (SWIFTDOSNET
-        #84). TOTALS.GROSS + ADJUSTMENTS.GROSS = RECEIPT / TENDER TOTAL.
-      </p>
+      {reconciled === null ? (
+        <p role="status" className="font-mono text-2xs uppercase text-warning">
+          HEADER ADJUSTMENTS CANNOT BE ADDED TO ROW-SUMMED OR RESTRICTED TOTALS — THE RECEIPT /
+          TENDER TOTAL CANNOT BE RECONCILED FROM THIS RESPONSE.
+        </p>
+      ) : (
+        <>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            HEADER RESIDUAL = RECEIPT HEADER SALE_TOTAL MINUS COUNTED REVENUE LINES (SWIFTDOSNET
+            #84). TOTALS.GROSS + ADJUSTMENTS.GROSS = RECEIPT / TENDER TOTAL.
+          </p>
+          {view.partial && (
+            <p role="status" className="font-mono text-2xs uppercase text-warning">
+              PARTIAL — GROSS + ADJUSTMENTS COVERS THE SUCCESSFUL LOCATION CALLS ONLY.
+            </p>
+          )}
+        </>
+      )}
     </div>
   )
 }
@@ -470,7 +501,10 @@ function ReportViewPanel({ view }: { view: SalesReportView }) {
     salesReportScopeLocationIds(view),
     view.locationOptions,
   )
-  const chartRows: SwiftPosGroupedSalesRow[] = view.rows.map((row) => ({
+  const chartRows: SwiftPosGroupedSalesRow[] = sortSalesReportRows(
+    view.rows,
+    view.groupBy,
+  ).map((row) => ({
     ...row,
     label: salesReportRowLabel(row, view.locationOptions),
   }))
@@ -523,12 +557,14 @@ function ReportViewPanel({ view }: { view: SalesReportView }) {
 
       <AdjustmentsBlock view={view} />
 
-      <div className="border border-grey-mid p-3 space-y-2">
-        <h3 className="font-mono text-xs uppercase tracking-wider text-white">
-          GROSS BY {groupLabel} — CHART
-        </h3>
-        <SalesReportChart rows={chartRows} groupBy={view.groupBy} />
-      </div>
+      {chartRows.length > 0 && (
+        <div className="border border-grey-mid p-3 space-y-2">
+          <h3 className="font-mono text-xs uppercase tracking-wider text-white">
+            GROSS BY {groupLabel} — CHART
+          </h3>
+          <SalesReportChart rows={chartRows} groupBy={view.groupBy} />
+        </div>
+      )}
 
       <RowsTable view={view} />
     </div>
@@ -548,7 +584,9 @@ function ReconcileSection({
         <h3 className="font-mono text-xs uppercase tracking-wider text-white">
           RECONCILE — {label}
         </h3>
-        <p className="font-mono text-xs uppercase text-grey-light mt-2">PULLING…</p>
+        <p role="status" className="font-mono text-xs uppercase text-grey-light mt-2">
+          PULLING…
+        </p>
       </div>
     )
   }
@@ -564,7 +602,11 @@ function ReconcileSection({
   }
   const view = result.view
   const status = salesReportStatus(view)
-  const reconciled = reconciledHeaderGross(view.totals.gross, view.adjustments)
+  const reconciled = reconciledHeaderGross(
+    view.totals.gross,
+    view.adjustments,
+    view.totalsSource,
+  )
   return (
     <div className="border border-grey-mid p-3 space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -597,20 +639,32 @@ function ReconcileSection({
               : '—'
           }
         />
-        <Stat
-          label="GROSS + ADJUSTMENTS"
-          value={view.adjustments ? formatSalesReportMoney(reconciled) : '—'}
-        />
+        {reconciled !== null && (
+          <Stat label="GROSS + ADJUSTMENTS" value={formatSalesReportMoney(reconciled)} />
+        )}
         <Stat label="NET" value={formatSalesReportMoney(view.totals.net)} />
         <Stat label="GST" value={formatSalesReportMoney(view.totals.gst)} />
         <Stat label="RECEIPTS" value={formatSalesReportCount(view.totals.receipts)} />
       </div>
       {view.adjustments ? (
-        <p className="font-mono text-2xs uppercase text-grey-light">
-          ADJUSTMENTS NET {formatSalesReportSignedMoney(view.adjustments.net)} · GST{' '}
-          {formatSalesReportSignedMoney(view.adjustments.gst)} · ENVELOPE-LEVEL HEADER RESIDUAL
-          (TIPS / ROUNDING).
-        </p>
+        <>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            ADJUSTMENTS NET {formatSalesReportSignedMoney(view.adjustments.net)} · GST{' '}
+            {formatSalesReportSignedMoney(view.adjustments.gst)} · ENVELOPE-LEVEL HEADER RESIDUAL
+            (TIPS / ROUNDING).
+          </p>
+          {reconciled === null && (
+            <p role="status" className="font-mono text-2xs uppercase text-warning">
+              HEADER ADJUSTMENTS CANNOT BE ADDED TO ROW-SUMMED OR RESTRICTED TOTALS — THE RECEIPT
+              / TENDER TOTAL CANNOT BE RECONCILED FROM THIS RESPONSE.
+            </p>
+          )}
+          {reconciled !== null && view.partial && (
+            <p role="status" className="font-mono text-2xs uppercase text-warning">
+              PARTIAL — GROSS + ADJUSTMENTS COVERS THE SUCCESSFUL LOCATION CALLS ONLY.
+            </p>
+          )}
+        </>
       ) : (
         <p className="font-mono text-2xs uppercase text-warning">
           {view.masterGroupAttribution?.applied
@@ -688,6 +742,7 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
     setResult(null)
     setReconcile(null)
     if (!venueId) {
+      setLoading(false)
       setResult({ kind: 'select-venue', message: 'SELECT A VENUE IN THE LEFT PANEL' })
       return
     }
@@ -940,15 +995,12 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
         </p>
       </div>
 
-      {loading && result === null && (
-        <p className="font-mono text-2xs uppercase text-grey-light loading-cursor">
-          PULLING SALES REPORT…
-        </p>
-      )}
-
       {viewMode === 'report' ? (
         result === null ? (
-          <p className="font-mono text-xs uppercase text-grey-light loading-cursor">
+          <p
+            role="status"
+            className="font-mono text-xs uppercase text-grey-light loading-cursor"
+          >
             LOADING SALES REPORT…
           </p>
         ) : result.kind === 'ok' ? (
