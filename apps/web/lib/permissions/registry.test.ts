@@ -274,3 +274,31 @@ describe('staff licences', () => {
     expect(registryErrors()).toEqual([])
   })
 })
+
+describe('feedback inbox grants (#536)', () => {
+  it('has its own feedback area with view/triage/import/respond', () => {
+    for (const key of [
+      'feedback.inbox.view',
+      'feedback.inbox.triage',
+      'feedback.inbox.import',
+      'feedback.inbox.respond',
+    ]) {
+      expect(allPermissionKeys()).toContain(key)
+    }
+    expect(areaKeyOfPermissionKey('feedback.inbox.view')).toBe('feedback')
+    expect(keysForArea('feedback')).toHaveLength(4)
+    // OWNER inherits every leaf key; no other preset silently gains feedback.
+    const owner = PERMISSION_PRESETS.find((p) => p.key === 'owner')
+    expect(owner?.keys).toContain('feedback.inbox.respond')
+    for (const preset of PERMISSION_PRESETS.filter((p) => p.key !== 'owner')) {
+      expect(preset.keys.some((key) => key.startsWith('feedback.'))).toBe(false)
+    }
+  })
+
+  it('implies view when any feedback function is granted', () => {
+    expect(completeGrantSet(['feedback.inbox.triage'])).toContain('feedback.inbox.view')
+    expect(completeGrantSet(['feedback.inbox.import'])).toContain('feedback.inbox.view')
+    expect(completeGrantSet(['feedback.inbox.respond'])).toContain('feedback.inbox.view')
+    expect(registryErrors()).toEqual([])
+  })
+})

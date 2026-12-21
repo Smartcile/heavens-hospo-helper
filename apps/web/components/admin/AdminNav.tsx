@@ -38,6 +38,7 @@ const NAV_ITEM_AREAS: Record<string, string> = {
   '/admin/budget': 'performance',
   '/admin/gift-cards': 'performance',
   '/admin/tips': 'performance',
+  '/admin/feedback': 'feedback',
 }
 const NAV_GROUPS: NavGroup[] = [
   { label: 'Dashboard', href: '/admin', items: [
@@ -78,6 +79,7 @@ const NAV_GROUPS: NavGroup[] = [
     { href: '/admin/budget', label: 'Budget' },
     { href: '/admin/tips', label: 'Tips' },
     { href: '/admin/gift-cards', label: 'Gift Cards' },
+    { href: '/admin/feedback', label: 'Feedback' },
   ] },
   { label: 'Setup & config', href: '/admin/settings?tab=general', items: [
     { href: '/admin/settings?tab=general', label: 'Settings' },

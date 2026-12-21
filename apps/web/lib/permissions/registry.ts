@@ -486,6 +486,26 @@ export const PERMISSION_TREE: PermissionArea[] = [
     ],
   },
   {
+    // Customer feedback inbox, imports and reports (#536). VIEW opens the
+    // inbox/detail/reports; TRIAGE covers status/risk/assignee/notes/follow-ups
+    // and confirming links; IMPORT covers CSV imports; RESPOND covers logging
+    // a response posted elsewhere (the app never posts publicly).
+    key: 'feedback',
+    label: 'FEEDBACK',
+    subAreas: [
+      {
+        key: 'inbox',
+        label: 'FEEDBACK INBOX',
+        functions: [
+          { key: 'view', label: 'VIEW INBOX & REPORTS' },
+          { key: 'triage', label: 'TRIAGE, FLAGS, NOTES & LINKS' },
+          { key: 'import', label: 'IMPORT CSV' },
+          { key: 'respond', label: 'LOG RESPONSES' },
+        ],
+      },
+    ],
+  },
+  {
     key: 'floorplans',
     label: 'FLOOR PLANS',
     subAreas: [
