@@ -282,6 +282,7 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'view', label: 'VIEW' },
           { key: 'approve', label: 'APPROVE / REJECT' },
           { key: 'manual', label: 'ADD / EDIT CLOCKS' },
+          { key: 'transfer', label: 'TRANSFER BETWEEN VENUES' },
         ],
       },
       {

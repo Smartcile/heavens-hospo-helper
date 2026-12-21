@@ -1,0 +1,216 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { getServerSession } from 'next-auth'
+import { authOptions } from '@/lib/auth'
+import { prisma } from '@hospo-ops/db'
+import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
+import { getAccessibleVenueIds, requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { liveSharedVenueIdsForStaff } from '@/lib/staff-venues.server'
+import { resolveClockPosition } from '@/lib/clock-position.server'
+import { liveSharedSwiftPosFamilyVenueIds } from '@/lib/clock-transfer.server'
+import {
+  buildClockTransferWrites,
+  clockSessionDateKey,
+  evaluateClockTransfer,
+  isLiveStaffSharePair,
+} from '@/lib/clock-transfer'
+
+const STAFF_SELECT = {
+  id: true,
+  venueId: true,
+  deletedAt: true,
+  workProfile: true,
+  isActive: true,
+} as const
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return Boolean(
+    error &&
+      typeof error === 'object' &&
+      (error as { code?: unknown }).code === 'P2002',
+  )
+}
+
+// POST { toVenueId, reason? } — move a completed clock session to a linked
+// venue in place (#542). Zero schema change: the move and its audit rows are
+// written in one transaction as existing `TimeClockEdit` rows.
+export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
+  const session = await getServerSession(authOptions)
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const denied = await guardAccess(session, req, 'team.clocks.transfer')
+  if (denied) return denied
+
+  const body = (await req.json().catch(() => null)) as {
+    toVenueId?: unknown
+    reason?: unknown
+  } | null
+  const toVenueId = typeof body?.toVenueId === 'string' ? body.toVenueId.trim() : ''
+  if (!toVenueId) {
+    return NextResponse.json({ error: 'TRANSFER VENUE IS REQUIRED' }, { status: 400 })
+  }
+  const reason = typeof body?.reason === 'string' ? body.reason.trim() || null : null
+
+  const existing = await prisma.timeClock.findUnique({
+    where: { id: params.id },
+    include: { staff: { select: STAFF_SELECT } },
+  })
+  if (!existing || existing.deletedAt) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  }
+
+  // Source venue scope: a manager may only move clocks at their active venue;
+  // an admin only at an accessible venue (#326). The source grant is checked
+  // explicitly as well as through the route guard at the manager's active
+  // venue, so both source and destination grants are required.
+  const scoped = requireScopedVenueId(session, req, existing.venueId)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await canAccessAtVenue(session, existing.venueId, 'team.clocks.transfer'))) {
+    return NextResponse.json(
+      { error: 'TRANSFER ACCESS IS REQUIRED AT THE SOURCE VENUE' },
+      { status: 403 },
+    )
+  }
+  if (!getAccessibleVenueIds(session).includes(toVenueId)) {
+    return NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
+  }
+  if (!(await canAccessAtVenue(session, toVenueId, 'team.clocks.transfer'))) {
+    return NextResponse.json(
+      { error: 'TRANSFER ACCESS IS REQUIRED AT THE DESTINATION VENUE' },
+      { status: 403 },
+    )
+  }
+
+  const [sourceVenue, destinationVenue] = await Promise.all([
+    prisma.venue.findUnique({
+      where: { id: existing.venueId },
+      select: { id: true, name: true, timezone: true },
+    }),
+    prisma.venue.findUnique({
+      where: { id: toVenueId },
+      select: { id: true, name: true, isActive: true, deletedAt: true, timezone: true },
+    }),
+  ])
+
+  const staff = existing.staff
+  const [sharedVenueIds, familyIds] = await Promise.all([
+    liveSharedVenueIdsForStaff(staff.id),
+    liveSharedSwiftPosFamilyVenueIds(existing.venueId),
+  ])
+  const staffSharePair = isLiveStaffSharePair({
+    homeVenueId: staff.venueId,
+    sharedVenueIds,
+    sourceVenueId: existing.venueId,
+    destinationVenueId: toVenueId,
+  })
+  const staffHasDestinationAccess =
+    staff.venueId === toVenueId || sharedVenueIds.includes(toVenueId)
+  const sameSwiftPosFamily =
+    toVenueId !== existing.venueId &&
+    (Array.isArray(familyIds) ? familyIds : []).includes(toVenueId)
+
+  let duplicateAtDestination = false
+  if (existing.swiftPosClockId) {
+    const duplicate = await prisma.timeClock.findFirst({
+      where: {
+        venueId: toVenueId,
+        swiftPosClockId: existing.swiftPosClockId,
+        id: { not: existing.id },
+      },
+      select: { id: true },
+    })
+    duplicateAtDestination = Boolean(duplicate)
+  }
+
+  const sessionDateKey = clockSessionDateKey(existing.clockIn, sourceVenue?.timezone)
+  const sessionDate = sessionDateKey ? new Date(`${sessionDateKey}T00:00:00.000Z`) : null
+  const closedWhere = (venueId: string) => ({
+    venueId,
+    status: 'CLOSED',
+    deletedAt: null,
+    ...(sessionDate
+      ? { startDate: { lte: sessionDate }, endDate: { gte: sessionDate } }
+      : {}),
+  })
+  const [closedSource, closedDestination] = sessionDate
+    ? await Promise.all([
+        prisma.payPeriod.findFirst({
+          where: closedWhere(existing.venueId),
+          select: { id: true },
+        }),
+        prisma.payPeriod.findFirst({
+          where: closedWhere(toVenueId),
+          select: { id: true },
+        }),
+      ])
+    : [null, null]
+
+  const evaluation = evaluateClockTransfer({
+    clock: existing,
+    staff: {
+      deletedAt: staff.deletedAt,
+      workProfile: staff.workProfile,
+      isActive: staff.isActive,
+      hasDestinationAccess: staffHasDestinationAccess,
+    },
+    toVenueId,
+    destination: destinationVenue,
+    sourceVenueName: sourceVenue?.name ?? null,
+    sameSwiftPosFamily,
+    staffSharePair,
+    duplicateAtDestination,
+    closedPeriod: {
+      source: Boolean(closedSource),
+      destination: Boolean(closedDestination),
+    },
+  })
+  if (evaluation.blockers.length > 0) {
+    const blocker = evaluation.blockers[0]
+    return NextResponse.json({ error: blocker.message, code: blocker.code }, { status: 409 })
+  }
+
+  // Re-resolve the destination role from the destination venue's roster; no
+  // shift for that day falls back to no position (base rate).
+  const nextPositionId = await resolveClockPosition(
+    existing.staffId,
+    toVenueId,
+    existing.clockIn,
+  )
+  const writes = buildClockTransferWrites({
+    clock: {
+      venueId: existing.venueId,
+      positionId: existing.positionId ?? null,
+      approvalStatus: existing.approvalStatus,
+    },
+    toVenueId,
+    nextPositionId,
+    reason,
+  })
+
+  try {
+    const [updated] = await prisma.$transaction([
+      prisma.timeClock.update({ where: { id: existing.id }, data: writes.update }),
+      ...writes.audit.map((row) =>
+        prisma.timeClockEdit.create({
+          data: {
+            timeClockId: existing.id,
+            editedById: session.user.id,
+            field: row.field,
+            oldValue: row.oldValue,
+            newValue: row.newValue,
+          },
+        }),
+      ),
+    ])
+    return NextResponse.json(updated)
+  } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      const destinationName = (destinationVenue?.name?.trim() || toVenueId).toUpperCase()
+      return NextResponse.json(
+        { error: `CLOCK ALREADY EXISTS AT ${destinationName}`, code: 'DUPLICATE_CLOCK' },
+        { status: 409 },
+      )
+    }
+    console.error('Clock transfer failed:', error)
+    return NextResponse.json({ error: 'TRANSFER FAILED' }, { status: 500 })
+  }
+}

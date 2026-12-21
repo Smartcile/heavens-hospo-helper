@@ -29,6 +29,7 @@ interface TeamClientProps {
   canViewLicences?: boolean
   canEditLicences?: boolean
   canManageWorkerProfiles?: boolean
+  canTransfer?: boolean
   canViewHiddenPay?: boolean
 }
 
@@ -46,6 +47,7 @@ export function TeamClient({
   canViewLicences = false,
   canEditLicences = false,
   canManageWorkerProfiles = false,
+  canTransfer = false,
   canViewHiddenPay,
 }: TeamClientProps) {
   const router = useRouter()
@@ -104,7 +106,12 @@ export function TeamClient({
           />
         )}
         {tab === 'clocks' && (
-          <ClocksClient {...venueProps} venueToday={venueToday} initialStaffId={initialStaffId} />
+          <ClocksClient
+            {...venueProps}
+            venueToday={venueToday}
+            initialStaffId={initialStaffId}
+            canTransfer={canTransfer}
+          />
         )}
         {tab === 'breaches' && <BreachNoticesPanel {...venueProps} />}
         {tab === 'staff-breaches' && (

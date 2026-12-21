@@ -8,6 +8,7 @@ import { requireScopedVenueId } from '@/lib/venue-scope'
 import { shiftDay } from '@/lib/date-nav'
 import { zonedTimeToUtc } from '@/lib/weather'
 import { isOperationalWorkProfile } from '@/lib/staff-profile'
+import { loadClockRosterWarnings } from '@/lib/clock-roster.server'
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/
 
@@ -21,6 +22,7 @@ const staffSelect = {
   select: {
     firstName: true,
     lastName: true,
+    workProfile: true,
     department: { select: { name: true } },
     positions: { select: { position: { select: { id: true, name: true, colour: true } } } },
   },
@@ -95,6 +97,31 @@ export async function GET(req: NextRequest) {
     orderBy: { clockIn: 'desc' },
     take: Math.min(limit, 2000),
   })
+
+  // Advisory roster warning (#542) — only for the Clocks list (not the
+  // active-only calendar lookup or the deleted-history view). Enrichment is
+  // best-effort: a failure never breaks the clocks response.
+  if (!activeOnly && !showDeleted && sessions.length > 0) {
+    try {
+      const warnings = await loadClockRosterWarnings({
+        venueId,
+        sessions: sessions.map((row) => ({
+          id: row.id,
+          staffId: row.staffId,
+          clockIn: row.clockIn,
+          clockOut: row.clockOut,
+        })),
+      })
+      return NextResponse.json(
+        sessions.map((row) => ({
+          ...row,
+          rosterWarning: warnings.get(row.id) ?? null,
+        })),
+      )
+    } catch {
+      return NextResponse.json(sessions)
+    }
+  }
 
   return NextResponse.json(sessions)
 }
