@@ -85,6 +85,13 @@ describe('Google adapter', () => {
     expect(result.reviews).toHaveLength(0)
   })
 
+  it('prefers BLOCKED over an empty reviews container on a consent page', () => {
+    const html = `<!doctype html><html><head><title>Before you continue to Google</title>
+      <script type="application/ld+json">{"@type":"Restaurant","name":"A","review":[]}</script>
+      </head><body>We use cookies and data.</body></html>`
+    expect(parse(html).status).toBe('BLOCKED')
+  })
+
   it('classifies a JavaScript-only Maps shell as LAYOUT', () => {
     const result = parse(GOOGLE_JS_SHELL_FIXTURE)
     expect(result.status).toBe('LAYOUT')

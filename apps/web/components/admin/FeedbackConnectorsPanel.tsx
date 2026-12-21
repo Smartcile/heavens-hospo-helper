@@ -68,6 +68,12 @@ function emptyCard(source: FeedbackConnectorSource): ConnectorCardState {
   }
 }
 
+function emptyCards(): Record<FeedbackConnectorSource, ConnectorCardState> {
+  const out = {} as Record<FeedbackConnectorSource, ConnectorCardState>
+  for (const source of CONNECTOR_SOURCES) out[source] = emptyCard(source)
+  return out
+}
+
 function cardsFromResponse(response: ConnectorsResponse): Record<FeedbackConnectorSource, ConnectorCardState> {
   const out = {} as Record<FeedbackConnectorSource, ConnectorCardState>
   for (const source of CONNECTOR_SOURCES) {
@@ -108,11 +114,7 @@ export function FeedbackConnectorsPanel({
 }) {
   const initialVenue = venueId || venues[0]?.id || ''
   const [selectedVenue, setSelectedVenue] = useState(initialVenue)
-  const [cards, setCards] = useState<Record<FeedbackConnectorSource, ConnectorCardState>>(() => {
-    const out = {} as Record<FeedbackConnectorSource, ConnectorCardState>
-    for (const source of CONNECTOR_SOURCES) out[source] = emptyCard(source)
-    return out
-  })
+  const [cards, setCards] = useState<Record<FeedbackConnectorSource, ConnectorCardState>>(emptyCards)
   const [notice, setNotice] = useState(CONNECTOR_UNOFFICIAL_NOTICE)
   const [resdiaryNote, setResdiaryNote] = useState(RESDIARY_CSV_ONLY_NOTE)
   const [recentRuns, setRecentRuns] = useState<RecentRun[]>([])
@@ -130,12 +132,10 @@ export function FeedbackConnectorsPanel({
   const load = useCallback(async (venue: string) => {
     if (!venue) {
       setLoading(false)
-      setCards(() => {
-        const out = {} as Record<FeedbackConnectorSource, ConnectorCardState>
-        for (const source of CONNECTOR_SOURCES) out[source] = emptyCard(source)
-        return out
-      })
+      setCards(emptyCards())
       setRecentRuns([])
+      setCardMessages({})
+      setCardErrors({})
       setError('SELECT A VENUE TO CONFIGURE SOURCES')
       return
     }
@@ -146,6 +146,9 @@ export function FeedbackConnectorsPanel({
       const data = (await res.json().catch(() => ({}))) as ConnectorsResponse
       if (!res.ok) {
         setError(data.error ?? 'COULD NOT LOAD SOURCES')
+        // Never leave the previous venue's connector ids/URLs on screen.
+        setCards(emptyCards())
+        setRecentRuns([])
         return
       }
       setCards(cardsFromResponse(data))
@@ -154,12 +157,20 @@ export function FeedbackConnectorsPanel({
       setRecentRuns(Array.isArray(data.recentRuns) ? data.recentRuns : [])
     } catch {
       setError('COULD NOT CONNECT - TRY AGAIN')
+      setCards(emptyCards())
+      setRecentRuns([])
     } finally {
       setLoading(false)
     }
   }, [])
 
   useEffect(() => {
+    // Clear the previous venue's cards/messages immediately on venue switch
+    // (and before the first load) so stale connector ids are never actionable.
+    setCards(emptyCards())
+    setRecentRuns([])
+    setCardMessages({})
+    setCardErrors({})
     void load(selectedVenue)
   }, [load, selectedVenue])
 

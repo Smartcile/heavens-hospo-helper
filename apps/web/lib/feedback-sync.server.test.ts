@@ -229,6 +229,36 @@ describe('syncFeedbackConnector — insert-only idempotency', () => {
     expect(mocks.logSync.mock.calls[0][0].detail.warnings).toBe(1)
   })
 
+  it('skips existing reviews without consuming the 100-created cap', async () => {
+    const reviews = Array.from({ length: 105 }, (_, index) => ({
+      id: `dc-${index}`,
+      author: `Guest ${index}`,
+      rating: 5,
+      date: '2026-12-01',
+      text: `Review number ${index}`,
+    }))
+    mocks.prisma.feedbackItem.findMany.mockResolvedValue(
+      reviews.slice(0, 100).map((review) => ({ idempotencyKey: `DISHCULT:ext:${review.id}` })),
+    )
+    const fetchImpl = okFetch(JSON.stringify({ reviews }))
+
+    const result = await syncFeedbackConnector({ connectorId: 'c1', now: NOW, fetchImpl })
+
+    expect(result.status).toBe('SUCCESS')
+    expect(result.fetched).toBe(105)
+    expect(result.created).toBe(5)
+    expect(result.skipped).toBe(100)
+    expect(result.warnings).toBe(0)
+    expect(mocks.prisma.feedbackItem.create).toHaveBeenCalledTimes(5)
+    expect(mocks.prisma.feedbackItem.create.mock.calls.map((call) => call[0].data.idempotencyKey)).toEqual([
+      'DISHCULT:ext:dc-100',
+      'DISHCULT:ext:dc-101',
+      'DISHCULT:ext:dc-102',
+      'DISHCULT:ext:dc-103',
+      'DISHCULT:ext:dc-104',
+    ])
+  })
+
   it('does not create the same review twice when the same source repeats within a run', async () => {
     const review = { id: 'dc-dup', author: 'A', rating: 4, date: '2026-12-01', text: 'Nice' }
     const fetchImpl = okFetch(JSON.stringify({ reviews: [review, { ...review }] }))
@@ -337,6 +367,38 @@ describe('syncFeedbackConnector — upstream failure handling', () => {
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 
+  it('cancels discarded response bodies on rejected statuses and redirects', async () => {
+    const errorCancel = vi.fn(async () => {})
+    const errorRes = {
+      status: 403,
+      ok: false,
+      headers: new Headers(),
+      body: { cancel: errorCancel },
+    } as unknown as Response
+    const errorResult = await syncFeedbackConnector({
+      connectorId: 'c1',
+      now: NOW,
+      fetchImpl: vi.fn(async () => errorRes),
+    })
+    expect(errorResult.status).toBe('ERROR')
+    expect(errorCancel).toHaveBeenCalledTimes(1)
+
+    const redirectCancel = vi.fn(async () => {})
+    const redirectRes = {
+      status: 302,
+      ok: false,
+      headers: new Headers({ location: 'https://evil.example/x' }),
+      body: { cancel: redirectCancel },
+    } as unknown as Response
+    const redirectResult = await syncFeedbackConnector({
+      connectorId: 'c1',
+      now: NOW,
+      fetchImpl: vi.fn(async () => redirectRes),
+    })
+    expect(redirectResult).toMatchObject({ status: 'ERROR', errorCode: 'REDIRECT' })
+    expect(redirectCancel).toHaveBeenCalledTimes(1)
+  })
+
   it('blocks redirects that leave the per-source allowlist and follows allowlisted ones', async () => {
     const blockedFetch = vi
       .fn()
@@ -395,6 +457,18 @@ describe('syncFeedbackConnector — claim, schedule and disabled state', () => {
     const fetchImpl = vi.fn()
     const result = await syncFeedbackConnector({ connectorId: 'c1', now: NOW, force: true, fetchImpl })
     expect(result).toMatchObject({ status: 'SKIPPED', reason: 'DISABLED' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('reports the actual source for an unsupported connector and never fetches', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue({
+      ...DISHCULT_CONNECTOR,
+      source: 'RESDIARY',
+      config: { url: 'https://dishcult.com/restaurant/a' },
+    })
+    const fetchImpl = vi.fn()
+    const result = await syncFeedbackConnector({ connectorId: 'c1', now: NOW, force: true, fetchImpl })
+    expect(result).toMatchObject({ status: 'SKIPPED', reason: 'UNSUPPORTED SOURCE', source: 'RESDIARY' })
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 

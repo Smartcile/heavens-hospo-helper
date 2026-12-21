@@ -158,8 +158,8 @@ export function parseGooglePage(input: FeedbackParseInput): FeedbackParseResult 
     return { status: 'OK', ...built }
   }
 
-  if (sawEmptyContainer) return { status: 'OK', reviews: [], warnings: [] }
   if (looksLikeChallengePage(text)) return blockedParseResult()
+  if (sawEmptyContainer) return { status: 'OK', reviews: [], warnings: [] }
   return layoutParseResult('GOOGLE MAPS PAGE DID NOT INCLUDE REVIEWS IN PLAIN HTML - USE CSV IMPORT')
 }
 

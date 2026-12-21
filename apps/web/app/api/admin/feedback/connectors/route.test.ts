@@ -251,7 +251,13 @@ describe('PUT /api/admin/feedback/connectors', () => {
       }),
     )
     const changed = prisma.feedbackConnector.upsert.mock.calls[0][0].update
-    expect(changed).toMatchObject({ consecutiveFailures: 0, nextAttemptAt: null, lastError: null })
+    expect(changed).toMatchObject({
+      consecutiveFailures: 0,
+      nextAttemptAt: null,
+      lastError: null,
+      lastStatus: null,
+      lastResult: 'DBNULL',
+    })
 
     vi.clearAllMocks()
     prisma.feedbackConnector.findUnique.mockResolvedValue({
@@ -271,6 +277,8 @@ describe('PUT /api/admin/feedback/connectors', () => {
     const unchanged = prisma.feedbackConnector.upsert.mock.calls[0][0].update
     expect(unchanged.consecutiveFailures).toBeUndefined()
     expect(unchanged.nextAttemptAt).toBeUndefined()
+    expect(unchanged.lastStatus).toBeUndefined()
+    expect(unchanged.lastResult).toBeUndefined()
     expect(unchanged.isEnabled).toBe(false)
   })
 })

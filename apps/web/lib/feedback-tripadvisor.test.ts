@@ -72,6 +72,13 @@ describe('TripAdvisor adapter', () => {
     expect(result.reviews).toHaveLength(0)
   })
 
+  it('prefers BLOCKED over an empty reviews container on a challenge page', () => {
+    const html = `<!doctype html><html><head><title>Access Denied</title>
+      <script type="application/ld+json">{"@type":"Restaurant","name":"A","review":[]}</script>
+      </head><body>Verify you are human.</body></html>`
+    expect(parse(html).status).toBe('BLOCKED')
+  })
+
   it('classifies a property shell without review cards as LAYOUT', () => {
     const result = parse(TRIPADVISOR_LAYOUT_FIXTURE)
     expect(result.status).toBe('LAYOUT')

@@ -31,11 +31,7 @@ import {
   type ConnectorSyncCounts,
   type FeedbackConnectorSource,
 } from '@/lib/feedback-connectors'
-import type {
-  FeedbackAdapter,
-  FeedbackAdapterErrorCode,
-  NormalisedReview,
-} from '@/lib/feedback-adapter'
+import type { FeedbackAdapter, FeedbackAdapterErrorCode } from '@/lib/feedback-adapter'
 import { dishcultAdapter } from '@/lib/feedback-dishcult'
 import { googleAdapter } from '@/lib/feedback-google'
 import { tripadvisorAdapter } from '@/lib/feedback-tripadvisor'
@@ -66,7 +62,8 @@ export type FeedbackSyncStatus = 'SUCCESS' | 'ERROR' | 'SKIPPED'
 export interface FeedbackConnectorSyncResult {
   connectorId: string
   venueId: string
-  source: FeedbackConnectorSource
+  /** Actual connector source (may be non-auto for an unsupported-source skip). */
+  source: string
   status: FeedbackSyncStatus
   reason?: string
   fetched: number
@@ -223,6 +220,15 @@ async function readBodyCapped(
   return { ok: true, text }
 }
 
+/** Drain/cancel a response body we are not going to read (redirect/error paths). */
+async function discardResponseBody(res: Response): Promise<void> {
+  try {
+    await res.body?.cancel?.()
+  } catch {
+    // Ignore body cancel errors — the response is being discarded anyway.
+  }
+}
+
 async function fetchConnectorPage(args: {
   source: FeedbackConnectorSource
   url: string
@@ -273,26 +279,32 @@ async function fetchConnectorPage(args: {
       if ([301, 302, 303, 307, 308].includes(res.status)) {
         const location = res.headers?.get?.('location') ?? null
         if (!location) {
+          await discardResponseBody(res)
           return { ok: false, code: 'REDIRECT', error: 'REDIRECT - REDIRECT WITHOUT A LOCATION HEADER' }
         }
         if (hop === FEEDBACK_SYNC_MAX_REDIRECTS) {
+          await discardResponseBody(res)
           return { ok: false, code: 'REDIRECT', error: 'REDIRECT - TOO MANY REDIRECTS' }
         }
         let nextUrl: string
         try {
           nextUrl = new URL(location, currentUrl).toString()
         } catch {
+          await discardResponseBody(res)
           return { ok: false, code: 'REDIRECT', error: 'REDIRECT - INVALID LOCATION HEADER' }
         }
         const redirectCheck = validateConnectorRedirectUrl(args.source, nextUrl)
         if (!redirectCheck.ok) {
+          await discardResponseBody(res)
           return { ok: false, code: 'REDIRECT', error: `REDIRECT BLOCKED - ${redirectCheck.error}` }
         }
+        await discardResponseBody(res)
         currentUrl = redirectCheck.url
         continue
       }
 
       if (res.status === 429) {
+        await discardResponseBody(res)
         return {
           ok: false,
           code: 'HTTP',
@@ -301,21 +313,26 @@ async function fetchConnectorPage(args: {
         }
       }
       if (res.status === 401 || res.status === 403) {
+        await discardResponseBody(res)
         return { ok: false, code: 'HTTP', error: `HTTP ${res.status} - SOURCE REFUSED THE REQUEST` }
       }
       if (res.status >= 500) {
+        await discardResponseBody(res)
         return { ok: false, code: 'HTTP', error: `HTTP ${res.status} - SOURCE ERROR` }
       }
       if (!res.ok) {
+        await discardResponseBody(res)
         return { ok: false, code: 'HTTP', error: `HTTP ${res.status} - SOURCE REQUEST FAILED` }
       }
 
       const contentLength = Number(res.headers?.get?.('content-length') ?? '')
       if (Number.isFinite(contentLength) && contentLength > args.maxBytes) {
+        await discardResponseBody(res)
         return { ok: false, code: 'TOO_LARGE', error: 'TOO_LARGE - RESPONSE EXCEEDS THE SIZE LIMIT' }
       }
       const read = await readBodyCapped(res, args.maxBytes)
       if (!read.ok) {
+        await discardResponseBody(res)
         return { ok: false, code: 'TOO_LARGE', error: 'TOO_LARGE - RESPONSE EXCEEDS THE SIZE LIMIT' }
       }
       if (!read.text.trim()) {
@@ -358,7 +375,7 @@ async function claimConnector(connector: ConnectorRowLike, now: Date, force: boo
 
 function baseResult(
   connector: ConnectorRowLike,
-  source: FeedbackConnectorSource,
+  source: string,
   status: FeedbackSyncStatus,
   extra: Partial<FeedbackConnectorSyncResult> = {},
 ): FeedbackConnectorSyncResult {
@@ -503,7 +520,9 @@ export async function syncFeedbackConnector(
   if (!connector) throw new Error('FEEDBACK CONNECTOR NOT FOUND')
 
   if (!isConnectorSource(connector.source)) {
-    return baseResult(connector as ConnectorRowLike, 'DISHCULT', 'SKIPPED', { reason: 'UNSUPPORTED SOURCE' })
+    return baseResult(connector as ConnectorRowLike, connector.source, 'SKIPPED', {
+      reason: 'UNSUPPORTED SOURCE',
+    })
   }
   const source = connector.source
   if (connector.deletedAt) return recordSkipped(connector, source, 'DELETED')
@@ -574,12 +593,6 @@ export async function syncFeedbackConnector(
 
     const warnings = [...parsed.warnings]
     const allReviews = parsed.reviews
-    const reviews: NormalisedReview[] = allReviews.slice(0, FEEDBACK_SYNC_MAX_ITEMS)
-    if (allReviews.length > FEEDBACK_SYNC_MAX_ITEMS) {
-      warnings.push(
-        `ROW CAP - ONLY THE FIRST ${FEEDBACK_SYNC_MAX_ITEMS} OF ${allReviews.length} REVIEWS PROCESSED`,
-      )
-    }
 
     const existingRows = await prisma.feedbackItem.findMany({
       where: { venueId: connector.venueId },
@@ -591,12 +604,19 @@ export async function syncFeedbackConnector(
     const seenKeys = new Set<string>()
     let created = 0
     let skipped = 0
+    let deferred = 0
 
-    for (const review of reviews) {
+    for (const review of allReviews) {
       const key = review.idempotencyKey
       const normalised = normaliseImportKey(key)
       if (!key || existingKeys.has(normalised) || seenKeys.has(normalised)) {
         skipped += 1
+        continue
+      }
+      // The per-run cap applies to NEW rows: skips/de-dupes never consume it,
+      // so a stable page with >100 reviews can catch up across runs.
+      if (created >= FEEDBACK_SYNC_MAX_ITEMS) {
+        deferred += 1
         continue
       }
       seenKeys.add(normalised)
@@ -643,6 +663,12 @@ export async function syncFeedbackConnector(
         }
         throw error
       }
+    }
+
+    if (deferred > 0) {
+      warnings.push(
+        `ROW CAP - ONLY THE FIRST ${FEEDBACK_SYNC_MAX_ITEMS} NEW REVIEWS CREATED; ${deferred} DEFERRED TO THE NEXT RUN`,
+      )
     }
 
     const counts: ConnectorSyncCounts = {

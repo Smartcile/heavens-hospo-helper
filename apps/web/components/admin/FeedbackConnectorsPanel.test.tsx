@@ -256,5 +256,30 @@ describe('FeedbackConnectorsPanel (SOURCES)', () => {
       const urls = fetchMock.mock.calls.map((call) => String(call[0]))
       expect(urls.some((url) => url.includes('/api/admin/feedback/connectors?venueId=v2'))).toBe(true)
     })
+    const dishcult = screen.getByTestId('feedback-connector-DISHCULT')
+    expect((within(dishcult).getByLabelText('DISHCULT URL') as HTMLInputElement).value).toBe('')
+  })
+
+  it('clears the previous venue cards when the new venue load fails', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('venueId=v2')) return json({ error: 'FORBIDDEN' }, 403)
+      return json(connectorsPayload())
+    })
+
+    render(<FeedbackConnectorsPanel venueId="v1" venues={VENUES} role="ADMIN" />)
+    const initial = await screen.findByTestId('feedback-connector-DISHCULT')
+    expect((within(initial).getByLabelText('DISHCULT URL') as HTMLInputElement).value).toBe(
+      'https://dishcult.com/restaurant/akarana/reviews',
+    )
+    expect((within(initial).getByRole('button', { name: 'SYNC NOW' }) as HTMLButtonElement).disabled).toBe(false)
+
+    fireEvent.change(screen.getByLabelText('SOURCES VENUE'), { target: { value: 'v2' } })
+
+    expect((await screen.findByRole('alert')).textContent).toContain('FORBIDDEN')
+    const cleared = screen.getByTestId('feedback-connector-DISHCULT')
+    expect((within(cleared).getByLabelText('DISHCULT URL') as HTMLInputElement).value).toBe('')
+    expect((within(cleared).getByRole('button', { name: 'SYNC NOW' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(within(cleared).queryByText('LAST ERROR: HTTP 403 - SOURCE REFUSED THE REQUEST')).toBeNull()
   })
 })

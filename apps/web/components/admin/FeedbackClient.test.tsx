@@ -346,6 +346,7 @@ describe('FeedbackClient (inbox)', () => {
     expect(screen.queryByLabelText('VENUE FILTER')).toBeNull()
     expect(screen.queryByRole('button', { name: '+ ADD FEEDBACK' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'IMPORT CSV' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'SOURCES' })).toBeNull()
     expect(String(fetchMock.mock.calls[0][0])).toContain('venueId=v1')
   })
 

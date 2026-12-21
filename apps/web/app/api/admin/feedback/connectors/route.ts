@@ -128,7 +128,15 @@ export async function PUT(req: NextRequest) {
       : Prisma.DbNull,
     isEnabled,
     deletedAt: null,
-    ...(urlChanged ? { consecutiveFailures: 0, nextAttemptAt: null, lastError: null } : {}),
+    ...(urlChanged
+      ? {
+          consecutiveFailures: 0,
+          nextAttemptAt: null,
+          lastError: null,
+          lastStatus: null,
+          lastResult: Prisma.DbNull,
+        }
+      : {}),
   }
 
   const row = await prisma.feedbackConnector.upsert({

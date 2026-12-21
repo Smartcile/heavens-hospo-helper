@@ -263,8 +263,8 @@ export function parseTripAdvisorPage(input: FeedbackParseInput): FeedbackParseRe
     return { status: 'OK', ...built }
   }
 
-  if (sawEmptyContainer) return { status: 'OK', reviews: [], warnings: [] }
   if (looksLikeChallengePage(text)) return blockedParseResult()
+  if (sawEmptyContainer) return { status: 'OK', reviews: [], warnings: [] }
   return layoutParseResult('TRIPADVISOR PAGE DID NOT INCLUDE RECOGNISED REVIEWS - USE CSV IMPORT')
 }
 

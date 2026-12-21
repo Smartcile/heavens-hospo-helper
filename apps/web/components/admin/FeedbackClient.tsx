@@ -199,6 +199,10 @@ export function FeedbackClient({
       }),
     ),
   ]
+  // SOURCES reuses the IMPORT CSV grant server-side; hide both the tab and
+  // panel for view-only users so they never hit a 403 connectors panel.
+  const showingSources = tab === 'SOURCES' && permissions.canImport
+  const showingInbox = tab === 'INBOX' || (tab === 'SOURCES' && !permissions.canImport)
 
   return (
     <div className="space-y-4">
@@ -210,7 +214,7 @@ export function FeedbackClient({
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {role === 'ADMIN' && venues.length > 1 && tab !== 'SOURCES' && (
+          {role === 'ADMIN' && venues.length > 1 && !showingSources && (
             <Select
               label="VENUE"
               aria-label="VENUE FILTER"
@@ -224,7 +228,7 @@ export function FeedbackClient({
           )}
           <Button
             size="sm"
-            variant={tab === 'INBOX' ? 'primary' : 'ghost'}
+            variant={showingInbox ? 'primary' : 'ghost'}
             onClick={() => {
               setSelectedId(null)
               setTab('INBOX')
@@ -235,13 +239,15 @@ export function FeedbackClient({
           <Button size="sm" variant={tab === 'REPORTS' ? 'primary' : 'ghost'} onClick={() => setTab('REPORTS')}>
             REPORTS
           </Button>
-          <Button size="sm" variant={tab === 'SOURCES' ? 'primary' : 'ghost'} onClick={() => setTab('SOURCES')}>
-            SOURCES
-          </Button>
+          {permissions.canImport && (
+            <Button size="sm" variant={tab === 'SOURCES' ? 'primary' : 'ghost'} onClick={() => setTab('SOURCES')}>
+              SOURCES
+            </Button>
+          )}
         </div>
       </div>
 
-      {tab === 'SOURCES' ? (
+      {showingSources ? (
         <FeedbackConnectorsPanel
           venueId={role === 'ADMIN' ? (venueFilter === 'all' ? '' : venueFilter) : venueId}
           venues={venues}

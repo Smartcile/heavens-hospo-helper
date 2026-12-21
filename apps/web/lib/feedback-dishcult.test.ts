@@ -85,11 +85,60 @@ describe('DishCult adapter', () => {
     })
   })
 
+  it('does not treat generic JSON arrays / API error bodies as an empty review list', () => {
+    const nonReviews: unknown[] = [
+      { restaurant: { name: 'Akarana', tags: [] } },
+      { data: { items: [] } },
+      { errors: [{ code: 'RATE_LIMITED' }] },
+      { restaurant: { photos: [{ url: 'x' }] } },
+      { success: false, error: 'Rate limit exceeded' },
+      { data: { items: [{ id: 'x', name: 'y' }] } },
+      { reviews: [{ url: 'https://dishcult.com/photo.jpg' }] },
+      { comments: ['great'] },
+      [],
+    ]
+    for (const shape of nonReviews) {
+      const result = parse(JSON.stringify(shape))
+      expect(result.status, JSON.stringify(shape)).toBe('LAYOUT')
+      expect(result.reviews).toHaveLength(0)
+    }
+  })
+
+  it('still accepts a valid review under a review-like container key', () => {
+    const result = parse(
+      JSON.stringify({
+        data: {
+          reviews: [
+            {
+              id: 'dc-ok-1',
+              author: 'Jane',
+              rating: 5,
+              date: '2026-12-01',
+              text: 'Very good',
+            },
+          ],
+        },
+      }),
+    )
+    expect(result.status).toBe('OK')
+    expect(result.reviews).toHaveLength(1)
+    expect(result.reviews[0].externalId).toBe('dc-ok-1')
+  })
+
   it('classifies a bot/consent page as BLOCKED, never zero reviews', () => {
     const result = parse(DISHCULT_CHALLENGE_FIXTURE)
     expect(result.status).toBe('BLOCKED')
     expect(result.reviews).toHaveLength(0)
     expect(result.error).toBeTruthy()
+  })
+
+  it('prefers BLOCKED over an empty reviews container on a challenge page', () => {
+    const html = `<!doctype html><html><head><title>Just a moment...</title>
+      <script type="application/ld+json">{"@type":"Restaurant","name":"Akarana","review":[]}</script>
+      </head><body>Checking your browser... CAPTCHA required.</body></html>`
+    expect(parse(html).status).toBe('BLOCKED')
+    const json = JSON.stringify({ reviews: [], error: 'CAPTCHA required' })
+    expect(parse(json).status).toBe('BLOCKED')
   })
 
   it('classifies an unrecognised page as LAYOUT, never zero reviews', () => {

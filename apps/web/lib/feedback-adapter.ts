@@ -237,9 +237,9 @@ function typeIncludesReview(value: unknown): boolean {
 
 /**
  * Recursively collect Review objects from JSON-LD / embedded JSON. Also
- * reports `sawContainer` when an explicit `review` / `reviews` array exists
- * (even empty) so a genuinely empty collection can be distinguished from a
- * layout change.
+ * reports `sawContainer` only for an explicit empty `review` / `reviews` array
+ * so a genuinely empty collection can be distinguished from a layout change;
+ * non-empty containers only contribute review-like items (or @type Review).
  */
 export function collectJsonReviews(
   payload: unknown,
@@ -261,11 +261,16 @@ export function collectJsonReviews(
     }
     for (const key of ['review', 'reviews']) {
       const container = node[key]
-      if (Array.isArray(container)) {
+      if (!Array.isArray(container)) continue
+      if (container.length === 0) {
+        // Explicit empty container under a review key (not a generic empty array).
         sawContainer = true
-        for (const entry of container) {
-          if (isRecord(entry) && reviews.length < max) reviews.push(entry)
-        }
+        continue
+      }
+      for (const entry of container) {
+        if (reviews.length >= max) break
+        if (!isRecord(entry)) continue
+        if (typeIncludesReview(entry['@type']) || looksLikeReviewItem(entry)) reviews.push(entry)
       }
     }
     for (const [key, value] of Object.entries(node)) {
@@ -277,54 +282,105 @@ export function collectJsonReviews(
   return { reviews, sawContainer }
 }
 
+/** Only explicit review-like keys count as list containers. */
+const REVIEW_LIST_KEYS = new Set([
+  'reviews',
+  'reviewlist',
+  'review_list',
+  'ratings',
+  'comments',
+  'feedback',
+])
+
+/** Any one of these keys on an item marks it as review-like (not e.g. a photo/tag). */
+const REVIEW_ITEM_SIGNAL_KEYS = new Set([
+  'body',
+  'text',
+  'reviewbody',
+  'reviewtext',
+  'content',
+  'review',
+  'comment',
+  'commenttext',
+  'message',
+  'description',
+  'quote',
+  'excerpt',
+  'rating',
+  'ratingvalue',
+  'reviewrating',
+  'score',
+  'stars',
+  'overall',
+  'overallrating',
+  'ratings',
+  'date',
+  'datepublished',
+  'publishedat',
+  'createdat',
+  'reviewdate',
+  'author',
+  'authorname',
+  'reviewer',
+  'reviewername',
+  'user',
+  'username',
+  'customer',
+])
+
+function looksLikeReviewItem(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false
+  return Object.keys(value).some((key) => REVIEW_ITEM_SIGNAL_KEYS.has(key.toLowerCase()))
+}
+
+function reviewRecordsOrNull(
+  arr: unknown[],
+  requireSignal: boolean,
+): Record<string, unknown>[] | null {
+  const records = arr.filter(isRecord)
+  if (records.length === 0) return null
+  if (requireSignal && !records.some(looksLikeReviewItem)) return null
+  return records
+}
+
 /**
- * Find a review list in a generic JSON payload (DishCult endpoint). Searches
- * known collection keys and common wrappers, bounded by depth.
+ * Find a review list in a generic JSON payload (DishCult endpoint). Only
+ * explicit review-like keys (`reviews`, `reviewList`, `ratings`, `comments`,
+ * `feedback`) count as containers; generic payloads like `{ data: { items: [] } }`,
+ * `{ errors: [...] }` or arbitrary photo/tag arrays are NOT reviews and return
+ * `found: false` so the adapter reports LAYOUT instead of a false 0 reviews.
+ * An empty array under a review-like key is an explicit empty list; a
+ * non-empty list must contain at least one review-like item.
  */
 export function findJsonReviewList(
   payload: unknown,
   options: { max?: number } = {},
 ): { found: boolean; items: Record<string, unknown>[] } {
   const max = options.max ?? 200
-  const listKeys = new Set([
-    'reviews',
-    'reviewlist',
-    'ratings',
-    'comments',
-    'feedback',
-    'items',
-    'results',
-    'data',
-    'payload',
-    'place',
-    'restaurant',
-    'content',
-  ])
-  const isReviewList = (arr: unknown[]): boolean =>
-    arr.length === 0 || arr.some((entry) => isRecord(entry))
-
   const visit = (node: unknown, depth: number): { found: boolean; items: Record<string, unknown>[] } | null => {
     if (depth > 5) return null
     if (Array.isArray(node)) {
-      if (!isReviewList(node)) return null
-      return {
-        found: true,
-        items: node.filter(isRecord).slice(0, max),
-      }
+      // A bare root array is only a review list when non-empty and review-like.
+      const records = reviewRecordsOrNull(node, true)
+      return records ? { found: true, items: records.slice(0, max) } : null
     }
     if (!isRecord(node)) return null
     for (const [key, value] of Object.entries(node)) {
-      if (!listKeys.has(key.toLowerCase())) continue
-      if (Array.isArray(value) && isReviewList(value)) {
-        return { found: true, items: value.filter(isRecord).slice(0, max) }
+      if (!REVIEW_LIST_KEYS.has(key.toLowerCase())) continue
+      if (Array.isArray(value)) {
+        if (value.length === 0) return { found: true, items: [] }
+        const records = reviewRecordsOrNull(value, true)
+        if (records) return { found: true, items: records.slice(0, max) }
+        continue
       }
       if (isRecord(value)) {
         const nested = visit(value, depth + 1)
         if (nested) return nested
       }
     }
+    // Walk object wrappers (data/restaurant/payload/...) but never arbitrary arrays.
     for (const value of Object.values(node)) {
-      if (isRecord(value) || Array.isArray(value)) {
+      if (isRecord(value)) {
         const nested = visit(value, depth + 1)
         if (nested) return nested
       }

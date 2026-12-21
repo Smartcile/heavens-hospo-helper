@@ -25,7 +25,7 @@ import {
 } from '@/lib/feedback-adapter'
 import { cleanFeedbackLine, parseFeedbackSubscores } from '@/lib/feedback'
 
-function parseJsonPayload(payload: unknown, pageUrl: string): FeedbackParseResult | null {
+function parseJsonPayload(payload: unknown, pageUrl: string, rawText: string): FeedbackParseResult | null {
   const collected = collectJsonReviews(payload, { max: 200 })
   if (collected.reviews.length > 0) {
     const built = collectReviews(
@@ -33,6 +33,9 @@ function parseJsonPayload(payload: unknown, pageUrl: string): FeedbackParseResul
     )
     return { status: 'OK', ...built }
   }
+  // A challenge/consent page can still carry an empty reviews container — it
+  // must be reported as BLOCKED, never as a healthy 0-review success.
+  if (looksLikeChallengePage(rawText)) return blockedParseResult()
   if (collected.sawContainer) return { status: 'OK', reviews: [], warnings: [] }
 
   const list = findJsonReviewList(payload, { max: 200 })
@@ -103,8 +106,8 @@ function parseHtml(text: string, pageUrl: string): FeedbackParseResult {
     return { status: 'OK', ...built }
   }
 
-  if (sawEmptyContainer) return { status: 'OK', reviews: [], warnings: [] }
   if (looksLikeChallengePage(text)) return blockedParseResult()
+  if (sawEmptyContainer) return { status: 'OK', reviews: [], warnings: [] }
   return layoutParseResult('DISHCULT')
 }
 
@@ -116,7 +119,7 @@ export function parseDishCultPage(input: FeedbackParseInput): FeedbackParseResul
   if (/^[\[{]/.test(trimmed)) {
     try {
       const payload = JSON.parse(trimmed)
-      const parsed = parseJsonPayload(payload, input.pageUrl)
+      const parsed = parseJsonPayload(payload, input.pageUrl, text)
       if (parsed) return parsed
       if (looksLikeChallengePage(text)) return blockedParseResult()
       return layoutParseResult('DISHCULT JSON SHAPE NOT RECOGNISED')
