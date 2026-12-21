@@ -53,6 +53,7 @@ export default async function TeamPage() {
       canViewLicences={resolveAccess(access, 'team.licences.view')}
       canEditLicences={resolveAccess(access, 'team.licences.edit')}
       canManageWorkerProfiles={resolveAccess(access, 'team.staff.access')}
+      canTransfer={resolveAccess(access, 'team.clocks.transfer')}
       canViewHiddenPay={await canViewHiddenPay(session, effectiveVenueId)}
     />
   )

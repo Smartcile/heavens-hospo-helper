@@ -275,6 +275,21 @@ describe('staff licences', () => {
   })
 })
 
+describe('clock transfer grant (#542)', () => {
+  it('adds team.clocks.transfer under team.clocks; OWNER inherits, other presets unchanged', () => {
+    expect(allPermissionKeys()).toContain('team.clocks.transfer')
+    expect(completeGrantSet(['team.clocks.transfer'])).toEqual(
+      expect.arrayContaining(['team.clocks.view', 'team.clocks.transfer']),
+    )
+    const owner = PERMISSION_PRESETS.find((p) => p.key === 'owner')
+    expect(owner?.keys).toContain('team.clocks.transfer')
+    for (const preset of PERMISSION_PRESETS.filter((p) => p.key !== 'owner')) {
+      expect(preset.keys).not.toContain('team.clocks.transfer')
+    }
+    expect(registryErrors()).toEqual([])
+  })
+})
+
 describe('feedback inbox grants (#536)', () => {
   it('has its own feedback area with view/triage/import/respond', () => {
     for (const key of [

@@ -1174,4 +1174,202 @@ describe('ClocksClient', () => {
     render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
     expect(await screen.findByText('MAIN BAR')).toBeDefined()
   })
+
+  it('shows roster warning badges, roster detail lines and filters exceptions (#542)', async () => {
+    const person = (firstName: string) => ({
+      ...row,
+      id: `tc-${firstName}`,
+      staff: { ...row.staff, firstName, lastName: 'PERSON' },
+    })
+    const notRostered = {
+      ...person('NOTROSTER'),
+      rosterWarning: { status: 'NOT_ROSTERED', scheduled: [] },
+    }
+    const otherVenue = {
+      ...person('OTHERVENUE'),
+      rosterWarning: {
+        status: 'SCHEDULED_AT_OTHER_VENUE',
+        scheduled: [
+          {
+            venueId: 'v2',
+            venueName: 'Events',
+            date: '2026-08-10',
+            startTime: '09:00',
+            endTime: '17:00',
+            positionName: 'BARISTA',
+          },
+        ],
+      },
+    }
+    const outsideHours = {
+      ...person('OUTSIDE'),
+      rosterWarning: {
+        status: 'OUTSIDE_ROSTERED_HOURS',
+        scheduled: [
+          {
+            venueId: 'v1',
+            venueName: 'Eatery',
+            date: '2026-08-10',
+            startTime: '09:00',
+            endTime: '17:00',
+            positionName: null,
+          },
+        ],
+      },
+    }
+    const rostered = {
+      ...person('ROSTERED'),
+      rosterWarning: {
+        status: 'OK',
+        scheduled: [
+          {
+            venueId: 'v1',
+            venueName: 'Eatery',
+            date: '2026-08-10',
+            startTime: '09:00',
+            endTime: '17:00',
+            positionName: 'BARISTA',
+          },
+        ],
+      },
+    }
+    const legacy = person('LEGACY')
+    mockFetch(routes([notRostered, otherVenue, outsideHours, rostered, legacy]))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findByText('NOTROSTER PERSON')
+    expect(screen.getByText('NOT ROSTERED')).toBeDefined()
+    expect(screen.getByText('ROSTERED: NONE')).toBeDefined()
+    expect(screen.getByText('SCHEDULED AT EVENTS')).toBeDefined()
+    expect(screen.getByText('ROSTERED: EVENTS 09:00–17:00 BARISTA')).toBeDefined()
+    expect(screen.getByText('OUTSIDE ROSTERED HOURS')).toBeDefined()
+    expect(screen.getByText('ROSTERED: EATERY 09:00–17:00')).toBeDefined()
+    expect(screen.getByText('ROSTERED: EATERY 09:00–17:00 BARISTA')).toBeDefined()
+    // A legacy row without a rosterWarning renders with no warning line.
+    expect(screen.getByText(/TOTAL ROWS: 5/)).toBeDefined()
+
+    fireEvent.click(screen.getByText('EXCEPTIONS'))
+    await waitFor(() => {
+      expect(screen.getByText(/TOTAL ROWS: 3/)).toBeDefined()
+      expect(screen.queryByText('ROSTERED PERSON')).toBeNull()
+      expect(screen.queryByText('LEGACY PERSON')).toBeNull()
+      expect(screen.getByText('NOTROSTER PERSON')).toBeDefined()
+    })
+    fireEvent.click(screen.getByText('EXCEPTIONS'))
+    await waitFor(() => {
+      expect(screen.getByText(/TOTAL ROWS: 5/)).toBeDefined()
+      expect(screen.getByText('ROSTERED PERSON')).toBeDefined()
+    })
+  })
+
+  it('hides the transfer action without canTransfer and on active clocks (#542)', async () => {
+    mockFetch(routes([row]))
+    const first = render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText('LIAM HEAVEN')
+    expect(screen.queryByText('TRANSFER')).toBeNull()
+    first.unmount()
+    vi.restoreAllMocks()
+
+    mockFetch(routes([{ ...row, isActive: true, clockOut: null }]))
+    render(
+      <ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" canTransfer />,
+    )
+    await screen.findByText('LIAM HEAVEN')
+    expect(screen.queryByText('TRANSFER')).toBeNull()
+  })
+
+  it('opens the transfer modal with linked destinations, role/rate preview, approval-reset warning and submits (#542)', async () => {
+    const approved = { ...row, approvalStatus: 'APPROVED' as const }
+    const fetchSpy = mockFetch({
+      ...routes([approved]),
+      '/api/admin/timeclock/transfer-targets': {
+        current: { positionId: 'p1', positionName: 'BARISTA', rate: 26 },
+        targets: [
+          {
+            id: 'v2',
+            name: 'EVENTS',
+            positionId: 'p2',
+            positionName: 'BARTENDER',
+            rate: 30,
+          },
+        ],
+      },
+      '/api/admin/timeclock/tc1/transfer': { ...approved, venueId: 'v2' },
+    })
+
+    render(
+      <ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" canTransfer />,
+    )
+    await screen.findByText('LIAM HEAVEN')
+    fireEvent.click(screen.getByText('TRANSFER'))
+
+    expect(await screen.findByText('TRANSFER CLOCK')).toBeDefined()
+    expect(
+      screen.getByText(/TRANSFERRING RESETS IT TO PENDING FOR THE DESTINATION MANAGER TO RE-APPROVE/),
+    ).toBeDefined()
+    const targetCall = fetchSpy.mock.calls
+      .map(([url]) => String(url))
+      .find((url) => url.includes('/api/admin/timeclock/transfer-targets?'))
+    expect(targetCall).toBeDefined()
+    const parsedTarget = new URL(`http://localhost${targetCall}`)
+    expect(parsedTarget.searchParams.get('venueId')).toBe('v1')
+    expect(parsedTarget.searchParams.get('clockId')).toBe('tc1')
+
+    const select = await screen.findByRole('combobox')
+    fireEvent.change(select, { target: { value: 'v2' } })
+    expect(await screen.findByText('BARTENDER')).toBeDefined()
+    expect(screen.getByText('$30.00')).toBeDefined()
+    expect(screen.getByText('$26.00')).toBeDefined()
+    expect(screen.getByText(/THE DESTINATION ROLE IS RE-RESOLVED/)).toBeDefined()
+
+    fireEvent.change(screen.getByPlaceholderText('e.g. CLOCKED AT WRONG VENUE'), {
+      target: { value: 'WRONG VENUE' },
+    })
+    fireEvent.click(screen.getByText('CONFIRM TRANSFER'))
+
+    await waitFor(() => {
+      expect(screen.queryByText('TRANSFER CLOCK')).toBeNull()
+      const postCall = fetchSpy.mock.calls.find(([url, init]) => {
+        const u = String(url)
+        return u.includes('/api/admin/timeclock/tc1/transfer') && (init as RequestInit)?.method === 'POST'
+      })
+      expect(postCall).toBeDefined()
+      expect(JSON.parse(String((postCall?.[1] as RequestInit).body))).toEqual({
+        toVenueId: 'v2',
+        reason: 'WRONG VENUE',
+      })
+      const localCalls = fetchSpy.mock.calls.filter(([url]) =>
+        String(url).includes('/api/admin/timeclock?'),
+      )
+      expect(localCalls.length).toBeGreaterThanOrEqual(2)
+    })
+  })
+
+  it('shows the server transfer error and keeps the modal open (#542)', async () => {
+    mockFetch({
+      ...routes([row]),
+      '/api/admin/timeclock/transfer-targets': {
+        current: { positionId: 'p1', positionName: 'BARISTA', rate: 25 },
+        targets: [{ id: 'v2', name: 'EVENTS', positionId: null, positionName: null, rate: 25 }],
+      },
+      '/api/admin/timeclock/tc1/transfer': reply(409, {
+        error: 'CLOCK ALREADY EXISTS AT EVENTS',
+        code: 'DUPLICATE_CLOCK',
+      }),
+    })
+
+    render(
+      <ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" canTransfer />,
+    )
+    await screen.findByText('LIAM HEAVEN')
+    fireEvent.click(screen.getByText('TRANSFER'))
+    await screen.findByText('TRANSFER CLOCK')
+    const select = await screen.findByRole('combobox')
+    fireEvent.change(select, { target: { value: 'v2' } })
+    fireEvent.click(screen.getByText('CONFIRM TRANSFER'))
+
+    expect(await screen.findByText('CLOCK ALREADY EXISTS AT EVENTS')).toBeDefined()
+    expect(screen.getByText('TRANSFER CLOCK')).toBeDefined()
+  })
 })

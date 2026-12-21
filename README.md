@@ -490,11 +490,26 @@ toward inventory deduction.
 Three **Roster & Pay** pages (**Admin → Team & Execution → Roster & Pay**) cover the
 staff-cost workflow end to end:
 
-**Staff Clocks** (`/admin/team?tab=clocks`) — a per-day table of every clock-in/out session:
+**Staff Clocks** (`/admin/team?tab=clocks`) - a per-day table of every clock-in/out session:
 TEAM MEMBER, ROLE, WHEN IN/OUT, BREAKS, TIME WORKED and RATE. Sessions arrive as
 **PENDING** and are **APPROVED / REJECTED** by a manager; only APPROVED, closed
 sessions count toward payroll. SHOW DELETED CLOCKS, VIEW EDITS (audit trail of every
 change), + ADD CLOCK for manual entries, and the same date navigation as Orders.
+Completed clocks can be **TRANSFERRED** to another linked venue with `team.clocks.transfer`
+(a live shared-SwiftPOS-family link or a live staff-sharing pair for that person; the
+manager needs access and the grant at both venues). The destination role is re-resolved
+from that venue's roster/rates, APPROVED/REJECTED sessions reset to PENDING for the
+destination manager to re-approve, inactive/deleted destinations, no staff access,
+duplicate SwiftPOS keys, closed/paid pay periods, ADMIN_ONLY/deleted staff and
+cross-family SwiftPOS moves are blocked with clear 409s, and the move is audited in VIEW
+EDITS as VENUE / POSITION / APPROVAL STATUS / TRANSFER REASON rows (SwiftPOS location
+snapshot and staff, times, breaks, notes and vendor id stay unchanged; transfer back is
+a second audited transfer). Each row also shows an advisory roster comparison against
+PUBLISHED shifts at this venue and its linked venues (never blocking clock-in, approval
+or edits, ADMIN_ONLY suppressed, ±30-minute grace): **NOT ROSTERED**,
+**SCHEDULED AT <VENUE>** or **OUTSIDE ROSTERED HOURS** badge, a `ROSTERED: ...` line of
+what they were scheduled for (venue, time, role) or `ROSTERED: NONE`, and an
+**EXCEPTIONS** filter.
 
 **Roster Editor** (`/admin/team?tab=roster`) — a staff × 7-day grid of coloured shift blocks
 (time range + role/tag). DAY/WEEK view, filter by role, search, `< TODAY >` navigation,

@@ -32,9 +32,39 @@ import {
   parseSwiftPosLocationSkipSummary,
 } from '@/lib/swiftpos-venue-locations'
 
+interface RosterScheduledShift {
+  venueId: string
+  venueName: string
+  date: string
+  startTime: string
+  endTime: string
+  positionName: string | null
+}
+
+interface RosterWarning {
+  status: 'OK' | 'NOT_ROSTERED' | 'SCHEDULED_AT_OTHER_VENUE' | 'OUTSIDE_ROSTERED_HOURS'
+  scheduled: RosterScheduledShift[]
+}
+
+interface TransferTarget {
+  id: string
+  name: string
+  positionId: string | null
+  positionName: string | null
+  rate: number | null
+}
+
+interface TransferPreview {
+  positionId: string | null
+  positionName: string | null
+  rate: number | null
+}
+
 interface ClockRow {
   id: string
   staffId: string
+  venueId?: string
+  positionId?: string | null
   clockIn: string
   clockOut: string | null
   isActive: boolean
@@ -47,6 +77,8 @@ interface ClockRow {
   /** Stamped vendor SwiftPOS location on an imported clock (#483). */
   swiftPosLocationId?: string | null
   swiftPosLocationName?: string | null
+  /** Advisory roster comparison (#542); absent on legacy payloads. */
+  rosterWarning?: RosterWarning | null
   staff: {
     firstName: string
     lastName: string
@@ -61,6 +93,8 @@ interface EditRow {
   field: string
   oldValue: string | null
   newValue: string | null
+  oldLabel?: string | null
+  newLabel?: string | null
   editedAt: string
   timeClock: { clockIn: string; staff: { firstName: string; lastName: string } }
 }
@@ -78,6 +112,39 @@ const FIELD_LABELS: Record<string, string> = {
   clockOut: 'WHEN OUT',
   breaksMinutes: 'BREAKS',
   note: 'NOTE',
+  venueId: 'VENUE',
+  venueTransferReason: 'TRANSFER REASON',
+  positionId: 'POSITION',
+  approvalStatus: 'APPROVAL STATUS',
+}
+
+function editValue(raw: string | null, label?: string | null): string {
+  return label || raw || '—'
+}
+
+function rosterBadge(warning: RosterWarning | null | undefined): string | null {
+  if (!warning) return null
+  if (warning.status === 'NOT_ROSTERED') return 'NOT ROSTERED'
+  if (warning.status === 'SCHEDULED_AT_OTHER_VENUE') {
+    const venue = warning.scheduled[0]?.venueName?.trim()
+    return venue ? `SCHEDULED AT ${venue.toUpperCase()}` : 'SCHEDULED AT ANOTHER VENUE'
+  }
+  if (warning.status === 'OUTSIDE_ROSTERED_HOURS') return 'OUTSIDE ROSTERED HOURS'
+  return null
+}
+
+function rosterDetail(warning: RosterWarning): string {
+  if (!warning.scheduled || warning.scheduled.length === 0) return 'ROSTERED: NONE'
+  const parts = warning.scheduled.map((shift) => {
+    const venue = (shift.venueName || shift.venueId || '').toUpperCase()
+    const role = shift.positionName ? ` ${shift.positionName.toUpperCase()}` : ''
+    return `${venue} ${shift.startTime}–${shift.endTime}${role}`.trim()
+  })
+  return `ROSTERED: ${parts.join(' · ')}`
+}
+
+function isRosterException(row: ClockRow): boolean {
+  return Boolean(row.rosterWarning && row.rosterWarning.status !== 'OK')
 }
 
 type PosErrorKind = 'NOT_CONNECTED' | 'BAD_REQUEST' | 'AUTH_FAILED' | 'UNAVAILABLE'
@@ -264,6 +331,7 @@ export function ClocksClient({
   defaultVenueId,
   venueToday,
   initialStaffId,
+  canTransfer = false,
 }: {
   role: string
   sessionVenueId: string
@@ -271,6 +339,8 @@ export function ClocksClient({
   venueToday?: string
   /** Deep-link prefill (?staffId=) — focuses the list on one person. */
   initialStaffId?: string
+  /** team.clocks.transfer grant — hides the transfer action when absent. */
+  canTransfer?: boolean
 }) {
   const router = useRouter()
   const [sessions, setSessions] = useState<ClockRow[]>([])
@@ -284,6 +354,7 @@ export function ClocksClient({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [sourceFilter, setSourceFilter] = useState<SwiftPosClockSourceFilter>('ALL')
+  const [exceptionsOnly, setExceptionsOnly] = useState(false)
   const [focusStaffId, setFocusStaffId] = useState(initialStaffId ?? '')
   // SwiftPOS clocks (#397): live Touch strip + committed import summary. A POS
   // failure is a soft notice — the local clocks table below still works.
@@ -310,6 +381,16 @@ export function ClocksClient({
   const [showEdits, setShowEdits] = useState(false)
   const [edits, setEdits] = useState<EditRow[]>([])
   const [editsLoading, setEditsLoading] = useState(false)
+
+  // Transfer modal (#542)
+  const [transferRow, setTransferRow] = useState<ClockRow | null>(null)
+  const [transferTargets, setTransferTargets] = useState<TransferTarget[]>([])
+  const [transferCurrent, setTransferCurrent] = useState<TransferPreview | null>(null)
+  const [transferToVenueId, setTransferToVenueId] = useState('')
+  const [transferReason, setTransferReason] = useState('')
+  const [transferLoading, setTransferLoading] = useState(false)
+  const [transferSaving, setTransferSaving] = useState(false)
+  const [transferError, setTransferError] = useState('')
 
   async function loadMeta() {
     const [sR, pR] = await Promise.all([fetch('/api/admin/staff'), fetch(`/api/admin/positions?venueId=${venueId}`)])
@@ -414,9 +495,10 @@ export function ClocksClient({
     let list = sessions
     if (sourceFilter === 'SWIFTPOS') list = list.filter((s) => s.source === 'SWIFTPOS')
     else if (sourceFilter === 'HOSPO') list = list.filter((s) => s.source !== 'SWIFTPOS')
+    if (exceptionsOnly) list = list.filter(isRosterException)
     if (focusStaffId) list = list.filter((s) => s.staffId === focusStaffId)
     return list
-  }, [sessions, sourceFilter, focusStaffId])
+  }, [sessions, sourceFilter, exceptionsOnly, focusStaffId])
 
   // Position-grouped view (drag the headers to re-rank the roles; persisted on
   // Position.sortOrder). Falls back to the positions present on the rows when
@@ -613,14 +695,122 @@ export function ClocksClient({
     setEdits(Array.isArray(data) ? data : [])
   }
 
+  async function openTransfer(s: ClockRow) {
+    setTransferRow(s)
+    setTransferTargets([])
+    setTransferCurrent(null)
+    setTransferToVenueId('')
+    setTransferReason('')
+    setTransferError('')
+    setTransferLoading(true)
+    try {
+      const sourceVenueId = s.venueId || venueId
+      const params = new URLSearchParams({ venueId: sourceVenueId, clockId: s.id })
+      const r = await fetch(`/api/admin/timeclock/transfer-targets?${params}`)
+      const data = await r.json().catch(() => null)
+      if (!r.ok) {
+        setTransferError(data?.error ?? 'COULD NOT LOAD LINKED VENUES')
+        return
+      }
+      const rawTargets: unknown[] = Array.isArray(data?.targets)
+        ? data.targets
+        : Array.isArray(data)
+          ? data
+          : []
+      const targets: TransferTarget[] = rawTargets.flatMap((entry) => {
+        if (!entry || typeof entry !== 'object') return []
+        const row = entry as Record<string, unknown>
+        const id = typeof row.id === 'string' ? row.id : ''
+        const name = typeof row.name === 'string' ? row.name : ''
+        if (!id || !name) return []
+        return [
+          {
+            id,
+            name,
+            positionId: typeof row.positionId === 'string' ? row.positionId : null,
+            positionName: typeof row.positionName === 'string' ? row.positionName : null,
+            rate:
+              typeof row.rate === 'number' && Number.isFinite(row.rate) ? row.rate : null,
+          },
+        ]
+      })
+      const currentRaw =
+        data && !Array.isArray(data) && data.current && typeof data.current === 'object'
+          ? (data.current as Record<string, unknown>)
+          : null
+      setTransferTargets(targets)
+      setTransferCurrent(
+        currentRaw
+          ? {
+              positionId: typeof currentRaw.positionId === 'string' ? currentRaw.positionId : null,
+              positionName:
+                typeof currentRaw.positionName === 'string' ? currentRaw.positionName : null,
+              rate:
+                typeof currentRaw.rate === 'number' && Number.isFinite(currentRaw.rate)
+                  ? currentRaw.rate
+                  : null,
+            }
+          : null,
+      )
+    } catch {
+      setTransferError('COULD NOT LOAD LINKED VENUES')
+    } finally {
+      setTransferLoading(false)
+    }
+  }
+
+  function closeTransfer() {
+    setTransferRow(null)
+    setTransferTargets([])
+    setTransferCurrent(null)
+    setTransferToVenueId('')
+    setTransferReason('')
+    setTransferError('')
+    setTransferLoading(false)
+    setTransferSaving(false)
+  }
+
+  async function handleTransfer() {
+    if (!transferRow || !transferToVenueId) {
+      setTransferError('SELECT A DESTINATION VENUE')
+      return
+    }
+    setTransferSaving(true)
+    setTransferError('')
+    try {
+      const r = await fetch(`/api/admin/timeclock/${transferRow.id}/transfer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          toVenueId: transferToVenueId,
+          reason: transferReason.trim() || null,
+        }),
+      })
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok) {
+        setTransferError(data?.error ?? 'TRANSFER FAILED')
+        return
+      }
+      closeTransfer()
+      await load()
+    } catch {
+      setTransferError('TRANSFER FAILED')
+    } finally {
+      setTransferSaving(false)
+    }
+  }
+
   function onDateChange(next: string, _range: DateRange) {
     setDate(next)
   }
 
   const totalRows = visibleSessions.length
   const totalWorkedMinutes = visibleSessions.reduce((s, x) => s + workedMinutes(x), 0)
+  const selectedTransferTarget =
+    transferTargets.find((target) => target.id === transferToVenueId) ?? null
 
   function renderSessionRow(s: ClockRow) {
+    const badge = rosterBadge(s.rosterWarning)
     return (
       <tr key={s.id} className="hover:bg-black/20">
         <td className="px-3 py-2">
@@ -631,8 +821,18 @@ export function ClocksClient({
                 SWIFTPOS
               </span>
             )}
+            {badge && (
+              <span className="inline-block px-1.5 py-0.5 font-mono text-2xs uppercase tracking-wider border border-warning text-warning">
+                {badge}
+              </span>
+            )}
           </div>
           {s.note && <div className="font-mono text-xs text-grey-light">[{s.note}]</div>}
+          {s.rosterWarning && (
+            <div className="font-mono text-2xs uppercase text-grey-light">
+              {rosterDetail(s.rosterWarning)}
+            </div>
+          )}
         </td>
         <td className="px-3 py-2 font-mono text-xs text-grey-light">
           <div>{roleOf(s)}</div>
@@ -679,6 +879,12 @@ export function ClocksClient({
             {s.rejectedReason && (
               <span className="font-mono text-xs text-danger" title={s.rejectedReason}>REASON</span>
             )}
+            {canTransfer && !showDeleted && Boolean(s.clockOut) && !s.isActive && (
+              <button onClick={() => openTransfer(s)} title="TRANSFER TO A LINKED VENUE"
+                className="font-mono text-xs uppercase text-accent hover:text-white border border-accent/40 px-2 py-1 hover:bg-accent hover:text-black transition-colors">
+                TRANSFER
+              </button>
+            )}
             <button onClick={() => openEdit(s)} title="EDIT"
               className="font-mono text-xs uppercase text-grey-light hover:text-white border border-grey-mid px-2 py-1 transition-colors">
               EDIT
@@ -720,6 +926,15 @@ export function ClocksClient({
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          onClick={() => setExceptionsOnly((value) => !value)}
+          aria-pressed={exceptionsOnly}
+          title="SHOW ONLY CLOCKS WITH A ROSTER WARNING"
+          className={`font-mono text-xs uppercase px-3 py-1.5 border transition-colors ${exceptionsOnly ? 'bg-white text-black border-white' : 'text-grey-light border-grey-mid hover:border-white hover:text-white'}`}
+        >
+          EXCEPTIONS
+        </button>
         {focusStaffId && (
           <span className="flex items-center gap-1.5 font-mono text-2xs uppercase border border-info/60 px-2 py-1 text-info">
             STAFF: {(() => {
@@ -1180,7 +1395,9 @@ export function ClocksClient({
           <div className="p-4 font-mono text-xs text-grey-light">
             {!venueId
               ? 'SELECT A VENUE IN THE LEFT PANEL TO VIEW CLOCKS.'
-              : 'NO CLOCKS FOR THIS DATE.'}
+              : exceptionsOnly
+                ? 'NO ROSTER EXCEPTIONS FOR THIS DATE.'
+                : 'NO CLOCKS FOR THIS DATE.'}
           </div>
         ) : null}
       </div>
@@ -1248,13 +1465,79 @@ export function ClocksClient({
                     </span>
                   </div>
                   <div className="font-mono text-xs text-grey-light mt-1">
-                    {FIELD_LABELS[e.field] ?? e.field}: {e.oldValue || '—'} → {e.newValue || '—'}
+                    {FIELD_LABELS[e.field] ?? e.field}: {editValue(e.oldValue, e.oldLabel)} → {editValue(e.newValue, e.newLabel)}
                   </div>
                 </div>
               ))}
             </div>
             <div className="flex justify-end pt-3">
               <Button size="sm" variant="ghost" onClick={() => setShowEdits(false)}>CLOSE</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Transfer modal (#542) */}
+      {transferRow && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={closeTransfer}>
+          <div className="bg-grey-dark border border-grey-mid p-5 w-full max-w-md space-y-3" onClick={(e) => e.stopPropagation()}>
+            <h2 className="font-mono text-xs uppercase tracking-widest text-white">TRANSFER CLOCK</h2>
+            <p className="font-mono text-xs uppercase text-grey-light">
+              MOVE {transferRow.staff.firstName} {transferRow.staff.lastName}&apos;S COMPLETED CLOCK TO A LINKED VENUE. STAFF, TIMES, BREAKS, NOTES AND SWIFTPOS IDENTITY STAY THE SAME.
+            </p>
+            {transferRow.approvalStatus !== 'PENDING' && (
+              <p className="font-mono text-xs uppercase text-warning border border-warning/40 p-2">
+                THIS CLOCK IS {transferRow.approvalStatus} — TRANSFERRING RESETS IT TO PENDING FOR THE DESTINATION MANAGER TO RE-APPROVE.
+              </p>
+            )}
+            {transferLoading ? (
+              <p className="font-mono text-xs uppercase text-grey-light loading-cursor">LOADING LINKED VENUES</p>
+            ) : (
+              <Select
+                label="Destination Venue"
+                value={transferToVenueId}
+                onChange={(e) => setTransferToVenueId(e.target.value)}
+                options={[
+                  { value: '', label: 'SELECT LINKED VENUE' },
+                  ...transferTargets.map((target) => ({ value: target.id, label: target.name })),
+                ]}
+              />
+            )}
+            {!transferLoading && !transferError && transferTargets.length === 0 && (
+              <p className="font-mono text-xs uppercase text-grey-light">
+                NO LINKED VENUES AVAILABLE TO TRANSFER THIS CLOCK TO.
+              </p>
+            )}
+            {selectedTransferTarget && (
+              <div className="border border-grey-mid p-2 space-y-1 font-mono text-xs uppercase">
+                <p className="text-grey-light">
+                  ROLE: <span className="text-white">{transferCurrent?.positionName ?? 'NO ROLE'}</span> → <span className="text-white">{selectedTransferTarget.positionName ?? 'NO ROLE'}</span>
+                </p>
+                <p className="text-grey-light">
+                  RATE: <span className="text-white">{money(transferCurrent?.rate ?? null)}</span> → <span className="text-white">{money(selectedTransferTarget.rate)}</span>
+                </p>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  THE DESTINATION ROLE IS RE-RESOLVED FROM THE DESTINATION ROSTER.
+                </p>
+              </div>
+            )}
+            <Input
+              label="Reason (optional)"
+              value={transferReason}
+              onChange={(e) => setTransferReason(e.target.value)}
+              placeholder="e.g. CLOCKED AT WRONG VENUE"
+            />
+            {transferError && <p className="font-mono text-xs text-danger">{transferError}</p>}
+            <div className="flex gap-2 pt-2">
+              <Button
+                size="sm"
+                onClick={handleTransfer}
+                loading={transferSaving}
+                disabled={!transferToVenueId || transferLoading}
+              >
+                CONFIRM TRANSFER
+              </Button>
+              <Button size="sm" variant="ghost" onClick={closeTransfer}>CANCEL</Button>
             </div>
           </div>
         </div>

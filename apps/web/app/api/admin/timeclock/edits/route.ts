@@ -49,5 +49,41 @@ export async function GET(req: NextRequest) {
     take: Math.min(limit, 2000),
   })
 
-  return NextResponse.json(edits)
+  // Additive labels so VIEW EDITS shows venue/role names instead of raw ids
+  // for transfer audit rows (#542). Only queried when such rows are present.
+  const venueIds = new Set<string>()
+  const positionIds = new Set<string>()
+  for (const edit of edits) {
+    if (edit.field !== 'venueId' && edit.field !== 'positionId') continue
+    const target = edit.field === 'venueId' ? venueIds : positionIds
+    if (edit.oldValue) target.add(edit.oldValue)
+    if (edit.newValue) target.add(edit.newValue)
+  }
+  const [venues, positions] = await Promise.all([
+    venueIds.size > 0
+      ? prisma.venue.findMany({
+          where: { id: { in: [...venueIds] } },
+          select: { id: true, name: true },
+        })
+      : Promise.resolve([] as { id: string; name: string }[]),
+    positionIds.size > 0
+      ? prisma.position.findMany({
+          where: { id: { in: [...positionIds] } },
+          select: { id: true, name: true },
+        })
+      : Promise.resolve([] as { id: string; name: string }[]),
+  ])
+  const venueNames = new Map(venues.map((venue) => [venue.id, venue.name]))
+  const positionNames = new Map(positions.map((position) => [position.id, position.name]))
+  const labelled = edits.map((edit) => {
+    if (edit.field !== 'venueId' && edit.field !== 'positionId') return edit
+    const names = edit.field === 'venueId' ? venueNames : positionNames
+    return {
+      ...edit,
+      oldLabel: edit.oldValue ? names.get(edit.oldValue) ?? null : null,
+      newLabel: edit.newValue ? names.get(edit.newValue) ?? null : null,
+    }
+  })
+
+  return NextResponse.json(labelled)
 }

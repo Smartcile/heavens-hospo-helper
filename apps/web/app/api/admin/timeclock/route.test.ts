@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, resolveClockPosition } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, resolveClockPosition, loadClockRosterWarnings } = vi.hoisted(() => ({
   prisma: {
     timeClock: { findMany: vi.fn(), create: vi.fn() },
     staff: { findUnique: vi.fn() },
@@ -10,6 +10,7 @@ const { prisma, getServerSession, guardAccess, resolveClockPosition } = vi.hoist
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   resolveClockPosition: vi.fn(),
+  loadClockRosterWarnings: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -17,6 +18,7 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/clock-position.server', () => ({ resolveClockPosition }))
+vi.mock('@/lib/clock-roster.server', () => ({ loadClockRosterWarnings }))
 
 import { GET, POST } from './route'
 
@@ -48,6 +50,7 @@ beforeEach(() => {
   prisma.staff.findUnique.mockResolvedValue({ venueId: 'v1' })
   prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
   resolveClockPosition.mockResolvedValue(null)
+  loadClockRosterWarnings.mockResolvedValue(new Map())
 })
 
 describe('GET /api/admin/timeclock', () => {
@@ -139,6 +142,111 @@ describe('GET /api/admin/timeclock', () => {
   it('does not query the venue timezone for the active-only CalendarClient call', async () => {
     await GET(get('/api/admin/timeclock?venueId=v1&active=1'))
     expect(prisma.venue.findUnique).not.toHaveBeenCalled()
+    expect(loadClockRosterWarnings).not.toHaveBeenCalled()
+  })
+
+  it('attaches the advisory rosterWarning from the batched loader (#542)', async () => {
+    const row = {
+      id: 'tc1',
+      venueId: 'v1',
+      staffId: 's1',
+      source: 'WORKER',
+      deletedAt: null,
+      clockIn: new Date('2026-12-15T19:00:00.000Z'),
+      clockOut: new Date('2026-12-16T03:00:00.000Z'),
+      isActive: false,
+      approvalStatus: 'PENDING',
+      breaksMinutes: 0,
+      staff: { firstName: 'JANE', lastName: 'DOE', workProfile: 'OPERATIONAL', department: null, positions: [] },
+    }
+    prisma.timeClock.findMany.mockResolvedValue([row])
+    loadClockRosterWarnings.mockResolvedValue(
+      new Map([
+        [
+          'tc1',
+          {
+            status: 'SCHEDULED_AT_OTHER_VENUE',
+            scheduled: [
+              {
+                venueId: 'v2',
+                venueName: 'Events',
+                date: '2026-12-16',
+                startTime: '09:00',
+                endTime: '17:00',
+                positionName: 'BARISTA',
+              },
+            ],
+          },
+        ],
+      ]),
+    )
+
+    const res = await GET(get('/api/admin/timeclock?venueId=v1&from=2026-12-16&to=2026-12-16'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(loadClockRosterWarnings).toHaveBeenCalledWith({
+      venueId: 'v1',
+      sessions: [
+        {
+          id: 'tc1',
+          staffId: 's1',
+          clockIn: row.clockIn,
+          clockOut: row.clockOut,
+        },
+      ],
+    })
+    expect(body[0].rosterWarning).toEqual(
+      expect.objectContaining({ status: 'SCHEDULED_AT_OTHER_VENUE' }),
+    )
+  })
+
+  it('sets rosterWarning to null for suppressed ADMIN_ONLY staff (#542)', async () => {
+    const row = {
+      id: 'tc-admin',
+      venueId: 'v1',
+      staffId: 's-admin',
+      source: 'ADMIN',
+      deletedAt: null,
+      clockIn: new Date('2026-12-15T19:00:00.000Z'),
+      clockOut: new Date('2026-12-16T03:00:00.000Z'),
+      isActive: false,
+      approvalStatus: 'APPROVED',
+      breaksMinutes: 0,
+      staff: { firstName: 'ADMIN', lastName: 'ONLY', workProfile: 'ADMIN_ONLY', department: null, positions: [] },
+    }
+    prisma.timeClock.findMany.mockResolvedValue([row])
+    loadClockRosterWarnings.mockResolvedValue(new Map([['tc-admin', null]]))
+
+    const res = await GET(get('/api/admin/timeclock?venueId=v1&from=2026-12-16&to=2026-12-16'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body[0].rosterWarning).toBeNull()
+  })
+
+  it('skips roster enrichment for deleted-history and empty results, and survives loader failure', async () => {
+    await GET(get('/api/admin/timeclock?venueId=v1&deleted=1'))
+    expect(loadClockRosterWarnings).not.toHaveBeenCalled()
+
+    const row = {
+      id: 'tc1',
+      venueId: 'v1',
+      staffId: 's1',
+      source: 'WORKER',
+      deletedAt: null,
+      clockIn: new Date('2026-12-15T19:00:00.000Z'),
+      clockOut: new Date('2026-12-16T03:00:00.000Z'),
+      isActive: false,
+      approvalStatus: 'PENDING',
+      breaksMinutes: 0,
+      staff: { firstName: 'JANE', lastName: 'DOE', workProfile: 'OPERATIONAL', department: null, positions: [] },
+    }
+    prisma.timeClock.findMany.mockResolvedValue([row])
+    loadClockRosterWarnings.mockRejectedValueOnce(new Error('BOOM'))
+    const res = await GET(get('/api/admin/timeclock?venueId=v1'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body).toHaveLength(1)
+    expect(body[0]).not.toHaveProperty('rosterWarning')
   })
 })
 
