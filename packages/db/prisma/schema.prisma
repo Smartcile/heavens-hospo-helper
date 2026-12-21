@@ -656,6 +656,7 @@ model Venue {
   sections            Section[]
   sectionWorkReviews  SectionWorkReview[]
   followUps           FollowUp[]
+  feedbackItems       FeedbackItem[]
   checklists          Checklist[]
   taskPushes          TaskPush[]
   floorPlans          FloorPlan[]
@@ -973,6 +974,7 @@ model Staff {
   sectionWorkReviews   SectionWorkReview[] @relation("SectionWorkStaff")
   reviewedSectionWorkReviews SectionWorkReview[] @relation("SectionWorkReviewer")
   followUps            FollowUp[]
+  feedbackAssigned     FeedbackItem[]
   stocktakeCompletions StocktakeRecord[]    @relation("stocktakeCompletedBy")
   stocktakeAssignments StocktakeRecord[]    @relation("stocktakeAssignedTo")
   timeClocks           TimeClock[]
@@ -2757,6 +2759,7 @@ model Booking {
   tables        BookingTable[]
   orders        WooOrder[]
   events        Event[]
+  feedbackItems FeedbackItem[]
 
   @@index([venueId, date])
   @@index([venueId])
@@ -5455,6 +5458,7 @@ model Customer {
   orders      WooOrder[]
   events      Event[]
   bookings    Booking[]
+  feedbackItems FeedbackItem[]
   venues      CustomerVenue[]
   memberships CustomerMembership[]
   mergeEventsAsWinner CustomerMergeEvent[] @relation("CustomerMergeWinner")
@@ -5664,6 +5668,7 @@ model WooOrder {
   calendarEvent CalendarEvent? @relation(fields: [calendarEventId], references: [id])
   items         WooOrderItem[]
   giftCards     GiftCard[]
+  feedbackItems FeedbackItem[]
 
   @@unique([venueId, orderNumber])
   @@index([venueId])
@@ -5879,6 +5884,7 @@ model Event {
   blocks        BeoBlock[]
   changeRequests BeoChangeRequest[]
   menuLinks     EventMenu[]
+  feedbackItems FeedbackItem[]
 
   @@index([venueId, eventDate])
   @@index([venueId])
@@ -7451,3 +7457,89 @@ model SwiftPosDocketHold {
   @@unique([venueId, source, transactionId])
 }
 
+
+// --- CUSTOMER FEEDBACK INBOX (#536) ---
+// Foundation slice A of the feedback/review-growth brief. A feedback item is
+// stored as the customer wrote it; a risk flag records a health/safety or legal
+// ALLEGATION for a human to action, never a confirmed incident. All source
+// values are pre-added so the scheduled adapters (#539) need no schema gate.
+enum FeedbackSource {
+  MANUAL
+  CSV
+  EMAIL
+  DISHCULT
+  GOOGLE
+  TRIPADVISOR
+  RESDIARY
+  OTHER
+}
+
+enum FeedbackStatus {
+  NEW
+  TRIAGED
+  NEEDS_RESPONSE
+  RESPONDED
+  RESOLVED
+  ARCHIVED
+}
+
+model FeedbackItem {
+  id             String         @id @default(uuid())
+  venueId        String
+  source         FeedbackSource @default(MANUAL)
+  // The source's own review/row id when it supplies one.
+  externalId     String?
+  // Venue-unique de-dupe key: the external id when known, else a deterministic
+  // hash of source + author + rating + received day + body. Re-importing the
+  // same CSV never creates a second row.
+  idempotencyKey String
+  authorLabel    String?
+  // Contact keys used ONLY for confirmable record-link suggestions. Never
+  // auto-link by name; a suggestion must be confirmed by a manager.
+  authorEmail    String?
+  authorPhone    String?
+  // Ratings may be fractional (e.g. 4.5/5 from an export); the importer keeps a
+  // parsed value or leaves it null with a warning, never inventing one.
+  rating         Float?
+  ratingScale    Int?
+  // Optional per-source subscores, e.g. { food: 3.05, service: 3.89 }.
+  subscores      Json?
+  body           String
+  receivedAt     DateTime
+  serviceDate    DateTime?      @db.Date
+  sourceUrl      String?
+  // The raw source row/message, kept verbatim for audit. Never rendered as HTML.
+  payload        Json?
+  status         FeedbackStatus @default(NEW)
+  // Health/safety/legal wording is a CUSTOMER ALLEGATION. The flag routes it to
+  // a human; it never asserts that the incident happened.
+  riskFlag       Boolean        @default(false)
+  riskReason     String?
+  assigneeId     String?
+  dueAt          DateTime?      @db.Date
+  // Append-only log: [{ at, type, by, byName, note, from, to, dueAt, followUpId }]
+  history        Json           @default("[]")
+  customerId     String?
+  bookingId      String?
+  eventId        String?
+  wooOrderId     String?
+  // EMAIL | PHONE | MANUAL - how the linked record was confirmed.
+  linkMethod     String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  deletedAt      DateTime?
+
+  venue     Venue     @relation(fields: [venueId], references: [id])
+  assignee  Staff?    @relation(fields: [assigneeId], references: [id])
+  customer  Customer? @relation(fields: [customerId], references: [id])
+  booking   Booking?  @relation(fields: [bookingId], references: [id])
+  event     Event?    @relation(fields: [eventId], references: [id])
+  wooOrder  WooOrder? @relation(fields: [wooOrderId], references: [id])
+
+  @@unique([venueId, idempotencyKey])
+  @@index([venueId, status])
+  @@index([venueId, receivedAt])
+  @@index([venueId, source, receivedAt])
+  @@index([venueId, riskFlag])
+  @@index([assigneeId])
+}

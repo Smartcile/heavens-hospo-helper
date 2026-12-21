@@ -1,0 +1,335 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { FeedbackClient } from '@/components/admin/FeedbackClient'
+import type { FeedbackCounts, FeedbackItemView } from '@/lib/feedback'
+import { buildFeedbackReports } from '@/lib/feedback-reports'
+import { analyseFeedbackThemes } from '@/lib/feedback-themes'
+
+function json(data: unknown, status = 200): Response {
+  return { ok: status >= 200 && status < 300, status, json: async () => data } as unknown as Response
+}
+
+function makeItem(overrides: Partial<FeedbackItemView> = {}): FeedbackItemView {
+  return {
+    id: 'f1',
+    venueId: 'v1',
+    source: 'GOOGLE',
+    externalId: null,
+    idempotencyKey: 'GOOGLE:h:abc',
+    authorLabel: 'Jane Doe',
+    authorEmail: null,
+    authorPhone: null,
+    rating: 5,
+    ratingScale: 5,
+    subscores: null,
+    body: 'Lovely view and fresh fish',
+    receivedAt: '2026-12-01T00:00:00.000Z',
+    receivedDay: '2026-12-01',
+    serviceDate: null,
+    sourceUrl: null,
+    payload: null,
+    status: 'NEW',
+    riskFlag: true,
+    riskReason: 'CUSTOMER ALLEGATION - RISK WORDING "ILL" (NOT CONFIRMED)',
+    assigneeId: null,
+    assigneeName: null,
+    dueAt: null,
+    history: [],
+    openFollowUps: [
+      { id: 'fu1', note: 'Call guest', dueAt: '2026-12-05', createdAt: '2026-12-02T00:00:00.000Z', createdBy: 'Ana' },
+    ],
+    hasResponse: false,
+    customerId: null,
+    bookingId: null,
+    eventId: null,
+    wooOrderId: null,
+    linkMethod: null,
+    links: { customer: null, booking: null, event: null, wooOrder: null },
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+const COUNTS: FeedbackCounts = {
+  total: 1,
+  new: 1,
+  needsResponse: 0,
+  open: 1,
+  risk: 1,
+  responded: 0,
+  resolved: 0,
+  archived: 0,
+}
+
+function inboxPayload(item: FeedbackItemView, permissions = { canTriage: true, canImport: true, canRespond: false }) {
+  return {
+    venueId: 'v1',
+    venueIds: ['v1'],
+    items: [item],
+    counts: COUNTS,
+    total: 1,
+    returned: 1,
+    truncated: false,
+    permissions,
+  }
+}
+
+function emptyReports() {
+  return {
+    venueId: 'v1',
+    venueIds: ['v1'],
+    venues: [{ id: 'v1', name: 'Demo' }],
+    reports: buildFeedbackReports([]),
+    analysis: analyseFeedbackThemes([]),
+    prompt: 'PROMPT TEXT',
+    generatedAt: '2026-12-21T00:00:00.000Z',
+  }
+}
+
+const VENUES = [
+  { id: 'v1', name: 'Demo' },
+  { id: 'v2', name: 'Other' },
+]
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('FeedbackClient (inbox)', () => {
+  it('renders inbox rows, counts, badges and sends filters to the API', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback/reports')) return json(emptyReports())
+      if (url.startsWith('/api/admin/feedback?')) return json(inboxPayload(makeItem()))
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="ADMIN"
+        initialTab="inbox"
+      />,
+    )
+
+    const body = await screen.findByText('Lovely view and fresh fish')
+    expect(body).toBeTruthy()
+    expect(screen.getByTestId('feedback-counts').textContent).toContain('TOTAL 1')
+    const row = screen.getByTestId('feedback-row-f1')
+    expect(within(row).getByText('GOOGLE')).toBeTruthy()
+    expect(within(row).getByText('NEW')).toBeTruthy()
+    expect(within(row).getByText('RISK ALLEGATION - NOT CONFIRMED')).toBeTruthy()
+    expect(within(row).getByText('1 FOLLOW-UP OPEN')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '+ ADD FEEDBACK' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'IMPORT CSV' })).toBeTruthy()
+
+    const firstUrl = String(fetchMock.mock.calls[0][0])
+    expect(firstUrl).toContain('/api/admin/feedback?')
+    expect(firstUrl).toContain('venueId=v1')
+
+    fireEvent.change(screen.getByLabelText('SOURCE FILTER'), { target: { value: 'GOOGLE' } })
+    fireEvent.change(screen.getByLabelText('STATUS FILTER'), { target: { value: 'NEW' } })
+    fireEvent.change(screen.getByLabelText('RISK FILTER'), { target: { value: 'risk' } })
+    fireEvent.change(screen.getByLabelText('LINKED FILTER'), { target: { value: 'unlinked' } })
+
+    await waitFor(() => {
+      const urls = fetchMock.mock.calls.map((call) => String(call[0]))
+      const filtered = urls.filter((url) => url.startsWith('/api/admin/feedback?'))
+      expect(filtered.some((url) => url.includes('source=GOOGLE') && url.includes('status=NEW'))).toBe(true)
+      expect(filtered.some((url) => url.includes('risk=risk') && url.includes('linked=unlinked'))).toBe(true)
+    })
+
+    fireEvent.change(screen.getByLabelText('VENUE FILTER'), { target: { value: 'all' } })
+    await waitFor(() => {
+      const urls = fetchMock.mock.calls.map((call) => String(call[0]))
+      expect(urls.some((url) => url.includes('venueId=all'))).toBe(true)
+    })
+  })
+
+  it('opens the detail view when a row is clicked', async () => {
+    const item = makeItem()
+    vi.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url === '/api/admin/feedback/f1') {
+        return json({
+          item,
+          suggestions: [],
+          assignees: [],
+          transitions: ['NEW', 'TRIAGED'],
+          permissions: { canTriage: true, canRespond: false },
+        })
+      }
+      if (url.startsWith('/api/admin/feedback?')) return json(inboxPayload(item))
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="ADMIN"
+        initialTab="inbox"
+      />,
+    )
+
+    fireEvent.click(await screen.findByTestId('feedback-row-f1'))
+    expect(await screen.findByTestId('feedback-detail')).toBeTruthy()
+    expect(screen.getByText('CUSTOMER FEEDBACK')).toBeTruthy()
+    expect(screen.getByText('Lovely view and fresh fish')).toBeTruthy()
+  })
+
+  it('switches to the reports tab inside the feedback area', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback/reports')) return json(emptyReports())
+      if (url.startsWith('/api/admin/feedback?')) return json(inboxPayload(makeItem()))
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="ADMIN"
+        initialTab="inbox"
+      />,
+    )
+    await screen.findByText('Lovely view and fresh fish')
+
+    fireEvent.click(screen.getByRole('button', { name: 'REPORTS' }))
+    expect(
+      await screen.findByText('NO FEEDBACK YET - REPORTS APPEAR ONCE FEEDBACK IS ADDED OR IMPORTED.'),
+    ).toBeTruthy()
+    const reportCall = fetchMock.mock.calls.find((call) =>
+      String(call[0]).startsWith('/api/admin/feedback/reports'),
+    )
+    expect(String(reportCall?.[0])).toContain('venueId=v1')
+  })
+
+  it('locks a MANAGER to their venue and hides write buttons without grants', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback?')) {
+        return json(inboxPayload(makeItem(), { canTriage: false, canImport: false, canRespond: false }))
+      }
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="MANAGER"
+        initialTab="inbox"
+      />,
+    )
+    await screen.findByText('Lovely view and fresh fish')
+    expect(screen.queryByLabelText('VENUE FILTER')).toBeNull()
+    expect(screen.queryByRole('button', { name: '+ ADD FEEDBACK' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'IMPORT CSV' })).toBeNull()
+    expect(String(fetchMock.mock.calls[0][0])).toContain('venueId=v1')
+  })
+
+  it('keeps a MANAGER import summary visible after the parent inbox reloads', async () => {
+    let inboxCalls = 0
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.startsWith('/api/admin/feedback/import?') && method === 'GET') {
+        return json({ venueId: 'v1', items: [], existing: [], presets: [] })
+      }
+      if (url === '/api/admin/feedback/import' && method === 'POST') {
+        return json({ created: 1, updated: 0, revived: 0, skipped: 0, warnings: [] }, 201)
+      }
+      if (url.startsWith('/api/admin/feedback?')) {
+        inboxCalls += 1
+        return json(inboxPayload(makeItem(), { canTriage: false, canImport: true, canRespond: false }))
+      }
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="MANAGER"
+        initialTab="inbox"
+      />,
+    )
+    await screen.findByText('Lovely view and fresh fish')
+
+    fireEvent.click(screen.getByRole('button', { name: 'IMPORT CSV' }))
+    await screen.findByLabelText('CSV TEXT')
+    fireEvent.change(screen.getByLabelText('CSV TEXT'), {
+      target: {
+        value: [
+          'Reviewer Name,Star Rating,Review Text,Review Date',
+          'Jane Doe,5,Great meal,2026-12-01',
+        ].join('\n'),
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'PREVIEW' }))
+    expect(await screen.findByText('Jane Doe · 5/5')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'IMPORT SELECTED' }))
+
+    expect(await screen.findByTestId('feedback-import-summary')).toBeTruthy()
+    // onImported() triggers a parent inbox reload; wait for that re-render.
+    await waitFor(() => expect(inboxCalls).toBeGreaterThanOrEqual(2))
+    expect(screen.getByTestId('feedback-import-summary').textContent).toContain(
+      'IMPORTED 1 · SKIPPED 0 · WARNINGS 0',
+    )
+    expect(screen.getByRole('button', { name: 'DONE' })).toBeTruthy()
+    expect(screen.queryByLabelText('CSV TEXT')).toBeNull()
+    expect(
+      fetchMock.mock.calls.filter(
+        (call) => String(call[0]) === '/api/admin/feedback/import' && (call[1] as RequestInit).method === 'POST',
+      ),
+    ).toHaveLength(1)
+  })
+
+  it('keeps a MANAGER capture draft when the inbox reloads in the background', async () => {
+    let inboxCalls = 0
+    vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback?')) {
+        inboxCalls += 1
+        return json(inboxPayload(makeItem(), { canTriage: true, canImport: false, canRespond: false }))
+      }
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="MANAGER"
+        initialTab="inbox"
+      />,
+    )
+    await screen.findByText('Lovely view and fresh fish')
+
+    fireEvent.click(screen.getByRole('button', { name: '+ ADD FEEDBACK' }))
+    await screen.findByLabelText('AUTHOR')
+    fireEvent.change(screen.getByLabelText('AUTHOR'), { target: { value: 'Jane Manager Draft' } })
+    fireEvent.change(screen.getByLabelText('FEEDBACK TEXT'), {
+      target: { value: 'Draft that must survive a background reload' },
+    })
+
+    // Changing a filter reloads the parent inbox while the capture modal stays open.
+    fireEvent.change(screen.getByLabelText('SOURCE FILTER'), { target: { value: 'GOOGLE' } })
+    await waitFor(() => expect(inboxCalls).toBeGreaterThanOrEqual(2))
+
+    expect((screen.getByLabelText('AUTHOR') as HTMLInputElement).value).toBe('Jane Manager Draft')
+    expect((screen.getByLabelText('FEEDBACK TEXT') as HTMLTextAreaElement).value).toBe(
+      'Draft that must survive a background reload',
+    )
+  })
+})
