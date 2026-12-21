@@ -61,6 +61,7 @@ function clockRow(over: Record<string, unknown> = {}) {
     venueId: 'v1',
     staffId: 's1',
     positionId: 'p1',
+    source: 'WORKER',
     clockIn: new Date('2026-12-15T19:00:00.000Z'),
     clockOut: new Date('2026-12-16T03:00:00.000Z'),
     deletedAt: null,
@@ -249,7 +250,32 @@ describe('GET /api/admin/timeclock/transfer-targets', () => {
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.targets.map((target: { id: string }) => target.id)).toEqual(['v2'])
+    expect(canAccessAtVenue).toHaveBeenCalledWith(ADMIN, 'v1', 'team.clocks.transfer')
     expect(canAccessAtVenue).toHaveBeenCalledWith(ADMIN, 'v3', 'team.clocks.transfer')
+  })
+
+  it('returns no targets or role/rate previews without the source transfer grant (#564)', async () => {
+    getServerSession.mockResolvedValue(MANAGER)
+    canAccessAtVenue.mockImplementation(
+      async (_session: unknown, venueId: string) => venueId !== 'v1',
+    )
+    const res = await GET(get('venueId=v1&clockId=tc1', 'admin-active-venue=v1'))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(await res.json()).toEqual({ current: null, targets: [] })
+    expect(canAccessAtVenue).toHaveBeenCalledWith(MANAGER, 'v1', 'team.clocks.transfer')
+    expect(prisma.timeClock.findUnique).not.toHaveBeenCalled()
+    expect(prisma.venue.findMany).not.toHaveBeenCalled()
+  })
+
+  it('offers only same live shared SwiftPOS family destinations for a SWIFTPOS source (#564)', async () => {
+    prisma.timeClock.findUnique.mockResolvedValue(clockRow({ source: 'SWIFTPOS' }))
+    const res = await GET(get('venueId=v1&clockId=tc1'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.targets.map((target: { id: string }) => target.id)).toEqual(['v2'])
+    expect(resolveClockPosition).toHaveBeenCalledWith('s1', 'v2', clockRow().clockIn)
+    expect(resolveClockPosition).not.toHaveBeenCalledWith('s1', 'v3', expect.anything())
   })
 
   it('without a clockId lists only same-live-SwiftPOS-family venues and no previews', async () => {

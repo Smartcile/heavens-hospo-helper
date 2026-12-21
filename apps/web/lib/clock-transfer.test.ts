@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildClockTransferWrites,
+  CLOCK_TRANSFER_REASON_MAX_LENGTH,
   clockSessionDateKey,
   evaluateClockTransfer,
   isLiveStaffSharePair,
@@ -307,6 +308,21 @@ describe('clock transfer writes + audit builder', () => {
       field: 'approvalStatus',
       oldValue: 'REJECTED',
       newValue: 'PENDING',
+    })
+  })
+
+  it('caps the transfer reason at 500 characters before storing it', () => {
+    const writes = buildClockTransferWrites({
+      clock: { venueId: 'v1', positionId: null, approvalStatus: 'PENDING' },
+      toVenueId: 'v2',
+      nextPositionId: null,
+      reason: `  ${'X'.repeat(600)}  `,
+    })
+    expect(CLOCK_TRANSFER_REASON_MAX_LENGTH).toBe(500)
+    expect(writes.audit).toContainEqual({
+      field: 'venueTransferReason',
+      oldValue: null,
+      newValue: 'X'.repeat(500),
     })
   })
 

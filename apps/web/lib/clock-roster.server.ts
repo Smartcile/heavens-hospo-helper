@@ -10,6 +10,7 @@ import {
   type ClockRosterWarning,
   type RosterShiftInput,
 } from '@/lib/clock-roster'
+import { shiftDay } from '@/lib/date-nav'
 import { staffShareLinkedVenueIds } from '@/lib/clock-transfer'
 import { liveSharedSwiftPosFamilyVenueIds } from '@/lib/clock-transfer.server'
 import { isAdminOnlyWorkProfile } from '@/lib/staff-profile'
@@ -64,8 +65,8 @@ export async function loadClockRosterWarnings(
     where: { id: input.venueId },
     select: { name: true, timezone: true },
   })
-  const clockTimezone =
-    venue?.timezone?.trim() || process.env.DEFAULT_TIMEZONE || 'Pacific/Auckland'
+  const defaultTimezone = process.env.DEFAULT_TIMEZONE?.trim() || 'Pacific/Auckland'
+  const clockTimezone = venue?.timezone?.trim() || defaultTimezone
 
   if (staffIds.length === 0) {
     for (const row of input.sessions) warnings.set(row.id, null)
@@ -116,16 +117,12 @@ export async function loadClockRosterWarnings(
   )
 
   const linkedByStaff = new Map<string, string[]>()
-  const suppressedStaff = new Set<string>()
   const linkedVenueUnion = new Set<string>()
   const shiftStaffIds = new Set<string>()
 
   for (const staffId of staffIds) {
     const staff = staffById.get(staffId)
-    if (!staff || staff.deletedAt || isAdminOnlyWorkProfile(staff.workProfile)) {
-      suppressedStaff.add(staffId)
-      continue
-    }
+    if (!staff || staff.deletedAt || isAdminOnlyWorkProfile(staff.workProfile)) continue
     const links = linksByStaff.get(staffId) ?? []
     const homeSharesStaff = venueSharesScope(staff.venue as SharingVenueLike, 'STAFF')
     const sharedVenueIds = homeSharesStaff ? links : []
@@ -143,9 +140,7 @@ export async function loadClockRosterWarnings(
   }
 
   for (const row of input.sessions) {
-    if (suppressedStaff.has(row.staffId) || !linkedByStaff.has(row.staffId)) {
-      warnings.set(row.id, null)
-    }
+    if (!linkedByStaff.has(row.staffId)) warnings.set(row.id, null)
   }
   if (shiftStaffIds.size === 0) return warnings
 
@@ -156,13 +151,18 @@ export async function loadClockRosterWarnings(
         .map((row) => localTimeParts(row.clockIn, clockTimezone).dateKey),
     ),
   ]
+  // Previous local day too: an overnight shift dated yesterday can still cover
+  // an after-midnight clock-in.
+  const shiftDateKeys = [
+    ...new Set(dateKeys.flatMap((key) => [shiftDay(key, -1), key])),
+  ].sort()
   const shiftVenueIds = [input.venueId, ...[...linkedVenueUnion].sort()]
   const rawShifts = (await prisma.shift.findMany({
     where: {
       staffId: { in: [...shiftStaffIds] },
       status: 'PUBLISHED',
       deletedAt: null,
-      date: { in: dateKeys.map((key) => new Date(`${key}T00:00:00.000Z`)) },
+      date: { in: shiftDateKeys.map((key) => new Date(`${key}T00:00:00.000Z`)) },
       venueId: { in: shiftVenueIds },
     },
     select: {
@@ -196,14 +196,12 @@ export async function loadClockRosterWarnings(
   }
 
   for (const row of input.sessions) {
-    if (suppressedStaff.has(row.staffId) || !linkedByStaff.has(row.staffId)) {
-      warnings.set(row.id, null)
-      continue
-    }
+    if (!linkedByStaff.has(row.staffId)) continue
     const staff = staffById.get(row.staffId)
     const warning = classifyClockRoster({
       clockVenueId: input.venueId,
       clockVenueTimezone: clockTimezone,
+      defaultTimezone,
       clockIn: row.clockIn,
       clockOut: row.clockOut,
       staffWorkProfile: staff?.workProfile ?? null,

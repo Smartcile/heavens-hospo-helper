@@ -11,11 +11,11 @@ const {
   resolveClockPosition,
 } = vi.hoisted(() => ({
   prisma: {
-    timeClock: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
+    timeClock: { findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
     timeClockEdit: { create: vi.fn() },
     venue: { findUnique: vi.fn() },
     payPeriod: { findFirst: vi.fn() },
-    $transaction: vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+    $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -123,15 +123,20 @@ beforeEach(() => {
   clockRow = existing()
   prisma.timeClock.findUnique.mockImplementation(async () => clockRow)
   prisma.timeClock.findFirst.mockResolvedValue(null)
-  prisma.timeClock.update.mockImplementation(
-    async ({ data }: { data: Record<string, unknown> }) => ({ ...clockRow, ...data }),
+  prisma.timeClock.updateMany.mockImplementation(
+    async ({ data }: { data: Record<string, unknown> }) => {
+      clockRow = { ...clockRow, ...data }
+      return { count: 1 }
+    },
   )
   prisma.timeClockEdit.create.mockResolvedValue({})
   prisma.venue.findUnique.mockImplementation(
     async ({ where: { id } }: { where: { id: string } }) => VENUES[id] ?? null,
   )
   prisma.payPeriod.findFirst.mockResolvedValue(null)
-  prisma.$transaction.mockImplementation(async (ops: Promise<unknown>[]) => Promise.all(ops))
+  prisma.$transaction.mockImplementation(
+    async (fn: (tx: typeof prisma) => unknown) => fn(prisma),
+  )
   liveSharedVenueIdsForStaff.mockResolvedValue(['v2'])
   liveSharedSwiftPosFamilyVenueIds.mockResolvedValue(['v1', 'v2'])
   resolveClockPosition.mockResolvedValue('p2')
@@ -232,8 +237,8 @@ describe('POST /api/admin/timeclock/[id]/transfer', () => {
     expect(res.status).toBe(200)
     expect(resolveClockPosition).toHaveBeenCalledWith('s1', 'v2', clockRow.clockIn)
     expect(prisma.$transaction).toHaveBeenCalledTimes(1)
-    expect(prisma.timeClock.update).toHaveBeenCalledWith({
-      where: { id: 'tc1' },
+    expect(prisma.timeClock.updateMany).toHaveBeenCalledWith({
+      where: { id: 'tc1', venueId: 'v1', deletedAt: null },
       data: { venueId: 'v2', positionId: 'p2' },
     })
     expect(editCalls()).toEqual(
@@ -279,8 +284,8 @@ describe('POST /api/admin/timeclock/[id]/transfer', () => {
     resolveClockPosition.mockResolvedValue(null)
     const res = await POST(post({ toVenueId: 'v2', reason: '  MOVED TO EVENTS  ' }), params)
     expect(res.status).toBe(200)
-    expect(prisma.timeClock.update).toHaveBeenCalledWith({
-      where: { id: 'tc1' },
+    expect(prisma.timeClock.updateMany).toHaveBeenCalledWith({
+      where: { id: 'tc1', venueId: 'v1', deletedAt: null },
       data: {
         venueId: 'v2',
         positionId: null,
@@ -335,8 +340,8 @@ describe('POST /api/admin/timeclock/[id]/transfer', () => {
       where: { venueId: 'v2', swiftPosClockId: 'guid-1', id: { not: 'tc1' } },
       select: { id: true },
     })
-    expect(prisma.timeClock.update).toHaveBeenCalledWith({
-      where: { id: 'tc1' },
+    expect(prisma.timeClock.updateMany).toHaveBeenCalledWith({
+      where: { id: 'tc1', venueId: 'v1', deletedAt: null },
       data: { venueId: 'v2', positionId: 'p2' },
     })
     const body = await res.json()
@@ -392,6 +397,14 @@ describe('POST /api/admin/timeclock/[id]/transfer', () => {
     const inactive = await POST(post({ toVenueId: 'v2' }), params)
     expect(inactive.status).toBe(409)
     expect((await inactive.json()).code).toBe('DESTINATION_NOT_LIVE')
+
+    prisma.venue.findUnique.mockImplementation(
+      async ({ where: { id } }: { where: { id: string } }) =>
+        id === 'v2' ? { ...VENUES.v2, deletedAt: new Date() } : VENUES[id] ?? null,
+    )
+    const deleted = await POST(post({ toVenueId: 'v2' }), params)
+    expect(deleted.status).toBe(409)
+    expect((await deleted.json()).code).toBe('DESTINATION_NOT_LIVE')
     expect(prisma.$transaction).not.toHaveBeenCalled()
   })
 
@@ -432,6 +445,29 @@ describe('POST /api/admin/timeclock/[id]/transfer', () => {
       code: 'DUPLICATE_CLOCK',
     })
     expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('409s without auditing when a concurrent transfer already changed the clock (#564)', async () => {
+    prisma.timeClock.updateMany.mockResolvedValueOnce({ count: 0 })
+    const res = await POST(post({ toVenueId: 'v2', reason: 'RACE' }), params)
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({
+      error: 'THIS CLOCK WAS ALREADY TRANSFERRED OR CHANGED — RELOAD AND TRY AGAIN',
+      code: 'TRANSFER_CONFLICT',
+    })
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1)
+    expect(prisma.timeClockEdit.create).not.toHaveBeenCalled()
+  })
+
+  it('maps a P2002 unique constraint race to a duplicate clock 409 (#564)', async () => {
+    prisma.timeClock.updateMany.mockRejectedValueOnce({ code: 'P2002' })
+    const res = await POST(post({ toVenueId: 'v2' }), params)
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({
+      error: 'CLOCK ALREADY EXISTS AT EVENTS',
+      code: 'DUPLICATE_CLOCK',
+    })
+    expect(prisma.timeClockEdit.create).not.toHaveBeenCalled()
   })
 
   it('blocks when the source or destination pay period is CLOSED (including PAID)', async () => {

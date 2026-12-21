@@ -9,6 +9,7 @@ import { Select } from '@/components/ui/Select'
 import { DateNav } from '@/components/admin/DateNav'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { moveItem } from '@/lib/array'
+import { CLOCK_TRANSFER_REASON_MAX_LENGTH } from '@/lib/clock-transfer'
 import { localDayKey, shiftDay, type DateRange } from '@/lib/date-nav'
 import { nearestIndex, type Rect } from '@/lib/reorder'
 import { collectPositions, groupByPosition as groupItemsByPosition, insertSubset } from '@/lib/staff-groups'
@@ -1448,7 +1449,10 @@ export function ClocksClient({
       {showEdits && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setShowEdits(false)}>
           <div className="bg-grey-dark border border-grey-mid p-5 w-full max-w-lg max-h-[80vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
-            <h2 className="font-mono text-xs uppercase tracking-widest text-white mb-3">CLOCK EDITS — {date}</h2>
+            <h2 className="font-mono text-xs uppercase tracking-widest text-white mb-1">CLOCK EDITS — {date}</h2>
+            <p className="font-mono text-2xs uppercase text-grey-light mb-3">
+              EDITS MADE ON THIS DATE, PLUS CLOCKS DATED THIS DATE.
+            </p>
             <div className="flex-1 overflow-y-auto space-y-2">
               {editsLoading ? (
                 <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
@@ -1524,7 +1528,10 @@ export function ClocksClient({
             <Input
               label="Reason (optional)"
               value={transferReason}
-              onChange={(e) => setTransferReason(e.target.value)}
+              maxLength={CLOCK_TRANSFER_REASON_MAX_LENGTH}
+              onChange={(e) =>
+                setTransferReason(e.target.value.slice(0, CLOCK_TRANSFER_REASON_MAX_LENGTH))
+              }
               placeholder="e.g. CLOCKED AT WRONG VENUE"
             />
             {transferError && <p className="font-mono text-xs text-danger">{transferError}</p>}

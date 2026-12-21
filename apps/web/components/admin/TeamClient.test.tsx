@@ -11,6 +11,15 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => mocks.params,
 }))
 
+vi.mock('@/components/admin/ClocksClient', () => ({
+  ClocksClient: (props: { canTransfer?: boolean }) => (
+    <div>
+      <span>STAFF CLOCKS</span>
+      <span data-testid="clocks-can-transfer">{String(Boolean(props.canTransfer))}</span>
+    </div>
+  ),
+}))
+
 import { TeamClient } from '@/components/admin/TeamClient'
 
 const props = { role: 'ADMIN', sessionVenueId: 'v-home' }
@@ -72,6 +81,15 @@ describe('TeamClient', () => {
     mocks.params = new URLSearchParams('tab=clocks')
     render(<TeamClient {...props} />)
     expect(await screen.findByText('STAFF CLOCKS')).toBeTruthy()
+  })
+
+  it('forwards canTransfer to the CLOCKS tab (#564)', async () => {
+    mocks.params = new URLSearchParams('tab=clocks')
+    const first = render(<TeamClient {...props} canTransfer />)
+    expect(screen.getByTestId('clocks-can-transfer').textContent).toBe('true')
+    first.unmount()
+    render(<TeamClient {...props} />)
+    expect(screen.getByTestId('clocks-can-transfer').textContent).toBe('false')
   })
 
   it('mounts the ROSTER tab from the URL', async () => {

@@ -104,7 +104,12 @@ describe('loadClockRosterWarnings (#542)', () => {
         staffId: { in: ['s1', 's2', 's3'] },
         status: 'PUBLISHED',
         deletedAt: null,
-        date: { in: [new Date('2026-12-16T00:00:00.000Z')] },
+        date: {
+          in: [
+            new Date('2026-12-15T00:00:00.000Z'),
+            new Date('2026-12-16T00:00:00.000Z'),
+          ],
+        },
         venueId: { in: ['v1', 'v2', 'v3'] },
       },
       select: {
@@ -166,5 +171,87 @@ describe('loadClockRosterWarnings (#542)', () => {
       sessions: [{ id: 'tc1', staffId: 's1', clockIn, clockOut }],
     })
     expect(result.get('tc1')?.status).toBe('OK')
+  })
+
+  it('queries the previous local day and matches an overnight shift after midnight (#564)', async () => {
+    prisma.staffVenue.findMany.mockResolvedValue([])
+    prisma.shift.findMany.mockResolvedValue([
+      shiftRow({
+        staffId: 's1',
+        venueId: 'v1',
+        startTime: '22:00',
+        endTime: '06:00',
+        venue: { name: 'Eatery', timezone: 'Pacific/Auckland' },
+      }),
+    ])
+    const result = await loadClockRosterWarnings({
+      venueId: 'v1',
+      sessions: [
+        {
+          id: 'tc1',
+          staffId: 's1',
+          clockIn: new Date('2026-12-16T11:30:00.000Z'), // 17 Dec 00:30 NZDT
+          clockOut: new Date('2026-12-16T17:00:00.000Z'), // 17 Dec 06:00 NZDT
+        },
+      ],
+    })
+    expect(prisma.shift.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          date: {
+            in: [
+              new Date('2026-12-16T00:00:00.000Z'),
+              new Date('2026-12-17T00:00:00.000Z'),
+            ],
+          },
+        }),
+      }),
+    )
+    expect(result.get('tc1')).toEqual({
+      status: 'OK',
+      scheduled: [
+        {
+          venueId: 'v1',
+          venueName: 'Eatery',
+          date: '2026-12-16',
+          startTime: '22:00',
+          endTime: '06:00',
+          positionName: 'BARTENDER',
+        },
+      ],
+    })
+  })
+
+  it('honours DEFAULT_TIMEZONE when venue timezones are absent', async () => {
+    const previous = process.env.DEFAULT_TIMEZONE
+    process.env.DEFAULT_TIMEZONE = 'UTC'
+    try {
+      prisma.venue.findUnique.mockResolvedValue({ name: 'Eatery', timezone: null })
+      prisma.staffVenue.findMany.mockResolvedValue([])
+      prisma.shift.findMany.mockResolvedValue([
+        shiftRow({
+          staffId: 's1',
+          venueId: 'v1',
+          startTime: '09:00',
+          endTime: '17:00',
+          venue: { name: 'Eatery', timezone: null },
+        }),
+      ])
+      const result = await loadClockRosterWarnings({
+        venueId: 'v1',
+        sessions: [
+          {
+            id: 'tc1',
+            staffId: 's1',
+            clockIn: new Date('2026-12-16T09:00:00.000Z'),
+            clockOut: new Date('2026-12-16T17:00:00.000Z'),
+          },
+        ],
+      })
+      expect(result.get('tc1')?.status).toBe('OK')
+    } finally {
+      if (previous === undefined) delete process.env.DEFAULT_TIMEZONE
+      else process.env.DEFAULT_TIMEZONE = previous
+    }
   })
 })

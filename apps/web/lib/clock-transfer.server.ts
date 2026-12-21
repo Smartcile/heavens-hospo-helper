@@ -75,13 +75,3 @@ export async function liveSharedSwiftPosFamilyVenueIds(venueId: string): Promise
   }
   return ids
 }
-
-/** True when both distinct venues sit in the same live shared SwiftPOS family. */
-export async function sameLiveSharedSwiftPosFamily(
-  sourceVenueId: string,
-  destinationVenueId: string,
-): Promise<boolean> {
-  if (!sourceVenueId || !destinationVenueId || sourceVenueId === destinationVenueId) return false
-  const ids = await liveSharedSwiftPosFamilyVenueIds(sourceVenueId)
-  return ids.includes(destinationVenueId)
-}

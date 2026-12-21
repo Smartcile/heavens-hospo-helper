@@ -1279,6 +1279,24 @@ describe('ClocksClient', () => {
     expect(screen.queryByText('TRANSFER')).toBeNull()
   })
 
+  it('hides the transfer action on the deleted view (#564)', async () => {
+    const fetchSpy = mockFetch(routes([row]))
+    render(
+      <ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" canTransfer />,
+    )
+    await screen.findByText('LIAM HEAVEN')
+    expect(screen.getByText('TRANSFER')).toBeDefined()
+
+    fireEvent.click(screen.getByRole('checkbox'))
+    await waitFor(() => {
+      expect(
+        fetchSpy.mock.calls.some(([url]) => String(url).includes('deleted=1')),
+      ).toBe(true)
+    })
+    await screen.findByText('LIAM HEAVEN')
+    expect(screen.queryByText('TRANSFER')).toBeNull()
+  })
+
   it('opens the transfer modal with linked destinations, role/rate preview, approval-reset warning and submits (#542)', async () => {
     const approved = { ...row, approvalStatus: 'APPROVED' as const }
     const fetchSpy = mockFetch({
