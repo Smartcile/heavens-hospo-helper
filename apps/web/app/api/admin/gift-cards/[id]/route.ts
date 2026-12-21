@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { appendHistoryEvent, type GiftCardHistoryEvent } from '@/lib/gift-card-history'
 import { syncGiftCardMembership } from '@/lib/customer-memberships.server'
+import { deleteGiftCards } from '@/lib/gift-cards'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
@@ -112,26 +113,21 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
   const scoped = requireScopedVenueId(session, _req)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
-  const card = await prisma.giftCard.findFirst({
-    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
-    select: { id: true, status: true, number: true },
-  })
-  if (!card) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-
-  // Cards are only ever deleted AFTER they have been voided — a soft delete
-  // frees the number, so it must never carry live value.
-  if (card.status !== 'VOIDED') {
+  // Shared with the bulk delete route: only DRAFT / VOIDED cards can be
+  // deleted. The row is soft-deleted (the number stays retired and the history
+  // is kept) and any linked membership is deactivated, never removed.
+  try {
+    const result = await deleteGiftCards(scoped.venueId, [params.id])
+    if (result.deleted > 0) return NextResponse.json({ success: true })
+    if (result.skipped.length === 0) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    }
+    const card = result.skipped[0]
     return NextResponse.json(
-      { error: `CARD #${card.number} IS ${card.status} — VOID IT BEFORE DELETING` },
+      { error: `CARD #${card.number} IS ${card.status} — ONLY DRAFT OR VOIDED CARDS CAN BE DELETED` },
       { status: 400 },
     )
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 400 })
   }
-
-  await prisma.giftCard.update({ where: { id: params.id }, data: { deletedAt: new Date() } })
-  await prisma.customerMembership.updateMany({
-    where: { venueId: scoped.venueId, giftCardId: params.id },
-    data: { isActive: false },
-  })
-
-  return NextResponse.json({ success: true })
 }

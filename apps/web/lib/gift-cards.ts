@@ -1,5 +1,11 @@
 import { prisma } from '@hospo-ops/db'
-import { giftCardNumberForYear, parseGiftCardNumber, GIFT_CARD_YEAR_MAX_SEQUENCE } from './gift-card-numbers'
+import {
+  giftCardNumberForYear,
+  parseGiftCardNumber,
+  GIFT_CARD_YEAR_MAX_SEQUENCE,
+  GIFT_CARD_CREATE_YEARS_AHEAD,
+  isAllowedGiftCardCreateYear,
+} from './gift-card-numbers'
 import { issueGiftCardPdf } from './gift-card-issue'
 import {
   appendHistoryEvent,
@@ -42,11 +48,16 @@ async function venueYear(venueId: string): Promise<number> {
   return getTodayDate(tz).getUTCFullYear()
 }
 
-/** The next sequence in a year series after the highest number in the DB. */
+/**
+ * The next sequence in a year series after the highest number in the DB.
+ * Soft-deleted rows are included on purpose: `@@unique([venueId, number])`
+ * spans them too, and a deleted number stays retired — max+1 across ALL rows
+ * so a new card can never collide with a soft-deleted number.
+ */
 async function nextSequenceForYear(venueId: string, year: number): Promise<number> {
   const prefix = String(year)
   const rows = await prisma.giftCard.findMany({
-    where: { venueId, deletedAt: null, number: { startsWith: prefix } },
+    where: { venueId, number: { startsWith: prefix } },
     select: { number: true },
   })
   let max = 0
@@ -57,22 +68,38 @@ async function nextSequenceForYear(venueId: string, year: number): Promise<numbe
   return max + 1
 }
 
-/** Premake `count` blank DRAFT cards continuing the CURRENT year's series. */
+/**
+ * Premake `count` blank DRAFT cards continuing the series for `year` (defaults
+ * to the CURRENT venue year; future years up to current + 3 are allowed).
+ */
 export async function premadeCards(
   venueId: string,
   count: number,
   amount = 0,
+  year?: number,
 ): Promise<string[]> {
-  if (count < 1 || count > 1000) throw new Error('Count must be between 1 and 1000')
+  if (!Number.isInteger(count) || count < 1 || count > 1000) {
+    throw new Error('Count must be between 1 and 1000')
+  }
 
-  const year = await venueYear(venueId)
-  const start = await nextSequenceForYear(venueId, year)
+  const currentYear = await venueYear(venueId)
+  let targetYear = currentYear
+  if (year !== undefined) {
+    if (!isAllowedGiftCardCreateYear(year, currentYear)) {
+      throw new Error(
+        `YEAR MUST BE A WHOLE YEAR BETWEEN ${currentYear} AND ${currentYear + GIFT_CARD_CREATE_YEARS_AHEAD}`,
+      )
+    }
+    targetYear = year
+  }
+
+  const start = await nextSequenceForYear(venueId, targetYear)
   if (start + count - 1 > GIFT_CARD_YEAR_MAX_SEQUENCE) {
-    throw new Error(`NO NUMBERS LEFT IN THE ${year} SERIES — MAX IS ${year}${GIFT_CARD_YEAR_MAX_SEQUENCE}`)
+    throw new Error(`NO NUMBERS LEFT IN THE ${targetYear} SERIES — MAX IS ${targetYear}${GIFT_CARD_YEAR_MAX_SEQUENCE}`)
   }
 
   const numbers = Array.from({ length: count }, (_, i) =>
-    giftCardNumberForYear(year, start + i),
+    giftCardNumberForYear(targetYear, start + i),
   )
 
   await prisma.giftCard.createMany({
@@ -420,4 +447,104 @@ export async function replaceGiftCard(
     }
   }
   throw new Error('A premade card could not be claimed for the replacement — try again')
+}
+
+// ── Delete (soft) — shared by single DELETE and bulk DELETE ──────────────
+// Only DRAFT and VOIDED cards can be removed from the list. The row is
+// soft-deleted (deletedAt) so its number stays retired and its history is
+// kept; linked CustomerMembership rows are kept with isActive: false. Cards
+// with live/history value (ISSUED / SENT / REDEEMED / EXPIRED) are skipped,
+// never auto-voided. The conditional update re-checks venue, deletedAt and
+// status so a card issued between selection and delete is skipped.
+
+export const GIFT_CARD_BULK_DELETE_MAX = 500
+export const GIFT_CARD_DELETABLE_STATUSES = ['DRAFT', 'VOIDED'] as const
+
+export interface DeletedGiftCardSkip {
+  id: string
+  number: string
+  status: string
+}
+
+export interface DeleteGiftCardsResult {
+  deleted: number
+  skipped: DeletedGiftCardSkip[]
+}
+
+function isGiftCardDeletable(status: string): boolean {
+  return (GIFT_CARD_DELETABLE_STATUSES as readonly string[]).includes(status)
+}
+
+function normaliseDeleteGiftCardIds(cardIds: unknown): string[] {
+  if (!Array.isArray(cardIds) || cardIds.length === 0) {
+    throw new Error('Select at least one gift card')
+  }
+  if (cardIds.length > GIFT_CARD_BULK_DELETE_MAX) {
+    throw new Error(`Too many cards — max ${GIFT_CARD_BULK_DELETE_MAX}`)
+  }
+  const ids = [
+    ...new Set(
+      cardIds
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter(Boolean),
+    ),
+  ]
+  if (ids.length === 0) throw new Error('Select at least one gift card')
+  return ids
+}
+
+export async function deleteGiftCards(
+  venueId: string,
+  cardIds: unknown,
+): Promise<DeleteGiftCardsResult> {
+  const ids = normaliseDeleteGiftCardIds(cardIds)
+  const cards = await prisma.giftCard.findMany({
+    where: { id: { in: ids }, venueId, deletedAt: null },
+    select: { id: true, number: true, status: true },
+  })
+
+  const eligible = cards.filter((card) => isGiftCardDeletable(card.status))
+  const skipped: DeletedGiftCardSkip[] = cards
+    .filter((card) => !isGiftCardDeletable(card.status))
+    .map((card) => ({ id: card.id, number: card.number, status: card.status }))
+  if (eligible.length === 0) return { deleted: 0, skipped }
+
+  const eligibleIds = eligible.map((card) => card.id)
+  return prisma.$transaction(async (tx) => {
+    const update = await tx.giftCard.updateMany({
+      where: {
+        id: { in: eligibleIds },
+        venueId,
+        deletedAt: null,
+        status: { in: [...GIFT_CARD_DELETABLE_STATUSES] },
+      },
+      data: { deletedAt: new Date() },
+    })
+
+    let deletedIds = eligibleIds
+    let concurrencySkipped: DeletedGiftCardSkip[] = []
+    if (update.count !== eligibleIds.length) {
+      // A card changed between the load and the conditional update (e.g. it
+      // was issued). Re-read to see which rows were actually soft-deleted and
+      // report the rest with their fresh status.
+      const after = await tx.giftCard.findMany({
+        where: { id: { in: eligibleIds }, venueId },
+        select: { id: true, number: true, status: true, deletedAt: true },
+      })
+      deletedIds = after.filter((card) => card.deletedAt !== null).map((card) => card.id)
+      concurrencySkipped = after
+        .filter((card) => card.deletedAt === null)
+        .map((card) => ({ id: card.id, number: card.number, status: card.status }))
+    }
+
+    if (deletedIds.length > 0) {
+      await tx.customerMembership.updateMany({
+        where: { venueId, giftCardId: { in: deletedIds } },
+        data: { isActive: false },
+      })
+    }
+
+    return { deleted: deletedIds.length, skipped: [...skipped, ...concurrencySkipped] }
+  })
 }

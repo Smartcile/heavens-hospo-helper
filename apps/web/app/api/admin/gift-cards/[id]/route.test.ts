@@ -1,0 +1,94 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest, NextResponse } from 'next/server'
+
+const mocks = vi.hoisted(() => ({
+  getServerSession: vi.fn(),
+  guardAccess: vi.fn(),
+  deleteGiftCards: vi.fn(),
+  prisma: {
+    giftCard: {
+      findFirst: vi.fn(),
+      update: vi.fn(),
+    },
+  },
+}))
+
+vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
+vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
+vi.mock('@/lib/gift-cards', () => ({ deleteGiftCards: mocks.deleteGiftCards }))
+vi.mock('@/lib/customer-memberships.server', () => ({ syncGiftCardMembership: vi.fn() }))
+vi.mock('@/lib/gift-card-history', () => ({
+  appendHistoryEvent: vi.fn(),
+  logGiftCardEvent: vi.fn(),
+  logOrderEvent: vi.fn(),
+}))
+vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
+
+import { DELETE } from './route'
+
+const adminSession = {
+  user: {
+    id: 's1',
+    role: 'ADMIN',
+    venueId: 'v1',
+    name: 'BEA',
+    availableVenueIds: ['v1', 'v2'],
+  },
+}
+
+const params = { params: { id: 'c1' } }
+const delReq = (url = 'http://localhost/api/admin/gift-cards/c1', cookie?: string) =>
+  new NextRequest(url, { method: 'DELETE', ...(cookie ? { headers: { cookie } } : {}) })
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.getServerSession.mockResolvedValue(adminSession)
+  mocks.guardAccess.mockResolvedValue(null)
+  mocks.deleteGiftCards.mockResolvedValue({ deleted: 1, skipped: [] })
+})
+
+describe('DELETE /api/admin/gift-cards/[id]', () => {
+  it('returns 401 without a session', async () => {
+    mocks.getServerSession.mockResolvedValue(null)
+    const res = await DELETE(delReq(), params)
+    expect(res.status).toBe(401)
+    expect(mocks.deleteGiftCards).not.toHaveBeenCalled()
+  })
+
+  it('returns the guard response when the redeem grant is missing', async () => {
+    mocks.guardAccess.mockResolvedValue(NextResponse.json({ error: 'Forbidden' }, { status: 403 }))
+    const res = await DELETE(delReq(), params)
+    expect(res.status).toBe(403)
+    expect(mocks.deleteGiftCards).not.toHaveBeenCalled()
+  })
+
+  it('deletes through the shared helper (DRAFT / VOIDED allowed)', async () => {
+    const res = await DELETE(delReq(), params)
+    expect(res.status).toBe(200)
+    expect(mocks.deleteGiftCards).toHaveBeenCalledWith('v1', ['c1'])
+    expect(await res.json()).toEqual({ success: true })
+  })
+
+  it('scopes the delete to the active-venue cookie', async () => {
+    const res = await DELETE(delReq(undefined, 'admin-active-venue=v2'), params)
+    expect(res.status).toBe(200)
+    expect(mocks.deleteGiftCards).toHaveBeenCalledWith('v2', ['c1'])
+  })
+
+  it('returns 404 when the card is not found in the venue', async () => {
+    mocks.deleteGiftCards.mockResolvedValue({ deleted: 0, skipped: [] })
+    const res = await DELETE(delReq(), params)
+    expect(res.status).toBe(404)
+  })
+
+  it('returns 400 for a non-deletable status', async () => {
+    mocks.deleteGiftCards.mockResolvedValue({
+      deleted: 0,
+      skipped: [{ id: 'c1', number: '20260001', status: 'ISSUED' }],
+    })
+    const res = await DELETE(delReq(), params)
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toContain('ONLY DRAFT OR VOIDED CARDS CAN BE DELETED')
+  })
+})

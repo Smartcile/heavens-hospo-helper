@@ -37,7 +37,8 @@ export async function GET(req: NextRequest) {
 
   const cards = await prisma.giftCard.findMany({
     where: where as any,
-    take: 200,
+    orderBy: { number: 'desc' },
+    take: 500,
     include: { wooOrder: { select: { orderNumber: true } } },
   })
   // Numeric order: newest year-series number first (e.g. 20260018 → 20260001).
@@ -59,13 +60,24 @@ export async function POST(req: NextRequest) {
   const denied = await guardAccess(session, req, 'performance.giftcards.redeem')
   if (denied) return denied
 
-  // Premake ONE blank draft — the next number in the current year's series.
-  // Issuing never invents numbers; it consumes these premade drafts.
+  // Premake ONE blank draft — the next number in the current (or requested
+  // future) year's series. Issuing never invents numbers; it consumes these
+  // premade drafts. `year` is optional and backward compatible when omitted.
+  const body = (await req.json().catch(() => null)) as { year?: unknown } | null
+  const rawYear = body?.year
+  let year: number | undefined
+  if (rawYear !== undefined && rawYear !== null && rawYear !== '') {
+    if (typeof rawYear !== 'number' || !Number.isInteger(rawYear)) {
+      return NextResponse.json({ error: 'YEAR MUST BE A WHOLE NUMBER' }, { status: 400 })
+    }
+    year = rawYear
+  }
+
   const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   let numbers: string[]
   try {
-    numbers = await premadeCards(scoped.venueId, 1)
+    numbers = await premadeCards(scoped.venueId, 1, 0, year)
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 400 })
   }
