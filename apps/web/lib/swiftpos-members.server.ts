@@ -23,7 +23,7 @@ import {
 } from '@/lib/swiftpos-route-cache.server'
 import {
   SwiftPosHttpError,
-  fetchMembers,
+  fetchMembersPayload,
   isSwiftPosAuthFailure,
   swiftPosFailureResponse,
 } from '@/lib/swiftpos.server'
@@ -42,6 +42,7 @@ import {
   type SwiftPosConsumerVenueRow,
 } from '@/lib/swiftpos-source.server'
 import {
+  GIFT_CARD_POS_LINK_CARD_LIMIT,
   buildGiftCardPosLinkReport,
   type GiftCardPosLinkCardInput,
   type GiftCardPosLinkConnectionState,
@@ -49,6 +50,7 @@ import {
   type GiftCardPosLinkMembership,
   type GiftCardPosLinkReport,
   type SwiftPosMember,
+  type SwiftPosMembersFieldPresence,
 } from '@/lib/swiftpos-members'
 
 export interface LoadGiftCardPosLinkReportInput {
@@ -65,6 +67,7 @@ export type LoadGiftCardPosLinkReportResult =
 
 export interface SwiftPosMembersRead {
   members: SwiftPosMember[]
+  fields: SwiftPosMembersFieldPresence
   fetchedAt: number
   cached: boolean
 }
@@ -94,13 +97,14 @@ export async function fetchSwiftPosMembers(
     cacheKey,
     SWIFTPOS_MEMBERS_CACHE_TTL_MS,
     async () => {
-      const members = await fetchMembers(input.connection)
-      return { members, fetchedAt: Date.now() }
+      const parsed = await fetchMembersPayload(input.connection)
+      return { ...parsed, fetchedAt: Date.now() }
     },
     { force: input.force === true },
   )
   return {
     members: loaded.value.members,
+    fields: loaded.value.fields,
     fetchedAt: loaded.value.fetchedAt,
     cached: loaded.cached,
   }
@@ -128,6 +132,20 @@ export function giftCardPosLinkMapping(
   }
 }
 
+/** Cap/flatten untrusted vendor error detail before it reaches the admin report. */
+const MAX_REPORT_ERROR_LENGTH = 240
+
+function reportErrorDetail(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return null
+  if (cleaned.length <= MAX_REPORT_ERROR_LENGTH) return cleaned
+  return `${cleaned.slice(0, MAX_REPORT_ERROR_LENGTH - 3).trimEnd()}...`
+}
+
 function failureReport(args: {
   venueId: string
   venueName: string
@@ -136,6 +154,7 @@ function failureReport(args: {
   authFailed?: boolean
   vendorCode?: string
   cards: readonly GiftCardPosLinkCardInput[]
+  cardsTruncated: boolean
   mapping: GiftCardPosLinkMapping
   now: Date
 }): GiftCardPosLinkReport {
@@ -157,6 +176,7 @@ function failureReport(args: {
     cached: false,
     summary: built.summary,
     cards: built.cards,
+    cardsTruncated: args.cardsTruncated,
   }
 }
 
@@ -189,7 +209,7 @@ export async function loadGiftCardPosLinkReport(
         expiresAt: true,
       },
       orderBy: { number: 'desc' },
-      take: 2000,
+      take: GIFT_CARD_POS_LINK_CARD_LIMIT + 1,
     }),
     prisma.customerMembership.findMany({
       where: {
@@ -230,7 +250,11 @@ export async function loadGiftCardPosLinkReport(
     }
   }
 
-  const cardInputs: GiftCardPosLinkCardInput[] = cards.map((card) => ({
+  const cardsTruncated = cards.length > GIFT_CARD_POS_LINK_CARD_LIMIT
+  const checkedCards = cardsTruncated
+    ? cards.slice(0, GIFT_CARD_POS_LINK_CARD_LIMIT)
+    : cards
+  const cardInputs: GiftCardPosLinkCardInput[] = checkedCards.map((card) => ({
     id: card.id,
     number: card.number,
     status: card.status,
@@ -258,6 +282,7 @@ export async function loadGiftCardPosLinkReport(
         state: 'UNAVAILABLE',
         error: resolved.error,
         cards: cardInputs,
+        cardsTruncated,
         mapping,
         now,
       }),
@@ -274,6 +299,7 @@ export async function loadGiftCardPosLinkReport(
         state: 'NOT_CONNECTED',
         error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE',
         cards: cardInputs,
+        cardsTruncated,
         mapping,
         now,
       }),
@@ -291,6 +317,7 @@ export async function loadGiftCardPosLinkReport(
         error: identity.message,
         authFailed: identity.status === 'AUTH_REQUIRED',
         cards: cardInputs,
+        cardsTruncated,
         mapping,
         now,
       }),
@@ -316,6 +343,7 @@ export async function loadGiftCardPosLinkReport(
           state: 'NOT_AVAILABLE',
           error: `SWIFTPOS MEMBERS ARE NOT AVAILABLE ON THIS SWIFTDOSNET BUILD${buildSuffix}`,
           cards: cardInputs,
+          cardsTruncated,
           mapping,
           now,
         }),
@@ -333,6 +361,7 @@ export async function loadGiftCardPosLinkReport(
           authFailed: true,
           ...(authCode ? { vendorCode: authCode } : {}),
           cards: cardInputs,
+          cardsTruncated,
           mapping,
           now,
         }),
@@ -348,24 +377,23 @@ export async function loadGiftCardPosLinkReport(
           state: 'UNAVAILABLE',
           error: 'SWIFTDOSNET RETURNED AN INVALID MEMBERS RESPONSE',
           cards: cardInputs,
+          cardsTruncated,
           mapping,
           now,
         }),
       }
     }
-    const failure = swiftPosFailureResponse(e)
-    const detail = failure.body.error
+    const rawFailure = swiftPosFailureResponse(e)
+    const detail = reportErrorDetail(rawFailure.body.error)
     return {
       ok: true,
       report: failureReport({
         venueId,
         venueName,
         state: 'UNAVAILABLE',
-        error:
-          typeof detail === 'string' && detail.trim()
-            ? detail.trim()
-            : 'COULD NOT REACH SWIFTDOSNET',
+        error: detail ?? 'COULD NOT REACH SWIFTDOSNET',
         cards: cardInputs,
+        cardsTruncated,
         mapping,
         now,
       }),
@@ -375,6 +403,7 @@ export async function loadGiftCardPosLinkReport(
   const built = buildGiftCardPosLinkReport({
     cards: cardInputs,
     members: read.members,
+    fields: read.fields,
     connected: true,
     mapping,
     now,
@@ -390,6 +419,7 @@ export async function loadGiftCardPosLinkReport(
       cached: read.cached,
       summary: built.summary,
       cards: built.cards,
+      cardsTruncated,
     },
   }
 }

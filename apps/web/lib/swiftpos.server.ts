@@ -32,7 +32,11 @@ import {
   parseTimeClockReport,
   type SwiftPosTimeClockReport,
 } from '@/lib/swiftpos-timeclock'
-import { parseSwiftPosMembers, type SwiftPosMember } from '@/lib/swiftpos-members'
+import {
+  parseSwiftPosMembersPayload,
+  type ParsedSwiftPosMembers,
+  type SwiftPosMember,
+} from '@/lib/swiftpos-members'
 import {
   parseSwiftPosMemberLookups,
   type SwiftPosMemberLookups,
@@ -514,14 +518,22 @@ export async function fetchTimeClock(
  * Read-only SwiftPOS members (#540 Phase 1): `GET /api/members`. Follows the
  * shared connection/auth/timeout/getJson stack; the parser is tolerant
  * (camel/Pascal, optional fields) and strips PII. Throws `SwiftPosHttpError`
- * so auth (401/403) stays distinguishable from an outage/404. Nothing is
- * written to SwiftPOS.
+ * so auth (401/403) stays distinguishable from an outage/404, and
+ * `SyntaxError` on an unrecognised 200 shape (never cached as empty). Nothing
+ * is written to SwiftPOS.
  */
+export async function fetchMembersPayload(
+  value: SwiftPosConnection | string,
+): Promise<ParsedSwiftPosMembers> {
+  const raw = await getJson(value, '/api/members')
+  return parseSwiftPosMembersPayload(raw)
+}
+
+/** Member rows only (see `fetchMembersPayload` for field-presence metadata). */
 export async function fetchMembers(
   value: SwiftPosConnection | string,
 ): Promise<SwiftPosMember[]> {
-  const raw = await getJson(value, '/api/members')
-  return parseSwiftPosMembers(raw)
+  return (await fetchMembersPayload(value)).members
 }
 
 /**

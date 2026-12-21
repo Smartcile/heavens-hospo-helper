@@ -6,10 +6,11 @@
 // each card's link state (LINKED / NOT IN SWIFT POS / NOT CONNECTED), the POS
 // Membership_Type + description (+ Membership_Group) and the last-known
 // points balance and Account_Balance. SwiftPOS is authoritative; there are no
-// write/top-up controls here. Either balance field stays "NOT PROVIDED" until
-// the paired SwiftDOSnet#85 / #91 changes ship.
+// write/top-up controls here. Either balance field shows "NOT PROVIDED" when
+// the paired SwiftDOSnet#85 / #91 field is absent (older build) or returns no
+// value.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Panel } from '@/components/ui/Panel'
 import type {
@@ -39,7 +40,8 @@ const STATE_LABELS: Record<GiftCardPosLinkReport['state'], string> = {
 }
 
 function fmtMoney(value: number): string {
-  return `$${value.toFixed(2)}`
+  const amount = Math.abs(value).toFixed(2)
+  return value < 0 ? `-$${amount}` : `$${amount}`
 }
 
 function fmtCheckedAt(value: string | null): string {
@@ -101,15 +103,25 @@ function ReportView({ report }: { report: GiftCardPosLinkReport }) {
         {`CHECKED: ${fmtCheckedAt(report.fetchedAt)}${report.cached ? ' (CACHED)' : ''}`}
       </p>
 
-      {stateOk && !summary.balanceProvided && (
-        <p className="font-mono text-2xs uppercase text-grey-light">
-          ACCOUNT BALANCE: NOT PROVIDED — SWIFTDOSNET MEMBER FIELDS (#85) PENDING
+      {report.cardsTruncated && (
+        <p className="font-mono text-2xs uppercase text-warning">
+          CARDS TRUNCATED — ONLY THE 2,000 HIGHEST-NUMBERED CARDS WERE CHECKED
         </p>
       )}
 
-      {stateOk && !summary.pointsProvided && (
+      {stateOk && summary.posMembers > 0 && !summary.balanceProvided && (
         <p className="font-mono text-2xs uppercase text-grey-light">
-          POINTS BALANCE: NOT PROVIDED — SWIFTDOSNET MEMBER FIELDS (#91) PENDING
+          {summary.balanceFieldPresent
+            ? 'ACCOUNT BALANCE: NOT PROVIDED — SWIFTDOSNET RETURNED NULL (#85)'
+            : 'ACCOUNT BALANCE: NOT PROVIDED — SWIFTDOSNET MEMBER FIELDS (#85) PENDING'}
+        </p>
+      )}
+
+      {stateOk && summary.posMembers > 0 && !summary.pointsProvided && (
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          {summary.pointsFieldPresent
+            ? 'POINTS BALANCE: NOT PROVIDED — SWIFTDOSNET RETURNED NULL (#91)'
+            : 'POINTS BALANCE: NOT PROVIDED — SWIFTDOSNET MEMBER FIELDS (#91) PENDING'}
         </p>
       )}
 
@@ -178,13 +190,21 @@ function ReportView({ report }: { report: GiftCardPosLinkReport }) {
 }
 
 export function GiftCardPosLinkPanel({ venueId }: { venueId: string }) {
+  // Remount per venue so a previous venue's report/error can never render
+  // beside the next venue's loading or error state.
+  return <GiftCardPosLinkPanelForVenue key={venueId} venueId={venueId} />
+}
+
+function GiftCardPosLinkPanelForVenue({ venueId }: { venueId: string }) {
   const [report, setReport] = useState<GiftCardPosLinkReport | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
+  const requestSeq = useRef(0)
 
   const load = useCallback(
     async (force = false) => {
+      const seq = ++requestSeq.current
       if (force) setRefreshing(true)
       else setLoading(true)
       setError('')
@@ -197,6 +217,7 @@ export function GiftCardPosLinkPanel({ venueId }: { venueId: string }) {
         const body = (await res.json().catch(() => null)) as
           | (GiftCardPosLinkReport & { error?: string })
           | null
+        if (seq !== requestSeq.current) return
         if (!res.ok) {
           setError(body?.error ?? `SWIFT POS LINK CHECK FAILED (${res.status ?? 'ERROR'})`)
           return
@@ -207,10 +228,13 @@ export function GiftCardPosLinkPanel({ venueId }: { venueId: string }) {
         }
         setReport(body)
       } catch {
+        if (seq !== requestSeq.current) return
         setError('COULD NOT REACH THE SERVER')
       } finally {
-        setLoading(false)
-        setRefreshing(false)
+        if (seq === requestSeq.current) {
+          setLoading(false)
+          setRefreshing(false)
+        }
       }
     },
     [venueId],
@@ -218,6 +242,10 @@ export function GiftCardPosLinkPanel({ venueId }: { venueId: string }) {
 
   useEffect(() => {
     void load()
+    return () => {
+      // Ignore an in-flight response after unmount (venue switch).
+      requestSeq.current += 1
+    }
   }, [load])
 
   return (

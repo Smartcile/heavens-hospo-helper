@@ -12,9 +12,10 @@ const NO_STORE = { 'Cache-Control': 'no-store' }
 /**
  * GET /api/admin/customer-memberships/gift-cards/pos-link — read-only view of
  * how the venue's gift cards map to SwiftPOS members (#540 Phase 1). Returns
- * the last-known POS category/status/balance per card (balance stays null until
- * SwiftDOSnet#85 ships) plus matched/unmatched counts. Nothing is written to
- * SwiftPOS or locally; `?refresh=1` bypasses the ~60 s vendor cache.
+ * the last-known POS category/status/balance per card (balance is null when the
+ * SwiftDOSnet#85/#91 fields are absent or have no value) plus matched/unmatched
+ * counts. Nothing is written to SwiftPOS or locally; `?refresh=1` bypasses the
+ * ~60 s vendor cache.
  */
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)

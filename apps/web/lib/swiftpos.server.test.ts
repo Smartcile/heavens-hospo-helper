@@ -1042,6 +1042,21 @@ describe('fetchMembers (#540 Phase 1)', () => {
 
     await expect(fetchMembers(CONNECTION)).rejects.toThrow(/timeout/i)
   })
+
+  it('throws SyntaxError on an unrecognised 200 shape and accepts items/data wrappers', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ unexpected: 'shape' })),
+    ) as unknown as typeof fetch
+    await expect(fetchMembers(CONNECTION)).rejects.toThrow(SyntaxError)
+
+    for (const key of ['items', 'data']) {
+      globalThis.fetch = vi.fn(() =>
+        Promise.resolve(jsonResponse({ [key]: [{ memberNumber: 20260001 }] })),
+      ) as unknown as typeof fetch
+      const members = await fetchMembers(CONNECTION)
+      expect(members.map((row) => row.memberNumber)).toEqual([20260001])
+    }
+  })
 })
 
 describe('fetchMemberTypes (#550)', () => {

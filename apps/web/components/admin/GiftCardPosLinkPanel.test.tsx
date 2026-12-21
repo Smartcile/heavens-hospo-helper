@@ -1,16 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { GiftCardPosLinkPanel } from './GiftCardPosLinkPanel'
 import type { GiftCardPosLinkReport } from '@/lib/swiftpos-members'
 
 const fetchMock = vi.fn()
 
-function jsonResponse(body: unknown, status = 200): Promise<Response> {
-  return Promise.resolve({
+function response(body: unknown, status = 200): Response {
+  return {
     ok: status >= 200 && status < 300,
     status,
     json: async () => body,
-  } as Response)
+  } as Response
+}
+
+function jsonResponse(body: unknown, status = 200): Promise<Response> {
+  return Promise.resolve(response(body, status))
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
 }
 
 const LINKED_CARD: GiftCardPosLinkReport['cards'][number] = {
@@ -28,10 +40,10 @@ const LINKED_CARD: GiftCardPosLinkReport['cards'][number] = {
     membershipGroup: 1,
     membershipGroupDescription: 'GIFT CARDS',
     membershipStatus: 1,
-    accountBalance: 50,
+    accountBalance: 125.5,
     accountTotalSales: 0,
     accountLastSale: null,
-    pointsBalance: 50,
+    pointsBalance: 47.5,
   },
   category: {
     type: { code: 3, description: 'GIFT CARD', label: 'TYPE 3 — GIFT CARD' },
@@ -83,6 +95,8 @@ function report(overrides: Partial<GiftCardPosLinkReport> = {}): GiftCardPosLink
       posMembersUnmatched: 0,
       balanceProvided: true,
       pointsProvided: true,
+      balanceFieldPresent: false,
+      pointsFieldPresent: false,
     },
     cards: [LINKED_CARD, UNMATCHED_CARD],
     ...overrides,
@@ -111,8 +125,10 @@ describe('GiftCardPosLinkPanel', () => {
     expect(screen.getByText('DRAFT')).toBeInTheDocument()
     expect(screen.getByText('CATEGORY: TYPE 3 — GIFT CARD')).toBeInTheDocument()
     expect(screen.getByText('GROUP: GROUP 1 — GIFT CARDS')).toBeInTheDocument()
-    expect(screen.getByText('POINTS BALANCE: $50.00')).toBeInTheDocument()
-    expect(screen.getByText('ACCOUNT BALANCE: $50.00')).toBeInTheDocument()
+    // Distinct points/account fixture values so swapped labels are caught.
+    expect(screen.getByText('POINTS BALANCE: $47.50')).toBeInTheDocument()
+    expect(screen.getByText('ACCOUNT BALANCE: $125.50')).toBeInTheDocument()
+    expect(screen.queryByText(/CARDS TRUNCATED/)).toBeNull()
 
     expect(screen.getByText('MATCHED: 1')).toBeInTheDocument()
     expect(screen.getByText('UNMATCHED: 1')).toBeInTheDocument()
@@ -151,6 +167,8 @@ describe('GiftCardPosLinkPanel', () => {
             posMembersUnmatched: 0,
             balanceProvided: false,
             pointsProvided: false,
+            balanceFieldPresent: false,
+            pointsFieldPresent: false,
           },
         }),
       ),
@@ -163,6 +181,8 @@ describe('GiftCardPosLinkPanel', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('MATCHED: 0')).toBeInTheDocument()
     expect(screen.getByText('UNMATCHED: 0')).toBeInTheDocument()
+    // No POS members were returned, so no misleading "fields pending" notes.
+    expect(screen.queryByText(/SWIFTDOSNET MEMBER FIELDS/)).toBeNull()
   })
 
   it('shows NOT PROVIDED for both balances and both notes while the fields are absent', async () => {
@@ -194,6 +214,88 @@ describe('GiftCardPosLinkPanel', () => {
     ).toBeInTheDocument()
     expect(
       screen.getByText('POINTS BALANCE: NOT PROVIDED — SWIFTDOSNET MEMBER FIELDS (#91) PENDING'),
+    ).toBeInTheDocument()
+  })
+
+  it('uses a returned-null note when the fields are present but every value is null', async () => {
+    const linkedNullBalances: GiftCardPosLinkReport['cards'][number] = {
+      ...LINKED_CARD,
+      member: { ...LINKED_CARD.member!, accountBalance: null, pointsBalance: null },
+    }
+    fetchMock.mockImplementation(() =>
+      jsonResponse(
+        report({
+          cards: [linkedNullBalances],
+          summary: {
+            ...report().summary,
+            cards: 1,
+            unmatched: 0,
+            balanceProvided: false,
+            pointsProvided: false,
+            balanceFieldPresent: true,
+            pointsFieldPresent: true,
+          },
+        }),
+      ),
+    )
+
+    render(<GiftCardPosLinkPanel venueId="v1" />)
+
+    expect(await screen.findByText('POINTS BALANCE: NOT PROVIDED')).toBeInTheDocument()
+    expect(screen.getByText('ACCOUNT BALANCE: NOT PROVIDED')).toBeInTheDocument()
+    expect(
+      screen.getByText('ACCOUNT BALANCE: NOT PROVIDED — SWIFTDOSNET RETURNED NULL (#85)'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('POINTS BALANCE: NOT PROVIDED — SWIFTDOSNET RETURNED NULL (#91)'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('ACCOUNT BALANCE: NOT PROVIDED — SWIFTDOSNET MEMBER FIELDS (#85) PENDING'),
+    ).toBeNull()
+    expect(
+      screen.queryByText('POINTS BALANCE: NOT PROVIDED — SWIFTDOSNET MEMBER FIELDS (#91) PENDING'),
+    ).toBeNull()
+  })
+
+  it('formats negative balances as -$x.xx with distinct points and account values', async () => {
+    const linkedNegative: GiftCardPosLinkReport['cards'][number] = {
+      ...LINKED_CARD,
+      member: { ...LINKED_CARD.member!, accountBalance: -3, pointsBalance: -12.5 },
+    }
+    fetchMock.mockImplementation(() =>
+      jsonResponse(
+        report({
+          cards: [linkedNegative],
+          summary: {
+            ...report().summary,
+            cards: 1,
+            unmatched: 0,
+            balanceProvided: true,
+            pointsProvided: true,
+            balanceFieldPresent: true,
+            pointsFieldPresent: true,
+          },
+        }),
+      ),
+    )
+
+    render(<GiftCardPosLinkPanel venueId="v1" />)
+
+    expect(await screen.findByText('POINTS BALANCE: -$12.50')).toBeInTheDocument()
+    expect(screen.getByText('ACCOUNT BALANCE: -$3.00')).toBeInTheDocument()
+    expect(screen.queryByText('POINTS BALANCE: $-12.50')).toBeNull()
+    expect(screen.queryByText('ACCOUNT BALANCE: $-3.00')).toBeNull()
+  })
+
+  it('shows a truncation note when the report cards were capped', async () => {
+    fetchMock.mockImplementation(() => jsonResponse(report({ cardsTruncated: true })))
+
+    render(<GiftCardPosLinkPanel venueId="v1" />)
+
+    expect(
+      await screen.findByText(
+        'CARDS TRUNCATED — ONLY THE 2,000 HIGHEST-NUMBERED CARDS WERE CHECKED',
+      ),
     ).toBeInTheDocument()
   })
 
@@ -293,6 +395,101 @@ describe('GiftCardPosLinkPanel', () => {
     expect(screen.getByText('NOT CONNECTED')).toBeInTheDocument()
     expect(screen.getByText('NOT CONNECTED: 1')).toBeInTheDocument()
     expect(screen.getByText('CHECKED: NO POS CHECK PERFORMED')).toBeInTheDocument()
+  })
+
+  it('shows an API error state without report data or loading text', async () => {
+    fetchMock.mockImplementation(() =>
+      jsonResponse({ error: 'COULD NOT LOAD SWIFT POS LINK' }, 500),
+    )
+
+    render(<GiftCardPosLinkPanel venueId="v1" />)
+
+    expect(await screen.findByText('COULD NOT LOAD SWIFT POS LINK')).toBeInTheDocument()
+    expect(screen.queryByText('20260001')).toBeNull()
+    expect(screen.queryByText('LOADING')).toBeNull()
+  })
+
+  it('clears the previous venue report while the new venue loads and never shows it beside a new error', async () => {
+    const pending = deferred<Response>()
+    fetchMock
+      .mockImplementationOnce(() => jsonResponse(report({ venueId: 'v1' })))
+      .mockImplementationOnce(() => pending.promise)
+      .mockImplementationOnce(() =>
+        jsonResponse({ error: 'SWIFT POS LINK CHECK FAILED (500)' }, 500),
+      )
+
+    const { rerender } = render(<GiftCardPosLinkPanel venueId="v1" />)
+    expect(await screen.findByText('20260001')).toBeInTheDocument()
+
+    rerender(<GiftCardPosLinkPanel venueId="v2" />)
+    expect(screen.queryByText('20260001')).toBeNull()
+    expect(screen.getByText('LOADING')).toBeInTheDocument()
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      '/api/admin/customer-memberships/gift-cards/pos-link?venueId=v2',
+    )
+
+    pending.resolve(
+      response(
+        report({
+          venueId: 'v2',
+          cards: [{ ...LINKED_CARD, cardId: 'gc-v2', number: '20269999' }],
+          summary: { ...report().summary, cards: 1, unmatched: 0 },
+        }),
+      ),
+    )
+    expect(await screen.findByText('20269999')).toBeInTheDocument()
+    expect(screen.queryByText('20260001')).toBeNull()
+
+    rerender(<GiftCardPosLinkPanel venueId="v3" />)
+    expect(screen.queryByText('20269999')).toBeNull()
+    expect(
+      await screen.findByText('SWIFT POS LINK CHECK FAILED (500)'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('20269999')).toBeNull()
+    expect(screen.queryByText('20260001')).toBeNull()
+  })
+
+  it('ignores a late response from the previous venue', async () => {
+    const v1Pending = deferred<Response>()
+    const v2Pending = deferred<Response>()
+    fetchMock
+      .mockImplementationOnce(() => v1Pending.promise)
+      .mockImplementationOnce(() => v2Pending.promise)
+
+    const { rerender } = render(<GiftCardPosLinkPanel venueId="v1" />)
+    expect(screen.getByText('LOADING')).toBeInTheDocument()
+    rerender(<GiftCardPosLinkPanel venueId="v2" />)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+
+    await act(async () => {
+      v2Pending.resolve(
+        response(
+          report({
+            venueId: 'v2',
+            venueName: 'VENUE V2',
+            cards: [{ ...LINKED_CARD, cardId: 'gc-v2', number: '20269999' }],
+            summary: { ...report().summary, cards: 1, unmatched: 0 },
+          }),
+        ),
+      )
+    })
+    expect(await screen.findByText('20269999')).toBeInTheDocument()
+
+    await act(async () => {
+      v1Pending.resolve(
+        response(
+          report({
+            venueId: 'v1',
+            venueName: 'VENUE V1',
+            cards: [LINKED_CARD],
+          }),
+        ),
+      )
+    })
+
+    expect(screen.getByText('20269999')).toBeInTheDocument()
+    expect(screen.queryByText('20260001')).toBeNull()
+    expect(screen.queryByText('SWIFT POS LINK CHECK RETURNED AN UNEXPECTED RESPONSE')).toBeNull()
   })
 
   it('refreshes with ?refresh=1 and never sends a write request', async () => {

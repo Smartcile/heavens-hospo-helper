@@ -268,4 +268,19 @@ describe('GET /api/admin/customer-memberships/gift-cards/pos-link guards + venue
     expect(body.summary.notConnected).toBe(1)
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  it('returns a generic 500 without echoing internals when the loader throws', async () => {
+    mocks.prisma.venue.findFirst.mockRejectedValue(
+      new Error('connect failed postgres://user:secret@db/hospo'),
+    )
+
+    const res = await GET(request('/api/admin/customer-memberships/gift-cards/pos-link?venueId=v1'))
+
+    expect(res.status).toBe(500)
+    expect(res.headers.get('cache-control')).toContain('no-store')
+    const body = await res.json()
+    expect(body).toEqual({ error: 'COULD NOT LOAD SWIFT POS LINK' })
+    expect(JSON.stringify(body)).not.toContain('postgres://')
+    expect(JSON.stringify(body)).not.toContain('secret')
+  })
 })
