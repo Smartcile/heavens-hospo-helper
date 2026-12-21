@@ -7604,6 +7604,7 @@ batches (PRs #425–#490) to main; it is not part of the feature set below.
 - Docs `NAVIGATION.md` and `README.md` updated for the new Feedback area.
 - Follow-ups #537 (review requests), #538 (celebration cards/A5 printing), #539
   (scheduled connectors) remain out of scope.
+
 ## 2026-12-21 BATCH 2 - SALES REPORTS, CLOCK TRANSFERS, MAPPING LOOKUPS, POINTS PANEL AND GIFT CARD ADMIN (PR #548-#560)
 
 ### Date-range sales reports + analytics under-count audit (#541 - PR #548)
