@@ -71,10 +71,16 @@ an unreachable target until it is re-saved.
 | Auth errors | `401 { error: "AUTH_REQUIRED" \| "AUTH_INVALID" }`, `403 { error: "SCOPE_DENIED" }` |
 
 Endpoints HHH consumes: `/api/version`, `/api/lookups`, `/api/products`,
-`/api/analytics/sales`, `/api/analytics/covers`, `/api/table-tracking/kitchen-dockets`
-and `/api/timeclock` (#397, paired SwiftDOSnet#64 — live Touch open clocks plus
+`/api/analytics/sales`, `/api/analytics/covers`, `/api/table-tracking/kitchen-dockets`,
+`/api/timeclock` (#397, paired SwiftDOSnet#64 — live Touch open clocks plus
 committed main-DB clocks in a date range; the additive read-only `finished`
-list of clocked-out Touch clocks awaiting commit is paired SwiftDOSnet#81, #445).
+list of clocked-out Touch clocks awaiting commit is paired SwiftDOSnet#81, #445)
+and read-only **`/api/members`** (#540 Phase 1, paired SwiftDOSnet#85 — gift
+cards are matched to SwiftPOS members by card/member number; contact/name PII
+is stripped on read and never included in admin responses or logs. The additive
+`accountBalance` / `accountTotalSales` / `accountLastSale` fields stay optional
+and nullable until #85 ships. Nothing is written to SwiftPOS — no balance,
+credit or voucher updates.
 The connection check additionally probes **`/api/health`** (the vendor's own per-source
 freshness verdict) with **`/api/status`** (`lastSyncAt`) as the fallback.
 For diagnostics only, additive `/api/version` fields (`build`, `loginRequired`,
