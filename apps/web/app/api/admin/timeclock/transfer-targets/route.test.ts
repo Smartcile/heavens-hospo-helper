@@ -9,6 +9,7 @@ const {
   liveSharedVenueIdsForStaff,
   liveSharedSwiftPosFamilyVenueIds,
   resolveClockPosition,
+  canViewHiddenPay,
 } = vi.hoisted(() => ({
   prisma: {
     timeClock: { findUnique: vi.fn() },
@@ -21,6 +22,7 @@ const {
   liveSharedVenueIdsForStaff: vi.fn(),
   liveSharedSwiftPosFamilyVenueIds: vi.fn(),
   resolveClockPosition: vi.fn(),
+  canViewHiddenPay: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -30,6 +32,7 @@ vi.mock('@/lib/permissions', () => ({ guardAccess, canAccessAtVenue }))
 vi.mock('@/lib/staff-venues.server', () => ({ liveSharedVenueIdsForStaff }))
 vi.mock('@/lib/clock-transfer.server', () => ({ liveSharedSwiftPosFamilyVenueIds }))
 vi.mock('@/lib/clock-position.server', () => ({ resolveClockPosition }))
+vi.mock('@/lib/pay-visibility.server', () => ({ canViewHiddenPay }))
 
 import { GET } from './route'
 
@@ -68,6 +71,7 @@ function clockRow(over: Record<string, unknown> = {}) {
       workProfile: 'OPERATIONAL',
       isActive: true,
       hourlyRate: 25,
+      payHidden: false,
       positions: [{ positionId: 'p1', hourlyRate: 26 }],
     },
     position: { id: 'p1', name: 'Barista', hourlyRate: 24 },
@@ -88,6 +92,7 @@ beforeEach(() => {
   getServerSession.mockResolvedValue(ADMIN)
   guardAccess.mockResolvedValue(null)
   canAccessAtVenue.mockResolvedValue(true)
+  canViewHiddenPay.mockResolvedValue(true)
   liveSharedSwiftPosFamilyVenueIds.mockResolvedValue(['v1', 'v2'])
   liveSharedVenueIdsForStaff.mockResolvedValue(['v3'])
   resolveClockPosition.mockImplementation(async (_staffId: string, venueId: string) =>
@@ -154,7 +159,9 @@ describe('GET /api/admin/timeclock/transfer-targets', () => {
     expect(await res.json()).toEqual({
       current: { positionId: 'p1', positionName: 'Barista', rate: 26 },
       targets: [
-        { id: 'v2', name: 'Events', positionId: 'p2', positionName: 'Bartender', rate: 30 },
+        // p2 has no StaffPosition row for this person → payroll pays the base
+        // rate (25), not the Position default (30).
+        { id: 'v2', name: 'Events', positionId: 'p2', positionName: 'Bartender', rate: 25 },
         { id: 'v3', name: 'Kitchen', positionId: null, positionName: null, rate: 25 },
       ],
     })
@@ -163,6 +170,64 @@ describe('GET /api/admin/timeclock/transfer-targets', () => {
     expect(prisma.position.findMany).toHaveBeenCalledWith({
       where: { id: { in: ['p2'] } },
       select: { id: true, name: true, hourlyRate: true },
+    })
+  })
+
+  it('strips pay-hidden base and StaffPosition override rates for an unauthorised viewer, but keeps role defaults', async () => {
+    const hidden = clockRow({
+      staff: {
+        ...clockRow().staff,
+        payHidden: true,
+        hourlyRate: 25,
+        positions: [
+          { positionId: 'p1', hourlyRate: 26 },
+          { positionId: 'p2', hourlyRate: 35 },
+        ],
+      },
+    })
+    prisma.timeClock.findUnique.mockResolvedValue(hidden)
+    getServerSession.mockResolvedValue(MANAGER)
+    canViewHiddenPay.mockResolvedValue(false)
+
+    const res = await GET(get('venueId=v1&clockId=tc1', 'admin-active-venue=v1'))
+    expect(res.status).toBe(200)
+    expect(canViewHiddenPay).toHaveBeenCalledWith(MANAGER, 'v1')
+    expect(await res.json()).toEqual({
+      current: { positionId: 'p1', positionName: 'Barista', rate: 24 },
+      targets: [
+        // StaffPosition override 35 is stripped → the visible role default (30).
+        { id: 'v2', name: 'Events', positionId: 'p2', positionName: 'Bartender', rate: 30 },
+        // No StaffPosition row and the base rate is stripped → no rate.
+        { id: 'v3', name: 'Kitchen', positionId: null, positionName: null, rate: null },
+      ],
+    })
+  })
+
+  it('returns pay-hidden rates to a viewer with hidden-pay access', async () => {
+    const hidden = clockRow({
+      staff: {
+        ...clockRow().staff,
+        payHidden: true,
+        hourlyRate: 25,
+        positions: [
+          { positionId: 'p1', hourlyRate: 26 },
+          { positionId: 'p2', hourlyRate: 35 },
+        ],
+      },
+    })
+    prisma.timeClock.findUnique.mockResolvedValue(hidden)
+    getServerSession.mockResolvedValue(MANAGER)
+    canViewHiddenPay.mockResolvedValue(true)
+
+    const res = await GET(get('venueId=v1&clockId=tc1', 'admin-active-venue=v1'))
+    expect(res.status).toBe(200)
+    expect(canViewHiddenPay).toHaveBeenCalledWith(MANAGER, 'v1')
+    expect(await res.json()).toEqual({
+      current: { positionId: 'p1', positionName: 'Barista', rate: 26 },
+      targets: [
+        { id: 'v2', name: 'Events', positionId: 'p2', positionName: 'Bartender', rate: 35 },
+        { id: 'v3', name: 'Kitchen', positionId: null, positionName: null, rate: 25 },
+      ],
     })
   })
 

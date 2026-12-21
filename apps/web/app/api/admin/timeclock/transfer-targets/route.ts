@@ -10,6 +10,8 @@ import { liveSharedVenueIdsForStaff } from '@/lib/staff-venues.server'
 import { liveSharedSwiftPosFamilyVenueIds } from '@/lib/clock-transfer.server'
 import { staffShareLinkedVenueIds } from '@/lib/clock-transfer'
 import { resolveStaffRate } from '@/lib/staff-rate'
+import { isPayHiddenFromViewer, stripStaffPayFields } from '@/lib/pay-visibility'
+import { canViewHiddenPay } from '@/lib/pay-visibility.server'
 
 interface StaffPositionRow {
   positionId: string
@@ -23,17 +25,24 @@ function previewForPosition(args: {
   staffPositions: readonly StaffPositionRow[]
   staffRate: number | null
 }) {
-  const override = args.positionId
-    ? args.staffPositions.find((row) => row.positionId === args.positionId)?.hourlyRate ?? null
-    : null
+  // Mirror payroll's `rateForPosition`: only a position the staff member holds
+  // as a StaffPosition row resolves a role rate (override → role default →
+  // base). Without that row payroll pays the session at the base rate — even
+  // when the Position itself has a default hourlyRate.
+  const staffPosition = args.positionId
+    ? args.staffPositions.find((row) => row.positionId === args.positionId)
+    : undefined
+  const rate = staffPosition
+    ? resolveStaffRate({
+        staffPositionRate: staffPosition.hourlyRate,
+        positionRate: args.positionRate,
+        staffRate: args.staffRate,
+      })
+    : resolveStaffRate({ staffRate: args.staffRate })
   return {
     positionId: args.positionId ?? null,
     positionName: args.positionName ?? null,
-    rate: resolveStaffRate({
-      staffPositionRate: override,
-      positionRate: args.positionRate,
-      staffRate: args.staffRate,
-    }),
+    rate,
   }
 }
 
@@ -66,6 +75,7 @@ export async function GET(req: NextRequest) {
               workProfile: true,
               isActive: true,
               hourlyRate: true,
+              payHidden: true,
               positions: { select: { positionId: true, hourlyRate: true } },
             },
           },
@@ -124,15 +134,20 @@ export async function GET(req: NextRequest) {
   }> = []
 
   if (clock && staff) {
-    const staffPositions: StaffPositionRow[] = Array.isArray(staff.positions)
-      ? staff.positions
+    const canSeeHiddenPay = await canViewHiddenPay(session, venueId)
+    const visibleStaff = stripStaffPayFields(
+      staff,
+      isPayHiddenFromViewer(staff.payHidden === true, canSeeHiddenPay),
+    )
+    const staffPositions: StaffPositionRow[] = Array.isArray(visibleStaff.positions)
+      ? visibleStaff.positions
       : []
     current = previewForPosition({
       positionId: clock.positionId ?? null,
       positionName: clock.position?.name ?? null,
       positionRate: clock.position?.hourlyRate ?? null,
       staffPositions,
-      staffRate: staff.hourlyRate ?? null,
+      staffRate: visibleStaff.hourlyRate ?? null,
     })
 
     const resolved = await Promise.all(
@@ -168,7 +183,7 @@ export async function GET(req: NextRequest) {
           positionName: position?.name ?? null,
           positionRate: position?.hourlyRate ?? null,
           staffPositions,
-          staffRate: staff.hourlyRate ?? null,
+          staffRate: visibleStaff.hourlyRate ?? null,
         }),
       })
     }
