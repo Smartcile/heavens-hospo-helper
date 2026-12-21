@@ -5,9 +5,9 @@
 // Proxies GET /api/admin/customer-memberships/gift-cards/pos-link and shows
 // each card's link state (LINKED / NOT IN SWIFT POS / NOT CONNECTED), the POS
 // Membership_Type + description (+ Membership_Group) and the last-known
-// Account_Balance. SwiftPOS is authoritative; there are no write/top-up
-// controls here. The Account_Balance field stays "NOT PROVIDED" until the
-// paired SwiftDOSnet#85 change ships.
+// points balance and Account_Balance. SwiftPOS is authoritative; there are no
+// write/top-up controls here. Either balance field stays "NOT PROVIDED" until
+// the paired SwiftDOSnet#85 / #91 changes ship.
 
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
@@ -107,6 +107,12 @@ function ReportView({ report }: { report: GiftCardPosLinkReport }) {
         </p>
       )}
 
+      {stateOk && !summary.pointsProvided && (
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          POINTS BALANCE: NOT PROVIDED — SWIFTDOSNET MEMBER FIELDS (#91) PENDING
+        </p>
+      )}
+
       {report.cards.length === 0 ? (
         <p className="font-mono text-xs text-grey-light px-1 py-2">
           NO GIFT CARDS TO LINK — CREATE OR ISSUE A GIFT CARD FIRST.
@@ -133,12 +139,21 @@ function ReportView({ report }: { report: GiftCardPosLinkReport }) {
                     <span>{`CATEGORY: ${row.category.type.label}`}</span>
                     <span>{`GROUP: ${row.category.group.label}`}</span>
                   </span>
-                  <span>
-                    {`BALANCE: ${
-                      row.member.accountBalance === null
-                        ? 'NOT PROVIDED'
-                        : fmtMoney(row.member.accountBalance)
-                    }`}
+                  <span className="flex items-center gap-1.5 flex-wrap">
+                    <span>
+                      {`POINTS BALANCE: ${
+                        row.member.pointsBalance === null
+                          ? 'NOT PROVIDED'
+                          : fmtMoney(row.member.pointsBalance)
+                      }`}
+                    </span>
+                    <span>
+                      {`ACCOUNT BALANCE: ${
+                        row.member.accountBalance === null
+                          ? 'NOT PROVIDED'
+                          : fmtMoney(row.member.accountBalance)
+                      }`}
+                    </span>
                   </span>
                 </div>
               )}

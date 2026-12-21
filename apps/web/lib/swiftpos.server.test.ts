@@ -886,7 +886,7 @@ describe('fetchMembers (#540 Phase 1)', () => {
     authToken: TOKEN,
   }
 
-  it('GETs /api/members with Bearer auth, no token in the URL, strips PII and nulls absent #85 fields', async () => {
+  it('GETs /api/members with Bearer auth, no token in the URL, strips PII and nulls absent #85/#91 fields', async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = []
     globalThis.fetch = vi.fn((url: string, init?: RequestInit) => {
       calls.push({ url: String(url), init })
@@ -930,6 +930,7 @@ describe('fetchMembers (#540 Phase 1)', () => {
         accountBalance: null,
         accountTotalSales: null,
         accountLastSale: null,
+        pointsBalance: null,
       },
     ])
     const text = JSON.stringify(members)
@@ -941,7 +942,7 @@ describe('fetchMembers (#540 Phase 1)', () => {
     expect(text).not.toContain('1 Private Road')
   })
 
-  it('parses the additive #85 fields and tolerates partial/malformed rows', async () => {
+  it('parses the additive #85/#91 fields and tolerates partial/malformed rows', async () => {
     globalThis.fetch = vi.fn(() =>
       Promise.resolve(
         jsonResponse([
@@ -954,6 +955,7 @@ describe('fetchMembers (#540 Phase 1)', () => {
             accountBalance: 25.5,
             accountTotalSales: '100.25',
             accountLastSale: '2026-12-01T09:30:00',
+            pointsBalance: '30.5',
           },
         ]),
       ),
@@ -969,6 +971,7 @@ describe('fetchMembers (#540 Phase 1)', () => {
       accountBalance: 25.5,
       accountTotalSales: 100.25,
       accountLastSale: '2026-12-01T09:30:00',
+      pointsBalance: 30.5,
     })
   })
 

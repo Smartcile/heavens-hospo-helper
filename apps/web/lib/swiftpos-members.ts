@@ -3,7 +3,8 @@
 //
 // SwiftDOSnet `GET /api/members` returns the read-only SWIFTPOS MemberTable
 // view. The paired SwiftDOSnet#85 change adds optional Account_Balance /
-// Account_Total_Sales / Account_Last_Sale fields, so every one of those is
+// Account_Total_Sales / Account_Last_Sale fields and SwiftDOSnet#91 adds
+// optional pointsBalance (raw Member_Points), so every one of those is
 // treated as nullable here. HHH gift cards are mirrored into the venue's
 // GIFT CARDS customer membership; the card number is the SwiftPOS
 // Member_Number. This module owns number parsing, category resolution and
@@ -34,6 +35,8 @@ export interface SwiftPosMember {
   accountTotalSales: number | null
   /** Optional until Smartcile/SwiftDOSnet#85 ships. */
   accountLastSale: string | null
+  /** Optional until Smartcile/SwiftDOSnet#91 ships. */
+  pointsBalance: number | null
 }
 
 function flatKey(key: string): string {
@@ -45,7 +48,8 @@ function flatKey(key: string): string {
 // (`Member_Home_Phone`) collapse to the same flat key, and vendor variants
 // (`Member_Internet_Address`, `workPhone`, `firstName`) are matched by token.
 // Safe keys (`memberNumber`, `membershipType`, `membershipTypeDescription`,
-// `membershipStatus`, `accountBalance`, ...) contain none of these tokens.
+// `membershipStatus`, `accountBalance`, `pointsBalance`, ...) contain none of
+// these tokens.
 const PII_KEY_TOKENS = [
   'email',
   'mobile',
@@ -149,8 +153,9 @@ export function parseSwiftPosMemberNumber(raw: unknown): number | null {
 /**
  * Parse the body of `GET /api/members` (a bare array per the v1 contract, and
  * tolerant of a `{ members }` / `{ rows }` wrapper). Rows with no valid member
- * number are skipped; every optional field (including the #85 balance fields)
- * parses as `null` when absent or malformed. PII is removed before extraction.
+ * number are skipped; every optional field (including the #85 account fields
+ * and #91 pointsBalance) parses as `null` when absent or malformed. PII is
+ * removed before extraction.
  */
 export function parseSwiftPosMembers(raw: unknown): SwiftPosMember[] {
   let rows: unknown
@@ -178,6 +183,7 @@ export function parseSwiftPosMembers(raw: unknown): SwiftPosMember[] {
       accountBalance: optionalDecimal(map.get('accountbalance')),
       accountTotalSales: optionalDecimal(map.get('accounttotalsales')),
       accountLastSale: optionalText(map.get('accountlastsale')),
+      pointsBalance: optionalDecimal(map.get('pointsbalance')),
     })
   }
   return members
@@ -289,6 +295,7 @@ export interface GiftCardPosLinkSummary {
   posMembersMatched: number
   posMembersUnmatched: number
   balanceProvided: boolean
+  pointsProvided: boolean
 }
 
 export interface GiftCardPosLinkReport {
@@ -456,6 +463,7 @@ export function buildGiftCardPosLinkReport(
     posMembersMatched,
     posMembersUnmatched: Math.max(0, posMembers - posMembersMatched),
     balanceProvided: connected && input.members.some((member) => member.accountBalance !== null),
+    pointsProvided: connected && input.members.some((member) => member.pointsBalance !== null),
   }
 
   return { summary, cards }
