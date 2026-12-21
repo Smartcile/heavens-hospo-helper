@@ -8,6 +8,10 @@ import type { Session } from 'next-auth'
 import { prisma } from '@hospo-ops/db'
 import { ALL_VENUES } from '@/lib/active-venue'
 import {
+  FEEDBACK_MAX_BODY,
+  FEEDBACK_MAX_ROWS,
+  cleanFeedbackLine,
+  cleanFeedbackText,
   detectFeedbackRisk,
   feedbackDayKey,
   hasLoggedResponse,
@@ -29,8 +33,7 @@ import {
 } from '@/lib/venue-scope'
 import type { NextRequest } from 'next/server'
 
-export const FEEDBACK_MAX_BODY = 20_000
-export const FEEDBACK_MAX_ROWS = 500
+export { FEEDBACK_MAX_BODY, FEEDBACK_MAX_ROWS }
 
 export const FEEDBACK_ITEM_INCLUDE = {
   assignee: { select: { id: true, firstName: true, lastName: true } },
@@ -127,9 +130,10 @@ export interface FeedbackRowLike {
   wooOrder?: { id?: string; orderNumber?: string | null; customerName?: string | null } | null
 }
 
-export function serialiseFeedbackItem(row: FeedbackRowLike) {
+export function serialiseFeedbackItem(row: FeedbackRowLike, options: { includePayload?: boolean } = {}) {
   const history = parseFeedbackHistory(row.history)
   const day = (value: Date | string | null | undefined) => feedbackDayKey(value ?? null) || null
+  const includePayload = options.includePayload !== false
   return {
     id: row.id,
     venueId: row.venueId,
@@ -147,7 +151,7 @@ export function serialiseFeedbackItem(row: FeedbackRowLike) {
     receivedDay: day(row.receivedAt),
     serviceDate: day(row.serviceDate),
     sourceUrl: row.sourceUrl ?? null,
-    payload: plainRecord(row.payload),
+    ...(includePayload ? { payload: plainRecord(row.payload) } : {}),
     status: row.status,
     riskFlag: Boolean(row.riskFlag),
     riskReason: row.riskReason ?? null,
@@ -186,6 +190,7 @@ export function serialiseFeedbackItem(row: FeedbackRowLike) {
     },
     createdAt: isoOf(row.createdAt),
     updatedAt: isoOf(row.updatedAt),
+    deletedAt: row.deletedAt ? isoOf(row.deletedAt) : null,
   }
 }
 
@@ -346,15 +351,6 @@ export function feedbackVenueAllowed(
   return false
 }
 
-export function cleanFeedbackText(value: unknown, max: number): string {
-  if (typeof value !== 'string' && typeof value !== 'number') return ''
-  return String(value).replace(/\r\n?/g, '\n').trim().slice(0, max)
-}
-
-export function cleanFeedbackLine(value: unknown, max: number): string {
-  return cleanFeedbackText(value, max * 4).replace(/\s+/g, ' ').trim().slice(0, max)
-}
-
 export interface FeedbackCreateValues {
   source: FeedbackSource
   externalId: string | null
@@ -453,7 +449,8 @@ export function parseFeedbackCreateInput(body: Record<string, unknown>): ParseRe
     }
   }
 
-  const detected = detectFeedbackRisk(text)
+  const emailSubject = typeof payload?.subject === 'string' ? payload.subject : null
+  const detected = detectFeedbackRisk(text, emailSubject)
   let riskFlag = detected.riskFlag
   let riskReason = detected.riskReason
   if (!riskFlag && body.riskFlag === true) {

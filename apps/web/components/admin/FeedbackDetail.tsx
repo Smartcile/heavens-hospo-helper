@@ -13,7 +13,11 @@ import {
   type FeedbackSource,
   type FeedbackStatus,
 } from '@/lib/feedback'
-import type { FeedbackLinkKind, LinkSuggestion } from '@/lib/feedback-links'
+import {
+  FEEDBACK_LINK_FIELDS,
+  type FeedbackLinkKind,
+  type LinkSuggestion,
+} from '@/lib/feedback-links'
 
 interface DetailResponse {
   item: FeedbackItemView
@@ -23,11 +27,21 @@ interface DetailResponse {
   permissions: { canTriage: boolean; canRespond: boolean }
 }
 
-const LINK_FIELD: Record<FeedbackLinkKind, 'customerId' | 'bookingId' | 'eventId' | 'wooOrderId'> = {
-  CUSTOMER: 'customerId',
-  BOOKING: 'bookingId',
-  EVENT: 'eventId',
-  WOO_ORDER: 'wooOrderId',
+function emailMetadataOf(payload: Record<string, unknown> | null | undefined): { label: string; value: string }[] {
+  if (!payload) return []
+  const fields: [label: string, key: string][] = [
+    ['SUBJECT', 'subject'],
+    ['FROM NAME', 'fromName'],
+    ['FROM EMAIL', 'fromEmail'],
+    ['EMAIL DATE', 'dateHeader'],
+    ['MESSAGE ID', 'messageId'],
+  ]
+  const out: { label: string; value: string }[] = []
+  for (const [label, key] of fields) {
+    const value = payload[key]
+    if (typeof value === 'string' && value.trim()) out.push({ label, value: value.trim() })
+  }
+  return out
 }
 
 function sourceLabel(source: string): string {
@@ -119,12 +133,18 @@ export function FeedbackDetail({
     }
   }
 
-  async function patchItem(patch: Record<string, unknown>, message?: string) {
+  async function patchItem(patch: Record<string, unknown>, message?: string): Promise<boolean> {
     const ok = await request(`/api/admin/feedback/${encodeURIComponent(itemId)}`, 'PATCH', patch)
-    if (!ok) return
+    if (!ok) return false
     if (message) setNotice(message)
     onChanged()
     await load()
+    return true
+  }
+
+  async function restoreItem() {
+    const ok = await patchItem({ action: 'RESTORE' }, 'FEEDBACK RESTORED')
+    if (ok) setConfirmDelete(false)
   }
 
   async function patchLink(field: string, id: string | null, method?: string) {
@@ -169,6 +189,11 @@ export function FeedbackDetail({
   const { item, suggestions, assignees, transitions, permissions } = data
   const canTriage = permissions.canTriage
   const canRespond = permissions.canRespond
+  const isDeleted = Boolean(item.deletedAt)
+  const emailMetadata = item.source === 'EMAIL' ? emailMetadataOf(item.payload) : []
+  const nextRiskReason = riskFlag ? riskReason.trim() || null : null
+  const riskChanged =
+    riskFlag !== Boolean(item.riskFlag) || nextRiskReason !== (item.riskReason ?? null)
   const statusButtons = transitions
     .filter((transition) => transition !== item.status)
     .filter((transition) => transition !== 'RESPONDED' || canRespond)
@@ -186,6 +211,7 @@ export function FeedbackDetail({
         <div className="flex flex-wrap items-center gap-2 font-mono text-2xs uppercase">
           <span className="border border-grey-mid px-2 py-0.5 text-white">{sourceLabel(item.source)}</span>
           <span className="border border-grey-mid px-2 py-0.5 text-white">{statusLabel(item.status)}</span>
+          {item.deletedAt && <span className="border border-danger px-2 py-0.5 text-danger">DELETED</span>}
           {item.riskFlag && (
             <span className="border border-warning px-2 py-0.5 text-warning">CUSTOMER ALLEGATION - NOT CONFIRMED</span>
           )}
@@ -201,6 +227,24 @@ export function FeedbackDetail({
         <p role="status" className="font-mono text-xs uppercase border border-success px-3 py-2 text-success">
           {notice}
         </p>
+      )}
+
+      {isDeleted && (
+        <div className="border border-danger p-3 space-y-2" data-testid="deleted-banner">
+          <p className="font-mono text-xs uppercase text-danger">THIS FEEDBACK ITEM IS DELETED</p>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            SOFT DELETED {item.deletedAt?.slice(0, 10) ?? ''} · HISTORY IS KEPT. RESTORE TO RETURN IT TO THE INBOX.
+          </p>
+          {canTriage ? (
+            <Button size="sm" disabled={busy} onClick={() => void restoreItem()}>
+              RESTORE FEEDBACK
+            </Button>
+          ) : (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              TRIAGE PERMISSION REQUIRED TO RESTORE FEEDBACK
+            </p>
+          )}
+        </div>
       )}
 
       <Panel padding="lg" className="space-y-2" data-testid="feedback-detail">
@@ -251,11 +295,26 @@ export function FeedbackDetail({
         </div>
       )}
 
+      {emailMetadata.length > 0 && (
+        <Panel padding="lg" className="space-y-1" data-testid="feedback-email-metadata">
+          <p className="font-mono text-2xs uppercase tracking-wider text-grey-light">EMAIL DETAILS</p>
+          <dl className="space-y-0.5 font-mono text-2xs uppercase text-grey-light">
+            {emailMetadata.map((field) => (
+              <div key={field.label} className="flex flex-wrap gap-2">
+                <dt className="text-white">{field.label}</dt>
+                <dd className="break-all">{field.value}</dd>
+              </div>
+            ))}
+          </dl>
+        </Panel>
+      )}
+
       <Panel padding="lg" className="space-y-2">
         <p className="font-mono text-2xs uppercase tracking-wider text-grey-light">CUSTOMER FEEDBACK</p>
         <p className="font-mono text-xs text-white whitespace-pre-wrap">{item.body}</p>
       </Panel>
 
+      {!isDeleted && (
       <Panel padding="lg" className="space-y-4">
         <h3 className="font-mono text-sm uppercase tracking-widest text-white">TRIAGE</h3>
 
@@ -354,12 +413,7 @@ export function FeedbackDetail({
                 />
                 <Button
                   size="sm"
-                  disabled={
-                    busy ||
-                    (riskFlag === Boolean(item.riskFlag) &&
-                      riskFlag &&
-                      riskReason.trim() === (item.riskReason ?? '').trim())
-                  }
+                  disabled={busy || !riskChanged}
                   onClick={() =>
                     void patchItem(
                       { riskFlag, riskReason: riskFlag ? riskReason.trim() || null : null },
@@ -386,8 +440,9 @@ export function FeedbackDetail({
                 disabled={busy || !note.trim()}
                 onClick={() => {
                   const text = note.trim()
-                  setNote('')
-                  void patchItem({ note: text }, 'NOTE ADDED')
+                  void patchItem({ note: text }, 'NOTE ADDED').then((ok) => {
+                    if (ok) setNote('')
+                  })
                 }}
               >
                 ADD NOTE
@@ -446,9 +501,12 @@ export function FeedbackDetail({
                   onClick={() => {
                     const text = followUpNote.trim()
                     const due = followUpDue || null
-                    setFollowUpNote('')
-                    setFollowUpDue('')
-                    void patchItem({ followUp: { note: text, dueAt: due } }, 'FOLLOW-UP RAISED')
+                    void patchItem({ followUp: { note: text, dueAt: due } }, 'FOLLOW-UP RAISED').then((ok) => {
+                      if (ok) {
+                        setFollowUpNote('')
+                        setFollowUpDue('')
+                      }
+                    })
                   }}
                 >
                   RAISE FOLLOW-UP
@@ -476,8 +534,9 @@ export function FeedbackDetail({
               disabled={busy || !response.trim()}
               onClick={() => {
                 const text = response.trim()
-                setResponse('')
-                void patchItem({ response: text }, 'RESPONSE LOGGED')
+                void patchItem({ response: text }, 'RESPONSE LOGGED').then((ok) => {
+                  if (ok) setResponse('')
+                })
               }}
             >
               LOG RESPONSE
@@ -489,7 +548,9 @@ export function FeedbackDetail({
           </p>
         )}
       </Panel>
+      )}
 
+      {!isDeleted && (
       <Panel padding="lg" className="space-y-3" data-testid="feedback-links">
         <h3 className="font-mono text-sm uppercase tracking-widest text-white">LINKS</h3>
         <p className="font-mono text-2xs uppercase text-grey-light">
@@ -510,7 +571,7 @@ export function FeedbackDetail({
                     variant="ghost"
                     disabled={busy}
                     aria-label={`UNLINK ${link.label}`}
-                    onClick={() => void patchLink(LINK_FIELD[link.kind], null)}
+                    onClick={() => void patchLink(FEEDBACK_LINK_FIELDS[link.kind], null)}
                   >
                     UNLINK
                   </Button>
@@ -540,7 +601,7 @@ export function FeedbackDetail({
                       disabled={busy}
                       aria-label={`LINK ${suggestion.kind} ${suggestion.label}`}
                       onClick={() =>
-                        void patchLink(LINK_FIELD[suggestion.kind], suggestion.id, suggestion.method)
+                        void patchLink(FEEDBACK_LINK_FIELDS[suggestion.kind], suggestion.id, suggestion.method)
                       }
                     >
                       LINK
@@ -552,6 +613,7 @@ export function FeedbackDetail({
           )}
         </div>
       </Panel>
+      )}
 
       <Panel padding="lg" className="space-y-2">
         <h3 className="font-mono text-sm uppercase tracking-widest text-white">
@@ -576,7 +638,7 @@ export function FeedbackDetail({
         )}
       </Panel>
 
-      {canTriage && (
+      {canTriage && !isDeleted && (
         <div className="flex flex-wrap items-center gap-2">
           {confirmDelete ? (
             <>

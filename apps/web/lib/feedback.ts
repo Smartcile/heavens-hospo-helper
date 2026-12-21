@@ -8,6 +8,11 @@
 //  - ratings are never invented: an unknown rating/date stays null and the
 //    importer surfaces a warning instead.
 
+import { normaliseEmail } from '@/lib/customer-match'
+
+export const FEEDBACK_MAX_BODY = 20_000
+export const FEEDBACK_MAX_ROWS = 500
+
 export const FEEDBACK_SOURCES = [
   'MANUAL',
   'CSV',
@@ -97,6 +102,7 @@ export const FEEDBACK_HISTORY_TYPES = [
   'FOLLOW_UP',
   'FOLLOW_UP_CLOSED',
   'DELETED',
+  'RESTORED',
 ] as const
 
 export type FeedbackHistoryType = (typeof FEEDBACK_HISTORY_TYPES)[number]
@@ -171,7 +177,7 @@ export interface FeedbackItemView {
   receivedDay: string | null
   serviceDate: string | null
   sourceUrl: string | null
-  payload: Record<string, unknown> | null
+  payload?: Record<string, unknown> | null
   status: string
   riskFlag: boolean
   riskReason: string | null
@@ -194,6 +200,7 @@ export interface FeedbackItemView {
   }
   createdAt: string
   updatedAt: string
+  deletedAt: string | null
 }
 
 /** Follow-ups that have a FOLLOW_UP entry and no matching close entry yet. */
@@ -245,12 +252,12 @@ export function summariseFollowUps(history: unknown): FollowUpSummary {
 }
 
 /**
- * Whether a response has been recorded: status RESPONDED (posted elsewhere) or
- * a RESPONSE history entry (including items later marked RESOLVED). A bare
- * RESOLVED transition resolves the item without claiming a response was posted.
+ * Whether a response has been logged: requires a RESPONSE history entry
+ * (including items later marked RESOLVED). A bare RESPONDED status transition
+ * does not count because the status can be set without recording what was
+ * posted elsewhere.
  */
 export function hasLoggedResponse(item: { status?: string | null; history?: unknown }): boolean {
-  if (item.status === 'RESPONDED') return true
   return parseFeedbackHistory(item.history).some((e) => e.type === 'RESPONSE')
 }
 
@@ -475,13 +482,14 @@ export function parseFeedbackRating(
   const resolvedScale = scale != null && Number.isFinite(scale) && scale > 0 && scale <= 100 ? Math.round(scale) : null
   if (value == null || String(value).trim() === '') return { rating: null, scale: resolvedScale, warning: null }
   const raw = String(value).trim()
+  const shownRaw = raw.slice(0, 40)
   const numMatch = /-?\d+(?:[.,]\d+)?/.exec(raw.replace(',', '.'))
   if (!numMatch) {
-    return { rating: null, scale: resolvedScale, warning: `RATING "${raw}" IS NOT NUMERIC - LEFT BLANK` }
+    return { rating: null, scale: resolvedScale, warning: `RATING "${shownRaw}" IS NOT NUMERIC - LEFT BLANK` }
   }
   let n = Number(numMatch[0].replace(',', '.'))
   if (!Number.isFinite(n)) {
-    return { rating: null, scale: resolvedScale, warning: `RATING "${raw}" IS NOT NUMERIC - LEFT BLANK` }
+    return { rating: null, scale: resolvedScale, warning: `RATING "${shownRaw}" IS NOT NUMERIC - LEFT BLANK` }
   }
   // "4/5" or "8/10" carries its own scale.
   const slash = /(\d+(?:[.,]\d+)?)\s*(?:\/|out of)\s*(\d+(?:[.,]\d+)?)/i.exec(raw)
@@ -494,13 +502,13 @@ export function parseFeedbackRating(
   n = Math.round(n * 10) / 10
   if (effectiveScale == null) {
     // Without a scale the API caller must supply one; refuse to assume 5.
-    return { rating: null, scale: null, warning: `RATING "${raw}" HAS NO RATING SCALE - LEFT BLANK` }
+    return { rating: null, scale: null, warning: `RATING "${shownRaw}" HAS NO RATING SCALE - LEFT BLANK` }
   }
   if (!Number.isFinite(n) || n <= 0 || n > effectiveScale) {
     return {
       rating: null,
       scale: effectiveScale,
-      warning: `RATING "${raw}" IS OUTSIDE 1-${effectiveScale} - LEFT BLANK`,
+      warning: `RATING "${shownRaw}" IS OUTSIDE 1-${effectiveScale} - LEFT BLANK`,
     }
   }
   return { rating: n, scale: effectiveScale, warning: null }
@@ -576,6 +584,17 @@ function upperKey(value: unknown): string {
   return String(value ?? '').replace(/\s+/g, ' ').trim().toUpperCase()
 }
 
+/** Normalise CRLF -> LF, trim and cap free text (shared by routes + CSV preview). */
+export function cleanFeedbackText(value: unknown, max: number): string {
+  if (typeof value !== 'string' && typeof value !== 'number') return ''
+  return String(value).replace(/\r\n?/g, '\n').trim().slice(0, max)
+}
+
+/** Single-line variant: collapse whitespace and cap (shared by routes + CSV preview). */
+export function cleanFeedbackLine(value: unknown, max: number): string {
+  return cleanFeedbackText(value, max * 4).replace(/\s+/g, ' ').trim().slice(0, max)
+}
+
 export interface FeedbackKeyInput {
   source: string
   externalId?: string | null
@@ -608,6 +627,40 @@ export function buildFeedbackIdempotencyKey(input: FeedbackKeyInput): string {
     String(input.sourceUrl ?? '').trim().toLowerCase(),
   ].join('|')
   return `${source}:h:${fnv1a64(basis)}`
+}
+
+export interface FeedbackImportKeyFields {
+  source: string
+  externalId?: unknown
+  authorLabel?: unknown
+  authorEmail?: unknown
+  rating?: number | null
+  ratingScale?: number | null
+  receivedAt?: string | Date | null
+  body?: unknown
+  sourceUrl?: unknown
+}
+
+/**
+ * Shared idempotency key for CSV preview and commit. Applies the same field
+ * cleaning + email/URL validation on both sides so preview and commit can
+ * never disagree about whether a row is a duplicate.
+ */
+export function buildFeedbackImportIdempotencyKey(fields: FeedbackImportKeyFields): string {
+  const emailRaw = cleanFeedbackLine(fields.authorEmail, 254).toLowerCase() || null
+  const authorEmail = emailRaw && normaliseEmail(emailRaw) ? emailRaw : null
+  const sourceUrl = normaliseFeedbackSourceUrl(fields.sourceUrl) ?? null
+  return buildFeedbackIdempotencyKey({
+    source: fields.source,
+    externalId: cleanFeedbackLine(fields.externalId, 200) || null,
+    authorLabel: cleanFeedbackLine(fields.authorLabel, 200) || null,
+    authorEmail,
+    rating: fields.rating ?? null,
+    ratingScale: fields.ratingScale ?? null,
+    receivedAt: fields.receivedAt ?? null,
+    body: cleanFeedbackText(fields.body, FEEDBACK_MAX_BODY * 2),
+    sourceUrl,
+  })
 }
 
 // ─── Summary counts (inbox header) ──────────────────────────────────────────

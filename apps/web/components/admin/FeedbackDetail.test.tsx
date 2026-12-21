@@ -54,6 +54,7 @@ function makeItem(overrides: Partial<FeedbackItemView> = {}): FeedbackItemView {
     links: { customer: null, booking: null, event: null, wooOrder: null },
     createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-01T00:00:00.000Z',
+    deletedAt: null,
     ...overrides,
   }
 }
@@ -110,6 +111,79 @@ afterEach(() => {
 })
 
 describe('FeedbackDetail', () => {
+  it('shows email metadata from the stored payload', async () => {
+    const item = makeItem({
+      source: 'EMAIL',
+      payload: {
+        subject: 'Cold food complaint',
+        fromName: 'Jane',
+        fromEmail: 'jane@example.com',
+        dateHeader: 'Mon, 21 Dec 2026 10:00:00 +1300',
+        messageId: '<abc@example.com>',
+      },
+    })
+    mockDetailFetch(detailPayload(item))
+    render(<FeedbackDetail itemId="f1" onBack={() => {}} onChanged={() => {}} />)
+    await screen.findByTestId('feedback-detail')
+    const metadata = screen.getByTestId('feedback-email-metadata')
+    expect(metadata.textContent).toContain('SUBJECT')
+    expect(metadata.textContent).toContain('Cold food complaint')
+    expect(metadata.textContent).toContain('jane@example.com')
+    expect(metadata.textContent).toContain('Mon, 21 Dec 2026 10:00:00 +1300')
+  })
+
+  it('shows a deleted banner and restores a soft-deleted item', async () => {
+    const deletedItem = makeItem({ deletedAt: '2026-12-02T00:00:00.000Z' })
+    const fetchMock = mockDetailFetch(detailPayload(deletedItem))
+    render(<FeedbackDetail itemId="f1" onBack={() => {}} onChanged={() => {}} />)
+    expect(await screen.findByTestId('deleted-banner')).toBeTruthy()
+    expect(screen.queryByText('TRIAGE')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'DELETE FEEDBACK' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'RESTORE FEEDBACK' }))
+    await waitFor(() => expect(callsWithMethod(fetchMock, 'PATCH')).toHaveLength(1))
+    expect(bodyOf(callsWithMethod(fetchMock, 'PATCH')[0])).toEqual({ action: 'RESTORE' })
+    expect(await screen.findByText('FEEDBACK RESTORED')).toBeTruthy()
+  })
+
+  it('disables SAVE RISK until the risk flag or reason changes', async () => {
+    mockDetailFetch(detailPayload(makeItem({ riskFlag: false, riskReason: null })))
+    render(<FeedbackDetail itemId="f1" onBack={() => {}} onChanged={() => {}} />)
+    await screen.findByTestId('feedback-detail')
+    const saveRisk = screen.getByRole('button', { name: 'SAVE RISK' }) as HTMLButtonElement
+    expect(saveRisk.disabled).toBe(true)
+    fireEvent.click(screen.getByLabelText('RISK FLAG'))
+    expect(saveRisk.disabled).toBe(false)
+  })
+
+  it('keeps note, follow-up and response drafts when a PATCH fails', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url === '/api/admin/feedback/f1' && method === 'GET') return json(detailPayload())
+      if (url === '/api/admin/feedback/f1' && method === 'PATCH') return json({ error: 'SAVE FAILED' }, 500)
+      return json({}, 404)
+    })
+    render(<FeedbackDetail itemId="f1" onBack={() => {}} onChanged={() => {}} />)
+    await screen.findByTestId('feedback-detail')
+
+    fireEvent.change(screen.getByLabelText('ADD NOTE'), { target: { value: 'Keep this note' } })
+    fireEvent.click(screen.getByRole('button', { name: 'ADD NOTE' }))
+    await waitFor(() => expect(callsWithMethod(fetchMock, 'PATCH')).toHaveLength(1))
+    expect(await screen.findByText('SAVE FAILED')).toBeTruthy()
+    expect((screen.getByLabelText('ADD NOTE') as HTMLTextAreaElement).value).toBe('Keep this note')
+
+    fireEvent.change(screen.getByLabelText('FOLLOW-UP NOTE'), { target: { value: 'Keep this follow-up' } })
+    fireEvent.click(screen.getByRole('button', { name: 'RAISE FOLLOW-UP' }))
+    await waitFor(() => expect(callsWithMethod(fetchMock, 'PATCH')).toHaveLength(2))
+    expect((screen.getByLabelText('FOLLOW-UP NOTE') as HTMLTextAreaElement).value).toBe('Keep this follow-up')
+
+    fireEvent.change(screen.getByLabelText('RESPONSE'), { target: { value: 'Keep this response' } })
+    fireEvent.click(screen.getByRole('button', { name: 'LOG RESPONSE' }))
+    await waitFor(() => expect(callsWithMethod(fetchMock, 'PATCH')).toHaveLength(3))
+    expect((screen.getByLabelText('RESPONSE') as HTMLTextAreaElement).value).toBe('Keep this response')
+  })
+
   it('renders the feedback, risk allegation banner, suggestions and history', async () => {
     mockDetailFetch()
     render(<FeedbackDetail itemId="f1" onBack={() => {}} onChanged={() => {}} />)

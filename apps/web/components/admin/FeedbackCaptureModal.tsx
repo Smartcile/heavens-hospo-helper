@@ -100,14 +100,14 @@ export function FeedbackCaptureModal({
     const parsedDate = parseFeedbackDay(message.dateHeader)
     const dateIssues: string[] = []
     if (!message.dateHeader) {
-      dateIssues.push('NO DATE HEADER FOUND - DEFAULTED TO TODAY; EDIT THE RECEIVED DATE BEFORE SAVING')
+      dateIssues.push('NO DATE HEADER FOUND - PICK THE RECEIVED DATE BEFORE SAVING')
     } else if (!parsedDate) {
-      dateIssues.push('EMAIL DATE NOT RECOGNISED - DEFAULTED TO TODAY; EDIT THE RECEIVED DATE BEFORE SAVING')
+      dateIssues.push('EMAIL DATE NOT RECOGNISED - PICK THE RECEIVED DATE BEFORE SAVING')
     }
     setSource('EMAIL')
     setAuthorLabel(message.fromName ?? '')
     setAuthorEmail(message.fromEmail ?? '')
-    setReceivedAt(parsedDate ?? today)
+    setReceivedAt(parsedDate ?? '')
     setBody(message.body)
     setExternalId(message.messageId ?? '')
     setEmailIssues([...message.issues, ...dateIssues])
@@ -142,6 +142,10 @@ export function FeedbackCaptureModal({
     }
     if (!body.trim()) {
       setError('REVIEW TEXT IS REQUIRED')
+      return
+    }
+    if (!receivedAt || !parseFeedbackDay(receivedAt)) {
+      setError('RECEIVED DATE IS REQUIRED - PICK THE DATE BEFORE SAVING')
       return
     }
     setBusy(true)

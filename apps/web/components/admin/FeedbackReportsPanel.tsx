@@ -25,11 +25,14 @@ interface ReportsResponse {
   reports: FeedbackReports
   analysis: FeedbackThemeAnalysis
   prompt: string
+  promptSample?: {
+    total: number
+    included: number
+    from: string | null
+    to: string | null
+  }
+  itemsTruncated?: boolean
   generatedAt: string
-}
-
-function pct(rate: number | null): string {
-  return rate == null ? 'N/A' : `${Math.round(rate * 100)}%`
 }
 
 function sourceBreakdown(sources: { source: string; count: number }[]): string {
@@ -100,6 +103,12 @@ export function FeedbackReportsPanel({ venueId }: { venueId: string }) {
 
   const reports = data?.reports
   const analysis = data?.analysis
+  const promptSample = data?.promptSample
+  const promptSampleRange = promptSample?.from
+    ? promptSample.to && promptSample.to !== promptSample.from
+      ? `${promptSample.from} TO ${promptSample.to}`
+      : promptSample.from
+    : ''
 
   return (
     <div className="space-y-4">
@@ -119,6 +128,16 @@ export function FeedbackReportsPanel({ venueId }: { venueId: string }) {
       {error && (
         <p role="alert" className="font-mono text-xs uppercase border border-danger px-3 py-2 text-danger">
           {error}
+        </p>
+      )}
+
+      {data?.itemsTruncated && (
+        <p
+          role="status"
+          data-testid="feedback-reports-truncated"
+          className="font-mono text-2xs uppercase border border-warning px-3 py-2 text-warning"
+        >
+          ONLY THE MOST RECENT 20000 FEEDBACK ITEMS ARE INCLUDED - OLDER ITEMS ARE NOT IN THESE REPORTS.
         </p>
       )}
 
@@ -371,6 +390,16 @@ export function FeedbackReportsPanel({ venueId }: { venueId: string }) {
               <p className="font-mono text-2xs uppercase text-grey-light">
                 COPY THIS PROMPT INTO YOUR OWN LLM AND PASTE THE ANSWER BACK. NO MODEL IS CALLED BY THIS APP.
               </p>
+              {promptSample && (
+                <p
+                  className="font-mono text-2xs uppercase text-grey-light"
+                  data-testid="feedback-prompt-sample"
+                >
+                  {`PROMPT SAMPLE: NEWEST ${promptSample.included} OF ${promptSample.total} ITEM${
+                    promptSample.total === 1 ? '' : 'S'
+                  }${promptSampleRange ? ` · ${promptSampleRange}` : ''}`}
+                </p>
+              )}
             </div>
             <Textarea
               label="ANALYSIS PROMPT"

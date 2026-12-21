@@ -134,6 +134,20 @@ describe('FeedbackReportsPanel', () => {
     expect(quotes.textContent).toContain('CUSTOMER ALLEGATION - NOT CONFIRMED')
   })
 
+  it('shows the prompt sample caption and a truncation notice when reports are capped', async () => {
+    mockReports({
+      ...reportsPayload(),
+      itemsTruncated: true,
+      promptSample: { total: 20000, included: 60, from: '2026-01-01', to: '2026-12-21' },
+    })
+    render(<FeedbackReportsPanel venueId="v1" />)
+    const truncated = await screen.findByTestId('feedback-reports-truncated')
+    expect(truncated.textContent).toContain('ONLY THE MOST RECENT 20000 FEEDBACK ITEMS ARE INCLUDED')
+    expect(screen.getByTestId('feedback-prompt-sample').textContent).toContain(
+      'PROMPT SAMPLE: NEWEST 60 OF 20000 ITEMS · 2026-01-01 TO 2026-12-21',
+    )
+  })
+
   it('renders empty and single-source report states cleanly', async () => {
     const empty = {
       venueId: null,

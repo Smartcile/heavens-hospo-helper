@@ -25,6 +25,7 @@ vi.mock('@/lib/venue-scope', () => ({
   resolveScopedVenueId: vi.fn(),
 }))
 
+import { buildFeedbackIdempotencyKey } from '@/lib/feedback'
 import { GET, POST } from './route'
 
 const ADMIN = {
@@ -270,6 +271,57 @@ describe('POST /api/admin/feedback/import', () => {
     expect(secondSummary.skipped).toBe(2)
     expect(secondSummary.warnings.filter((w: string) => w.includes('ALREADY IMPORTED'))).toHaveLength(2)
     expect(prisma.feedbackItem.create).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips re-imported rows whose existing key belongs to a soft-deleted item', async () => {
+    prisma.feedbackItem.findMany.mockResolvedValue([
+      { id: 'f-deleted', idempotencyKey: 'GOOGLE:ext:g-1', deletedAt: new Date('2026-12-02T00:00:00.000Z') },
+    ])
+    const res = await POST(
+      postReq({
+        venueId: 'v1',
+        rows: [{ action: 'CREATE', values: values({ externalId: 'g-1', body: 'Lovely meal' }) }],
+      }),
+    )
+    expect(res.status).toBe(201)
+    const summary = await res.json()
+    expect(summary).toMatchObject({ created: 0, skipped: 1, revived: 0 })
+    expect(summary.warnings.some((w: string) => w.includes('ALREADY IMPORTED'))).toBe(true)
+    expect(prisma.feedbackItem.create).not.toHaveBeenCalled()
+  })
+
+  it('normalises noisy row fields to the same key as a clean payload', async () => {
+    await POST(
+      postReq({
+        venueId: 'v1',
+        rows: [
+          {
+            action: 'CREATE',
+            values: values({
+              externalId: null,
+              authorLabel: '  Jane\tDoe ',
+              authorEmail: ' JANE@EXAMPLE.COM ',
+              body: ' Lovely   meal ',
+              sourceUrl: 'https://Example.com/review/1',
+            }),
+          },
+        ],
+      }),
+    )
+    const key = prisma.feedbackItem.create.mock.calls[0][0].data.idempotencyKey
+    expect(key).toBe(
+      buildFeedbackIdempotencyKey({
+        source: 'GOOGLE',
+        externalId: null,
+        authorLabel: 'Jane Doe',
+        authorEmail: 'jane@example.com',
+        rating: 5,
+        ratingScale: 5,
+        receivedAt: '2026-12-01',
+        body: 'Lovely meal',
+        sourceUrl: 'https://example.com/review/1',
+      }),
+    )
   })
 
   it('rolls the import back and returns 500 if the transaction fails', async () => {

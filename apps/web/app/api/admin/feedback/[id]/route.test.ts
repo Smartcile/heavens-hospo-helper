@@ -120,6 +120,21 @@ describe('GET /api/admin/feedback/[id]', () => {
     expect((await GET(getReq(), params)).status).toBe(403)
   })
 
+  it('returns email payload metadata and loads a soft-deleted item for viewing', async () => {
+    const deletedAt = new Date('2026-12-02T00:00:00.000Z')
+    prisma.feedbackItem.findFirst.mockResolvedValue(
+      makeRow({ deletedAt, payload: { subject: 'Great meal', fromEmail: 'jane@example.com' } }),
+    )
+    const res = await GET(getReq(), params)
+    expect(res.status).toBe(200)
+    expect(prisma.feedbackItem.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'f1' } }),
+    )
+    const body = await res.json()
+    expect(body.item.deletedAt).toBe(deletedAt.toISOString())
+    expect(body.item.payload).toEqual({ subject: 'Great meal', fromEmail: 'jane@example.com' })
+  })
+
   it('loads confirmable link suggestions from contact columns, assignees and permissions', async () => {
     prisma.customer.findMany.mockResolvedValue([
       { id: 'c1', name: 'Jane', email: 'jane@example.com', phone: null, emailKey: 'jane@example.com', phoneKey: null },
@@ -356,6 +371,43 @@ describe('PATCH /api/admin/feedback/[id]', () => {
     const data = prisma.feedbackItem.update.mock.calls[0][0].data
     expect(data.status).toBeUndefined()
     expect(data.history).toEqual([expect.objectContaining({ type: 'RESPONSE' })])
+  })
+
+  it('restores a soft-deleted item by clearing deletedAt and appending history', async () => {
+    const deletedAt = new Date('2026-12-02T00:00:00.000Z')
+    prisma.feedbackItem.findFirst.mockResolvedValue(makeRow({ deletedAt }))
+    const res = await PATCH(patchReq({ action: 'RESTORE' }), params)
+    expect(res.status).toBe(200)
+    expect(guardAccess).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'feedback.inbox.triage')
+    expect(prisma.feedbackItem.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'f1' } }))
+    const data = prisma.feedbackItem.update.mock.calls[0][0].data
+    expect(data.deletedAt).toBeNull()
+    expect(data.history).toEqual([
+      expect.objectContaining({ type: 'RESTORED', by: 'u1', note: 'RESTORED FROM DELETED' }),
+    ])
+    const body = await res.json()
+    expect(body.item.deletedAt).toBeNull()
+  })
+
+  it('validates the restore action and leaves non-deleted items untouched', async () => {
+    expect((await PATCH(patchReq({ action: 'ARCHIVE' }), params)).status).toBe(400)
+    expect((await PATCH(patchReq({ action: 'RESTORE', note: 'x' }), params)).status).toBe(400)
+
+    prisma.feedbackItem.findFirst.mockResolvedValue(makeRow())
+    const noop = await PATCH(patchReq({ action: 'RESTORE' }), params)
+    expect(noop.status).toBe(200)
+    expect(prisma.feedbackItem.update).not.toHaveBeenCalled()
+  })
+
+  it('requires the triage grant to restore and keeps ordinary edits off deleted items', async () => {
+    guardAccess.mockResolvedValue(NextResponse.json({ error: 'Forbidden' }, { status: 403 }))
+    expect((await PATCH(patchReq({ action: 'RESTORE' }), params)).status).toBe(403)
+
+    guardAccess.mockResolvedValue(null)
+    await PATCH(patchReq({ note: 'x' }), params)
+    expect(prisma.feedbackItem.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'f1', deletedAt: null } }),
+    )
   })
 })
 

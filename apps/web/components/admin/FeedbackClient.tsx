@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Panel } from '@/components/ui/Panel'
@@ -67,6 +67,7 @@ export function FeedbackClient({
   const [theme, setTheme] = useState('')
   const [risk, setRisk] = useState('')
   const [linked, setLinked] = useState('')
+  const [includeDeleted, setIncludeDeleted] = useState(false)
   const [search, setSearch] = useState('')
 
   const [items, setItems] = useState<FeedbackItemView[]>([])
@@ -80,6 +81,8 @@ export function FeedbackClient({
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [captureOpen, setCaptureOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [restoringId, setRestoringId] = useState<string | null>(null)
+  const requestSeq = useRef(0)
 
   const scopeVenue = role === 'ADMIN' ? venueFilter || 'all' : venueId || 'all'
   // Write routes venue-lock a MANAGER to their active venue, so capture/import
@@ -93,6 +96,7 @@ export function FeedbackClient({
   )
 
   const load = useCallback(async () => {
+    const seq = ++requestSeq.current
     setLoading(true)
     setError('')
     try {
@@ -102,13 +106,19 @@ export function FeedbackClient({
       if (status) params.set('status', status)
       if (from) params.set('from', from)
       if (to) params.set('to', to)
-      if (rating) params.set('rating', rating)
+      if (rating) {
+        const [ratingValue, scaleValue] = rating.split('|')
+        if (ratingValue) params.set('rating', ratingValue)
+        if (scaleValue) params.set('ratingScale', scaleValue)
+      }
       if (theme) params.set('theme', theme)
       if (risk) params.set('risk', risk)
       if (linked) params.set('linked', linked)
+      if (includeDeleted) params.set('includeDeleted', '1')
       if (search.trim()) params.set('search', search.trim())
       const res = await fetch(`/api/admin/feedback?${params}`)
       const data = (await res.json().catch(() => ({}))) as Partial<InboxResponse> & { error?: string }
+      if (seq !== requestSeq.current) return
       if (!res.ok) {
         setError(data.error ?? 'COULD NOT LOAD FEEDBACK')
         return
@@ -119,11 +129,33 @@ export function FeedbackClient({
       setTotal(data.total ?? 0)
       setTruncated(Boolean(data.truncated))
     } catch {
+      if (seq === requestSeq.current) setError('COULD NOT CONNECT - TRY AGAIN')
+    } finally {
+      if (seq === requestSeq.current) setLoading(false)
+    }
+  }, [scopeVenue, source, status, from, to, rating, theme, risk, linked, includeDeleted, search])
+
+  async function restoreItem(id: string) {
+    setRestoringId(id)
+    setError('')
+    try {
+      const res = await fetch(`/api/admin/feedback/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'RESTORE' }),
+      })
+      const data = (await res.json().catch(() => ({}))) as { error?: string }
+      if (!res.ok) {
+        setError(data.error ?? 'COULD NOT RESTORE FEEDBACK')
+        return
+      }
+      await load()
+    } catch {
       setError('COULD NOT CONNECT - TRY AGAIN')
     } finally {
-      setLoading(false)
+      setRestoringId(null)
     }
-  }, [scopeVenue, source, status, from, to, rating, theme, risk, linked, search])
+  }
 
   useEffect(() => {
     void load()
@@ -138,6 +170,7 @@ export function FeedbackClient({
     setTheme('')
     setRisk('')
     setLinked('')
+    setIncludeDeleted(false)
     setSearch('')
     if (role === 'ADMIN') setVenueFilter(defaultVenueFilter)
   }
@@ -156,7 +189,12 @@ export function FeedbackClient({
   ]
   const ratingOptions = [
     { value: '', label: 'ANY' },
-    ...['1', '2', '3', '4', '5'].map((value) => ({ value, label: `${value} STAR` })),
+    ...[5, 10].flatMap((scale) =>
+      Array.from({ length: scale }, (_, index) => {
+        const value = index + 1
+        return { value: `${value}|${scale}`, label: `${value}/${scale}` }
+      }),
+    ),
   ]
 
   return (
@@ -286,6 +324,15 @@ export function FeedbackClient({
                 placeholder="AUTHOR / TEXT / EMAIL"
                 className="w-56"
               />
+              <label className="flex items-center gap-2 pb-2 font-mono text-2xs uppercase text-grey-light">
+                <input
+                  type="checkbox"
+                  aria-label="SHOW DELETED"
+                  checked={includeDeleted}
+                  onChange={(event) => setIncludeDeleted(event.target.checked)}
+                />
+                SHOW DELETED
+              </label>
               <Button size="sm" variant="ghost" onClick={resetFilters}>
                 RESET
               </Button>
@@ -336,40 +383,59 @@ export function FeedbackClient({
               {items.map((item) => {
                 const linkedCount = Object.values(item.links).filter(Boolean).length
                 return (
-                  <button
+                  <div
                     key={item.id}
-                    type="button"
-                    data-testid={`feedback-row-${item.id}`}
-                    onClick={() => setSelectedId(item.id)}
-                    className="w-full text-left panel p-3 space-y-1 hover:border-white transition-colors"
+                    className="panel p-3 space-y-1 hover:border-white transition-colors"
+                    data-testid={`feedback-row-wrap-${item.id}`}
                   >
-                    <div className="flex flex-wrap items-center gap-2 font-mono text-2xs uppercase">
-                      <span className="border border-grey-mid px-1.5 py-0.5 text-white">{sourceLabel(item.source)}</span>
-                      <span className="border border-grey-mid px-1.5 py-0.5 text-grey-light">
-                        {statusLabel(item.status)}
-                      </span>
-                      {item.riskFlag && (
-                        <span className="border border-warning px-1.5 py-0.5 text-warning">
-                          RISK ALLEGATION - NOT CONFIRMED
+                    <button
+                      type="button"
+                      data-testid={`feedback-row-${item.id}`}
+                      onClick={() => setSelectedId(item.id)}
+                      className="w-full text-left space-y-1"
+                    >
+                      <span className="flex flex-wrap items-center gap-2 font-mono text-2xs uppercase">
+                        <span className="border border-grey-mid px-1.5 py-0.5 text-white">{sourceLabel(item.source)}</span>
+                        <span className="border border-grey-mid px-1.5 py-0.5 text-grey-light">
+                          {statusLabel(item.status)}
                         </span>
-                      )}
-                      <span className="text-grey-light">{formatRating(item.rating, item.ratingScale)}</span>
-                      <span className="text-grey-light">{item.receivedDay ?? 'NO DATE'}</span>
-                      {linkedCount > 0 && <span className="text-info">LINKED</span>}
-                      {item.openFollowUps.length > 0 && (
-                        <span className="text-warning">{item.openFollowUps.length} FOLLOW-UP OPEN</span>
-                      )}
-                      {item.hasResponse && <span className="text-success">RESPONSE LOGGED</span>}
-                    </div>
-                    <div className="font-mono text-xs text-white">
-                      {item.authorLabel || 'UNKNOWN AUTHOR'}
-                      {item.assigneeName ? ` · ${item.assigneeName}` : ''}
-                      {item.dueAt ? ` · DUE ${item.dueAt}` : ''}
-                    </div>
-                    <p className="font-mono text-xs text-grey-light line-clamp-2">
-                      {item.body.replace(/\s+/g, ' ').slice(0, 200)}
-                    </p>
-                  </button>
+                        {item.deletedAt && (
+                          <span className="border border-danger px-1.5 py-0.5 text-danger">DELETED</span>
+                        )}
+                        {item.riskFlag && (
+                          <span className="border border-warning px-1.5 py-0.5 text-warning">
+                            RISK ALLEGATION - NOT CONFIRMED
+                          </span>
+                        )}
+                        <span className="text-grey-light">{formatRating(item.rating, item.ratingScale)}</span>
+                        <span className="text-grey-light">{item.receivedDay ?? 'NO DATE'}</span>
+                        {linkedCount > 0 && <span className="text-info">LINKED</span>}
+                        {item.openFollowUps.length > 0 && (
+                          <span className="text-warning">{item.openFollowUps.length} FOLLOW-UP OPEN</span>
+                        )}
+                        {item.hasResponse && <span className="text-success">RESPONSE LOGGED</span>}
+                      </span>
+                      <span className="block font-mono text-xs text-white">
+                        {item.authorLabel || 'UNKNOWN AUTHOR'}
+                        {item.assigneeName ? ` · ${item.assigneeName}` : ''}
+                        {item.dueAt ? ` · DUE ${item.dueAt}` : ''}
+                      </span>
+                      <span className="block font-mono text-xs text-grey-light line-clamp-2">
+                        {item.body.replace(/\s+/g, ' ').slice(0, 200)}
+                      </span>
+                    </button>
+                    {item.deletedAt && permissions.canTriage && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={restoringId === item.id}
+                        aria-label={`RESTORE FEEDBACK ${item.id}`}
+                        onClick={() => void restoreItem(item.id)}
+                      >
+                        RESTORE
+                      </Button>
+                    )}
+                  </div>
                 )
               })}
             </div>

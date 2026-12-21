@@ -143,6 +143,39 @@ describe('feedback reports', () => {
     expect(other.statusCounts.ARCHIVED).toBe(1)
   })
 
+  it('counts only logged RESPONSE history entries in the response rate', () => {
+    const report = buildFeedbackReports([
+      item({ id: 'r1', source: 'GOOGLE', status: 'RESPONDED', history: [] }),
+      item({
+        id: 'r2',
+        source: 'GOOGLE',
+        status: 'RESPONDED',
+        history: [{ at: '2026-12-02T00:00:00.000Z', type: 'RESPONSE', note: 'Replied' }],
+      }),
+    ])
+    const google = report.sources[0]
+    expect(google.responded).toBe(1)
+    expect(google.responseRate).toBe(0.5)
+  })
+
+  it('keeps fractional ratings on their scale with rounded distribution bins', () => {
+    const report = buildFeedbackReports([
+      item({ id: 'f1', source: 'GOOGLE', rating: 4.5, ratingScale: 5 }),
+      item({ id: 'f2', source: 'GOOGLE', rating: 3.5, ratingScale: 5 }),
+    ])
+    const google = report.sources[0]
+    expect(google.rated).toBe(2)
+    expect(google.scales).toHaveLength(1)
+    expect(google.scales[0]).toMatchObject({ scale: 5, rated: 2, average: 4 })
+    expect(google.scales[0].distribution).toEqual([
+      { rating: 1, count: 0 },
+      { rating: 2, count: 0 },
+      { rating: 3, count: 0 },
+      { rating: 4, count: 1 },
+      { rating: 5, count: 1 },
+    ])
+  })
+
   it('counts text-only sources and preserves a single-source report', () => {
     const report = buildFeedbackReports([
       item({ id: 'm1', source: 'MANUAL', status: 'NEEDS_RESPONSE', body: 'Lovely!' }),

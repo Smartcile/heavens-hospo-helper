@@ -75,12 +75,22 @@ export interface FeedbackTheme {
   keywords: readonly string[]
 }
 
-/** True when `body` contains any keyword of the named theme (word-boundary). */
-export function matchesFeedbackTheme(body: string | null | undefined, themeKey: string): boolean {
-  const theme = FEEDBACK_THEMES.find((entry) => entry.key === themeKey)
-  if (!theme) return false
-  const text = body ?? ''
-  return theme.keywords.some((keyword) => containsKeyword(text, keyword))
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+const WORD_PATTERN_CACHE = new Map<string, RegExp>()
+const MAX_WORD_PATTERN_CACHE = 4096
+
+/** Compile and cache a word-boundary pattern (keyword/name matched once). */
+function wordPattern(value: string): RegExp {
+  const key = value.toLowerCase()
+  const cached = WORD_PATTERN_CACHE.get(key)
+  if (cached) return cached
+  const pattern = new RegExp(`(^|[^a-z0-9])${escapeRegex(key)}([^a-z0-9]|$)`, 'i')
+  if (WORD_PATTERN_CACHE.size >= MAX_WORD_PATTERN_CACHE) WORD_PATTERN_CACHE.clear()
+  WORD_PATTERN_CACHE.set(key, pattern)
+  return pattern
 }
 
 /** The fixed theme dictionary. Word-boundary matched (so "ill" never hits "grill"). */
@@ -138,13 +148,16 @@ export const FEEDBACK_THEMES: readonly FeedbackTheme[] = [
   },
 ]
 
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
+const THEME_PATTERNS: ReadonlyMap<string, readonly RegExp[]> = new Map(
+  FEEDBACK_THEMES.map((theme) => [theme.key, theme.keywords.map((keyword) => wordPattern(keyword))]),
+)
 
-function containsKeyword(text: string, keyword: string): boolean {
-  const pattern = new RegExp(`(^|[^a-z0-9])${escapeRegex(keyword.toLowerCase())}([^a-z0-9]|$)`, 'i')
-  return pattern.test(text)
+/** True when `body` contains any keyword of the named theme (word-boundary). */
+export function matchesFeedbackTheme(body: string | null | undefined, themeKey: string): boolean {
+  const patterns = THEME_PATTERNS.get(themeKey)
+  if (!patterns) return false
+  const text = body ?? ''
+  return patterns.some((pattern) => pattern.test(text))
 }
 
 function sourceTally(map: Map<string, Map<string, number>>, key: string, source: string): void {
@@ -214,18 +227,47 @@ function uniqueNames(names: readonly string[] | undefined): string[] {
   return out
 }
 
+function firstToken(value: string): string | null {
+  return /[a-z0-9]+/.exec(value.toLowerCase())?.[0] ?? null
+}
+
 function mentionNames(
   items: readonly ThemeAnalysisItem[],
   names: string[],
   minLength: number,
 ): NameMention[] {
   const tallies = new Map<string, Map<string, number>>()
+  const candidatesByToken = new Map<string, { name: string; pattern: RegExp }[]>()
+  const fallback: { name: string; pattern: RegExp }[] = []
+  for (const name of names) {
+    if (name.length < minLength) continue
+    const entry = { name, pattern: wordPattern(name) }
+    const token = firstToken(name)
+    if (!token) {
+      fallback.push(entry)
+      continue
+    }
+    const list = candidatesByToken.get(token)
+    if (list) list.push(entry)
+    else candidatesByToken.set(token, [entry])
+  }
   for (const item of items) {
     const body = item.body ?? ''
     if (!body.trim()) continue
-    for (const name of names) {
-      if (name.length < minLength) continue
-      const pattern = new RegExp(`(^|[^a-z0-9])${escapeRegex(name.toLowerCase())}([^a-z0-9]|$)`, 'i')
+    const tokens = new Set(body.toLowerCase().match(/[a-z0-9]+/g) ?? [])
+    const checked = new Set<string>()
+    for (const token of tokens) {
+      const candidates = candidatesByToken.get(token)
+      if (!candidates) continue
+      for (const { name, pattern } of candidates) {
+        if (checked.has(name)) continue
+        checked.add(name)
+        if (pattern.test(body)) sourceTally(tallies, name, item.source)
+      }
+    }
+    for (const { name, pattern } of fallback) {
+      if (checked.has(name)) continue
+      checked.add(name)
       if (pattern.test(body)) sourceTally(tallies, name, item.source)
     }
   }
@@ -337,13 +379,14 @@ export function analyseFeedbackThemes(
   options: AnalyseFeedbackThemesOptions = {},
 ): FeedbackThemeAnalysis {
   const items = inputItems.filter((item) => !item.deletedAt)
+  const textItems = items.filter((item) => (item.body ?? '').trim())
 
   const themeTallies = new Map<string, Map<string, number>>()
   for (const theme of FEEDBACK_THEMES) {
-    for (const item of items) {
+    const patterns = THEME_PATTERNS.get(theme.key) ?? []
+    for (const item of textItems) {
       const body = item.body ?? ''
-      if (!body.trim()) continue
-      if (theme.keywords.some((keyword) => containsKeyword(body, keyword))) {
+      if (patterns.some((pattern) => pattern.test(body))) {
         sourceTally(themeTallies, theme.key, item.source)
       }
     }
@@ -393,10 +436,82 @@ export interface BuildFeedbackAnalysisPromptOptions {
   maxBodyChars?: number
 }
 
+export interface FeedbackAnalysisPromptSample {
+  total: number
+  included: number
+  from: string | null
+  to: string | null
+}
+
+function promptDay(item: ThemeAnalysisItem): string | null {
+  const raw = item.receivedAt
+  if (!raw) return null
+  const iso =
+    raw instanceof Date
+      ? Number.isNaN(raw.getTime())
+        ? null
+        : raw.toISOString()
+      : String(raw)
+  if (!iso) return null
+  const day = iso.slice(0, 10)
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : null
+}
+
+function newestFirst(items: readonly ThemeAnalysisItem[]): ThemeAnalysisItem[] {
+  return [...items].sort((a, b) => {
+    const aDay = promptDay(a)
+    const bDay = promptDay(b)
+    if (aDay && bDay) return bDay.localeCompare(aDay)
+    if (aDay) return -1
+    if (bDay) return 1
+    return 0
+  })
+}
+
+function promptSampleItems(
+  items: readonly ThemeAnalysisItem[],
+  maxItems: number,
+): { live: ThemeAnalysisItem[]; selected: ThemeAnalysisItem[] } {
+  const live = newestFirst(items.filter((item) => !item.deletedAt))
+  return { live, selected: live.slice(0, maxItems) }
+}
+
+function sampleRangeOf(items: readonly ThemeAnalysisItem[]): string {
+  const days = items
+    .map(promptDay)
+    .filter((day): day is string => Boolean(day))
+    .sort()
+  if (days.length === 0) return ''
+  const from = days[0]
+  const to = days[days.length - 1]
+  return from === to ? `, ${from}` : `, ${from} to ${to}`
+}
+
+/** Newest-first sample metadata for the copy-paste prompt (prompt + UI caption). */
+export function feedbackAnalysisPromptSample(
+  items: readonly ThemeAnalysisItem[],
+  options: Pick<BuildFeedbackAnalysisPromptOptions, 'maxItems'> = {},
+): FeedbackAnalysisPromptSample {
+  const maxItems = Math.max(1, options.maxItems ?? 60)
+  const { live, selected } = promptSampleItems(items, maxItems)
+  const days = selected
+    .map(promptDay)
+    .filter((day): day is string => Boolean(day))
+    .sort()
+  return {
+    total: live.length,
+    included: selected.length,
+    from: days.length > 0 ? days[0] : null,
+    to: days.length > 0 ? days[days.length - 1] : null,
+  }
+}
+
 /**
  * Build the copy-paste prompt for a deeper wording pass. The app never calls a
  * model itself; the operator pastes this into their own LLM with the answer
  * contract below and pastes the fenced JSON result back into the reports tab.
+ * Items are ordered newest-first and capped at `maxItems`, and the prompt
+ * states the sample size and received-date range.
  */
 export function buildFeedbackAnalysisPrompt(
   items: readonly ThemeAnalysisItem[],
@@ -404,24 +519,20 @@ export function buildFeedbackAnalysisPrompt(
 ): string {
   const maxItems = Math.max(1, options.maxItems ?? 60)
   const maxBodyChars = Math.max(100, options.maxBodyChars ?? 1000)
-  const payload: FeedbackAnalysisPromptItem[] = items
-    .filter((item) => !item.deletedAt)
-    .slice(0, maxItems)
-    .map((item) => {
-      const rawDate = item.receivedAt instanceof Date ? item.receivedAt.toISOString() : item.receivedAt
-      const day = typeof rawDate === 'string' ? rawDate.slice(0, 10) : null
-      return {
-        source: item.source,
-        rating: item.rating ?? null,
-        ratingScale: item.ratingScale ?? null,
-        receivedDay: day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : null,
-        body: (item.body ?? '').slice(0, maxBodyChars),
-      }
-    })
+  const { live, selected } = promptSampleItems(items, maxItems)
+  const payload: FeedbackAnalysisPromptItem[] = selected.map((item) => ({
+    source: item.source,
+    rating: item.rating ?? null,
+    ratingScale: item.ratingScale ?? null,
+    receivedDay: promptDay(item),
+    body: (item.body ?? '').slice(0, maxBodyChars),
+  }))
+  const sampleLine = `Sample: newest ${payload.length} of ${live.length} feedback items${sampleRangeOf(selected)} (newest first).`
 
   const venue = options.venueName?.trim() ? ` for ${options.venueName.trim()}` : ''
   return [
     `Analyse the customer feedback items below${venue}.`,
+    sampleLine,
     `Return STRICT JSON in one fenced \`\`\`json block and no commentary outside it.`,
     ``,
     `JSON shape:`,

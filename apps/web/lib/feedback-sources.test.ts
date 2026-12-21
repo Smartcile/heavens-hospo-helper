@@ -184,6 +184,29 @@ describe('parseFeedbackCsv', () => {
     expect(rows[1].issues[0].code).toBe('DUPLICATE_IN_FILE')
   })
 
+  it('normalises preview rows so the key matches the cleaned commit key', () => {
+    const csv = [
+      'Author,Email,Rating,Review,Date,URL',
+      '  Jane\tDoe  ,JANE@EXAMPLE.COM,5,"  Lovely   meal  ",2026-12-01,https://Example.com/review/1',
+    ].join('\n')
+    const cleanKey = buildFeedbackIdempotencyKey({
+      source: 'CSV',
+      externalId: null,
+      authorLabel: 'Jane Doe',
+      authorEmail: 'jane@example.com',
+      rating: 5,
+      ratingScale: 5,
+      receivedAt: '2026-12-01',
+      body: 'Lovely meal',
+      sourceUrl: 'https://example.com/review/1',
+    })
+    const existing = feedbackImportRefsToExisting([{ id: 'f-clean', idempotencyKey: cleanKey }])
+    const rows = parseRows(csv, 'GENERIC', existing)
+    expect(rows[0].match).toMatchObject({ status: 'MATCH', targetId: 'f-clean' })
+    expect(rows[0].action).toBe('SKIP')
+    expect(rows[0].issues[0].message).toContain('ALREADY IMPORTED')
+  })
+
   it('is idempotent against existing keys from a previous import', () => {
     const csv = ['Author,Rating,Review,Date', 'Jane,5,Lovely meal,2026-12-01'].join('\n')
     const first = parseRows(csv)
