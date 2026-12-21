@@ -31,7 +31,8 @@ export function FeedbackImportModal({
   venues: { id: string; name: string }[]
   onImported: () => void
 }) {
-  const [targetVenue, setTargetVenue] = useState(venueId || venues[0]?.id || '')
+  const defaultVenueId = venueId || venues[0]?.id || ''
+  const [targetVenue, setTargetVenue] = useState(defaultVenueId)
   const [preset, setPreset] = useState<FeedbackCsvPreset>('GOOGLE')
   const [rawText, setRawText] = useState('')
   const [existing, setExisting] = useState<ImportExisting[]>([])
@@ -53,8 +54,7 @@ export function FeedbackImportModal({
 
   useEffect(() => {
     if (!isOpen) return
-    const initialVenue = venueId || venues[0]?.id || ''
-    setTargetVenue(initialVenue)
+    setTargetVenue(defaultVenueId)
     setPreset('GOOGLE')
     setRawText('')
     setExisting([])
@@ -65,15 +65,15 @@ export function FeedbackImportModal({
     setSummary(null)
     setBusy(false)
     setError('')
-    if (initialVenue) {
-      void fetchExisting(initialVenue)
+    if (defaultVenueId) {
+      void fetchExisting(defaultVenueId)
         .then((list) => {
           setExisting(list)
           setExistingLoaded(true)
         })
         .catch(() => setError('COULD NOT LOAD EXISTING FEEDBACK'))
     }
-  }, [isOpen, venueId, venues, fetchExisting])
+  }, [isOpen, defaultVenueId, fetchExisting])
 
   async function changeVenue(next: string) {
     setTargetVenue(next)

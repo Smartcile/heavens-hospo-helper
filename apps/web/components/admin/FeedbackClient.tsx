@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Panel } from '@/components/ui/Panel'
@@ -84,7 +84,13 @@ export function FeedbackClient({
   const scopeVenue = role === 'ADMIN' ? venueFilter || 'all' : venueId || 'all'
   // Write routes venue-lock a MANAGER to their active venue, so capture/import
   // only offer that one venue rather than an option the server will refuse.
-  const writableVenues = role === 'ADMIN' ? venues : venues.filter((venue) => venue.id === venueId)
+  // Memoised: the modals reset their forms when their `venues` prop identity
+  // changes, so recomputing this per render would wipe a MANAGER's open import
+  // summary/capture draft whenever the parent reloads the inbox.
+  const writableVenues = useMemo(
+    () => (role === 'ADMIN' ? venues : venues.filter((venue) => venue.id === venueId)),
+    [venues, role, venueId],
+  )
 
   const load = useCallback(async () => {
     setLoading(true)

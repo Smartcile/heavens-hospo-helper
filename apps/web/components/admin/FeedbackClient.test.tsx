@@ -235,4 +235,101 @@ describe('FeedbackClient (inbox)', () => {
     expect(screen.queryByRole('button', { name: 'IMPORT CSV' })).toBeNull()
     expect(String(fetchMock.mock.calls[0][0])).toContain('venueId=v1')
   })
+
+  it('keeps a MANAGER import summary visible after the parent inbox reloads', async () => {
+    let inboxCalls = 0
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.startsWith('/api/admin/feedback/import?') && method === 'GET') {
+        return json({ venueId: 'v1', items: [], existing: [], presets: [] })
+      }
+      if (url === '/api/admin/feedback/import' && method === 'POST') {
+        return json({ created: 1, updated: 0, revived: 0, skipped: 0, warnings: [] }, 201)
+      }
+      if (url.startsWith('/api/admin/feedback?')) {
+        inboxCalls += 1
+        return json(inboxPayload(makeItem(), { canTriage: false, canImport: true, canRespond: false }))
+      }
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="MANAGER"
+        initialTab="inbox"
+      />,
+    )
+    await screen.findByText('Lovely view and fresh fish')
+
+    fireEvent.click(screen.getByRole('button', { name: 'IMPORT CSV' }))
+    await screen.findByLabelText('CSV TEXT')
+    fireEvent.change(screen.getByLabelText('CSV TEXT'), {
+      target: {
+        value: [
+          'Reviewer Name,Star Rating,Review Text,Review Date',
+          'Jane Doe,5,Great meal,2026-12-01',
+        ].join('\n'),
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'PREVIEW' }))
+    expect(await screen.findByText('Jane Doe · 5/5')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'IMPORT SELECTED' }))
+
+    expect(await screen.findByTestId('feedback-import-summary')).toBeTruthy()
+    // onImported() triggers a parent inbox reload; wait for that re-render.
+    await waitFor(() => expect(inboxCalls).toBeGreaterThanOrEqual(2))
+    expect(screen.getByTestId('feedback-import-summary').textContent).toContain(
+      'IMPORTED 1 · SKIPPED 0 · WARNINGS 0',
+    )
+    expect(screen.getByRole('button', { name: 'DONE' })).toBeTruthy()
+    expect(screen.queryByLabelText('CSV TEXT')).toBeNull()
+    expect(
+      fetchMock.mock.calls.filter(
+        (call) => String(call[0]) === '/api/admin/feedback/import' && (call[1] as RequestInit).method === 'POST',
+      ),
+    ).toHaveLength(1)
+  })
+
+  it('keeps a MANAGER capture draft when the inbox reloads in the background', async () => {
+    let inboxCalls = 0
+    vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback?')) {
+        inboxCalls += 1
+        return json(inboxPayload(makeItem(), { canTriage: true, canImport: false, canRespond: false }))
+      }
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="MANAGER"
+        initialTab="inbox"
+      />,
+    )
+    await screen.findByText('Lovely view and fresh fish')
+
+    fireEvent.click(screen.getByRole('button', { name: '+ ADD FEEDBACK' }))
+    await screen.findByLabelText('AUTHOR')
+    fireEvent.change(screen.getByLabelText('AUTHOR'), { target: { value: 'Jane Manager Draft' } })
+    fireEvent.change(screen.getByLabelText('FEEDBACK TEXT'), {
+      target: { value: 'Draft that must survive a background reload' },
+    })
+
+    // Changing a filter reloads the parent inbox while the capture modal stays open.
+    fireEvent.change(screen.getByLabelText('SOURCE FILTER'), { target: { value: 'GOOGLE' } })
+    await waitFor(() => expect(inboxCalls).toBeGreaterThanOrEqual(2))
+
+    expect((screen.getByLabelText('AUTHOR') as HTMLInputElement).value).toBe('Jane Manager Draft')
+    expect((screen.getByLabelText('FEEDBACK TEXT') as HTMLTextAreaElement).value).toBe(
+      'Draft that must survive a background reload',
+    )
+  })
 })

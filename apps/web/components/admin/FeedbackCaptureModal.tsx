@@ -37,8 +37,9 @@ export function FeedbackCaptureModal({
   today: string
   onSaved: (itemId?: string) => void
 }) {
+  const defaultVenueId = venueId || venues[0]?.id || ''
   const [mode, setMode] = useState<'MANUAL' | 'EMAIL'>('MANUAL')
-  const [targetVenue, setTargetVenue] = useState(venueId || venues[0]?.id || '')
+  const [targetVenue, setTargetVenue] = useState(defaultVenueId)
   const [source, setSource] = useState<FeedbackSource>('MANUAL')
   const [authorLabel, setAuthorLabel] = useState('')
   const [authorEmail, setAuthorEmail] = useState('')
@@ -62,7 +63,7 @@ export function FeedbackCaptureModal({
   useEffect(() => {
     if (!isOpen) return
     setMode('MANUAL')
-    setTargetVenue(venueId || venues[0]?.id || '')
+    setTargetVenue(defaultVenueId)
     setSource('MANUAL')
     setAuthorLabel('')
     setAuthorEmail('')
@@ -80,7 +81,7 @@ export function FeedbackCaptureModal({
     setEmailPayload(null)
     setBusy(false)
     setError('')
-  }, [isOpen, venueId, venues, today])
+  }, [isOpen, defaultVenueId, today])
 
   function switchMode(next: 'MANUAL' | 'EMAIL') {
     setMode(next)
