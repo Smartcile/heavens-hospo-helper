@@ -499,6 +499,15 @@ model Venue {
   // gift cards only (legacy SKU "GIFT" detection still applies).
   giftCardWooCategoryId   String?
   giftCardWooCategoryName String? // denormalised for display in the plugin + admin UI
+  // Print branding (#538) — optional overrides used on A5 voucher/advert
+  // print profiles. Null fields fall back to `name` / `address` on the printed
+  // sheet; existing built-in A4 gift-card output is unchanged. `brandLogoFile`
+  // is an uploaded raster filename under UPLOAD_PATH (served via /api/upload).
+  brandName               String?
+  brandPhone              String?
+  brandEmail              String?
+  brandWebsite            String?
+  brandLogoFile           String?
   // External embeds (pasteable links shown live in the app)
   loadedRosterUrl        String?
   googleCalendarUrl      String? // also imported into the planner via its derived iCal feed
@@ -689,6 +698,7 @@ model Venue {
   wooOrders           WooOrder[]
   giftCards           GiftCard[]
   giftCardTemplates   GiftCardTemplate[]
+  printProfiles       PrintProfile[]
   timeClocks          TimeClock[]
   payPeriods          PayPeriod[]
   payrollSettings     PayrollSettings?
@@ -4358,6 +4368,29 @@ enum GiftCardStatus {
   EXPIRED
 }
 
+// Reusable print layouts (#538) for the A5 voucher/advert sheet.
+enum PrintPaper {
+  A4
+  A5
+}
+
+enum PrintOrientation {
+  LANDSCAPE
+  PORTRAIT
+}
+
+enum PrintStubSide {
+  LEFT
+  RIGHT
+}
+
+enum PrintRemainderKind {
+  ADVERT
+  VOUCHER
+  MESSAGE
+  BLANK
+}
+
 enum SyncDirection {
   PULL
   PUSH
@@ -5790,6 +5823,31 @@ model GiftCardTemplate {
 
   @@index([venueId])
   @@index([isActive])
+}
+
+// Reusable venue-scoped print profile (#538) for on-the-fly A5 voucher/advert
+// sheets. Never rewrites a GiftCard's stored PDF snapshot; the advert/remainder
+// page builder lives in `blocks` (validated by `lib/print-blocks.ts`).
+model PrintProfile {
+  id            String            @id @default(uuid())
+  venueId       String
+  name          String
+  paper         PrintPaper        @default(A5)
+  orientation   PrintOrientation  @default(LANDSCAPE)
+  marginMm      Float             @default(8)
+  stubRatio     Float             @default(0.3)
+  stubSide      PrintStubSide     @default(LEFT)
+  remainderKind PrintRemainderKind @default(ADVERT)
+  blocks        Json              @default("[]")
+  isDefault     Boolean           @default(false)
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+  deletedAt     DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([venueId])
+  @@index([isDefault])
 }
 
 // --- WOOCOMMERCE SYNC LOG ---
