@@ -59,6 +59,7 @@ export const KNOWN_INLINE_ROUTES: readonly string[] = [
   'app/api/admin/breach-notices/[id]/pdf/route.ts',
   'app/api/worker/breach-notices/[id]/pdf/route.ts',
   'app/api/admin/ivvy/beos/[id]/pdf/route.ts',
+  'app/api/admin/gift-cards/[id]/print-pdf/route.ts',
 ]
 
 /**

@@ -1693,3 +1693,93 @@ describe('PUT /api/admin/venues/[id] PENDING SALES excluded table numbers (#558)
     expect(body.swiftPosExcludedTableNumbers).toEqual(['12'])
   })
 })
+
+describe('PUT /api/admin/venues/[id] — print branding (#538)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('saves trimmed brand fields and normalises the logo upload reference', async () => {
+    const res = await PUT(
+      request({
+        brandName: '  Harbour Bar  ',
+        brandPhone: ' 09 555 0000 ',
+        brandEmail: ' hello@harbour.nz ',
+        brandWebsite: ' harbour.nz ',
+        brandLogoFile: '/api/upload/print-logo.png',
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({
+      brandName: 'Harbour Bar',
+      brandPhone: '09 555 0000',
+      brandEmail: 'hello@harbour.nz',
+      brandWebsite: 'harbour.nz',
+      brandLogoFile: 'print-logo.png',
+    })
+  })
+
+  it('clears blank/null brand fields and leaves omitted ones untouched', async () => {
+    await PUT(
+      request({
+        brandName: '   ',
+        brandEmail: null,
+        brandLogoFile: '',
+        loadedRosterUrl: 'https://example.org/roster',
+      }),
+      params,
+    )
+    expect(lastData()).toEqual({
+      brandName: null,
+      brandEmail: null,
+      brandLogoFile: null,
+      loadedRosterUrl: 'https://example.org/roster',
+    })
+    expect(lastData()).not.toHaveProperty('brandPhone')
+    expect(lastData()).not.toHaveProperty('brandWebsite')
+  })
+
+  it('rejects invalid email, non-raster/remote logos and over-long fields with 422 and writes nothing', async () => {
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ brandEmail: 'not-an-email' }, 'PRINT BRAND EMAIL IS NOT A VALID EMAIL'],
+      [{ brandLogoFile: 'https://evil.example/logo.png' }, 'PRINT BRAND LOGO MUST BE AN UPLOADED'],
+      [{ brandLogoFile: 'logo.svg' }, 'PRINT BRAND LOGO MUST BE AN UPLOADED'],
+      [{ brandName: 'N'.repeat(101) }, 'PRINT BRAND NAME MUST BE 100 CHARACTERS OR FEWER'],
+      [{ brandPhone: 123 }, 'PRINT BRAND PHONE MUST BE TEXT'],
+    ]
+    for (const [payload, expected] of cases) {
+      const res = await PUT(request(payload), params)
+      expect(res.status).toBe(422)
+      expect((await res.json()).error).toContain(expected)
+    }
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it("lets the venue's own manager save the branding and returns the fields", async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+    })
+    mocks.venueUpdate.mockResolvedValue({
+      id: 'venue-1',
+      brandName: 'Harbour Bar',
+      brandLogoFile: 'print-logo.png',
+    })
+    const res = await PUT(request({ brandName: 'Harbour Bar', brandLogoFile: 'print-logo.png' }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ brandName: 'Harbour Bar', brandLogoFile: 'print-logo.png' })
+    const body = await res.json()
+    expect(body.brandName).toBe('Harbour Bar')
+    expect(body.brandLogoFile).toBe('print-logo.png')
+  })
+
+  it('is 403 for a manager of another venue and writes nothing', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-2', availableVenueIds: ['venue-2'] },
+    })
+    const res = await PUT(request({ brandName: 'Harbour Bar' }), params)
+    expect(res.status).toBe(403)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+})
