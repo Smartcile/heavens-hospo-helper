@@ -7553,3 +7553,54 @@ batches (PRs #425–#490) to main; it is not part of the feature set below.
   summary/directory route tests, `StaffSummaryPanel.test.tsx` and others. No
   schema change. Known limitation: `/w/training-status` still calls admin APIs,
   so a PIN-only manager may see a failed load there.
+
+## 2026-12-21 BATCH - FEEDBACK INBOX + GIFT-CARD SWIFTPOS MEMBER LINK (PR #543, #544)
+
+### Read-only SwiftPOS gift-card member link, Phase 1 (#540 - PR #543)
+
+- New read-only admin route `GET /api/admin/customer-memberships/gift-cards/pos-link`
+  (`performance.giftcards.view`, venue scoped via `resolveScopedVenueId`,
+  `no-store`, `?refresh=1` cache bypass). Reads SwiftDOSnet `GET /api/members`
+  through a GET-only `fetchMembers` in `lib/swiftpos.server.ts` with a ~60 s
+  fingerprint-keyed cache (`lib/swiftpos-members.server.ts`); pure matcher in
+  `lib/swiftpos-members.ts` maps `GiftCard`/`CustomerMembership` to the POS
+  member by number (8-digit `YYYY####` vs int `Member_Number`) and resolves
+  `Membership_Type`/group labels, DRAFT/VOIDED/EXPIRED states, and the optional
+  paired SwiftDOSnet #85 fields (`accountBalance`, `accountTotalSales`,
+  `accountLastSale`; show NOT PROVIDED until deployed).
+- PII (names/email/mobile/phones/address) is stripped from admin responses and
+  logs (`stripSwiftPosMemberPii`); tokens are never logged. Read-only
+  `GiftCardPosLinkPanel` on `/admin/gift-cards` shows LINKED / NOT IN SWIFT POS /
+  NOT CONNECTED, category, last-known balance, mismatch counts and REFRESH. No
+  schema change and no SwiftPOS writes; Phase 2 (scheduled drift sync) and
+  Phase 3 (write-back) not built. Docs: `SOP-SWIFTPOS.md`, `NAVIGATION.md`.
+
+### Customer feedback inbox, CSV/email import and reports (#536 - PR #544)
+
+- Additive model `FeedbackItem` + enums `FeedbackSource` (`MANUAL`, `CSV`,
+  `EMAIL`, `DISHCULT`, `GOOGLE`, `TRIPADVISOR`, `RESDIARY`, `OTHER`) and
+  `FeedbackStatus` (`NEW`, `TRIAGED`, `NEEDS_RESPONSE`, `RESPONDED`, `RESOLVED`,
+  `ARCHIVED`); venue-unique `idempotencyKey`, append-only `history` JSON, soft
+  delete, risk flag/reason (customer allegation, never confirmed), nullable
+  Customer/Booking/Event/WooOrder links + `linkMethod`, optional
+  `authorEmail`/`authorPhone`, `rating Float?` (decimal-tolerant) + `ratingScale`.
+  Deploy additive only: `prisma db push` creates the table/enums; no backfill.
+- New permission area `feedback` with `feedback.inbox.view|triage|import|respond`;
+  Feedback nav entry under Performance (`AdminNav` / `NAV_ITEM_AREAS` maps
+  `/admin/feedback` -> `feedback`). Restricted managers need the grant at their
+  active venue; server locks managers to the active venue and ADMINs can pick an
+  accessible venue or ALL.
+- New admin page `/admin/feedback` (INBOX + REPORTS tabs; `/admin/reports`
+  untouched) and routes under `/api/admin/feedback` (`GET`/`POST`, `/[id]`
+  `GET`/`PATCH`/`DELETE`, `/[id]/link` `POST`, `/import` `GET`/`POST`, `/reports`
+  `GET`). Staff `FollowUp` and `SyncEntity` untouched; no scheduled connectors.
+- Pure libs `lib/feedback.ts` (status machine, risk keyword rule, ratings/dates,
+  idempotency key), `feedback-email.ts`, `feedback-links.ts`,
+  `feedback-reports.ts`, `feedback-sources.ts`, `feedback-themes.ts` + server
+  half `feedback.server.ts`. CSV presets: Google, TripAdvisor, ResDiary, generic.
+  Reports are per-source with sample sizes and never blend raw scores; optional
+  LLM wording prompt is copy-paste only (no backend model call). Risk wording is
+  stored as a CUSTOMER ALLEGATION, never a confirmed incident.
+- Docs `NAVIGATION.md` and `README.md` updated for the new Feedback area.
+- Follow-ups #537 (review requests), #538 (celebration cards/A5 printing), #539
+  (scheduled connectors) remain out of scope.
