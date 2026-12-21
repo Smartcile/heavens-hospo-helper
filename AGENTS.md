@@ -7654,3 +7654,51 @@ batches (PRs #425–#490) to main; it is not part of the feature set below.
 ### Sales report shared DateNav picker (#554 - PR #557)
 
 - `/admin/sales` (`SalesReportClient`) replaces the plain From/To inputs with the shared `DateNav` range picker header-right (same as Roster/Clocks/Availability/Orders/Bookings), keeping the six presets (`TODAY`/`YESTERDAY`/`LAST 7`/`LAST 30`/`THIS MONTH`/`LAST MONTH`), empty-date fallback, validation, groupBy/location controls and report API params unchanged. `DateNav.tsx`/`lib/date-nav.ts` untouched; UI-only, no API/schema/permission change.
+
+## 2026-12-22 BATCH 3 - FEEDBACK FOLLOW-UPS, CLOCKS, SALES REPORT, SCHEDULED FEEDBACK CONNECTORS AND A5 PRINTING (PR #569-#574)
+
+### Feedback inbox review follow-ups (#562 - PR #570)
+
+- Feedback inbox: **SHOW DELETED** + **RESTORE** UI; restoring clears `deletedAt` and appends a `RESTORED` history entry. CSV import still skips existing keys including soft-deleted rows (restore is explicit via the UI, not automatic revive on re-import).
+- `hasLoggedResponse` requires a `RESPONSE` history entry - a bare `RESPONDED` status transition does not count (helper, response-rate reporting, tests, docs).
+- Feedback reports use at most the newest 20,000 items with a truncation flag/notice when older rows are excluded; LLM prompt is newest-first, capped at 60 items, with its sample size/date range stated.
+- Email capture: a missing/unrecognised Date header leaves the received date blank and requires the user to pick/confirm a date before saving (never defaulted to today); the email subject is shown as metadata and scanned for risk wording.
+
+### Clock transfer + roster follow-ups (#564 - PR #569)
+
+- `GET /api/admin/timeclock` roster warning now also matches previous venue-local day shifts that cross midnight (timezone-aware; default timezone fallback threaded through `classifyClockRoster`).
+- Transfer-targets requires source `team.clocks.transfer` grant and restricts SwiftPOS sources to the same live shared SwiftPOS family.
+- `POST /api/admin/timeclock/[id]/transfer` uses a conditional `updateMany` inside an interactive transaction (`409 TRANSFER_CONFLICT` when count !== 1) with audit rows only on success; transfer reason capped at 500 chars (`CLOCK_TRANSFER_REASON_MAX_LENGTH`, modal maxLength).
+- `GET /api/admin/timeclock/edits` includes edits for clocks whose venue-local session date falls in the viewed day range in addition to the editedAt range (modal caption `EDITS MADE ON THIS DATE, PLUS CLOCKS DATED THIS DATE.`). No schema/permission changes.
+
+### Sales report review follow-ups (#565 - PR #571)
+
+- `lib/swiftpos-sales-report.ts` exports `sortSalesReportRows` (shared temporal comparator with the chart) so `day`/`week`/`month`/`hour`/`dow` table rows sort chronologically/numerically even when multi-location merge order is first-seen; non-temporal rows keep their order.
+- `reconciledHeaderGross(gross, adjustments, totalsSource)` returns `null` for `totalsSource === 'ROWS'`, so the report and RECONCILE views suppress `GROSS + ADJUSTMENTS` for row-summed/restricted totals (with an explanatory warning) and label partial per-location reconciliations as covering successful location calls only.
+- UI edges: `SalesReportClient` clears loading when `venueId` becomes empty mid-load, no longer duplicates PULLING/LOADING messages, hides the chart heading when rows are empty, and uses `role="status"` / `scope="col"` for loading notices and table headers.
+- `AdminNav` maps `/admin/sales` to the `ops` area (restricted managers with `ops.inventory.view` see Sales). Docs: `SOP-SWIFTPOS.md` (strict vs ignored unknown params, `AUTH_FAILED` identity branch, row-summed/partial reconciliation, temporal row sort) and `NAVIGATION.md` box alignment. No schema/permission changes.
+
+### Scheduled feedback source connectors (#539 - PR #572)
+
+- Additive `FeedbackConnector` model (`venueId`, `source FeedbackSource` restricted in code to `DISHCULT|GOOGLE|TRIPADVISOR`, `config { url }`, `isEnabled @default(false)`, `lastAttemptAt`, `lastSyncAt`, `lastStatus SyncStatus?`, `lastError`, `lastResult { fetched, created, skipped, warnings }`, `consecutiveFailures`, `nextAttemptAt`, soft delete, `@@unique([venueId, source])`), `Venue.feedbackConnectors`, and `SyncEntity.FEEDBACK`.
+- Pure helpers in `lib/feedback-connectors.ts` (HTTPS per-source host allowlist/SSRF guards, due/backoff 1h/6h/24h/3d, Retry-After parsing, next venue-local day) and `lib/feedback-adapter.ts` + `feedback-dishcult.ts`/`feedback-google.ts`/`feedback-tripadvisor.ts` (plain HTTP/HTML/JSON parsers; challenge -> `BLOCKED`, layout -> `LAYOUT`, never silent 0 reviews; missing/unrecognised date or empty text skipped with warnings; no new deps).
+- Server engine `lib/feedback-sync.server.ts`: sequential one GET per connector per run, descriptive UA, ~12s timeout, ~2 MB cap, `redirect: 'manual'` + allowlisted redirect re-validation, conditional claim on `lastAttemptAt`, insert-only into `FeedbackItem` (existing keys incl. soft-deleted skipped, never overwrite/revive, no auto-link, 100-created-rows/run cap, risk stays CUSTOMER ALLEGATION), `SyncLog` `PULL/FEEDBACK` `SUCCESS|ERROR|SKIPPED` counts-only rows, never touches existing feedback on upstream errors.
+- Cron: internal daily 09:00 `DEFAULT_TIMEZONE` (`lastFeedbackSyncDate`, `dueJobs.feedbackSync`) + `GET/POST /api/cron/feedback` (`CRON_SECRET`, `?force=1`).
+- Admin: `GET/PUT /api/admin/feedback/connectors`, `POST /api/admin/feedback/connectors/[id]/sync` (both guarded by existing `feedback.inbox.import`, venue-scoped via resolve/requireScopedVenueId), SOURCES tab in `/admin/feedback` (`tab=sources`, `FeedbackConnectorsPanel`, hidden without import grant), ResDiary CSV-only.
+- Public source URLs only - no credentials/OAuth tokens; unofficial auto-import may break/be blocked, CSV import remains the fallback. Deploy additive `db push` only, no backfill.
+
+### A5 voucher print profiles + advert page builder (#538 PR 1 - PR #573)
+
+- Additive schema: `Venue.brandName/brandPhone/brandEmail/brandWebsite/brandLogoFile` (nullable, fallback to `name`/`address`) and venue-scoped `PrintProfile` (`paper` A4/A5, `orientation`, `marginMm`, `stubRatio`, `stubSide` LEFT/RIGHT, `remainderKind` ADVERT/VOUCHER/MESSAGE/BLANK, `blocks Json`, `isDefault`, `deletedAt`) + additive enums. `prisma db push` only, no backfill; existing A4/template PDFs untouched.
+- Pure libs: `lib/print-blocks.ts` (ordered TEXT/FIELD/OFFER/URL/IMAGE/QR blocks, allowlisted `{{brand.name}}`, `{{card.number}}`, `{{card.amount}}`, `{{card.customer}}`, `{{card.issueDate}}`, `{{card.message}}` + reserved celebration tokens, strict caps, raster-only image refs, http/https URL text), `lib/print-profiles.ts` (defaults/validation/geometry), `lib/print-a5.ts` (jsPDF voucher+stub sheet, dotted `setLineDashPattern` cut line, clipped remainder, `pdfSafe`), `lib/print-media.server.ts` (sharp-normalised PNG/JPEG/WEBP upload/load).
+- Routes: `GET/POST /api/admin/print-profiles`, `GET/PUT/DELETE /api/admin/print-profiles/[id]`, `POST /api/admin/print-profiles/preview`, `POST /api/admin/print-media`, `GET /api/admin/gift-cards/[id]/print-pdf?profileId=&inline=1`. Read/preview/print = `performance.giftcards.view`; writes = `performance.giftcards.issue`; all use `requireScopedVenueId`. `print-pdf` renders on the fly from current saved card values and NEVER writes `pdfPath`/history/amount/status; `POST /pdf` (UPDATE PDF) remains the only writer.
+- UI: `PrintProfilesPanel` + `PrintBlockBuilder` + debounced `PdfCanvasViewer` live preview on `/admin/gift-cards`; `GiftCardModal` PRINT LAYOUT selector (stored PDF vs profile) opens `PdfDocumentView`; Settings -> GENERAL -> PRINT BRANDING (fields + logo via `/api/admin/print-media`). Bulk print still stored PDFs; PDF only (no #108 printer code). Celebration cards are PR 2.
+- Convention: `gift-cards/[id]/print-pdf` added to `KNOWN_INLINE_ROUTES`.
+
+### Celebration cards (#538 PR 2 - PR #574)
+
+- Stateless on-demand PDF via `POST /api/admin/celebrations/card-pdf?venueId=&inline=1` (no new table/history, no #108 printer code). Pure model `lib/celebration-card.ts` (occasions BIRTHDAY/ANNIVERSARY/WEDDING/OTHER+custom, validation, date formatting, defaults, ASCII-safe filename); server renderer `lib/celebration-card-pdf.ts` reuses PR 1 `lib/print-a5.ts` profile geometry/branding/voucher stub/dotted cut line (helper exports only) and `lib/print-profiles.ts`.
+- Optional existing same-venue `ISSUED`/`SENT` `GiftCard` sits on the detachable stub; celebration card fills the remainder (card-only stub carries branding/occasion/recipient/date). Rendering reads current saved card values and never writes `pdfPath`, history, amounts, status or redeemed amount; never auto-issues.
+- Permissions: `performance.giftcards.view` + `customers.customers.view` (CUSTOMER subject) or `events.events.view` (EVENT subject), with `requireScopedVenueId`. Existing voucher must be same-venue ISSUED/SENT (404/409 otherwise). Profile: explicit `BUILTIN_PRINT_PROFILE_ID = 'builtin'` renders `DEFAULT_PRINT_PROFILE` even when a saved default exists; explicit saved profileId must be venue-scoped (404); omitted/empty resolves the venue default, falling back to built-in when none exists.
+- UI: `CelebrationCardModal` from `CustomerDrawer` (CELEBRATION CARD action; `canCelebrate` from `GET /api/admin/customers/[id]` = customers.view + performance.giftcards.view) and `EventBuilder` action row (server-computed `canCelebrate` passed from the events page via `EventsClient`/`EventsPlanner`; event owner `venueId` used for the subject when present). Editable occasion/recipient/date/message, profile select, voucher picker or explicit **ISSUE NEW + ATTACH** (calls existing venue-scoped `POST /api/admin/gift-cards/issue-next?venueId=<subject venue>` only on click), debounced live preview, then `PdfDocumentView`/`PdfActionBar` for print/share/download.
+- Convention: `app/api/admin/celebrations/card-pdf/route.ts` in `KNOWN_INLINE_ROUTES`; `components/admin/CelebrationCardModal.tsx` in `KNOWN_SURFACES`. No schema change.
