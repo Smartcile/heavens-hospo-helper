@@ -612,8 +612,9 @@ export function toSwiftPosCsv(rows: MemberImportRow[], mapping: SwiftPosMemberMa
 
 // SwiftPOS gift-card detail import layout (confirmed with the owner): one row
 // per card, no balances or extra columns. The card number is both the gift
-// card number and the member surname; active cards use the group's active
-// type/status codes, inactive cards use its removed codes.
+// card number and the member surname. DRAFT cards and active (ISSUED / SENT
+// unexpired) cards use the group's active type/status codes; other inactive
+// cards (VOIDED, REDEEMED, EXPIRED, expired-by-date) use its removed codes.
 export const SWIFTPOS_GIFT_CARD_HEADER = [
   'Gift Card Number',
   'First Name',
@@ -635,7 +636,10 @@ export function toSwiftPosGiftCardCsv(
 ): string {
   const out: (string | number)[][] = [[...SWIFTPOS_GIFT_CARD_HEADER]]
   for (const card of cards) {
-    const active = giftCardMemberIsActiveForCard(card, now)
+    // Premade DRAFT cards are exported with the active mapping codes too so
+    // SwiftPOS can import the whole series; only non-DRAFT inactive cards use
+    // the removed codes.
+    const active = card.status.toUpperCase() === 'DRAFT' || giftCardMemberIsActiveForCard(card, now)
     out.push([
       card.number,
       'Gift Card',

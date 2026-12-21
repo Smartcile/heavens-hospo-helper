@@ -148,6 +148,30 @@ describe('GET /api/admin/gift-cards/export', () => {
     expect(new TextDecoder().decode(bytes)).toBe(
       'Gift Card Number,First Name,Last Name,Member Type,Member Status\r\n' +
         '20260002,Gift Card,20260002,4,1\r\n' +
+        '20260001,Gift Card,20260001,4,1',
+    )
+  })
+
+  it('exports a mixed ALL filter with DRAFT cards active and VOIDED/REDEEMED cards removed', async () => {
+    mocks.prisma.giftCard.findMany.mockResolvedValue([
+      { number: '20260004', status: 'ISSUED', expiresAt: null },
+      { number: '20260003', status: 'DRAFT', expiresAt: null },
+      { number: '20260002', status: 'VOIDED', expiresAt: null },
+      { number: '20260001', status: 'REDEEMED', expiresAt: null },
+    ])
+    const res = await GET(getReq('http://localhost/api/admin/gift-cards/export?venueId=v1'))
+    expect(res.status).toBe(200)
+    expect(mocks.prisma.giftCard.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { venueId: 'v1', deletedAt: null },
+      }),
+    )
+    const text = new TextDecoder().decode(new Uint8Array(await res.arrayBuffer()))
+    expect(text).toBe(
+      'Gift Card Number,First Name,Last Name,Member Type,Member Status\r\n' +
+        '20260004,Gift Card,20260004,4,1\r\n' +
+        '20260003,Gift Card,20260003,4,1\r\n' +
+        '20260002,Gift Card,20260002,4,0\r\n' +
         '20260001,Gift Card,20260001,4,0',
     )
   })
@@ -252,9 +276,10 @@ describe('POST /api/admin/gift-cards/export', () => {
     expect(mocks.prisma.customerGroup.findFirst).not.toHaveBeenCalled()
   })
 
-  it('exports the posted cardIds (deduped) as CSV for large selections', async () => {
+  it('exports the posted cardIds (deduped) as CSV for large selections, including DRAFT cards as active', async () => {
     mocks.prisma.giftCard.findMany.mockResolvedValue([
       { number: '20260002', status: 'ISSUED', expiresAt: null },
+      { number: '20260001', status: 'DRAFT', expiresAt: null },
     ])
     const res = await POST(
       postReq('http://localhost/api/admin/gift-cards/export?venueId=v1', {
@@ -273,7 +298,8 @@ describe('POST /api/admin/gift-cards/export', () => {
     expect([bytes[0], bytes[1], bytes[2]]).toEqual([0xef, 0xbb, 0xbf])
     expect(new TextDecoder().decode(bytes)).toBe(
       'Gift Card Number,First Name,Last Name,Member Type,Member Status\r\n' +
-        '20260002,Gift Card,20260002,4,1',
+        '20260002,Gift Card,20260002,4,1\r\n' +
+        '20260001,Gift Card,20260001,4,1',
     )
   })
 

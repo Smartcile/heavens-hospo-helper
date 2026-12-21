@@ -140,7 +140,7 @@ describe('member-import', () => {
     expect(SWIFTPOS_MEMBER_HEADER.join(',')).toContain('Membership Number')
   })
 
-  it('exports the SwiftPOS gift-card detail CSV with the exact header and mapping codes', () => {
+  it('exports the SwiftPOS gift-card detail CSV with DRAFT cards using active codes and other inactive cards removed', () => {
     const now = new Date('2026-06-01T00:00:00Z')
     const csv = toSwiftPosGiftCardCsv(
       [
@@ -148,6 +148,7 @@ describe('member-import', () => {
         { number: '20260002', status: 'DRAFT', expiresAt: null },
         { number: '20260003', status: 'REDEEMED', expiresAt: null },
         { number: '20260004', status: 'ISSUED', expiresAt: '2026-05-01' },
+        { number: '20260005', status: 'VOIDED', expiresAt: null },
       ],
       mapping,
       now,
@@ -162,9 +163,10 @@ describe('member-import', () => {
     expect(csv.split('\r\n')).toEqual([
       'Gift Card Number,First Name,Last Name,Member Type,Member Status',
       '20260001,Gift Card,20260001,3,1',
-      '20260002,Gift Card,20260002,9,0',
+      '20260002,Gift Card,20260002,3,1',
       '20260003,Gift Card,20260003,9,0',
       '20260004,Gift Card,20260004,9,0',
+      '20260005,Gift Card,20260005,9,0',
     ])
   })
 

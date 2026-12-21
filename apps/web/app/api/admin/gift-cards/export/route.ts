@@ -23,8 +23,9 @@ type ExportAuth = { ok: true; venueId: string; url: URL } | { ok: false; respons
  * filters (the header link). With selected cards use `POST` with `{ cardIds }`
  * so a large selection (up to 500 UUIDs) never hits the URL length limit; GET
  * `?ids=a,b` stays available for small selections, validated/deduped/capped.
- * The GIFT CARDS group supplies the Member Type / Member Status codes (active
- * vs removed). No balances or extra columns; nothing is written to SwiftPOS.
+ * The GIFT CARDS group supplies the Member Type / Member Status codes: DRAFT
+ * and active cards use the active codes, other inactive cards the removed
+ * codes. No balances or extra columns; nothing is written to SwiftPOS.
  */
 async function resolveExportRequest(req: NextRequest): Promise<ExportAuth> {
   const session = await getServerSession(authOptions)
