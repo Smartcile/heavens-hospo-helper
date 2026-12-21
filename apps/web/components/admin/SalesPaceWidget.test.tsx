@@ -254,7 +254,9 @@ describe('SalesPaceWidget — OK state', () => {
       }),
     })
     expect(
-      screen.getByText('MONTH-TO-DATE SALES MAY BE INCOMPLETE — THE POS RETURNED ITS ROW LIMIT.'),
+      screen.getByText(
+        'MONTH-TO-DATE SALES MAY BE INCOMPLETE — THE POS RETURNED ITS ROW LIMIT OR A LOCATION CALL FAILED.',
+      ),
     ).toBeTruthy()
   })
 
@@ -465,6 +467,62 @@ describe('SalesPaceWidget — OK state', () => {
     expect(screen.getByText('$5000.00')).toBeTruthy()
     expect(screen.getByText('PACE DATA MISSING — PRESS REFRESH TO RETRY.')).toBeTruthy()
     expect(screen.queryByText('BUDGET vs PACE')).toBeNull()
+  })
+})
+
+describe('SalesPaceWidget — master-group attribution captions (#552)', () => {
+  it('shows the attributed caption with the venue-wide budget note when applied', () => {
+    renderOk(
+      {
+        masterGroupAttribution: { configured: true, applied: true, reason: null },
+      },
+      { locationLabel: 'AKARANA EATERY' },
+    )
+    expect(
+      screen.getByText('SALES ATTRIBUTED BY MASTER GROUP — BUDGET STAYS VENUE-WIDE'),
+    ).toBeTruthy()
+    expect(
+      screen.getByText('SALES: AKARANA EATERY · BUDGET: VENUE-WIDE (NO PER-LOCATION BUDGET)'),
+    ).toBeTruthy()
+    expect(screen.queryByText(/MASTER GROUP ATTRIBUTION NOT APPLIED/)).toBeNull()
+  })
+
+  it('shows a visible not-applied warning when an old build ignores the map', () => {
+    renderOk({
+      masterGroupAttribution: {
+        configured: true,
+        applied: false,
+        reason:
+          'SWIFTDOSNET DID NOT CONFIRM MASTER-GROUP ATTRIBUTION — AN OLD BUILD IGNORES THE ATTRIBUTE PARAMETER; SHOWING POS-LOCATION SALES.',
+      },
+    })
+    expect(
+      screen.getByText(
+        'MASTER GROUP ATTRIBUTION NOT APPLIED — SWIFTDOSNET DID NOT CONFIRM MASTER-GROUP ATTRIBUTION — AN OLD BUILD IGNORES THE ATTRIBUTE PARAMETER; SHOWING POS-LOCATION SALES.',
+      ),
+    ).toBeTruthy()
+    expect(
+      screen.queryByText('SALES ATTRIBUTED BY MASTER GROUP — BUDGET STAYS VENUE-WIDE'),
+    ).toBeNull()
+  })
+
+  it('warns about ignored name-only keys when numeric attribution is applied', () => {
+    renderOk({
+      masterGroupAttribution: {
+        configured: true,
+        applied: true,
+        reason: null,
+        ignoredMasterGroupKeys: ['FOOD'],
+      },
+    })
+    expect(
+      screen.getByText('SALES ATTRIBUTED BY MASTER GROUP — BUDGET STAYS VENUE-WIDE'),
+    ).toBeTruthy()
+    expect(
+      screen.getByText(
+        'NAME-ONLY MASTER GROUP KEYS CANNOT BE SENT TO SWIFTDOSNET (FOOD) — THOSE SALES FALL BACK TO THEIR POS LOCATION.',
+      ),
+    ).toBeTruthy()
   })
 })
 

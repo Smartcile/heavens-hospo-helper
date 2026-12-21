@@ -200,6 +200,79 @@ describe('SwiftPosSalesWidget — OK state', () => {
   })
 })
 
+describe('SwiftPosSalesWidget — master-group attribution captions (#552)', () => {
+  it('shows the attributed caption when applied', () => {
+    renderOk({
+      masterGroupAttribution: { configured: true, applied: true, reason: null },
+    })
+    expect(screen.getByText('SALES ATTRIBUTED BY MASTER GROUP')).toBeTruthy()
+    expect(screen.queryByText(/MASTER GROUP ATTRIBUTION NOT APPLIED/)).toBeNull()
+  })
+
+  it('shows a visible not-applied warning when an old build ignores the map', () => {
+    renderOk({
+      masterGroupAttribution: {
+        configured: true,
+        applied: false,
+        reason:
+          'SWIFTDOSNET DID NOT CONFIRM MASTER-GROUP ATTRIBUTION — AN OLD BUILD IGNORES THE ATTRIBUTE PARAMETER; SHOWING POS-LOCATION SALES.',
+      },
+    })
+    expect(
+      screen.getByText(
+        'MASTER GROUP ATTRIBUTION NOT APPLIED — SWIFTDOSNET DID NOT CONFIRM MASTER-GROUP ATTRIBUTION — AN OLD BUILD IGNORES THE ATTRIBUTE PARAMETER; SHOWING POS-LOCATION SALES.',
+      ),
+    ).toBeTruthy()
+    expect(screen.queryByText('SALES ATTRIBUTED BY MASTER GROUP')).toBeNull()
+  })
+
+  it('warns about ignored name-only keys when numeric attribution is applied', () => {
+    renderOk({
+      masterGroupAttribution: {
+        configured: true,
+        applied: true,
+        reason: null,
+        ignoredMasterGroupKeys: ['FOOD'],
+      },
+    })
+    expect(screen.getByText('SALES ATTRIBUTED BY MASTER GROUP')).toBeTruthy()
+    expect(
+      screen.getByText(
+        'NAME-ONLY MASTER GROUP KEYS CANNOT BE SENT TO SWIFTDOSNET (FOOD) — THOSE SALES FALL BACK TO THEIR POS LOCATION.',
+      ),
+    ).toBeTruthy()
+  })
+
+  it('shows per-venue attribution notes in ALL VENUES', () => {
+    const base = view({
+      venueId: 'v1',
+      venueName: 'VENUE ONE',
+      fetchedAt: '2026-12-15T01:01:00.000Z',
+      rows: [],
+      masterGroupAttribution: { configured: true, applied: true, reason: null },
+    })
+    render(
+      <SwiftPosSalesWidget
+        result={{
+          status: 'ALL_VENUES',
+          view: {
+            generatedAt: '2026-12-15T01:10:00.000Z',
+            refreshMinutes: 5,
+            appliedLocations: [],
+            venues: [{ state: 'OK', sharedFrom: null, view: base }],
+            totals: base.totals,
+            partial: false,
+            complete: true,
+            truncated: false,
+          },
+        }}
+        lastUpdatedAt={new Date(2026, 11, 15, 1, 10).getTime()}
+      />,
+    )
+    expect(screen.getByText('SALES ATTRIBUTED BY MASTER GROUP')).toBeTruthy()
+  })
+})
+
 describe('SwiftPosSalesWidget — non-OK states', () => {
   it('shows LOADING before the first response', () => {
     render(<SwiftPosSalesWidget result={null} />)

@@ -827,6 +827,30 @@ describe('GET /api/admin/swiftpos/sales/report — shared SwiftPOS source (#423)
     )
   })
 
+  it('uses the consumer venue master-group map, never the shared source map (#552)', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      sharedVenue({
+        swiftPosMasterGroupLocationMap: { '2': ['10'] },
+        sharedSwiftPosVenue: { ...SOURCE, swiftPosMasterGroupLocationMap: { '1': ['99'] } },
+      }),
+    )
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      groupBy: 'day',
+      attribution: 'mastergroup',
+    })
+
+    const res = await GET(request(REPORT_URL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-source:5080' }),
+      expect.objectContaining({ groupBy: 'day', location: 2, attribute: '10:2' }),
+    )
+    expect(body.masterGroupAttribution).toEqual({ configured: true, applied: true, reason: null })
+  })
+
   it('fails closed with 409 when the shared source has not enabled SWIFTPOS', async () => {
     mocks.prisma.venue.findUnique.mockResolvedValue(
       sharedVenue({ sharedSwiftPosVenue: { ...SOURCE, sharingScopes: null } }),
@@ -837,6 +861,251 @@ describe('GET /api/admin/swiftpos/sales/report — shared SwiftPOS source (#423)
     expect(body.state).toBe('ERROR')
     expect(body.error).toContain('NOT SHARING SWIFTPOS')
     expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales/report configured scope + master-group attribution (#552)', () => {
+  const LOC1_TOTALS = { gross: 1000, net: 869.57, gst: 130.43, receipts: 40, qty: 80, avg: 25 }
+  const LOC2_TOTALS = { gross: 400, net: 347.83, gst: 52.17, receipts: 10, qty: 20, avg: 40 }
+  const LIVE_MAP = { '1': ['1', '2', '3', '4', '5', '8'], '2': ['6'] }
+  const LIVE_ATTRIBUTE = '1:1,2:1,3:1,4:1,5:1,8:1,6:2'
+  const LOOKUP_THREE = {
+    options: {
+      locations: [
+        { id: '1', name: 'MAIN BAR' },
+        { id: '2', name: 'UPSTAIRS' },
+        { id: '3', name: 'OUTSIDE' },
+      ],
+      terminals: [],
+    },
+  }
+
+  it('auto-scopes a non-location breakdown to configured locations, fans out and merges totals/adjustments', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosLastCheck: LOOKUP_THREE,
+        swiftPosLocationIds: ['1', '2'],
+      }),
+    )
+    mocks.fetchGroupedSales.mockImplementation(
+      (_connection: unknown, query: { groupBy: string; location?: number }) =>
+        Promise.resolve({
+          ...REPORT,
+          groupBy: query.groupBy,
+          rows: query.location === 1 ? [ROWS[0]] : [ROWS[1]],
+          totals: query.location === 1 ? LOC1_TOTALS : LOC2_TOTALS,
+          adjustments:
+            query.location === 1
+              ? { gross: 3, net: 3, gst: 0 }
+              : { gross: 2, net: 2, gst: 0 },
+        }),
+    )
+
+    const res = await GET(request(`${REPORT_URL}?groupBy=day`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.locationScope).toEqual({ source: 'CONFIGURED', locations: [1, 2] })
+    expect(body.appliedLocations).toEqual([])
+    expect(body.rows).toEqual([ROWS[0], ROWS[1]])
+    expect(body.totals).toEqual(TOTALS)
+    expect(body.adjustments).toEqual({ gross: 5, net: 5, gst: 0 })
+    expect(body.totalsSource).toBe('VENDOR')
+    expect(body.complete).toBe(true)
+    expect(body.warnings.join(' ')).toContain('VENUE LOCATIONS CONFIGURED (2)')
+    expect(body.warnings.join(' ')).toContain('IS LIMITED TO THE VENUE CONFIGURED LOCATIONS')
+    expect(body.warnings.join(' ')).not.toContain('COUNTS EVERY LOCATION')
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchGroupedSales.mock.calls.map((call) => call[1])).toEqual([
+      expect.objectContaining({ groupBy: 'day', location: 1 }),
+      expect.objectContaining({ groupBy: 'day', location: 2 }),
+    ])
+  })
+
+  it('applies attribution to every non-location groupBy with configured scope fan-out and omits adjustments', async () => {
+    const groups = [
+      'day',
+      'week',
+      'month',
+      'hour',
+      'dow',
+      'terminal',
+      'clerk',
+      'membertype',
+      'product',
+      'category',
+      'printgroup',
+      'media',
+    ]
+    for (const groupBy of groups) {
+      resetSwiftPosRouteCaches()
+      mocks.fetchGroupedSales.mockClear()
+      mocks.prisma.venue.findUnique.mockResolvedValue(
+        venue('A', {
+          swiftPosLastCheck: LOOKUP_CHECK,
+          swiftPosLocationIds: ['1'],
+          swiftPosMasterGroupLocationMap: LIVE_MAP,
+        }),
+      )
+      mocks.fetchGroupedSales.mockImplementation(
+        (
+          _connection: unknown,
+          query: { groupBy: string; location?: number; attribute?: string },
+        ) =>
+          Promise.resolve({
+            ...REPORT,
+            groupBy: query.groupBy,
+            rows: [ROWS[0]],
+            totals: LOC1_TOTALS,
+            adjustments: null,
+            attribution: query.attribute === LIVE_ATTRIBUTE ? 'mastergroup' : null,
+          }),
+      )
+
+      const res = await GET(request(`${REPORT_URL}?groupBy=${groupBy}`))
+      const body = await res.json()
+
+      expect(res.status).toBe(200)
+      expect(body.state).toBe('OK')
+      expect(body.groupBy).toBe(groupBy)
+      expect(body.masterGroupAttribution).toEqual({
+        configured: true,
+        applied: true,
+        reason: null,
+      })
+      expect(body.adjustments).toBeNull()
+      expect(body.locationScope).toEqual({ source: 'CONFIGURED', locations: [1] })
+      expect(mocks.fetchGroupedSales.mock.calls.length).toBeGreaterThan(0)
+      for (const call of mocks.fetchGroupedSales.mock.calls) {
+        expect(call[1]).toMatchObject({ groupBy, location: 1, attribute: LIVE_ATTRIBUTE })
+      }
+    }
+  })
+
+  it('applies attribution to location groupBy with the single unfiltered attributed read + configured subset', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosLastCheck: LOOKUP_CHECK,
+        swiftPosLocationIds: ['1'],
+        swiftPosMasterGroupLocationMap: LIVE_MAP,
+      }),
+    )
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      groupBy: 'location',
+      rows: [ROWS[0], ROWS[1]],
+      totals: TOTALS,
+      adjustments: null,
+      attribution: 'mastergroup',
+    })
+
+    const res = await GET(request(`${REPORT_URL}?groupBy=location`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.locationScope).toEqual({ source: 'CONFIGURED', locations: [1] })
+    expect(body.masterGroupAttribution).toEqual({
+      configured: true,
+      applied: true,
+      reason: null,
+    })
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchGroupedSales.mock.calls[0][1]).toMatchObject({
+      groupBy: 'location',
+      attribute: LIVE_ATTRIBUTE,
+    })
+    expect(mocks.fetchGroupedSales.mock.calls[0][1]).not.toHaveProperty('location')
+    expect(body.rows).toEqual([ROWS[0]])
+    expect(body.totals).toEqual(LOC1_TOTALS)
+    expect(body.adjustments).toBeNull()
+    expect(body.warnings.join(' ')).toContain('LIMITED TO THE VENUE CONFIGURED LOCATIONS')
+  })
+
+  it('fails soft with POS-location numbers + reason when an old build omits the attribution echo', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosLastCheck: LOOKUP_CHECK,
+        swiftPosLocationIds: ['1'],
+        swiftPosMasterGroupLocationMap: LIVE_MAP,
+      }),
+    )
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      groupBy: 'day',
+      adjustments: ADJUSTMENTS,
+    })
+
+    const res = await GET(request(`${REPORT_URL}?groupBy=day`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.masterGroupAttribution.configured).toBe(true)
+    expect(body.masterGroupAttribution.applied).toBe(false)
+    expect(body.masterGroupAttribution.reason).toContain('DID NOT CONFIRM')
+    expect(body.masterGroupAttribution.reason).toContain('OLD BUILD')
+    expect(mocks.fetchGroupedSales.mock.calls[0][1]).toMatchObject({
+      groupBy: 'day',
+      location: 1,
+      attribute: LIVE_ATTRIBUTE,
+    })
+    // Fail-soft POS-location numbers keep their honest header residual.
+    expect(body.adjustments).toEqual(ADJUSTMENTS)
+  })
+
+  it('ignores name-only master-group keys, omits the param and reports why', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosLastCheck: LOOKUP_CHECK,
+        swiftPosLocationIds: ['1'],
+        swiftPosMasterGroupLocationMap: { '1': ['Food'] },
+      }),
+    )
+    mocks.fetchGroupedSales.mockResolvedValue({ ...REPORT, groupBy: 'day' })
+
+    const body = await (await GET(request(`${REPORT_URL}?groupBy=day`))).json()
+
+    expect(body.masterGroupAttribution).toMatchObject({
+      configured: true,
+      applied: false,
+      ignoredMasterGroupKeys: ['FOOD'],
+    })
+    expect(body.masterGroupAttribution.reason).toContain('NO NUMERIC MASTER GROUP IDS')
+    expect(mocks.fetchGroupedSales.mock.calls[0][1]).not.toHaveProperty('attribute')
+  })
+
+  it('includes the attribution map in the cache key so saving a mapping refetches totals', async () => {
+    mocks.prisma.venue.findUnique
+      .mockResolvedValueOnce(
+        venue('A', {
+          swiftPosLastCheck: LOOKUP_CHECK,
+          swiftPosLocationIds: ['1'],
+          swiftPosMasterGroupLocationMap: { '1': ['10'] },
+        }),
+      )
+      .mockResolvedValueOnce(
+        venue('A', {
+          swiftPosLastCheck: LOOKUP_CHECK,
+          swiftPosLocationIds: ['1'],
+          swiftPosMasterGroupLocationMap: { '1': ['20'] },
+        }),
+      )
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      groupBy: 'day',
+      attribution: 'mastergroup',
+    })
+
+    const first = await GET(request(`${REPORT_URL}?groupBy=day`))
+    const second = await GET(request(`${REPORT_URL}?groupBy=day`))
+
+    expect(first.status).toBe(200)
+    expect(second.status).toBe(200)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchGroupedSales.mock.calls[0][1]).toMatchObject({ attribute: '10:1' })
+    expect(mocks.fetchGroupedSales.mock.calls[1][1]).toMatchObject({ attribute: '20:1' })
+    expect((await second.json()).cached).toBe(false)
   })
 })
 

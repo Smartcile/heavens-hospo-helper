@@ -1,9 +1,14 @@
-// SwiftPOS master-group → venue location attribution (#482).
+// SwiftPOS master-group → venue location attribution (#482 storage/editor,
+// #552 sales wiring).
 //
-// Phase 1 stores and edits the mapping only: sales counts still come from the
-// receipt POS Location_Number until SwiftDOSnet ships attributed-location
-// support on /api/analytics/sales. The planner here is the tested brain that
-// Phase 2 wires in:
+// The venue stores `{ "<locationId>": ["<masterGroupKey>", ...] }`. Sales reads
+// (dashboard widgets + /admin/sales report) serialise the numeric MasterGroup
+// ids to SwiftDOSnet's `attribute=<masterGroupId>:<locationId>[,...]` scalar
+// (#92); the vendor attributes each counted line to its master group's owning
+// location and falls back to the receipt POS `Location_Number` for unmapped /
+// no-group / missing-product lines. Name-only keys cannot be sent (numerics
+// only) and are ignored with a visible reason. The planner below remains the
+// pure brain for the cross-tab fallback rule:
 //
 // - each master group belongs to at most one venue location (duplicates are
 //   rejected on write and deduped deterministically on read);
@@ -262,6 +267,164 @@ export function masterGroupLocationFor(key: unknown, map: unknown): string | nul
   const normalised = normaliseMasterGroupLocationMap(map)
   for (const [locationId, groups] of Object.entries(normalised)) {
     if (groups.includes(target)) return locationId
+  }
+  return null
+}
+
+// ── Vendor `attribute` serialisation + response metadata (#552) ──────────────
+
+/** Serialised SwiftDOSnet `attribute` scalar for one venue's stored map. */
+export interface MasterGroupAttributionParam {
+  /** `masterGroupId:locationId,...` (location asc, then group asc); null when no numeric pair. */
+  param: string | null
+  /** True when the stored map has at least one valid location → group entry. */
+  configured: boolean
+  /** Name-only keys that cannot be sent — the vendor accepts numeric MasterGroup ids only. */
+  ignoredKeys: string[]
+  /** Number of numeric master-group pairs included in `param`. */
+  pairCount: number
+}
+
+/**
+ * Serialise the stored map to SwiftDOSnet's `attribute` scalar (#92). Only
+ * numeric master-group ids can match `MasterProductGroupTable.MasterGroup`;
+ * name-only fallback keys are ignored (their lines fall back to the receipt POS
+ * location) and reported in `ignoredKeys`. Order is deterministic: location
+ * number ascending, then master-group id ascending; pairs are deduped.
+ */
+export function serialiseMasterGroupAttribution(map: unknown): MasterGroupAttributionParam {
+  const normalised = normaliseMasterGroupLocationMap(map)
+  const entries = Object.entries(normalised)
+  const pairs: Array<{ group: number; location: number }> = []
+  const seen = new Set<string>()
+  const ignored = new Set<string>()
+  for (const [locationId, groups] of entries) {
+    const location = Number(locationId)
+    for (const group of groups) {
+      if (!/^\d+$/.test(group)) {
+        ignored.add(group)
+        continue
+      }
+      const key = `${group}:${locationId}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      pairs.push({ group: Number(group), location })
+    }
+  }
+  pairs.sort((a, b) => a.location - b.location || a.group - b.group)
+  return {
+    param:
+      pairs.length > 0 ? pairs.map((pair) => `${pair.group}:${pair.location}`).join(',') : null,
+    configured: entries.length > 0,
+    ignoredKeys: [...ignored].sort(),
+    pairCount: pairs.length,
+  }
+}
+
+/** Additive `masterGroupAttribution` metadata returned by the sales routes (#552). */
+export interface MasterGroupAttributionStatus {
+  /** True when the venue has a non-empty master-group → location map. */
+  configured: boolean
+  /** True only when the vendor echoed `attribution: "mastergroup"` for every successful read. */
+  applied: boolean
+  /** Why attribution is not applied (null when applied or not configured). */
+  reason: string | null
+  /** Stored name-only keys ignored because the vendor accepts numeric ids only. */
+  ignoredMasterGroupKeys?: string[]
+}
+
+export const MASTER_GROUP_ATTRIBUTION_OLD_BUILD_REASON =
+  'SWIFTDOSNET DID NOT CONFIRM MASTER-GROUP ATTRIBUTION — AN OLD BUILD IGNORES THE ATTRIBUTE PARAMETER; SHOWING POS-LOCATION SALES.'
+
+/**
+ * Build the additive `masterGroupAttribution` status from the venue map and
+ * whether the vendor echoed attribution on its successful response(s). Never
+ * claims attribution applied when the map could not be sent (name-only keys) or
+ * the vendor omitted the echo (old build) — callers fall back to POS-location
+ * numbers with a visible note.
+ */
+export function buildMasterGroupAttributionStatus(input: {
+  map: unknown
+  vendorConfirmed: boolean
+}): MasterGroupAttributionStatus {
+  const serialised = serialiseMasterGroupAttribution(input.map)
+  const ignored =
+    serialised.ignoredKeys.length > 0
+      ? { ignoredMasterGroupKeys: serialised.ignoredKeys }
+      : {}
+  if (!serialised.configured) {
+    return { configured: false, applied: false, reason: null }
+  }
+  if (!serialised.param) {
+    return {
+      configured: true,
+      applied: false,
+      reason: `NO NUMERIC MASTER GROUP IDS IN THE ATTRIBUTION MAP (NAME-ONLY KEYS IGNORED: ${serialised.ignoredKeys.join(', ')}) — SHOWING POS-LOCATION SALES.`,
+      ...ignored,
+    }
+  }
+  if (input.vendorConfirmed) {
+    return { configured: true, applied: true, reason: null, ...ignored }
+  }
+  return {
+    configured: true,
+    applied: false,
+    reason: MASTER_GROUP_ATTRIBUTION_OLD_BUILD_REASON,
+    ...ignored,
+  }
+}
+
+/** Tolerant client parse of additive `masterGroupAttribution` metadata. */
+export function normaliseMasterGroupAttributionStatus(
+  raw: unknown,
+): MasterGroupAttributionStatus | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  const configured = o.configured === true
+  const applied = o.applied === true
+  const reason = typeof o.reason === 'string' ? o.reason.trim() || null : null
+  const ignored = Array.isArray(o.ignoredMasterGroupKeys)
+    ? [
+        ...new Set(
+          o.ignoredMasterGroupKeys
+            .filter((value): value is string => typeof value === 'string')
+            .map((value) => value.trim())
+            .filter(Boolean),
+        ),
+      ].sort()
+    : []
+  return {
+    configured,
+    applied,
+    reason,
+    ...(ignored.length > 0 ? { ignoredMasterGroupKeys: ignored } : {}),
+  }
+}
+
+export const MASTER_GROUP_ATTRIBUTION_CAPTION = 'SALES ATTRIBUTED BY MASTER GROUP'
+export const MASTER_GROUP_ATTRIBUTION_BUDGET_CAPTION =
+  'SALES ATTRIBUTED BY MASTER GROUP — BUDGET STAYS VENUE-WIDE'
+
+/** Caption when attribution is configured and confirmed applied; else null. */
+export function masterGroupAttributionCaption(
+  status: MasterGroupAttributionStatus | null | undefined,
+): string | null {
+  return status?.configured && status.applied ? MASTER_GROUP_ATTRIBUTION_CAPTION : null
+}
+
+/**
+ * Visible warning when a configured map did not apply (old build / name-only
+ * keys) or name-only keys were ignored alongside numeric ones; else null.
+ */
+export function masterGroupAttributionWarning(
+  status: MasterGroupAttributionStatus | null | undefined,
+): string | null {
+  if (!status?.configured) return null
+  if (!status.applied) {
+    return `MASTER GROUP ATTRIBUTION NOT APPLIED — ${status.reason || MASTER_GROUP_ATTRIBUTION_OLD_BUILD_REASON}`
+  }
+  if (status.ignoredMasterGroupKeys && status.ignoredMasterGroupKeys.length > 0) {
+    return `NAME-ONLY MASTER GROUP KEYS CANNOT BE SENT TO SWIFTDOSNET (${status.ignoredMasterGroupKeys.join(', ')}) — THOSE SALES FALL BACK TO THEIR POS LOCATION.`
   }
   return null
 }

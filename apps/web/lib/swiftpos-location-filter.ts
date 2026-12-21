@@ -236,6 +236,61 @@ export function appendLocationParams(
   return `${path}${separator}${query}`
 }
 
+export type SwiftPosLocationScopeSource = 'EXPLICIT' | 'CONFIGURED' | 'ALL'
+
+/** Client-safe wire shape of the effective location scope (#552). */
+export interface SwiftPosLocationScopeInfo {
+  source: SwiftPosLocationScopeSource
+  locations: number[]
+}
+
+/** Effective venue location scope for a dashboard/report sales read (#552). */
+export interface SwiftPosLocationScope {
+  /** EXPLICIT = query `location=` filter; CONFIGURED = venue config auto-applied; ALL = no scope. */
+  source: SwiftPosLocationScopeSource
+  /** Locations to fan out over (empty = one unfiltered all-location vendor call). */
+  locations: number[]
+  /**
+   * True when configured locations exist and exclude at least one cached lookup
+   * location (unknown cached lookups count as excluding).
+   */
+  hasUnscopedConfiguredLocations: boolean
+}
+
+/**
+ * Resolve the effective location scope for a sales read (#552): explicit
+ * `location=` query filters always win; otherwise a non-empty configured venue
+ * location list auto-scopes the read when it excludes at least one cached
+ * lookup location (unknown lookups count as excluding). Empty configuration, or
+ * a configured list covering every cached lookup, keeps the legacy single
+ * unfiltered all-location read.
+ */
+export function resolveSwiftPosLocationScope(input: {
+  appliedLocations?: readonly number[] | null
+  configuredIds?: unknown
+  lookupLocations?: readonly { id: string }[] | null
+}): SwiftPosLocationScope {
+  const applied = normaliseAppliedLocationIds(input.appliedLocations ?? [])
+  const configured = normaliseLocationIdList(input.configuredIds)
+  const lookups = input.lookupLocations ?? []
+  const configuredSet = new Set(configured)
+  const hasUnscopedConfiguredLocations =
+    configured.length > 0 &&
+    (lookups.length === 0 ||
+      lookups.some((option) => !configuredSet.has(numericLocationKey(option.id))))
+  if (applied.length > 0) {
+    return { source: 'EXPLICIT', locations: applied, hasUnscopedConfiguredLocations }
+  }
+  if (hasUnscopedConfiguredLocations) {
+    return {
+      source: 'CONFIGURED',
+      locations: configured.map((id) => Number(id)),
+      hasUnscopedConfiguredLocations,
+    }
+  }
+  return { source: 'ALL', locations: [], hasUnscopedConfiguredLocations }
+}
+
 export interface LocationScopedGroupedSales {
   rows: SwiftPosGroupedSalesRow[]
   totals: SwiftPosGroupedSalesTotals
@@ -313,6 +368,8 @@ export interface GroupedSalesCallSuccess {
   totalsSource?: 'VENDOR' | 'ROWS'
   /** Additive header residual (#84), when this call supplied one. */
   adjustments?: SwiftPosGroupedSalesAdjustments | null
+  /** Vendor echoed `attribution: "mastergroup"` on this call (#552). */
+  attributionApplied?: boolean
   truncated: boolean
   partial: boolean
   complete: boolean
@@ -327,6 +384,8 @@ export interface MergedGroupedSales {
   totals: SwiftPosGroupedSalesTotals
   totalsSource: 'VENDOR' | 'ROWS'
   adjustments: SwiftPosGroupedSalesAdjustments | null
+  /** True only when every successful call echoed `attribution: "mastergroup"` (#552). */
+  attributionApplied: boolean
   truncated: boolean
   partial: boolean
   complete: boolean
@@ -419,12 +478,18 @@ export function mergeGroupedSalesCalls(
     avg: receipts > 0 ? round2(gross / receipts) : null,
   }
 
+  const attributionApplied = successes.every(
+    (success) => success.attributionApplied === true,
+  )
   // Adjustments are envelope-level header residuals: sum them only when every
   // successful call supplied one (an older build or a line-filtered call makes
-  // the merged residual unknown → null, never invented).
-  const adjustments = successes.every((success) => success.adjustments != null)
-    ? sumGroupedSalesAdjustments(successes.map((success) => success.adjustments))
-    : null
+  // the merged residual unknown → null, never invented). Attributed-location
+  // mode cannot split the header residual by master group (#92) → null.
+  const adjustments = attributionApplied
+    ? null
+    : successes.every((success) => success.adjustments != null)
+      ? sumGroupedSalesAdjustments(successes.map((success) => success.adjustments))
+      : null
   const totalsSource: 'VENDOR' | 'ROWS' = successes.some(
     (success) => success.totalsSource === 'ROWS',
   )
@@ -444,6 +509,7 @@ export function mergeGroupedSalesCalls(
     totals,
     totalsSource,
     adjustments,
+    attributionApplied,
     truncated,
     partial,
     complete,

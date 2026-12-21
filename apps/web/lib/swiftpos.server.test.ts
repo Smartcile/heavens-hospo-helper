@@ -784,6 +784,44 @@ describe('fetchGroupedSales', () => {
     expect(calls[0].url).not.toContain(TOKEN)
   })
 
+  it('sends the optional attribute map and parses the attribution echo (#552)', async () => {
+    const calls: string[] = []
+    globalThis.fetch = vi.fn((url: string) => {
+      calls.push(String(url))
+      return Promise.resolve(
+        jsonResponse({
+          groupBy: 'location',
+          rows: [],
+          totals: { gross: 10, net: 8.7, gst: 1.3, receipts: 1, qty: 1, avg: 10 },
+          attribution: 'mastergroup',
+          truncated: false,
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const result = await fetchGroupedSales(CONNECTION, {
+      groupBy: 'location',
+      from: '2026-12-15',
+      to: '2026-12-15',
+      location: 1,
+      attribute: '1:1,6:2',
+    })
+    const params = new URL(calls[0]).searchParams
+    expect(params.get('location')).toBe('1')
+    expect(params.get('attribute')).toBe('1:1,6:2')
+    expect(result.attribution).toBe('mastergroup')
+
+    await fetchGroupedSales(CONNECTION, {
+      groupBy: 'location',
+      from: '2026-12-15',
+      to: '2026-12-15',
+      attribute: '  ',
+    })
+    const plain = new URL(calls[1]).searchParams
+    expect(plain.has('attribute')).toBe(false)
+    expect(result.groupByMismatch).toBe(false)
+  })
+
   it('maps 401 to a typed auth failure and 5xx to reachability detail', async () => {
     globalThis.fetch = vi.fn(() =>
       Promise.resolve(jsonResponse({ error: 'AUTH_REQUIRED' }, 401)),

@@ -24,15 +24,20 @@ import {
 import { runSwiftPosGroupedSales } from '@/lib/swiftpos-sales-summary.server'
 import {
   mergeGroupedSalesCalls,
-  numericLocationKey,
   parseLocationFilterParams,
+  resolveSwiftPosLocationScope,
   restrictGroupedSalesToLocations,
 } from '@/lib/swiftpos-location-filter'
 import {
   venueConfiguredLocationIds,
+  venueMasterGroupLocationMap,
   venueSwiftPosLocations,
   venueSwiftPosLookupLocations,
 } from '@/lib/swiftpos-location-filter.server'
+import {
+  buildMasterGroupAttributionStatus,
+  serialiseMasterGroupAttribution,
+} from '@/lib/swiftpos-master-groups'
 import { SWIFTPOS_REPORT_CONCURRENCY, mapWithConcurrency } from '@/lib/swiftpos-multi'
 import type {
   SwiftPosGroupedSalesAdjustments,
@@ -157,6 +162,7 @@ export async function GET(req: NextRequest) {
       ...SWIFTPOS_CONSUMER_SELECT,
       swiftPosLastCheck: true,
       swiftPosLocationIds: true,
+      swiftPosMasterGroupLocationMap: true,
     },
   })
   if (!venue) return json({ error: 'Venue not found' }, 404)
@@ -194,6 +200,24 @@ export async function GET(req: NextRequest) {
     id: option.id,
     name: option.name,
   }))
+  const configuredLocationIds = venueConfiguredLocationIds(venue)
+  const lookupLocations = venueSwiftPosLookupLocations(venue)
+  // Effective scope (#552): explicit `location=` filters win; otherwise the
+  // configured venue locations auto-scope non-location reads when they exclude
+  // at least one cached lookup location (unknown lookups count as excluding).
+  const locationScope = resolveSwiftPosLocationScope({
+    appliedLocations,
+    configuredIds: configuredLocationIds,
+    lookupLocations,
+  })
+  const locationScopeInfo = {
+    source: locationScope.source,
+    locations: locationScope.source === 'ALL' ? [] : locationScope.locations,
+  }
+  // Consumer-scoped master-group attribution (#482/#552).
+  const masterGroupMap = venueMasterGroupLocationMap(venue)
+  const attribution = serialiseMasterGroupAttribution(masterGroupMap)
+  const attributeParam = attribution.param
   const base: ReportBase = {
     venueId,
     venueName: venue.name,
@@ -249,6 +273,8 @@ export async function GET(req: NextRequest) {
         to: query.to,
         groupBy: call.groupBy,
         ...(call.location != null ? { location: call.location } : {}),
+        // Saving a master-group mapping must not serve stale attributed totals.
+        ...(attributeParam ? { attribute: attributeParam } : {}),
       },
       fingerprint,
     })
@@ -262,6 +288,7 @@ export async function GET(req: NextRequest) {
           to: query.to,
           groupBy: call.groupBy,
           ...(call.location != null ? { location: call.location } : {}),
+          ...(attributeParam ? { attribute: attributeParam } : {}),
         }),
         fetchedAt: Date.now(),
       }),
@@ -282,13 +309,25 @@ export async function GET(req: NextRequest) {
   let data: ReportData
   let fetchedAt: number
   let cached: boolean
+  let vendorConfirmed = false
+  // Explicit selection fans out for any groupBy. With no explicit selection,
+  // non-location breakdowns auto-scope to the configured venue locations
+  // (#552); location-grouped reads keep the single unfiltered call + subset
+  // restriction below.
+  const fetchLocations =
+    appliedLocations.length > 0
+      ? appliedLocations
+      : query.groupBy === 'location'
+        ? []
+        : locationScope.locations
 
-  if (appliedLocations.length === 0) {
+  if (fetchLocations.length === 0) {
     const loaded = await runCached({ groupBy: query.groupBy })
     if (!loaded.result.ok) {
       const failure = failureEnvelope(base, loaded.result)
       return json(failure.body, failure.status)
     }
+    vendorConfirmed = loaded.result.attributionApplied === true
     data = {
       rows: loaded.result.rows,
       totals: loaded.result.totals,
@@ -301,12 +340,12 @@ export async function GET(req: NextRequest) {
     fetchedAt = loaded.fetchedAt
     cached = loaded.cached
   } else {
-    // One vendor call per selected location, capped at 4 concurrent calls and
+    // One vendor call per effective location, capped at 4 concurrent calls and
     // cached per location so another selection reuses the per-location read.
     // Merge rows/totals/adjustments with partial/truncated propagation — one
     // failed call is never a complete total; auth is global.
     const perLocation = await mapWithConcurrency(
-      appliedLocations,
+      fetchLocations,
       SWIFTPOS_REPORT_CONCURRENCY,
       async (location) => ({
         ...(await runCached({ groupBy: query.groupBy, location })),
@@ -318,11 +357,13 @@ export async function GET(req: NextRequest) {
       const failure = failureEnvelope(base, merged)
       return json(failure.body, failure.status)
     }
+    vendorConfirmed = merged.attributionApplied === true
     data = {
       rows: merged.rows,
       totals: merged.totals,
       totalsSource: merged.totalsSource,
-      adjustments: merged.adjustments,
+      // Attributed-location mode omits header adjustments (SwiftDOSnet #92).
+      adjustments: merged.attributionApplied ? null : merged.adjustments,
       truncated: merged.truncated,
       partial: merged.partial,
       complete: merged.complete,
@@ -336,17 +377,8 @@ export async function GET(req: NextRequest) {
   // lookups are unknown). A restricted subset recomputes totals from kept
   // rows, so header adjustments cannot be attributed to the subset and are
   // omitted.
-  const configuredLocationIds = venueConfiguredLocationIds(venue)
-  const configuredSet = new Set(configuredLocationIds)
-  const lookupLocations = venueSwiftPosLookupLocations(venue)
-  const hasUnscopedConfiguredLocations =
-    configuredLocationIds.length > 0 &&
-    (lookupLocations.length === 0 ||
-      lookupLocations.some((option) => !configuredSet.has(numericLocationKey(option.id))))
-  const restrictLocations =
-    query.groupBy === 'location' &&
-    configuredLocationIds.length > 0 &&
-    (lookupLocations.length === 0 || hasUnscopedConfiguredLocations)
+  const hasUnscopedConfiguredLocations = locationScope.hasUnscopedConfiguredLocations
+  const restrictLocations = query.groupBy === 'location' && hasUnscopedConfiguredLocations
   let rows: SwiftPosGroupedSalesRow[] = data.rows
   let totals: SwiftPosGroupedSalesTotals = data.totals
   let totalsSource: 'VENDOR' | 'ROWS' = data.totalsSource
@@ -378,11 +410,18 @@ export async function GET(req: NextRequest) {
     configuredLocationCount: configuredLocationIds.length,
     hasUnscopedConfiguredLocations,
     locationSubsetRestricted,
+    configuredScopeApplied: locationScope.source === 'CONFIGURED',
+  })
+  const masterGroupAttribution = buildMasterGroupAttributionStatus({
+    map: masterGroupMap,
+    vendorConfirmed,
   })
 
   return json({
     state: 'OK',
     ...base,
+    locationScope: locationScopeInfo,
+    masterGroupAttribution,
     filter: { locations: appliedLocations },
     rows,
     totals,

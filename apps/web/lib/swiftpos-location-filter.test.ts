@@ -13,6 +13,7 @@ import {
   normaliseLocationIdList,
   parseLocationFilterParams,
   parseVenueLocationIdsInput,
+  resolveSwiftPosLocationScope,
   restrictGroupedSalesToLocations,
   selectVenueSwiftPosLocations,
   type ClerkSalesCallResult,
@@ -109,6 +110,48 @@ describe('selectVenueSwiftPosLocations', () => {
   })
 })
 
+describe('resolveSwiftPosLocationScope (#552)', () => {
+  it('keeps the legacy all-location scope when configured is empty or covers every cached lookup', () => {
+    expect(
+      resolveSwiftPosLocationScope({ appliedLocations: [], configuredIds: [], lookupLocations: LOCATIONS }),
+    ).toEqual({ source: 'ALL', locations: [], hasUnscopedConfiguredLocations: false })
+    expect(
+      resolveSwiftPosLocationScope({
+        appliedLocations: [],
+        configuredIds: ['1', '2', '10'],
+        lookupLocations: LOCATIONS,
+      }),
+    ).toEqual({ source: 'ALL', locations: [], hasUnscopedConfiguredLocations: false })
+  })
+
+  it('auto-scopes to configured locations when they exclude a lookup or lookups are unknown', () => {
+    expect(
+      resolveSwiftPosLocationScope({
+        appliedLocations: [],
+        configuredIds: ['2', '1'],
+        lookupLocations: LOCATIONS,
+      }),
+    ).toEqual({ source: 'CONFIGURED', locations: [1, 2], hasUnscopedConfiguredLocations: true })
+    expect(
+      resolveSwiftPosLocationScope({
+        appliedLocations: [],
+        configuredIds: ['1'],
+        lookupLocations: [],
+      }),
+    ).toEqual({ source: 'CONFIGURED', locations: [1], hasUnscopedConfiguredLocations: true })
+  })
+
+  it('lets an explicit location= selection win over the configured list', () => {
+    expect(
+      resolveSwiftPosLocationScope({
+        appliedLocations: [2],
+        configuredIds: ['1'],
+        lookupLocations: LOCATIONS,
+      }),
+    ).toEqual({ source: 'EXPLICIT', locations: [2], hasUnscopedConfiguredLocations: true })
+  })
+})
+
 describe('describeLocationFilter + appendLocationParams', () => {
   it('describes ALL / names / fallback location numbers', () => {
     expect(describeLocationFilter([], LOCATIONS)).toBe('ALL LOCATIONS')
@@ -141,6 +184,7 @@ describe('mergeGroupedSalesCalls', () => {
       durationMs: number
       totalsSource: 'VENDOR' | 'ROWS'
       adjustments: { gross: number; net: number; gst: number } | null
+      attributionApplied: boolean
     }> = {},
   ): GroupedSalesCallResult => ({
     ok: true,
@@ -148,6 +192,9 @@ describe('mergeGroupedSalesCalls', () => {
     totals: { ...totals, avg: null },
     ...(extra.totalsSource ? { totalsSource: extra.totalsSource } : {}),
     ...(extra.adjustments !== undefined ? { adjustments: extra.adjustments } : {}),
+    ...(extra.attributionApplied !== undefined
+      ? { attributionApplied: extra.attributionApplied }
+      : {}),
     truncated: extra.truncated ?? false,
     partial: extra.partial ?? false,
     complete: extra.complete ?? true,
@@ -194,6 +241,31 @@ describe('mergeGroupedSalesCalls', () => {
     expect(merged.complete).toBe(true)
     expect(merged.calls).toBe(2)
     expect(merged.durationMs).toBe(10)
+  })
+
+  it('propagates attribution confirmation only when every successful call echoed it and drops adjustments (#552)', () => {
+    const rows = [{ key: '1', gross: 100, net: 90, gst: 10, receipts: 2, qty: 2 }]
+    const totals = { gross: 100, net: 90, gst: 10, receipts: 2, qty: 2 }
+    const both = mergeGroupedSalesCalls([
+      success(rows, totals, { attributionApplied: true, adjustments: { gross: 5, net: 5, gst: 0 } }),
+      success(rows, totals, { attributionApplied: true, adjustments: { gross: 5, net: 5, gst: 0 } }),
+    ])
+    expect(both.ok).toBe(true)
+    if (both.ok) {
+      expect(both.attributionApplied).toBe(true)
+      expect(both.adjustments).toBeNull()
+    }
+
+    const mixed = mergeGroupedSalesCalls([
+      success(rows, totals, { attributionApplied: true }),
+      success(rows, totals, { attributionApplied: false, adjustments: { gross: 2, net: 2, gst: 0 } }),
+    ])
+    expect(mixed.ok).toBe(true)
+    if (mixed.ok) expect(mixed.attributionApplied).toBe(false)
+
+    const legacy = mergeGroupedSalesCalls([success(rows, totals), success(rows, totals)])
+    expect(legacy.ok).toBe(true)
+    if (legacy.ok) expect(legacy.attributionApplied).toBe(false)
   })
 
   it('marks one failed location partial/incomplete and keeps the successful totals', () => {

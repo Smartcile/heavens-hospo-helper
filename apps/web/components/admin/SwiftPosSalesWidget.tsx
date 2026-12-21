@@ -32,6 +32,11 @@ import {
   type SwiftPosSalesSummaryView,
 } from '@/lib/swiftpos-sales-summary'
 import type { SwiftPosGroupedSalesRow } from '@/lib/swiftpos-grouped'
+import {
+  masterGroupAttributionCaption,
+  masterGroupAttributionWarning,
+  type MasterGroupAttributionStatus,
+} from '@/lib/swiftpos-master-groups'
 
 const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
 
@@ -116,6 +121,24 @@ function StatePanel({
       </h3>
       {children}
     </Panel>
+  )
+}
+
+function AttributionNote({ status }: { status?: MasterGroupAttributionStatus }) {
+  const caption = masterGroupAttributionCaption(status)
+  const warning = masterGroupAttributionWarning(status)
+  if (!caption && !warning) return null
+  return (
+    <>
+      {caption && (
+        <p className="font-mono text-2xs uppercase text-grey-light">{caption}</p>
+      )}
+      {warning && (
+        <p role="status" className="font-mono text-2xs uppercase text-warning">
+          {warning}
+        </p>
+      )}
+    </>
   )
 }
 
@@ -290,6 +313,7 @@ function AllVenuesSalesPanel({
                 <p className="font-mono text-2xs uppercase text-grey-light">
                   {venueView.tradingDay.label}
                 </p>
+                <AttributionNote status={venueView.masterGroupAttribution} />
                 {venueView.rows.length === 0 ? (
                   <p className="font-mono text-xs uppercase text-grey-light">
                     NO SALES RECORDED FOR THIS TRADING DAY.
@@ -459,6 +483,8 @@ export function SwiftPosSalesWidget({
       <p className="font-mono text-2xs uppercase text-grey-light">
         {view.tradingDay.label}
       </p>
+
+      <AttributionNote status={view.masterGroupAttribution} />
 
       {activeLocationLabel && (
         <p className="font-mono text-2xs uppercase text-grey-light">

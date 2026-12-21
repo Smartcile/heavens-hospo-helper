@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MASTER_GROUP_ATTRIBUTION_OLD_BUILD_REASON,
+  buildMasterGroupAttributionStatus,
   buildMasterGroupOptions,
+  masterGroupAttributionCaption,
+  masterGroupAttributionWarning,
   masterGroupDisplayLabel,
   masterGroupKey,
   masterGroupLabel,
   masterGroupLocationFor,
   masterGroupLocationRows,
+  normaliseMasterGroupAttributionStatus,
   normaliseMasterGroupLocationMap,
   normaliseMasterGroupOptions,
   parseMasterGroupLocationMapInput,
   planMasterGroupAttribution,
+  serialiseMasterGroupAttribution,
   type MasterGroupSalesRow,
 } from './swiftpos-master-groups'
 import { venueMasterGroupLocationMap } from './swiftpos-location-filter.server'
@@ -216,6 +222,124 @@ describe('masterGroupLocationRows + venueMasterGroupLocationMap', () => {
       venueMasterGroupLocationMap({ swiftPosMasterGroupLocationMap: { '2': ['Food'] } }),
     ).toEqual({ '2': ['FOOD'] })
     expect(venueMasterGroupLocationMap({})).toEqual({})
+  })
+})
+
+describe('serialiseMasterGroupAttribution (#552)', () => {
+  it('serialises numeric ids sorted by location then group, deduped, matching the live example', () => {
+    expect(
+      serialiseMasterGroupAttribution({
+        '1': ['8', '1', '2', '3', '4', '5', '8'],
+        '2': ['6'],
+      }),
+    ).toEqual({
+      param: '1:1,2:1,3:1,4:1,5:1,8:1,6:2',
+      configured: true,
+      ignoredKeys: [],
+      pairCount: 7,
+    })
+  })
+
+  it('ignores name-only keys and returns null when no numeric pair can be sent', () => {
+    expect(serialiseMasterGroupAttribution({ '1': ['Food', '10'] })).toEqual({
+      param: '10:1',
+      configured: true,
+      ignoredKeys: ['FOOD'],
+      pairCount: 1,
+    })
+    expect(serialiseMasterGroupAttribution({ '1': ['Food', 'Beverage'] })).toEqual({
+      param: null,
+      configured: true,
+      ignoredKeys: ['BEVERAGE', 'FOOD'],
+      pairCount: 0,
+    })
+  })
+
+  it('treats empty / corrupt maps as not configured', () => {
+    expect(serialiseMasterGroupAttribution(null)).toEqual({
+      param: null,
+      configured: false,
+      ignoredKeys: [],
+      pairCount: 0,
+    })
+    expect(serialiseMasterGroupAttribution({ '1': [], abc: ['10'] })).toEqual({
+      param: null,
+      configured: false,
+      ignoredKeys: [],
+      pairCount: 0,
+    })
+  })
+})
+
+describe('masterGroupAttributionStatus / captions (#552)', () => {
+  const map = { '1': ['10'], '2': ['20'] }
+
+  it('is unconfigured with no map and no caption/warning', () => {
+    const status = buildMasterGroupAttributionStatus({ map: {}, vendorConfirmed: true })
+    expect(status).toEqual({ configured: false, applied: false, reason: null })
+    expect(masterGroupAttributionCaption(status)).toBeNull()
+    expect(masterGroupAttributionWarning(status)).toBeNull()
+  })
+
+  it('applies only when the vendor confirms the echo', () => {
+    const status = buildMasterGroupAttributionStatus({ map, vendorConfirmed: true })
+    expect(status).toEqual({ configured: true, applied: true, reason: null })
+    expect(masterGroupAttributionCaption(status)).toBe('SALES ATTRIBUTED BY MASTER GROUP')
+    expect(masterGroupAttributionWarning(status)).toBeNull()
+  })
+
+  it('fails soft with a reason when the vendor omits the echo (old build)', () => {
+    const status = buildMasterGroupAttributionStatus({ map, vendorConfirmed: false })
+    expect(status).toEqual({
+      configured: true,
+      applied: false,
+      reason: MASTER_GROUP_ATTRIBUTION_OLD_BUILD_REASON,
+    })
+    expect(masterGroupAttributionCaption(status)).toBeNull()
+    expect(masterGroupAttributionWarning(status)).toContain('MASTER GROUP ATTRIBUTION NOT APPLIED')
+    expect(masterGroupAttributionWarning(status)).toContain('OLD BUILD')
+  })
+
+  it('explains name-only keys ignored alongside numeric ones and when none can be sent', () => {
+    const partial = buildMasterGroupAttributionStatus({
+      map: { '1': ['Food', '10'] },
+      vendorConfirmed: true,
+    })
+    expect(partial).toEqual({
+      configured: true,
+      applied: true,
+      reason: null,
+      ignoredMasterGroupKeys: ['FOOD'],
+    })
+    expect(masterGroupAttributionWarning(partial)).toContain('NAME-ONLY MASTER GROUP KEYS')
+    expect(masterGroupAttributionWarning(partial)).toContain('FOOD')
+
+    const none = buildMasterGroupAttributionStatus({
+      map: { '1': ['Food'] },
+      vendorConfirmed: false,
+    })
+    expect(none.configured).toBe(true)
+    expect(none.applied).toBe(false)
+    expect(none.reason).toContain('NO NUMERIC MASTER GROUP IDS')
+    expect(none.ignoredMasterGroupKeys).toEqual(['FOOD'])
+  })
+
+  it('normalises additive metadata tolerantly for client payloads', () => {
+    expect(
+      normaliseMasterGroupAttributionStatus({
+        configured: true,
+        applied: true,
+        reason: ' ',
+        ignoredMasterGroupKeys: ['FOOD', 'FOOD', 9],
+      }),
+    ).toEqual({
+      configured: true,
+      applied: true,
+      reason: null,
+      ignoredMasterGroupKeys: ['FOOD'],
+    })
+    expect(normaliseMasterGroupAttributionStatus(null)).toBeNull()
+    expect(normaliseMasterGroupAttributionStatus('nope')).toBeNull()
   })
 })
 

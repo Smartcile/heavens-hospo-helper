@@ -12,6 +12,7 @@ import {
   formatSalesReportShare,
   formatSalesReportSignedMoney,
   isTemporalSalesReportGroup,
+  normaliseSalesReportLocationScope,
   parseSalesReportQuery,
   reconciledHeaderGross,
   salesDatePresetRange,
@@ -19,6 +20,7 @@ import {
   salesReportDateRangeError,
   salesReportGroupLabel,
   salesReportRowLabel,
+  salesReportScopeLocationIds,
   salesReportStatus,
   salesReportWarnings,
 } from '@/lib/swiftpos-sales-report'
@@ -229,6 +231,21 @@ describe('salesReportWarnings', () => {
     ).toEqual([])
   })
 
+  it('replaces the every-location warning with a scoped notice when configured scope auto-applies (#552)', () => {
+    const scoped = salesReportWarnings({
+      from: TODAY,
+      to: TODAY,
+      groupBy: 'category',
+      appliedLocations: [],
+      configuredLocationCount: 1,
+      hasUnscopedConfiguredLocations: true,
+      configuredScopeApplied: true,
+    })
+    expect(scoped.join(' ')).toContain('VENUE LOCATIONS CONFIGURED (1)')
+    expect(scoped.join(' ')).toContain('IS LIMITED TO THE VENUE CONFIGURED LOCATIONS')
+    expect(scoped.join(' ')).not.toContain('COUNTS EVERY LOCATION')
+  })
+
   it('notes when location rows/totals are restricted to configured locations', () => {
     const warned = salesReportWarnings({
       from: TODAY,
@@ -241,6 +258,43 @@ describe('salesReportWarnings', () => {
     })
     expect(warned.join(' ')).toContain('LIMITED TO THE VENUE CONFIGURED LOCATIONS')
     expect(warned.join(' ')).toContain('HEADER ADJUSTMENTS CANNOT BE ATTRIBUTED')
+  })
+})
+
+describe('locationScope helpers (#552)', () => {
+  it('parses additive locationScope metadata tolerantly', () => {
+    expect(normaliseSalesReportLocationScope({ source: 'configured', locations: ['2', 1] })).toEqual({
+      source: 'CONFIGURED',
+      locations: [1, 2],
+    })
+    expect(normaliseSalesReportLocationScope({ source: 'ALL', locations: [1] })).toEqual({
+      source: 'ALL',
+      locations: [],
+    })
+    expect(normaliseSalesReportLocationScope({ source: 'NOPE' })).toBeNull()
+    expect(normaliseSalesReportLocationScope(null)).toBeNull()
+  })
+
+  it('derives scope ids from locationScope with legacy appliedLocations fallback', () => {
+    expect(
+      salesReportScopeLocationIds({
+        locationScope: { source: 'CONFIGURED', locations: [1] },
+        appliedLocations: [],
+      }),
+    ).toEqual(['1'])
+    expect(
+      salesReportScopeLocationIds({
+        locationScope: { source: 'EXPLICIT', locations: [2] },
+        appliedLocations: [2],
+      }),
+    ).toEqual(['2'])
+    expect(
+      salesReportScopeLocationIds({
+        locationScope: { source: 'ALL', locations: [] },
+        appliedLocations: [2],
+      }),
+    ).toEqual([])
+    expect(salesReportScopeLocationIds({ appliedLocations: [2] })).toEqual(['2'])
   })
 })
 

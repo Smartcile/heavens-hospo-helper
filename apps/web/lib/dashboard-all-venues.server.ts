@@ -36,6 +36,7 @@ export interface DashboardAccessibleVenueRow extends SwiftPosConsumerVenueRow {
   timezone: string | null
   swiftPosLastCheck?: unknown
   swiftPosLocationIds?: unknown
+  swiftPosMasterGroupLocationMap?: unknown
   swiftPosClerkGroupMap?: unknown
 }
 
@@ -60,6 +61,7 @@ export async function loadAccessibleVenues(
       ...SWIFTPOS_CONSUMER_SELECT,
       swiftPosLastCheck: true,
       swiftPosLocationIds: true,
+      swiftPosMasterGroupLocationMap: true,
       swiftPosClerkGroupMap: true,
     },
   })

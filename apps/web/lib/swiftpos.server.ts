@@ -433,6 +433,13 @@ export interface GroupedSalesQuery {
   to: string
   /** Optional single SwiftPOS `Location_Number` filter (#443). */
   location?: number | null
+  /**
+   * Optional caller-supplied master-group attributed-location map (#552,
+   * SwiftDOSnet #92): `masterGroupId:locationNumber,...`. Omitted = unchanged
+   * POS-location behaviour. The response echoes `attribution: "mastergroup"`
+   * only when applied.
+   */
+  attribute?: string | null
 }
 
 /**
@@ -453,6 +460,8 @@ export async function fetchGroupedSales(
   params.set('from', query.from)
   params.set('to', query.to)
   if (query.location != null) params.set('location', String(query.location))
+  const attribute = typeof query.attribute === 'string' ? query.attribute.trim() : ''
+  if (attribute) params.set('attribute', attribute)
   const raw = await getJson(connection, `/api/analytics/sales?${params.toString()}`)
   return parseGroupedSales(raw, query.groupBy)
 }
