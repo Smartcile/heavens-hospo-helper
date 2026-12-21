@@ -553,9 +553,10 @@ model Venue {
   // key = numeric MasterGroup id string, else the uppercased master-group name;
   // each group belongs to at most one location. Null / empty = today's
   // POS-location behaviour. Consumer-scoped like swiftPosLocationIds (stays on
-  // the consuming venue even when SwiftPOS is shared) and additive. Storage/UI
-  // only for now — sales counting switches over when SwiftDOSnet ships
-  // attributed-location support on /api/analytics/sales.
+  // the consuming venue even when SwiftPOS is shared) and additive. Sent to
+  // SwiftDOSnet's `attribute` param for the dashboard sales widgets and the
+  // /admin/sales report; covers, clocks, dockets and sales pull/runs stay
+  // POS-location.
   swiftPosMasterGroupLocationMap Json?
   externalRefreshMinutes Int       @default(0) // 0 = manual refresh only
   lastExternalSyncAt     DateTime? // last successful calendar import

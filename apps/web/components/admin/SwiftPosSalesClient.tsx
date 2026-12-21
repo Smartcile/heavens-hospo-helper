@@ -343,9 +343,10 @@ export function SwiftPosSalesClient({
   // Venue configured locations for the shared dashboard filter (#443).
   const [venueLocations, setVenueLocations] = useState<string[]>([])
   const [savingVenueLocations, setSavingVenueLocations] = useState(false)
-  // SwiftPOS master-group → venue location attribution (#482). Storage/UI only
-  // for now — sales counting switches over when SwiftDOSnet ships attributed
-  // locations on /api/analytics/sales.
+  // SwiftPOS master-group → venue location attribution (#482 storage, #552
+  // sales). Sent to SwiftDOSnet as the numeric attribute map for the dashboard
+  // sales widgets and the /admin/sales report; covers, clocks, dockets and
+  // sales pull/runs stay POS-location.
   const [masterGroupMap, setMasterGroupMap] = useState<SwiftPosMasterGroupLocationMap>({})
   const [masterGroupOptions, setMasterGroupOptions] = useState<MasterGroupOption[]>([])
   const [masterGroupsStatus, setMasterGroupsStatus] = useState<'idle' | 'OK' | 'ERROR'>('idle')
@@ -1577,9 +1578,10 @@ export function SwiftPosSalesClient({
         </div>
       </div>
 
-      {/* Master-group → venue location attribution (#482). Storage/UI only for
-          now — counting switches over when SwiftDOSnet ships attributed
-          locations on /api/analytics/sales. */}
+      {/* Master-group → venue location attribution (#482 storage, #552 sales).
+          The numeric map is sent to SwiftDOSnet's `attribute` param for the
+          dashboard sales widgets and the /admin/sales report; covers, clocks,
+          dockets and sales pull/runs stay POS-location. */}
       <div className="border border-grey-mid p-3 space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">
@@ -1591,11 +1593,13 @@ export function SwiftPosSalesClient({
         </div>
         <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
           MAP SWIFTPOS MASTER GROUPS TO THE VENUE LOCATION THAT OWNS THEM (E.G. EATERY → FOOD,
-          COFFEE). APPLIES TO DASHBOARD SALES ATTRIBUTION ONLY — COVERS, CLOCKS AND DOCKETS STAY
-          POS-LOCATION. REQUIRES THE MATCHING SWIFTDOSNET ATTRIBUTED-LOCATION BUILD; SAVING THE
-          MAPPING DOES NOT CHANGE ANY NUMBERS UNTIL THAT BUILD IS CONNECTED. UNMAPPED MASTER
-          GROUPS FALL BACK TO THE RECEIPT&apos;S POS LOCATION. LOCAL TO THIS VENUE EVEN WHEN
-          SWIFTPOS IS SHARED.
+          COFFEE). APPLIES TO THE DASHBOARD SALES WIDGETS AND THE SALES REPORT (/ADMIN/SALES) —
+          BUDGET STAYS VENUE-WIDE, WHILE COVERS, CLOCKS, DOCKETS AND SALES PULLS/RUNS STAY
+          POS-LOCATION. REQUIRES THE MATCHING SWIFTDOSNET BUILD; AN OLDER BUILD FAILS SOFT WITH A
+          VISIBLE NOT-APPLIED NOTE, AND ONLY NUMERIC MASTER GROUP IDS ARE SENT (NAME-ONLY KEYS ARE
+          IGNORED). SAVING THE MAPPING REFRESHES TOTALS ON THE NEXT READ. UNMAPPED MASTER GROUPS
+          FALL BACK TO THE RECEIPT&apos;S POS LOCATION. LOCAL TO THIS VENUE EVEN WHEN SWIFTPOS IS
+          SHARED.
         </p>
         {masterGroupsStatus === 'ERROR' && masterGroupsNote && (
           <p className="font-mono text-2xs uppercase text-warning">

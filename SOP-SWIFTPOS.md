@@ -1353,8 +1353,14 @@ POS-location/venue-wide; budget stays venue-wide.
   beneath VENUE LOCATIONS — one row per configured location (fallback: numeric
   lookup locations) plus saved rows for locations removed from the config
   (`LOCATION n`, NOT SELECTED); add/remove chips and **SAVE MASTER GROUP
-  ATTRIBUTION**. Copy states it applies to sales attribution, needs the matching
-  SwiftDOSnet build, and that covers/clocks/dockets stay POS-location.
+  ATTRIBUTION**. Copy states it applies to the dashboard sales widgets and the
+  `/admin/sales` report, needs the matching SwiftDOSnet build (an older build
+  fails soft to POS-location numbers with a visible not-applied note), only
+  numeric master-group ids are sent (name-only keys are ignored), saving the
+  mapping refreshes totals on the next read, covers/clocks/dockets/sales
+  pull/runs stay POS-location while budget stays venue-wide, unmapped groups
+  fall back to the receipt POS location, and the map stays local to the venue
+  even when SwiftPOS is shared.
 - **Pure brain:** `lib/swiftpos-master-groups.ts` — map normalise/validate,
   key/label/option helpers, editor row builder, reverse lookup, the
   `attribute` serializer + `masterGroupAttribution` metadata/caption/warning
