@@ -147,6 +147,51 @@ describe('classifyClockRoster', () => {
     ])
   })
 
+  it('matches an overnight shift dated the previous day after midnight (#564)', () => {
+    const result = classify({
+      clockIn: nz('00:30', '2026-12-17'),
+      clockOut: nz('06:00', '2026-12-17'),
+      shifts: [shift({ startTime: '22:00', endTime: '06:00' })],
+    })
+    expect(result?.status).toBe('OK')
+    expect(result?.scheduled).toEqual([
+      {
+        venueId: 'v1',
+        venueName: 'Eatery',
+        date: '2026-12-16',
+        startTime: '22:00',
+        endTime: '06:00',
+        positionName: 'BARISTA',
+      },
+    ])
+  })
+
+  it('flags an after-midnight session that runs past the previous-day overnight shift', () => {
+    const result = classify({
+      clockIn: nz('00:30', '2026-12-17'),
+      clockOut: nz('07:00', '2026-12-17'),
+      shifts: [shift({ startTime: '22:00', endTime: '06:00' })],
+    })
+    expect(result?.status).toBe('OUTSIDE_ROSTERED_HOURS')
+  })
+
+  it('ignores previous-day shifts that do not cross midnight or overlap the session', () => {
+    expect(
+      classify({
+        clockIn: nz('00:30', '2026-12-17'),
+        clockOut: nz('02:00', '2026-12-17'),
+        shifts: [shift({ startTime: '09:00', endTime: '17:00' })],
+      }),
+    ).toEqual({ status: 'NOT_ROSTERED', scheduled: [] })
+    expect(
+      classify({
+        clockIn: nz('00:30', '2026-12-17'),
+        clockOut: nz('02:00', '2026-12-17'),
+        shifts: [shift({ startTime: '22:00', endTime: '00:15' })],
+      }),
+    ).toEqual({ status: 'NOT_ROSTERED', scheduled: [] })
+  })
+
   it('handles multiple shifts, ordering by start time and capping the detail list', () => {
     const result = classify({
       clockIn: nz('12:00'),
@@ -196,6 +241,17 @@ describe('classifyClockRoster', () => {
       clockIn: '2026-12-16T09:00:00.000Z',
       clockOut: '2026-12-16T17:00:00.000Z',
       shifts: [shift({ venueTimezone: 'UTC' })],
+    })
+    expect(result?.status).toBe('OK')
+  })
+
+  it('falls back to defaultTimezone when venue timezones are absent', () => {
+    const result = classify({
+      clockVenueTimezone: null,
+      defaultTimezone: 'UTC',
+      clockIn: '2026-12-16T09:00:00.000Z',
+      clockOut: '2026-12-16T17:00:00.000Z',
+      shifts: [shift({ venueTimezone: null })],
     })
     expect(result?.status).toBe('OK')
   })

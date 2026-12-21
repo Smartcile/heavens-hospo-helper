@@ -9,6 +9,9 @@
 import { localTimeParts } from '@/lib/weather'
 import { isAdminOnlyWorkProfile } from '@/lib/staff-profile'
 
+/** Maximum stored length of the optional transfer reason audit value. */
+export const CLOCK_TRANSFER_REASON_MAX_LENGTH = 500
+
 export type ClockTransferBlockCode =
   | 'SESSION_NOT_COMPLETED'
   | 'STAFF_DELETED'
@@ -265,7 +268,10 @@ export function buildClockTransferWrites(input: ClockTransferWritesInput): Clock
       newValue: 'PENDING',
     })
   }
-  const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
+  const reason =
+    typeof input.reason === 'string'
+      ? input.reason.trim().slice(0, CLOCK_TRANSFER_REASON_MAX_LENGTH)
+      : ''
   if (reason) {
     audit.push({ field: 'venueTransferReason', oldValue: null, newValue: reason })
   }

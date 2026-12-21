@@ -4,7 +4,7 @@ import { NextRequest } from 'next/server'
 const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
     timeClockEdit: { findMany: vi.fn() },
-    venue: { findMany: vi.fn() },
+    venue: { findUnique: vi.fn(), findMany: vi.fn() },
     position: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
@@ -32,6 +32,7 @@ beforeEach(() => {
   getServerSession.mockResolvedValue(ADMIN)
   guardAccess.mockResolvedValue(null)
   prisma.timeClockEdit.findMany.mockResolvedValue([])
+  prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
 })
 
 describe('GET /api/admin/timeclock/edits', () => {
@@ -66,6 +67,36 @@ describe('GET /api/admin/timeclock/edits', () => {
   it('refuses an admin venue they cannot access', async () => {
     const res = await GET(get('?venueId=v9'))
     expect(res.status).toBe(403)
+  })
+
+  it('includes edits for clocks dated the viewed day in addition to edit time (#564)', async () => {
+    const res = await GET(get('?venueId=v1&from=2026-12-16&to=2026-12-16'))
+    expect(res.status).toBe(200)
+    expect(prisma.venue.findUnique).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      select: { timezone: true },
+    })
+    const expectedEnd = new Date('2026-12-16')
+    expectedEnd.setHours(23, 59, 59, 999)
+    expect(prisma.timeClockEdit.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          timeClock: { venueId: 'v1', deletedAt: null },
+          OR: [
+            { editedAt: { gte: new Date('2026-12-16'), lte: expectedEnd } },
+            {
+              timeClock: {
+                clockIn: {
+                  // 16 Dec 00:00 NZDT = 15 Dec 11:00Z; inclusive end = 17 Dec 00:00 NZDT − 1 ms.
+                  gte: new Date('2026-12-15T11:00:00.000Z'),
+                  lte: new Date('2026-12-16T10:59:59.999Z'),
+                },
+              },
+            },
+          ],
+        },
+      }),
+    )
   })
 
   it('adds venue and position name labels for transfer audit rows (#542)', async () => {

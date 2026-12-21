@@ -47,6 +47,8 @@ export interface RosterShiftInput {
 export interface ClassifyClockRosterInput {
   clockVenueId: string
   clockVenueTimezone?: string | null
+  /** Fallback timezone when a venue has none (loader passes DEFAULT_TIMEZONE). */
+  defaultTimezone?: string | null
   clockIn: Date | string
   clockOut?: Date | string | null
   staffWorkProfile?: string | null
@@ -110,8 +112,10 @@ export function classifyClockRoster(input: ClassifyClockRosterInput): ClockRoste
   const clockOut =
     clockOutRaw && !Number.isNaN(clockOutRaw.getTime()) ? clockOutRaw : clockIn
 
-  const clockTimezone = input.clockVenueTimezone?.trim() || 'Pacific/Auckland'
+  const defaultTimezone = input.defaultTimezone?.trim() || 'Pacific/Auckland'
+  const clockTimezone = input.clockVenueTimezone?.trim() || defaultTimezone
   const sessionDateKey = localTimeParts(clockIn, clockTimezone).dateKey
+  const previousDateKey = shiftDay(sessionDateKey, -1)
   const sessionStartMs = clockIn.getTime()
   const sessionEndMs = clockOut.getTime()
   const graceMs = Math.max(0, input.graceMinutes ?? 30) * 60_000
@@ -140,15 +144,28 @@ export function classifyClockRoster(input: ClassifyClockRosterInput): ClockRoste
     const onVenue = shift.venueId === input.clockVenueId
     if (!onVenue && !linkedVenueIds.has(shift.venueId)) continue
     const dateKey = dateKeyOf(shift.date)
-    if (!dateKey || dateKey !== sessionDateKey) continue
+    if (!dateKey) continue
+    const isPreviousDay = dateKey === previousDateKey
+    if (dateKey !== sessionDateKey && !isPreviousDay) continue
     const startTime = String(shift.startTime ?? '').trim()
     const endTime = String(shift.endTime ?? '').trim()
     if (!TIME_RE.test(startTime) || !TIME_RE.test(endTime)) continue
-    const timezone = shift.venueTimezone?.trim() || 'Pacific/Auckland'
+    const crossesMidnight = endTime <= startTime
+    // A previous-day shift only counts when it actually crosses midnight into
+    // the session's day; a plain earlier shift must not turn into OUTSIDE_ROSTERED_HOURS.
+    if (isPreviousDay && !crossesMidnight) continue
+    const timezone = shift.venueTimezone?.trim() || defaultTimezone
     const startMs = zonedTimeToUtc(dateKey, startTime, timezone).getTime()
-    const endDateKey = endTime <= startTime ? shiftDay(dateKey, 1) : dateKey
+    const endDateKey = crossesMidnight ? shiftDay(dateKey, 1) : dateKey
     const endMs = zonedTimeToUtc(endDateKey, endTime, timezone).getTime()
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) continue
+    if (isPreviousDay) {
+      const overlaps =
+        sessionEndMs > sessionStartMs
+          ? sessionStartMs < endMs && sessionEndMs > startMs
+          : sessionStartMs >= startMs && sessionStartMs <= endMs
+      if (!overlaps) continue
+    }
     entries.push({
       venueId: shift.venueId,
       venueName: shift.venueName?.trim() || shift.venueId,

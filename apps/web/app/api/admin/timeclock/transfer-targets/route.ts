@@ -48,9 +48,13 @@ function previewForPosition(args: {
 
 // GET ?venueId=&clockId= — live linked destination venues a clock session can
 // transfer to, plus the destination roster role/rate preview for the modal
-// (#542). Guarded by team.clocks.view; venue-scoped like the Clocks list.
-// With no clockId the staff-dependent staff-sharing link cannot be evaluated,
-// so only same-live-SwiftPOS-family venues are returned (no role preview).
+// (#542). Guarded by team.clocks.view; venue-scoped like the Clocks list, but
+// no targets/previews are returned without the source team.clocks.transfer
+// grant (the POST requires it at both venues). With no clockId the
+// staff-dependent staff-sharing link cannot be evaluated, so only
+// same-live-SwiftPOS-family venues are returned (no role preview). A SWIFTPOS
+// source also offers only same-family destinations (the POST rejects
+// cross-family moves).
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -62,6 +66,13 @@ export async function GET(req: NextRequest) {
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   const venueId = scoped.venueId
   const clockId = (url.searchParams.get('clockId') ?? '').trim()
+
+  if (!(await canAccessAtVenue(session, venueId, 'team.clocks.transfer'))) {
+    return NextResponse.json(
+      { current: null, targets: [] },
+      { headers: { 'Cache-Control': 'no-store' } },
+    )
+  }
 
   const clock = clockId
     ? await prisma.timeClock.findUnique({
@@ -111,8 +122,9 @@ export async function GET(req: NextRequest) {
           select: { id: true, name: true },
         })
       : []
-  const linkedVenues = (Array.isArray(venues) ? venues : []).filter(
-    (venue) => familySet.has(venue.id) || staffShareSet.has(venue.id),
+  const swiftPosSource = clock?.source === 'SWIFTPOS'
+  const linkedVenues = (Array.isArray(venues) ? venues : []).filter((venue) =>
+    familySet.has(venue.id) || (!swiftPosSource && staffShareSet.has(venue.id)),
   )
 
   // A restricted manager needs the transfer grant at the destination too.

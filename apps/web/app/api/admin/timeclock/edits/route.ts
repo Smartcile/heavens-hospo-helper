@@ -5,8 +5,20 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { shiftDay } from '@/lib/date-nav'
+import { zonedTimeToUtc } from '@/lib/weather'
 
-// All clock-edit audit rows in a date range (the VIEW EDITS modal).
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/
+
+function isDateKey(value: string | null): value is string {
+  if (!value || !DATE_KEY_RE.test(value)) return false
+  const parsed = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+}
+
+// All clock-edit audit rows in a date range (the VIEW EDITS modal). Matches by
+// edit time OR by the clock session's venue-local date, so a transfer done
+// today on an earlier-dated clock is visible on that clock's day.
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -25,14 +37,43 @@ export async function GET(req: NextRequest) {
   const where: Record<string, unknown> = {
     timeClock: { venueId, deletedAt: null },
   }
+  const editedAt: Record<string, unknown> = {}
   if (from) {
     const start = new Date(from)
-    where.editedAt = { ...(where.editedAt as Record<string, unknown> ?? {}), gte: start }
+    editedAt.gte = start
   }
   if (to) {
     const end = new Date(to)
     end.setHours(23, 59, 59, 999)
-    where.editedAt = { ...(where.editedAt as Record<string, unknown> ?? {}), lte: end }
+    editedAt.lte = end
+  }
+  const hasEditedRange = Object.keys(editedAt).length > 0
+
+  let clockInRange: Record<string, unknown> | null = null
+  const fromKey = isDateKey(from) ? from : null
+  const toKey = isDateKey(to) ? to : null
+  if (fromKey || toKey) {
+    const venue = await prisma.venue.findUnique({
+      where: { id: venueId },
+      select: { timezone: true },
+    })
+    const timezone =
+      venue?.timezone?.trim() || process.env.DEFAULT_TIMEZONE?.trim() || 'Pacific/Auckland'
+    const range: Record<string, unknown> = {}
+    if (fromKey) range.gte = zonedTimeToUtc(fromKey, '00:00', timezone)
+    if (toKey) {
+      const endExclusive = zonedTimeToUtc(shiftDay(toKey, 1), '00:00', timezone)
+      range.lte = new Date(endExclusive.getTime() - 1)
+    }
+    clockInRange = range
+  }
+
+  if (hasEditedRange && clockInRange) {
+    where.OR = [{ editedAt }, { timeClock: { clockIn: clockInRange } }]
+  } else if (hasEditedRange) {
+    where.editedAt = editedAt
+  } else if (clockInRange) {
+    where.timeClock = { venueId, deletedAt: null, clockIn: clockInRange }
   }
 
   const edits = await prisma.timeClockEdit.findMany({

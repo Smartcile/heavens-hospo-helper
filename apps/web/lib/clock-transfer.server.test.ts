@@ -8,10 +8,7 @@ const { prisma } = vi.hoisted(() => ({
 
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 
-import {
-  liveSharedSwiftPosFamilyVenueIds,
-  sameLiveSharedSwiftPosFamily,
-} from './clock-transfer.server'
+import { liveSharedSwiftPosFamilyVenueIds } from './clock-transfer.server'
 
 const venue = (id: string, over: Record<string, unknown> = {}) => ({
   id,
@@ -41,7 +38,6 @@ describe('liveSharedSwiftPosFamilyVenueIds (#542)', () => {
     prisma.venue.findMany.mockResolvedValue([root, receiver, scopeOff, inactive])
 
     await expect(liveSharedSwiftPosFamilyVenueIds('v1')).resolves.toEqual(['v1', 'v2'])
-    await expect(sameLiveSharedSwiftPosFamily('v1', 'v2')).resolves.toBe(true)
   })
 
   it('resolves a receiver source to the root family', async () => {
@@ -51,9 +47,10 @@ describe('liveSharedSwiftPosFamilyVenueIds (#542)', () => {
     prisma.venue.findUnique.mockResolvedValue(receiver)
     prisma.venue.findMany.mockResolvedValue([root, receiver, second])
 
-    await expect(liveSharedSwiftPosFamilyVenueIds('v2')).resolves.toEqual(['v1', 'v2', 'v5'])
-    await expect(sameLiveSharedSwiftPosFamily('v2', 'v5')).resolves.toBe(true)
-    await expect(sameLiveSharedSwiftPosFamily('v2', 'v9')).resolves.toBe(false)
+    const ids = await liveSharedSwiftPosFamilyVenueIds('v2')
+    expect(ids).toEqual(['v1', 'v2', 'v5'])
+    expect(ids).toContain('v5')
+    expect(ids).not.toContain('v9')
   })
 
   it('fails closed when the root does not share SWIFTPOS, is chained or inactive', async () => {
@@ -91,7 +88,8 @@ describe('liveSharedSwiftPosFamilyVenueIds (#542)', () => {
     const solo = venue('v9')
     prisma.venue.findUnique.mockResolvedValue(solo)
     prisma.venue.findMany.mockResolvedValue([solo])
-    await expect(sameLiveSharedSwiftPosFamily('v9', 'v1')).resolves.toBe(false)
-    await expect(sameLiveSharedSwiftPosFamily('v9', 'v9')).resolves.toBe(false)
+    const soloIds = await liveSharedSwiftPosFamilyVenueIds('v9')
+    expect(soloIds).toEqual(['v9'])
+    expect(soloIds).not.toContain('v1')
   })
 })

@@ -187,10 +187,17 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   })
 
   try {
-    const [updated] = await prisma.$transaction([
-      prisma.timeClock.update({ where: { id: existing.id }, data: writes.update }),
-      ...writes.audit.map((row) =>
-        prisma.timeClockEdit.create({
+    const updated = await prisma.$transaction(async (tx) => {
+      // Conditional on the source venue still being the one we pre-checked, so
+      // two concurrent transfers cannot both pass pre-checks and write duplicate
+      // audit rows. Only the winner creates audit rows.
+      const result = await tx.timeClock.updateMany({
+        where: { id: existing.id, venueId: existing.venueId, deletedAt: null },
+        data: writes.update,
+      })
+      if (result.count !== 1) return null
+      for (const row of writes.audit) {
+        await tx.timeClockEdit.create({
           data: {
             timeClockId: existing.id,
             editedById: session.user.id,
@@ -198,9 +205,19 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
             oldValue: row.oldValue,
             newValue: row.newValue,
           },
-        }),
-      ),
-    ])
+        })
+      }
+      return tx.timeClock.findUnique({ where: { id: existing.id } })
+    })
+    if (!updated) {
+      return NextResponse.json(
+        {
+          error: 'THIS CLOCK WAS ALREADY TRANSFERRED OR CHANGED — RELOAD AND TRY AGAIN',
+          code: 'TRANSFER_CONFLICT',
+        },
+        { status: 409 },
+      )
+    }
     return NextResponse.json(updated)
   } catch (error) {
     if (isUniqueConstraintError(error)) {
