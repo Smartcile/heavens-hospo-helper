@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { SalesReportClient } from '@/components/admin/SalesReportClient'
 import { formatDateLong, formatDateRange } from '@/lib/date-nav'
 import type { SalesReportView } from '@/lib/swiftpos-sales-report'
@@ -104,6 +104,7 @@ function monthPanel(index = 0): HTMLElement {
 }
 
 afterEach(() => {
+  cleanup()
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -513,5 +514,147 @@ describe('SalesReportClient — report states, chart and explainer', () => {
     expect(screen.getByText(/ADJUSTMENTS NOT REPORTED/)).toBeTruthy()
     expect(screen.getAllByText('MAIN BAR').length).toBeGreaterThan(0)
     expect(screen.getByText('EFTPOS')).toBeTruthy()
+  })
+
+  it('sorts temporal table rows chronologically when a merged response arrives out of order', async () => {
+    const base = view()
+    setupFetch({ body: view({ rows: [base.rows[1], base.rows[0]] }) })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    const table = screen.getByRole('table')
+    const rows = within(table).getAllByRole('row')
+    expect(rows).toHaveLength(4)
+    expect(rows[1].textContent).toContain('2026-12-14')
+    expect(rows[2].textContent).toContain('2026-12-15')
+  })
+
+  it('hides the chart heading when the report has no rows', async () => {
+    setupFetch({ body: view({ rows: [] }) })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    expect(screen.getByText('NO SALES FOR THIS RANGE.')).toBeTruthy()
+    expect(screen.queryByText(/GROSS BY DAY — CHART/)).toBeNull()
+    expect(screen.queryByRole('img', { name: 'SALES BY DAY — GROSS CHART' })).toBeNull()
+  })
+
+  it('renders an all-zero adjustments block as present and reconciles to gross', async () => {
+    setupFetch({ body: view({ adjustments: { gross: 0, net: 0, gst: 0 } }) })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    expect(screen.getByText('HEADER ADJUSTMENTS — TIPS / ROUNDING')).toBeTruthy()
+    expect(screen.queryByText(/HEADER ADJUSTMENTS NOT REPORTED/)).toBeNull()
+    expect(screen.getByText('GROSS + ADJUSTMENTS')).toBeTruthy()
+    expect(screen.getAllByText('$0.00').length).toBeGreaterThanOrEqual(3)
+    expect(screen.getAllByText('$1000.00').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('suppresses the reconciled identity for row-summed totals and labels partial fan-out', async () => {
+    setupFetch({
+      body: view({
+        totalsSource: 'ROWS',
+        adjustments: { gross: 10, net: 10, gst: 0 },
+        truncated: true,
+        partial: true,
+        complete: false,
+      }),
+    })
+    const rowSummed = render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+    expect(screen.getAllByText('+$10.00').length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText('GROSS + ADJUSTMENTS')).toBeNull()
+    expect(screen.queryByText('$1010.00')).toBeNull()
+    expect(
+      screen.getByText(/HEADER ADJUSTMENTS CANNOT BE ADDED TO ROW-SUMMED OR RESTRICTED TOTALS/),
+    ).toBeTruthy()
+    rowSummed.unmount()
+
+    setupFetch({
+      body: view({
+        totalsSource: 'VENDOR',
+        partial: true,
+        complete: false,
+        adjustments: { gross: 10, net: 10, gst: 0 },
+      }),
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+    expect(screen.getByText('GROSS + ADJUSTMENTS')).toBeTruthy()
+    expect(screen.getByText('$1010.00')).toBeTruthy()
+    expect(
+      screen.getByText(/PARTIAL — GROSS \+ ADJUSTMENTS COVERS THE SUCCESSFUL LOCATION CALLS ONLY/),
+    ).toBeTruthy()
+  })
+
+  it('renders restricted-location warnings and the row-summed missing-adjustments note', async () => {
+    setupFetch({
+      body: view({
+        groupBy: 'location',
+        totalsSource: 'ROWS',
+        adjustments: null,
+        warnings: [
+          'LOCATION ROWS AND TOTALS ARE LIMITED TO THE VENUE CONFIGURED LOCATIONS — HEADER ADJUSTMENTS CANNOT BE ATTRIBUTED TO THAT SUBSET.',
+        ],
+      }),
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — LOCATION')).toBeTruthy())
+
+    expect(
+      screen.getByText(/LOCATION ROWS AND TOTALS ARE LIMITED TO THE VENUE CONFIGURED LOCATIONS/),
+    ).toBeTruthy()
+    expect(screen.getByText(/HEADER ADJUSTMENTS NOT REPORTED/)).toBeTruthy()
+    expect(screen.getByText(/ROW-SUMMED TOTALS/)).toBeTruthy()
+    expect(screen.queryByText('GROSS + ADJUSTMENTS')).toBeNull()
+  })
+
+  it('suppresses the combined identity in reconcile sections for row-summed totals', async () => {
+    setupFetch({
+      body: view({
+        totalsSource: 'ROWS',
+        adjustments: { gross: 10, net: 10, gst: 0 },
+        partial: true,
+        complete: false,
+      }),
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'RECONCILE' }))
+    fireEvent.click(screen.getByText('↻ RUN RECONCILE'))
+    await waitFor(() => expect(screen.getByText('RECONCILE — BY DAY')).toBeTruthy())
+
+    expect(screen.queryByText('GROSS + ADJUSTMENTS')).toBeNull()
+    expect(
+      screen.getAllByText(/HEADER ADJUSTMENTS CANNOT BE ADDED TO ROW-SUMMED OR RESTRICTED TOTALS/),
+    ).toHaveLength(3)
+  })
+
+  it('shows a single loading caption and clears loading when venueId becomes empty mid-load', async () => {
+    let resolveResponse!: (res: Response) => void
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveResponse = resolve
+        }),
+    )
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    const { rerender } = render(<SalesReportClient venueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText(/LOADING SALES REPORT/)).toBeTruthy())
+    expect(screen.getAllByText(/LOADING SALES REPORT/)).toHaveLength(1)
+    expect(screen.queryByText(/PULLING SALES REPORT/)).toBeNull()
+
+    rerender(<SalesReportClient venueId="" />)
+    await waitFor(() => expect(screen.getByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy())
+    expect(screen.queryByText(/LOADING SALES REPORT/)).toBeNull()
+    expect(screen.queryByText(/^LOADING$/)).toBeNull()
+
+    resolveResponse({ ok: true, status: 200, json: async () => view() } as Response)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })

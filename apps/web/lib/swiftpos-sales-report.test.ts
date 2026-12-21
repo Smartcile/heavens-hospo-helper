@@ -23,6 +23,7 @@ import {
   salesReportScopeLocationIds,
   salesReportStatus,
   salesReportWarnings,
+  sortSalesReportRows,
 } from '@/lib/swiftpos-sales-report'
 import type { SwiftPosGroupedSalesRow } from '@/lib/swiftpos-grouped'
 
@@ -130,6 +131,26 @@ describe('parseSalesReportQuery', () => {
     expect(parseSalesReportQuery(new URLSearchParams(), { today: '2026-99-99' })).toEqual({
       ok: false,
       error: 'TODAY MUST BE A YYYY-MM-DD DATE',
+    })
+  })
+
+  it('ignores unrelated query keys but rejects a repeated to date', () => {
+    expect(
+      parseSalesReportQuery(
+        new URLSearchParams('from=2026-12-01&to=2026-12-15&unknown=1&groupBy=week'),
+        { today: TODAY },
+      ),
+    ).toEqual({
+      ok: true,
+      query: { from: '2026-12-01', to: '2026-12-15', groupBy: 'week', defaulted: false },
+    })
+    expect(
+      parseSalesReportQuery(new URLSearchParams('to=2026-12-01&to=2026-12-02'), {
+        today: TODAY,
+      }),
+    ).toEqual({
+      ok: false,
+      error: 'TO MUST BE A SINGLE VALUE — REPEATED VALUES ARE NOT ALLOWED',
     })
   })
 })
@@ -318,11 +339,14 @@ describe('formatting + share helpers', () => {
     expect(salesReportAverage({ gross: 100, receipts: 0, avg: null })).toBeNull()
   })
 
-  it('computes reconciled header gross only when adjustments are present', () => {
+  it('computes reconciled header gross only when vendor totals and adjustments are present', () => {
     expect(reconciledHeaderGross(100, null)).toBeNull()
     expect(reconciledHeaderGross(100, undefined)).toBeNull()
     expect(reconciledHeaderGross(100, { gross: 10, net: 10, gst: 0 })).toBe(110)
     expect(reconciledHeaderGross(100.005, { gross: 0.01, net: 0.01, gst: 0 })).toBe(100.02)
+    expect(reconciledHeaderGross(100, { gross: 0, net: 0, gst: 0 })).toBe(100)
+    expect(reconciledHeaderGross(100, { gross: 10, net: 10, gst: 0 }, 'ROWS')).toBeNull()
+    expect(reconciledHeaderGross(100, { gross: 10, net: 10, gst: 0 }, 'VENDOR')).toBe(110)
   })
 
   it('uses the vendor label, then the location option, then the key', () => {
@@ -398,6 +422,25 @@ describe('buildSalesReportChart', () => {
     expect(ranked.maxGross).toBe(50)
   })
 
+  it('keeps single-bar and negative/zero values with a non-negative maxGross', () => {
+    const single = buildSalesReportChart([row('2026-12-15', 42)], 'day')
+    expect(single.points.map((p) => p.key)).toEqual(['2026-12-15'])
+    expect(single.maxGross).toBe(42)
+
+    const negatives = buildSalesReportChart(
+      [row('a', -5, 'NEG'), row('b', 0, 'ZERO')],
+      'product',
+    )
+    expect(negatives.points.map((p) => p.key)).toEqual(['b', 'a'])
+    expect(negatives.maxGross).toBe(0)
+    const negativesTemporal = buildSalesReportChart(
+      [row('2026-12-14', -5), row('2026-12-15', 0)],
+      'day',
+    )
+    expect(negativesTemporal.points.map((p) => p.gross)).toEqual([-5, 0])
+    expect(negativesTemporal.maxGross).toBe(0)
+  })
+
   it('returns an empty series for no rows', () => {
     expect(buildSalesReportChart([], 'day')).toEqual({
       mode: 'temporal',
@@ -405,5 +448,52 @@ describe('buildSalesReportChart', () => {
       hiddenCount: 0,
       maxGross: 0,
     })
+  })
+})
+
+describe('sortSalesReportRows', () => {
+  const row = (key: string, gross = 1): SwiftPosGroupedSalesRow => ({
+    key,
+    label: key,
+    gross,
+    net: gross,
+    gst: 0,
+    receipts: 1,
+    qty: 1,
+    avg: null,
+  })
+
+  it('sorts temporal rows chronologically/numerically for merged location responses', () => {
+    expect(
+      sortSalesReportRows(
+        [row('2026-12-15'), row('2026-12-14'), row('2026-12-16')],
+        'day',
+      ).map((r) => r.key),
+    ).toEqual(['2026-12-14', '2026-12-15', '2026-12-16'])
+    expect(
+      sortSalesReportRows(
+        [row('2026-12-21'), row('2026-12-14'), row('2026-12-07')],
+        'week',
+      ).map((r) => r.key),
+    ).toEqual(['2026-12-07', '2026-12-14', '2026-12-21'])
+    expect(
+      sortSalesReportRows([row('2026-11'), row('2026-12'), row('2026-10')], 'month').map(
+        (r) => r.key,
+      ),
+    ).toEqual(['2026-10', '2026-11', '2026-12'])
+    expect(
+      sortSalesReportRows([row('6'), row('0'), row('3')], 'dow').map((r) => r.key),
+    ).toEqual(['0', '3', '6'])
+    expect(
+      sortSalesReportRows([row('14'), row('9')], 'hour').map((r) => r.key),
+    ).toEqual(['9', '14'])
+  })
+
+  it('leaves non-temporal dimensions in their existing order and does not mutate input', () => {
+    const input = [row('b', 10), row('a', 50), row('c', 20)]
+    const sorted = sortSalesReportRows(input, 'product')
+    expect(sorted.map((r) => r.key)).toEqual(['b', 'a', 'c'])
+    expect(sorted).not.toBe(input)
+    expect(input.map((r) => r.key)).toEqual(['b', 'a', 'c'])
   })
 })

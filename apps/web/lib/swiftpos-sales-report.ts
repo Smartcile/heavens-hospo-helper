@@ -335,12 +335,18 @@ export function salesReportAverage(
   return round2(totals.gross / totals.receipts)
 }
 
-/** `totals.gross + adjustments.gross` (receipt-header total), or null when absent. */
+/**
+ * `totals.gross + adjustments.gross` (receipt-header total), or null when
+ * absent or when totals were summed from rows/a restricted subset (`ROWS`) —
+ * combining row-summed totals with a full-set header residual is not a
+ * receipt-header reconciliation.
+ */
 export function reconciledHeaderGross(
   totalsGross: number,
   adjustments: SwiftPosGroupedSalesAdjustments | null | undefined,
+  totalsSource: 'VENDOR' | 'ROWS' = 'VENDOR',
 ): number | null {
-  if (!adjustments) return null
+  if (!adjustments || totalsSource === 'ROWS') return null
   return round2(totalsGross + adjustments.gross)
 }
 
@@ -431,12 +437,34 @@ export interface SalesReportChartSeries {
   maxGross: number
 }
 
-function temporalSortValue(point: SalesReportChartPoint, groupBy: string): number | string {
+function temporalSortValue(key: string, groupBy: string): number | string {
   if (groupBy === 'hour' || groupBy === 'dow') {
-    const numeric = Number(point.key)
+    const numeric = Number(key)
     if (Number.isFinite(numeric)) return numeric
   }
-  return point.key
+  return key
+}
+
+function compareTemporalKeys(aKey: string, bKey: string, groupBy: string): number {
+  const av = temporalSortValue(aKey, groupBy)
+  const bv = temporalSortValue(bKey, groupBy)
+  if (typeof av === 'number' && typeof bv === 'number') return av - bv
+  return String(av).localeCompare(String(bv))
+}
+
+/**
+ * Sort temporal rows (`day`/`week`/`month`/`hour`/`dow`) the same way the
+ * chart does. A multi-location merge preserves first-seen key order, so the
+ * table needs this even when the chart already sorts its own series.
+ * Non-temporal dimensions are returned in their existing order.
+ */
+export function sortSalesReportRows<T extends Pick<SwiftPosGroupedSalesRow, 'key'>>(
+  rows: readonly T[],
+  groupBy: string,
+): T[] {
+  const normalizedGroup = groupBy.trim().toLowerCase()
+  if (!isTemporalSalesReportGroup(normalizedGroup)) return [...rows]
+  return [...rows].sort((a, b) => compareTemporalKeys(a.key, b.key, normalizedGroup))
 }
 
 /**
@@ -459,12 +487,7 @@ export function buildSalesReportChart(
     receipts: row.receipts,
   }))
   if (temporal) {
-    points.sort((a, b) => {
-      const av = temporalSortValue(a, normalizedGroup)
-      const bv = temporalSortValue(b, normalizedGroup)
-      if (typeof av === 'number' && typeof bv === 'number') return av - bv
-      return String(av).localeCompare(String(bv))
-    })
+    points.sort((a, b) => compareTemporalKeys(a.key, b.key, normalizedGroup))
   } else {
     points.sort((a, b) => b.gross - a.gross || a.label.localeCompare(b.label))
   }

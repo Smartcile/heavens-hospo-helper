@@ -1510,8 +1510,9 @@ reports area beside the dashboard widgets. It is read-only and backed by
   `clerk`, `membertype`, `product`, `category`, `printgroup`, `media`),
   repeated `location=` filter chips (shared #443 parser), summary cards (gross
   GST incl / net / GST / receipts / avg / qty + additive header adjustments
-  when present), share-% table, inline-SVG chart (temporal vertical bars sorted
-  chronologically/numerically; ranked dimensions top 20 horizontal bars),
+  when present), share-% table (temporal rows sorted chronologically/numerically),
+  inline-SVG chart (temporal vertical bars sorted chronologically/numerically;
+  ranked dimensions top 20 horizontal bars),
   COMPLETE/PARTIAL/TRUNCATED + venue-local fetched caption, warnings, a
   **RECONCILE** view (totals by day / location / tender-media from the same
   endpoint, including envelope adjustments) and the **HOW THESE NUMBERS WORK**
@@ -1531,7 +1532,8 @@ reports area beside the dashboard widgets. It is read-only and backed by
   fingerprint, success-only, single-flight, `?refresh=1` bypass, original
   `fetchedAt` + `cached`). `from`/`to` are `YYYY-MM-DD` (blank = venue-local
   current trading day, ordered, max **366** days; a range >31 days adds the
-  shared wide-range warning); repeated/unknown params are strict 400s.
+  shared wide-range warning); repeated `from`/`to`/`groupBy`, unknown `groupBy`
+  and invalid dates are strict 400s, while unrelated query keys are ignored.
   `location` values are validated 1–32767, deduped/sorted, max 16 — one vendor
   call per selected location (bounded concurrency 4, cached per location),
   merged with partial/truncated propagation and global-auth abort. With no
@@ -1542,8 +1544,9 @@ reports area beside the dashboard widgets. It is read-only and backed by
   read sends the venue's serialised master-group attribution map (#552) so
   `location` filters/dimensions and every breakdown use attributed locations.
 - **Response states + honesty.** Expected states are 200 `{ state }`: `OK`,
-  `NOT_CONFIGURED`, `SELECT_VENUE`, `AUTH_FAILED` (identity blocked or vendor
-  401/403; includes `authFailed`/`vendorCode`), `ERROR` (contract drift); a
+  `NOT_CONFIGURED`, `SELECT_VENUE`, `AUTH_FAILED` (identity blocked returns the
+  `identity` snapshot with no `authFailed`/`vendorCode`; vendor 401/403 includes
+  `authFailed: true` and optional `vendorCode`), `ERROR` (contract drift); a
   vendor 5xx/network failure is 502 `{ state: 'ERROR' }`. Vendor `totals`
   always win (a truncated 1,000-row page is never summed into a complete
   total; missing vendor totals on a truncated page sets `partial: true`); a
@@ -1551,7 +1554,11 @@ reports area beside the dashboard widgets. It is read-only and backed by
   dimension. The additive nullable `adjustments: { gross, net, gst }`
   (SwiftDOSnet #84) is parsed optionally and surfaced when present — absent/
   null on older builds keeps working (and the page says header adjustments
-  cannot be reconciled). Configured `swiftPosLocationIds` limit
+  cannot be reconciled). The page shows `GROSS + ADJUSTMENTS` only when totals
+  are vendor full-set totals: row-summed/restricted totals suppress the combined
+  figure as unreconcilable, and a partial per-location fan-out labels the
+  reconciliation as covering the successful location calls only. Configured
+  `swiftPosLocationIds` limit
   `locationOptions` and scope location-grouped rows/totals when they exclude
   a lookup location (out-of-config rows dropped, totals recomputed from kept
   rows, adjustments omitted because a header residual cannot be attributed to
