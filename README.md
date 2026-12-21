@@ -1254,8 +1254,11 @@ Set the venue's payroll defaults (minimum wage, ACC, tax code, overtime…) at
 
 **Admin → Performance → Feedback** (`/admin/feedback`) collects customer feedback in
 one venue-scoped place: manual/paste entry, email paste or `.eml` upload, and CSV
-preview/commit with Google, TripAdvisor, ResDiary and generic presets. CSV imports
-are idempotent (re-importing the same file skips existing rows, including
+preview/commit with Google, TripAdvisor, ResDiary and generic presets. The real
+ResDiary feedback report export is supported: its composite `Ratings` cell becomes
+an overall rating (the average of the five dimensions to 1 dp) with the other four
+dimensions stored as subscores, and the visit date is read from `Visit Date/Time`.
+CSV imports are idempotent (re-importing the same file skips existing rows, including
 soft-deleted ones — preview and commit derive the same normalised key); unknown
 ratings are left blank with a warning, and rows without a recognised date or review
 text are skipped rather than inventing values. Email capture shows the subject,

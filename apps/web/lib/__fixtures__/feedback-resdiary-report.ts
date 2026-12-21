@@ -1,7 +1,7 @@
 // Trimmed verbatim rows from the real ResDiary feedback report export
 // (FeedbackReportDetailsReport_AkaranaEatery_*.csv, #576) - exact 7 headers,
 // Anonymous/FirstName/FullName rows, double-space names and multi-line quoted
-// comments. Kept under 10 rows; mock_data/ is gitignored.
+// comments. Kept to 10 rows; mock_data/ is gitignored.
 
 export const RESDIARY_REPORT_FIXTURE = `Venue Name,Visit Date/Time,Customer Name,Review Date/Time,Review Comments,Ratings,Display Name
 Akarana Eatery,2026-01-03T12:00:00,Joy Diamond,2026-01-03T09:26:22,"Love coming to Akarana Eatery, great food, great service, great views, will definitely be back again and recommend to my friends. ","Likely To Recommend Rating: 5, Food And Drink Rating: 5, Atmosphere Rating: 5, Service: 5, Value For Money Rating: 5",Anonymous

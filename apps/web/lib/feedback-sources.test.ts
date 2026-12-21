@@ -245,6 +245,19 @@ describe('parseFeedbackCsv', () => {
     expect(malformed.rows[0].issues[1].message).toContain('RATING DIMENSIONS MISSING (Food And Drink)')
   })
 
+  it('keeps colon-containing plain rating cells on the plain path outside ResDiary', () => {
+    const csv = ['Author,Rating,Review,Date', 'Jane,5: Excellent,Great meal,2026-12-01'].join('\n')
+    const result = parseFeedbackCsv(csv, { preset: 'GENERIC' })
+    if ('error' in result) throw new Error(result.error)
+    expect(result.rows[0].values).toMatchObject({
+      rating: 5,
+      ratingScale: 5,
+      subscores: null,
+      receivedAt: '2026-12-01',
+    })
+    expect(result.rows[0].issues).toEqual([])
+  })
+
   it('leaves unknown ratings blank with a warning instead of inventing one', () => {
     const csv = [
       'Author,Rating,Review,Date',

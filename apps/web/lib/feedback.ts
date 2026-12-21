@@ -585,6 +585,18 @@ function cleanRatingDimensionLabel(raw: string): string {
   return FEEDBACK_RATING_LABEL_ALIASES[stripped.toLowerCase()] ?? stripped
 }
 
+/** True only when the cell carries a recognised canonical dimension label. */
+function isCompositeRatingsCell(raw: string): boolean {
+  if (!raw.includes(':')) return false
+  const canonical = FEEDBACK_REPORT_RATING_DIMENSIONS as readonly string[]
+  return raw.split(',').some((rawSegment) => {
+    const colon = rawSegment.indexOf(':')
+    if (colon < 1) return false
+    const label = cleanRatingDimensionLabel(rawSegment.slice(0, colon))
+    return canonical.includes(label)
+  })
+}
+
 export interface FeedbackRatingsCellResult {
   rating: number | null
   scale: number | null
@@ -610,7 +622,7 @@ export function parseFeedbackRatingsCell(
   const resolvedScale =
     scale != null && Number.isFinite(scale) && scale > 0 && scale <= 100 ? Math.round(scale) : null
   if (!raw) return { rating: null, scale: resolvedScale, subscores: null, warnings: [] }
-  if (!raw.includes(':')) {
+  if (!isCompositeRatingsCell(raw)) {
     const parsed = parseFeedbackRating(raw, resolvedScale)
     return {
       rating: parsed.rating,
