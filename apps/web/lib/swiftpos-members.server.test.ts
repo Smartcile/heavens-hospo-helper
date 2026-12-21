@@ -159,13 +159,18 @@ describe('loadGiftCardPosLinkReport (#540 Phase 1)', () => {
     expect(result.report.cards[0].member?.accountTotalSales).toBe(0)
     expect(result.report.cards[0].member?.accountLastSale).toBe('2026-12-01T10:00:00')
     expect(result.report.cards[0].member?.pointsBalance).toBe(47.5)
+    expect(result.report.cardsTruncated).toBe(false)
+    expect(result.report.summary).toMatchObject({
+      balanceFieldPresent: true,
+      pointsFieldPresent: true,
+    })
 
     // Every local read is scoped to the resolved venue (and excludes deleted rows).
     expect(mocks.prisma.venue.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'v1', deletedAt: null } }),
     )
     expect(mocks.prisma.giftCard.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { venueId: 'v1', deletedAt: null } }),
+      expect.objectContaining({ where: { venueId: 'v1', deletedAt: null }, take: 2001 }),
     )
     expect(mocks.prisma.customerMembership.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -208,9 +213,57 @@ describe('loadGiftCardPosLinkReport (#540 Phase 1)', () => {
     expect(result.report.summary).toMatchObject({
       balanceProvided: true,
       pointsProvided: false,
+      balanceFieldPresent: true,
+      pointsFieldPresent: false,
     })
     expect(result.report.cards[0].member?.pointsBalance).toBeNull()
     expect(result.report.cards[0].member?.accountBalance).toBe(50)
+  })
+
+  it('distinguishes a build returning null balance fields from one omitting them', async () => {
+    const nullBalanceMember = {
+      ...RAW_MEMBER,
+      accountBalance: null,
+      pointsBalance: null,
+    }
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ items: [nullBalanceMember] })),
+    ) as unknown as typeof fetch
+
+    const result = await loadGiftCardPosLinkReport({ venueId: 'v1' })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.report.state).toBe('OK')
+    expect(result.report.summary).toMatchObject({
+      balanceProvided: false,
+      pointsProvided: false,
+      balanceFieldPresent: true,
+      pointsFieldPresent: true,
+    })
+    expect(result.report.cards[0].member?.accountBalance).toBeNull()
+    expect(result.report.cards[0].member?.pointsBalance).toBeNull()
+  })
+
+  it('caps the gift-card read at 2,000 cards and flags cardsTruncated', async () => {
+    const manyCards = Array.from({ length: 2001 }, (_, index) => ({
+      ...CARD_ROW,
+      id: `gc-${index}`,
+      number: String(20260001 + index),
+    }))
+    mocks.prisma.giftCard.findMany.mockResolvedValue(manyCards)
+    mocks.prisma.customerMembership.findMany.mockResolvedValue([])
+
+    const result = await loadGiftCardPosLinkReport({ venueId: 'v1' })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(mocks.prisma.giftCard.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ take: 2001 }),
+    )
+    expect(result.report.cardsTruncated).toBe(true)
+    expect(result.report.cards).toHaveLength(2000)
+    expect(result.report.summary.cards).toBe(2000)
   })
 
   it('sends the decrypted Bearer token on the members GET but never exposes it', async () => {
@@ -375,6 +428,48 @@ describe('loadGiftCardPosLinkReport (#540 Phase 1)', () => {
     const down = await loadGiftCardPosLinkReport({ venueId: 'v1', force: true })
     expect(down.ok && down.report.state).toBe('UNAVAILABLE')
     if (down.ok) expect(down.report.error).toContain('LIVE SQL OFFLINE')
+  })
+
+  it('caps and flattens an oversized vendor error detail before surfacing it', async () => {
+    const longDetail = `LIVE SQL OFFLINE\n\t${'sensitive-vendor-output '.repeat(200)}TAIL_MARKER`
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(
+        jsonResponse({ title: 'Members unavailable', detail: longDetail }, 503),
+      ),
+    ) as unknown as typeof fetch
+
+    const result = await loadGiftCardPosLinkReport({ venueId: 'v1' })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.report.state).toBe('UNAVAILABLE')
+    expect(result.report.error).toBeTruthy()
+    expect(result.report.error!.length).toBeLessThanOrEqual(240)
+    expect(result.report.error).toContain('LIVE SQL OFFLINE')
+    expect(result.report.error).not.toMatch(/[\r\n\t]/)
+    expect(result.report.error).not.toContain('TAIL_MARKER')
+    expect(result.report.error!.endsWith('...')).toBe(true)
+  })
+
+  it('treats an unrecognised 200 members shape as UNAVAILABLE and never caches the empty list', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(jsonResponse({ unexpected: 'shape' })),
+    )
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    const first = await loadGiftCardPosLinkReport({ venueId: 'v1' })
+    expect(first.ok).toBe(true)
+    if (first.ok) {
+      expect(first.report.state).toBe('UNAVAILABLE')
+      expect(first.report.error).toBe('SWIFTDOSNET RETURNED AN INVALID MEMBERS RESPONSE')
+      expect(first.report.cards[0].linkState).toBe('NOT_CONNECTED')
+    }
+
+    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse([RAW_MEMBER])))
+    const second = await loadGiftCardPosLinkReport({ venueId: 'v1' })
+    expect(second.ok && second.report.state).toBe('OK')
+    expect(second.ok && second.report.cached).toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('never echoes a malformed members body (PII could be in the parse detail)', async () => {

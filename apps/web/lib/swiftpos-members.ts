@@ -21,6 +21,9 @@ import { giftCardMemberIsActiveForCard } from './gift-card-members'
 /** SWIFTPOS `Member_Number` is a SQL `int`; reject anything outside it. */
 export const SWIFTPOS_MEMBER_NUMBER_MAX = 2_147_483_647
 
+/** Max gift cards checked per read-only POS link report (newest numbers first). */
+export const GIFT_CARD_POS_LINK_CARD_LIMIT = 2000
+
 /** The fields exposed to the admin response. No PII is present. */
 export interface SwiftPosMember {
   memberNumber: number
@@ -151,28 +154,57 @@ export function parseSwiftPosMemberNumber(raw: unknown): number | null {
 }
 
 /**
- * Parse the body of `GET /api/members` (a bare array per the v1 contract, and
- * tolerant of a `{ members }` / `{ rows }` wrapper). Rows with no valid member
- * number are skipped; every optional field (including the #85 account fields
- * and #91 pointsBalance) parses as `null` when absent or malformed. PII is
- * removed before extraction.
+ * Whether the vendor payload carried the optional balance keys at all (even
+ * with a null/malformed value). Lets the report tell an older build whose
+ * fields are genuinely absent from a build that returns null values.
  */
-export function parseSwiftPosMembers(raw: unknown): SwiftPosMember[] {
+export interface SwiftPosMembersFieldPresence {
+  accountBalance: boolean
+  pointsBalance: boolean
+}
+
+export interface ParsedSwiftPosMembers {
+  members: SwiftPosMember[]
+  fields: SwiftPosMembersFieldPresence
+}
+
+/**
+ * Parse the body of `GET /api/members` (a bare array per the v1 contract, and
+ * tolerant of a `{ members }` / `{ rows }` / `{ items }` / `{ data }` wrapper).
+ * An unrecognised 200 shape throws `SyntaxError` (no payload echoed — members
+ * are PII) so the server reports UNAVAILABLE instead of caching an empty list.
+ * Rows with no valid member number are skipped; every optional field (including
+ * the #85 account fields and #91 pointsBalance) parses as `null` when absent or
+ * malformed. PII is removed before extraction.
+ */
+export function parseSwiftPosMembersPayload(raw: unknown): ParsedSwiftPosMembers {
   let rows: unknown
   if (Array.isArray(raw)) {
     rows = raw
   } else if (raw && typeof raw === 'object') {
     const map = readRecord(raw as Record<string, unknown>)
-    rows = map.get('members') ?? map.get('rows')
+    for (const key of ['members', 'rows', 'items', 'data']) {
+      const candidate = map.get(key)
+      if (Array.isArray(candidate)) {
+        rows = candidate
+        break
+      }
+    }
   }
-  if (!Array.isArray(rows)) return []
+  if (!Array.isArray(rows)) {
+    throw new SyntaxError('Unexpected SwiftPOS members response shape')
+  }
 
   const members: SwiftPosMember[] = []
+  let accountBalance = false
+  let pointsBalance = false
   for (const entry of rows) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const map = readRecord(entry as Record<string, unknown>)
     const memberNumber = parseSwiftPosMemberNumber(map.get('membernumber'))
     if (memberNumber === null) continue
+    if (map.has('accountbalance')) accountBalance = true
+    if (map.has('pointsbalance')) pointsBalance = true
     members.push({
       memberNumber,
       membershipType: optionalInt(map.get('membershiptype')),
@@ -186,7 +218,15 @@ export function parseSwiftPosMembers(raw: unknown): SwiftPosMember[] {
       pointsBalance: optionalDecimal(map.get('pointsbalance')),
     })
   }
-  return members
+  return { members, fields: { accountBalance, pointsBalance } }
+}
+
+/**
+ * Parse the body of `GET /api/members` into member rows only. Throws
+ * `SyntaxError` on an unrecognised 200 shape (see `parseSwiftPosMembersPayload`).
+ */
+export function parseSwiftPosMembers(raw: unknown): SwiftPosMember[] {
+  return parseSwiftPosMembersPayload(raw).members
 }
 
 export interface ResolvedMemberCategory {
@@ -296,6 +336,10 @@ export interface GiftCardPosLinkSummary {
   posMembersUnmatched: number
   balanceProvided: boolean
   pointsProvided: boolean
+  /** The vendor payload carried the Account_Balance key on at least one member row (even null). */
+  balanceFieldPresent: boolean
+  /** The vendor payload carried the pointsBalance key on at least one member row (even null). */
+  pointsFieldPresent: boolean
 }
 
 export interface GiftCardPosLinkReport {
@@ -309,11 +353,15 @@ export interface GiftCardPosLinkReport {
   cached: boolean
   summary: GiftCardPosLinkSummary
   cards: GiftCardPosLinkRow[]
+  /** True when the venue has more than 2,000 live gift cards and only the newest were checked. */
+  cardsTruncated?: boolean
 }
 
 export interface GiftCardPosLinkReportInput {
   cards: readonly GiftCardPosLinkCardInput[]
   members: readonly SwiftPosMember[]
+  /** Optional parsed field-presence metadata from the vendor payload. */
+  fields?: SwiftPosMembersFieldPresence
   /** False when SwiftPOS is not connected/unavailable. Defaults to true. */
   connected?: boolean
   mapping?: GiftCardPosLinkMapping | null
@@ -427,7 +475,9 @@ export function buildGiftCardPosLinkReport(
     const expectedType = mapping ? (activeCard ? mapping.typeActive : mapping.typeRemoved) : null
     const expectedStatus = mapping ? (activeCard ? mapping.statusActive : mapping.statusRemoved) : null
     const categoryMismatch =
-      expectedType !== null && member.membershipType !== expectedType
+      expectedType !== null &&
+      member.membershipType !== null &&
+      member.membershipType !== expectedType
     const statusMismatch =
       status === 'DRAFT' ||
       (expectedStatus !== null &&
@@ -464,6 +514,8 @@ export function buildGiftCardPosLinkReport(
     posMembersUnmatched: Math.max(0, posMembers - posMembersMatched),
     balanceProvided: connected && input.members.some((member) => member.accountBalance !== null),
     pointsProvided: connected && input.members.some((member) => member.pointsBalance !== null),
+    balanceFieldPresent: connected && input.fields?.accountBalance === true,
+    pointsFieldPresent: connected && input.fields?.pointsBalance === true,
   }
 
   return { summary, cards }

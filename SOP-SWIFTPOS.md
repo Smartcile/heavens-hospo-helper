@@ -115,9 +115,13 @@ called.
 > `Membership_Type` + description (with `Membership_Group`), the last-known
 > `POINTS BALANCE` and `ACCOUNT BALANCE` (both `$x.xx`), mismatch flags,
 > matched/unmatched counts and a REFRESH action. A linked card whose field is
-> null/absent shows `NOT PROVIDED` for that field, with a pending note while the
-> connected SwiftDOSnet build does not return it (account fields #85, points
-> #91); `$0.00` is a real value and hides the note. Read-only — no write or
+> null/absent shows `NOT PROVIDED` for that field. When POS members were
+> inspected, a field absent from the payload shows the pending note (account
+> fields #85, points #91 — older SwiftDOSnet build), while a field present with
+> every value null shows `SWIFTDOSNET RETURNED NULL`; `$0.00` is a real value
+> and hides the note. With UNRECOGNISED members JSON the panel shows UNAVAILABLE
+> (never cached as an empty list); only the 2,000 highest-numbered cards are
+> checked and a truncation note appears if more exist. Read-only — no write or
 > top-up controls.
 
 ### Identity outcomes (one brain: `parseSwiftPosVersion`)
