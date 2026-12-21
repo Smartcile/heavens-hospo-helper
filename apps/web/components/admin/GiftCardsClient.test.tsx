@@ -891,4 +891,15 @@ describe('GiftCardsClient', () => {
     fireEvent.click(checkboxFor('20260002'))
     expect(await screen.findByRole('link', { name: 'SWIFT POS CSV' })).toBeTruthy()
   })
+
+  it('renders the A5 print profiles panel below the cards list', async () => {
+    mockFetch({
+      '/api/admin/gift-cards?': [],
+      '/api/admin/gift-card-templates': [],
+      '/api/admin/print-profiles': [],
+    })
+    render(<GiftCardsClient venueId="v1" />)
+    expect(await screen.findByText('A5 PRINT PROFILES')).toBeTruthy()
+    expect(await screen.findByText(/NO PRINT PROFILES YET/)).toBeTruthy()
+  })
 })

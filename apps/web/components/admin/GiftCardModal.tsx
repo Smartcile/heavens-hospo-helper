@@ -128,7 +128,17 @@ function fmt(iso: string | null | undefined): string {
   return Number.isNaN(d.getTime()) ? '—' : formatDateTime(d)
 }
 
-export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; onClose: () => void; onChanged: () => void }) {
+export function GiftCardModal({
+  cardId,
+  venueId,
+  onClose,
+  onChanged,
+}: {
+  cardId: string
+  venueId?: string
+  onClose: () => void
+  onChanged: () => void
+}) {
   const [detail, setDetail] = useState<CardDetail | null>(null)
   const [loadError, setLoadError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -136,6 +146,10 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
   const [message, setMessage] = useState('')
   const [templates, setTemplates] = useState<{ id: string; name: string; filePath: string | null; isActive: boolean }[]>([])
   const [templateId, setTemplateId] = useState('')
+  const [printProfiles, setPrintProfiles] = useState<{ id: string; name: string; isDefault: boolean }[]>([])
+  // '' = the stored issued PDF snapshot; otherwise an A5 print profile rendered
+  // on the fly by /print-pdf (never writes pdfPath/history/card fields).
+  const [printProfileId, setPrintProfileId] = useState('')
 
   // Drafts for the editable fields.
   const [draft, setDraft] = useState({ customerName: '', customerEmail: '', amount: '', message: '', notes: '' })
@@ -150,9 +164,10 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
   const [redeemInput, setRedeemInput] = useState('')
 
   const load = useCallback(async () => {
-    const [r, tR] = await Promise.all([
+    const [r, tR, pR] = await Promise.all([
       fetch(`/api/admin/gift-cards/${cardId}/detail`),
       fetch('/api/admin/gift-card-templates'),
+      fetch(`/api/admin/print-profiles${venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''}`),
     ])
     if (!r.ok) { setLoadError('COULD NOT LOAD THIS CARD'); return }
     const d: CardDetail = await r.json()
@@ -171,7 +186,19 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
         setTemplateId((prev) => prev || (rows.find((t) => t.isActive && t.filePath)?.id ?? rows.find((t) => t.filePath)?.id ?? ''))
       }
     }
-  }, [cardId])
+    if (pR.ok) {
+      const rows = await pR.json().catch(() => null)
+      if (Array.isArray(rows)) {
+        const usable = rows
+          .filter((p): p is { id: string; name: string; isDefault?: boolean } =>
+            Boolean(p) && typeof p.id === 'string' && typeof p.name === 'string',
+          )
+          .map((p) => ({ id: p.id, name: p.name, isDefault: p.isDefault === true }))
+        setPrintProfiles(usable)
+        setPrintProfileId((prev) => (prev && usable.some((p) => p.id === prev) ? prev : ''))
+      }
+    }
+  }, [cardId, venueId])
 
   useEffect(() => { load() }, [load])
 
@@ -424,7 +451,17 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
   const downloadPdfUrl = card?.pdfPath
     ? `/api/admin/gift-cards/${card.id}/pdf${pdfQuery ? `?${pdfQuery}` : ''}`
     : null
-  const previewUrl = inlinePdfUrl ?? (templateId
+  // A5 print profiles render on the fly from current saved values — previewing
+  // or printing never POSTs /pdf and never rewrites the stored snapshot.
+  const selectedProfile = printProfiles.find((p) => p.id === printProfileId) ?? null
+  const profileQuery = `profileId=${encodeURIComponent(printProfileId)}${pdfQuery ? `&${pdfQuery}` : ''}`
+  const printInlineUrl = card && selectedProfile
+    ? `/api/admin/gift-cards/${card.id}/print-pdf?${profileQuery}&inline=1`
+    : null
+  const printDownloadUrl = card && selectedProfile
+    ? `/api/admin/gift-cards/${card.id}/print-pdf?${profileQuery}`
+    : null
+  const previewUrl = printInlineUrl ?? inlinePdfUrl ?? (templateId
     ? `/api/admin/gift-card-templates/${templateId}/preview`
     : null)
 
@@ -526,14 +563,39 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
                   </select>
                 </div>
               )}
+              {card && printProfiles.length > 0 && (
+                <div>
+                  <label className="font-mono text-xs uppercase text-grey-light block mb-1">PRINT LAYOUT</label>
+                  <select
+                    aria-label="Print layout"
+                    value={printProfileId}
+                    onChange={(e) => setPrintProfileId(e.target.value)}
+                    className="field w-full"
+                  >
+                    <option value="">STORED PDF</option>
+                    {printProfiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}{p.isDefault ? ' — DEFAULT' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {selectedProfile && (
+                    <p className="font-mono text-2xs uppercase text-grey-light mt-1">
+                      RENDERED ON THE FLY FROM CURRENT SAVED VALUES — STORED PDF UNCHANGED.
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="border-t border-grey-mid pt-3 flex items-center gap-2 flex-wrap">
                 <Button size="sm" onClick={saveDetails} disabled={saving}>{saving ? 'SAVING' : 'SAVE DETAILS'}</Button>
                 {card?.status === 'DRAFT' && (
                   <Button size="sm" onClick={issueCard} disabled={saving}>ISSUE + GENERATE PDF</Button>
                 )}
+                {card && (card.pdfPath || selectedProfile) && (
+                  <Button size="sm" variant="ghost" onClick={() => setPdfOpen(true)}>VIEW / PRINT PDF</Button>
+                )}
                 {card?.pdfPath && (
                   <>
-                    <Button size="sm" variant="ghost" onClick={() => setPdfOpen(true)}>VIEW / PRINT PDF</Button>
                     {(card.status === 'ISSUED' || card.status === 'SENT') && (
                       <Button
                         size="sm"
@@ -653,7 +715,9 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
             <Panel padding="md" variant="outline" className="space-y-2">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <p className="font-mono text-xs uppercase text-grey-light tracking-wider">GIFT CARD PREVIEW</p>
-                <span className="font-mono text-2xs uppercase text-grey-light/70">{card?.pdfPath ? 'ISSUED PDF' : 'TEMPLATE SAMPLE'}</span>
+                <span className="font-mono text-2xs uppercase text-grey-light/70">
+                  {selectedProfile ? `PRINT PROFILE — ${selectedProfile.name}` : card?.pdfPath ? 'ISSUED PDF' : 'TEMPLATE SAMPLE'}
+                </span>
               </div>
               {previewUrl ? (
                 <div className="h-[46vh] border border-grey-mid flex flex-col">
@@ -806,9 +870,9 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
         {pdfOpen && card && (
           <div className="fixed inset-0 z-50 bg-black" onClick={(e) => e.stopPropagation()}>
             <PdfDocumentView
-              url={inlinePdfUrl ?? `/api/admin/gift-cards/${card.id}/pdf?inline=1`}
-              downloadUrl={downloadPdfUrl ?? `/api/admin/gift-cards/${card.id}/pdf`}
-              filename={`Gift Card - ${card.number}.pdf`}
+              url={printInlineUrl ?? inlinePdfUrl ?? `/api/admin/gift-cards/${card.id}/pdf?inline=1`}
+              downloadUrl={printDownloadUrl ?? downloadPdfUrl ?? `/api/admin/gift-cards/${card.id}/pdf`}
+              filename={`Gift Card - ${card.number}${selectedProfile ? ` - ${selectedProfile.name}` : ''}.pdf`}
               title={`GIFT CARD ${card.number}`}
               onBack={() => setPdfOpen(false)}
             />

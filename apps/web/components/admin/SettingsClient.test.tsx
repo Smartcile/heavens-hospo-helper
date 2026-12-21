@@ -582,7 +582,7 @@ describe('SettingsClient — backup download & restore', () => {
     })
 
     const { container } = render(<SettingsClient {...props} />)
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    const input = container.querySelector('input[type="file"][accept=".json"]') as HTMLInputElement
     fireEvent.change(input, { target: { files: [new File(['{}'], 'backup.json')] } })
     fireEvent.click(screen.getByRole('button', { name: 'CONFIRM RESTORE — ADDS MISSING ROWS' }))
     fireEvent.click(screen.getByRole('button', { name: 'RESTORE DATABASE' }))
@@ -909,5 +909,116 @@ describe('SettingsClient — food safety temperature picker (#498)', () => {
           (init as RequestInit | undefined)?.method === 'PUT',
       ),
     ).toHaveLength(1)
+  })
+})
+
+describe('SettingsClient — print branding (#538)', () => {
+  const VENUE = {
+    id: 'v1',
+    name: 'TEST VENUE',
+    brandName: 'Harbour Bar',
+    brandPhone: '09 555 0000',
+    brandEmail: 'hello@harbour.nz',
+    brandWebsite: 'harbour.nz',
+    brandLogoFile: 'print-logo.png',
+    loadedRosterUrl: null,
+    googleCalendarUrl: null,
+    icalFeedUrl: null,
+    externalRefreshMinutes: 0,
+    availabilityLockDays: 0,
+    availabilityCutoff: null,
+    availabilityPresets: null,
+    workerSessionTimeoutMinutes: 15,
+    sharingEnabled: false,
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('loads and saves brand fields and logo via PUT /api/admin/venues/[id]', async () => {
+    const puts: Record<string, unknown>[] = []
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const res = (data: unknown) => ({ ok: true, json: async () => data }) as Response
+      if (url === '/api/admin/venues' && (init?.method ?? 'GET') === 'GET') return res([VENUE])
+      if (url === '/api/admin/venues/v1' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        puts.push(body)
+        return res({ ...VENUE, ...body })
+      }
+      return res([])
+    })
+
+    render(<SettingsClient {...props} />)
+    expect(screen.getByText('PRINT BRANDING')).toBeTruthy()
+    await waitFor(() => {
+      expect((screen.getByLabelText('Brand name') as HTMLInputElement).value).toBe('Harbour Bar')
+    })
+    expect((screen.getByLabelText('Brand phone') as HTMLInputElement).value).toBe('09 555 0000')
+    expect((screen.getByLabelText('Brand email') as HTMLInputElement).value).toBe('hello@harbour.nz')
+    expect((screen.getByLabelText('Brand website') as HTMLInputElement).value).toBe('harbour.nz')
+    expect((screen.getByAltText('Print brand logo') as HTMLImageElement).getAttribute('src')).toBe(
+      '/api/upload/print-logo.png',
+    )
+
+    fireEvent.change(screen.getByLabelText('Brand name'), { target: { value: 'Harbour' } })
+    fireEvent.change(screen.getByLabelText('Brand phone'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE PRINT BRANDING' }))
+
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(puts[0]).toEqual({
+      brandName: 'Harbour',
+      brandPhone: '',
+      brandEmail: 'hello@harbour.nz',
+      brandWebsite: 'harbour.nz',
+      brandLogoFile: 'print-logo.png',
+    })
+    expect(await screen.findByText('SAVED')).toBeTruthy()
+  })
+
+  it('uploads a logo through /api/admin/print-media and clears it before saving', async () => {
+    const puts: Record<string, unknown>[] = []
+    const uploads: FormData[] = []
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const res = (data: unknown) => ({ ok: true, json: async () => data }) as Response
+      if (url === '/api/admin/venues') return res([VENUE])
+      if (url.startsWith('/api/admin/print-media') && init?.method === 'POST') {
+        uploads.push(init.body as FormData)
+        return res({ file: 'print-new-logo.png', url: '/api/upload/print-new-logo.png' })
+      }
+      if (url === '/api/admin/venues/v1' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        puts.push(body)
+        return res({ ...VENUE, ...body })
+      }
+      return res([])
+    })
+
+    render(<SettingsClient {...props} />)
+    await waitFor(() => {
+      expect((screen.getByLabelText('Brand name') as HTMLInputElement).value).toBe('Harbour Bar')
+    })
+
+    const label = screen.getByText('REPLACE LOGO').closest('label') as HTMLLabelElement
+    const input = label.querySelector('input[type="file"]') as HTMLInputElement
+    const file = new File(['png'], 'new-logo.png', { type: 'image/png' })
+    fireEvent.change(input, { target: { files: [file] } })
+
+    await waitFor(() => expect(uploads).toHaveLength(1))
+    expect(uploads[0].get('file')).toBe(file)
+    await waitFor(() => {
+      expect((screen.getByAltText('Print brand logo') as HTMLImageElement).getAttribute('src')).toBe(
+        '/api/upload/print-new-logo.png',
+      )
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'REMOVE LOGO' }))
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE PRINT BRANDING' }))
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(puts[0].brandLogoFile).toBeNull()
   })
 })

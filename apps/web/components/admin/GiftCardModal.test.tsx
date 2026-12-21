@@ -319,3 +319,91 @@ describe('GiftCardModal UPDATE PDF', () => {
     expect(screen.queryByRole('button', { name: 'UPDATE PDF' })).toBeNull()
   })
 })
+
+describe('GiftCardModal print layout selector', () => {
+  const profiles = [
+    { id: 'p1', name: 'A5 VOUCHER', isDefault: true },
+    { id: 'p2', name: 'MESSAGE SHEET', isDefault: false },
+  ]
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(window, 'confirm').mockImplementation(() => true)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('previews and opens a saved A5 profile without POSTing /pdf', async () => {
+    const fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      const res = (data: unknown) => ({ ok: true, json: async () => data }) as Response
+      if (url === '/api/admin/print-profiles') return res(profiles)
+      if (url.endsWith('/detail')) return res(cardDetail)
+      if (url === '/api/admin/gift-card-templates') return res([])
+      return res({})
+    })
+
+    render(<GiftCardModal cardId="card-1" onClose={() => {}} onChanged={() => {}} />)
+
+    const select = (await screen.findByLabelText('Print layout')) as HTMLSelectElement
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
+      'STORED PDF',
+      'A5 VOUCHER — DEFAULT',
+      'MESSAGE SHEET',
+    ])
+    const frame = await screen.findByTitle('GIFT CARD PREVIEW')
+    expect(frame.getAttribute('data-pdf-src')).toBe(
+      '/api/admin/gift-cards/card-1/pdf?inline=1&v=2026-09-08T01%3A00%3A00.000Z',
+    )
+
+    fireEvent.change(select, { target: { value: 'p1' } })
+
+    await waitFor(() => {
+      expect(frame.getAttribute('data-pdf-src')).toBe(
+        '/api/admin/gift-cards/card-1/print-pdf?profileId=p1&v=2026-09-08T01%3A00%3A00.000Z&inline=1',
+      )
+    })
+    expect(screen.getByText('PRINT PROFILE — A5 VOUCHER')).toBeTruthy()
+
+    // Opening the viewer uses the profile URL (inline) and its attachment sibling.
+    fireEvent.click(screen.getByRole('button', { name: 'VIEW / PRINT PDF' }))
+    const viewerFrame = await screen.findByTitle('GIFT CARD 0005')
+    expect(viewerFrame.getAttribute('data-pdf-src')).toBe(
+      '/api/admin/gift-cards/card-1/print-pdf?profileId=p1&v=2026-09-08T01%3A00%3A00.000Z&inline=1',
+    )
+    expect(screen.getByTestId('pdf-action-bar')).toBeTruthy()
+
+    // Previewing/printing a profile must never rewrite the stored snapshot.
+    const pdfPosts = fetchSpy.mock.calls.filter(
+      ([url, init]) =>
+        String(url) === '/api/admin/gift-cards/card-1/pdf' &&
+        (init as RequestInit | undefined)?.method === 'POST',
+    )
+    expect(pdfPosts).toHaveLength(0)
+  })
+
+  it('can switch back to the stored issued PDF snapshot', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      const res = (data: unknown) => ({ ok: true, json: async () => data }) as Response
+      if (url === '/api/admin/print-profiles') return res(profiles)
+      if (url.endsWith('/detail')) return res(cardDetail)
+      if (url === '/api/admin/gift-card-templates') return res([])
+      return res({})
+    })
+    render(<GiftCardModal cardId="card-1" onClose={() => {}} onChanged={() => {}} />)
+    const select = (await screen.findByLabelText('Print layout')) as HTMLSelectElement
+    fireEvent.change(select, { target: { value: 'p2' } })
+    await waitFor(() => {
+      expect(screen.getByTitle('GIFT CARD PREVIEW').getAttribute('data-pdf-src')).toContain('profileId=p2')
+    })
+    fireEvent.change(select, { target: { value: '' } })
+    await waitFor(() => {
+      expect(screen.getByTitle('GIFT CARD PREVIEW').getAttribute('data-pdf-src')).toBe(
+        '/api/admin/gift-cards/card-1/pdf?inline=1&v=2026-09-08T01%3A00%3A00.000Z',
+      )
+    })
+  })
+})

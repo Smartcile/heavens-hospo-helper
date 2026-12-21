@@ -59,6 +59,11 @@ interface Venue {
   alcoholContactFax?: string | null
   alcoholSignatoryName?: string | null
   alcoholSignatoryPosition?: string | null
+  brandName?: string | null
+  brandPhone?: string | null
+  brandEmail?: string | null
+  brandWebsite?: string | null
+  brandLogoFile?: string | null
 }
 
 const PRESET_START_OPTIONS = quarterHourOptions().map((t) => ({ value: t, label: t }))
@@ -170,6 +175,17 @@ export function SettingsClient({
   const [licenceEmailSaving, setLicenceEmailSaving] = useState(false)
   const [licenceEmailMessage, setLicenceEmailMessage] = useState('')
 
+  // Print branding (#538) — A5 voucher/advert brand overrides + logo.
+  const [brandName, setBrandName] = useState('')
+  const [brandPhone, setBrandPhone] = useState('')
+  const [brandEmail, setBrandEmail] = useState('')
+  const [brandWebsite, setBrandWebsite] = useState('')
+  const [brandLogoFile, setBrandLogoFile] = useState('')
+  const [brandSaving, setBrandSaving] = useState(false)
+  const [brandLogoUploading, setBrandLogoUploading] = useState(false)
+  const [brandMessage, setBrandMessage] = useState('')
+  const [brandError, setBrandError] = useState('')
+
   // External API keys (public API)
   const [extKeys, setExtKeys] = useState<{ id: string; name: string; masked: string; lastUsedAt: string | null }[]>([])
   const [extKeyName, setExtKeyName] = useState('')
@@ -261,6 +277,13 @@ export function SettingsClient({
     setAlcoholSignatoryName(v.alcoholSignatoryName ?? '')
     setAlcoholSignatoryPosition(v.alcoholSignatoryPosition ?? '')
     setLicenceEmailMessage('')
+    setBrandName(v.brandName ?? '')
+    setBrandPhone(v.brandPhone ?? '')
+    setBrandEmail(v.brandEmail ?? '')
+    setBrandWebsite(v.brandWebsite ?? '')
+    setBrandLogoFile(v.brandLogoFile ?? '')
+    setBrandMessage('')
+    setBrandError('')
   }
 
   function requireVenue(): boolean {
@@ -338,6 +361,61 @@ export function SettingsClient({
     setPinSaving(false)
     if (r.ok) { setPinMessage('PIN UPDATED'); setNewPin(''); setConfirmPin(''); setGeneratedPin('') }
     else { const d = await r.json(); setPinError(d.error ?? 'UPDATE FAILED') }
+  }
+
+  async function savePrintBranding() {
+    if (!requireVenue()) return
+    setBrandSaving(true)
+    setBrandMessage('')
+    setBrandError('')
+    const r = await fetch(`/api/admin/venues/${venueId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        brandName,
+        brandPhone,
+        brandEmail,
+        brandWebsite,
+        brandLogoFile: brandLogoFile || null,
+      }),
+    })
+    setBrandSaving(false)
+    if (r.ok) {
+      const v = await r.json().catch(() => null)
+      if (v?.id) setVenues((prev) => prev.map((x) => (x.id === v.id ? { ...x, ...v } : x)))
+      setBrandMessage('SAVED')
+    } else {
+      const d = await r.json().catch(() => null)
+      setBrandError(d?.error ?? 'SAVE FAILED')
+    }
+  }
+
+  async function uploadBrandLogo(file: File) {
+    if (!venueId) {
+      setBrandError('SELECT A VENUE IN THE LEFT PANEL')
+      return
+    }
+    setBrandLogoUploading(true)
+    setBrandError('')
+    setBrandMessage('')
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      const r = await fetch(`/api/admin/print-media?venueId=${encodeURIComponent(venueId)}`, {
+        method: 'POST',
+        body: form,
+      })
+      const d = await r.json().catch(() => null)
+      if (r.ok && d?.file) {
+        setBrandLogoFile(d.file)
+      } else {
+        setBrandError(d?.error ?? 'LOGO UPLOAD FAILED')
+      }
+    } catch {
+      setBrandError('LOGO UPLOAD FAILED')
+    } finally {
+      setBrandLogoUploading(false)
+    }
   }
 
   async function saveIntegrations() {
@@ -697,6 +775,93 @@ export function SettingsClient({
             <Button onClick={saveIntegrations} loading={intSaving} size="sm" disabled={!venueId}>SAVE INTEGRATIONS</Button>
             <Button onClick={removeGoogleCalendarLink} loading={intSaving} size="sm" variant="danger" disabled={!venueId}>REMOVE GOOGLE CALENDAR LINK</Button>
           </div>
+        </div>
+      </div>
+
+      {/* Print branding (#538) — A5 voucher/advert brand overrides + logo */}
+      <div className="max-w-2xl border-l-4 border-l-grey-mid pl-4">
+        <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">PRINT BRANDING</h2>
+        <p className="font-mono text-xs text-grey-light mb-3">
+          USED ON A5 VOUCHER AND ADVERT SHEETS. BLANK FIELDS FALL BACK TO THE VENUE NAME AND ADDRESS. THE LOGO MUST BE AN UPLOADED PNG, JPEG OR WEBP IMAGE — REMOTE IMAGES ARE NEVER FETCHED.
+        </p>
+        <div className="space-y-3">
+          {!venueId && (
+            <div className="border border-warning px-3 py-2">
+              <span className="font-mono text-2xs uppercase tracking-wider text-warning">
+                SELECT A VENUE IN THE LEFT PANEL
+              </span>
+            </div>
+          )}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <Input
+              label="Brand name"
+              aria-label="Brand name"
+              value={brandName}
+              onChange={(e) => setBrandName(e.target.value)}
+              placeholder={venues.find((v) => v.id === venueId)?.name ?? 'VENUE NAME'}
+            />
+            <Input
+              label="Brand phone"
+              aria-label="Brand phone"
+              value={brandPhone}
+              onChange={(e) => setBrandPhone(e.target.value)}
+              placeholder="09 000 0000"
+            />
+            <Input
+              label="Brand email"
+              aria-label="Brand email"
+              type="email"
+              value={brandEmail}
+              onChange={(e) => setBrandEmail(e.target.value)}
+              placeholder="hello@venue.co.nz"
+            />
+            <Input
+              label="Brand website"
+              aria-label="Brand website"
+              value={brandWebsite}
+              onChange={(e) => setBrandWebsite(e.target.value)}
+              placeholder="venue.co.nz"
+            />
+          </div>
+          <div className="flex items-center gap-3 flex-wrap">
+            {brandLogoFile ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={`/api/upload/${encodeURIComponent(brandLogoFile)}`}
+                alt="Print brand logo"
+                className="h-12 w-12 border border-grey-mid object-contain bg-white"
+              />
+            ) : (
+              <span className="font-mono text-2xs uppercase text-grey-light">NO LOGO</span>
+            )}
+            <label className="cursor-pointer font-mono text-xs uppercase border border-grey-mid px-2 py-1.5 text-grey-light hover:border-white hover:text-white transition-colors">
+              {brandLogoUploading ? 'UPLOADING…' : brandLogoFile ? 'REPLACE LOGO' : 'UPLOAD LOGO'}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0]
+                  e.target.value = ''
+                  if (f) void uploadBrandLogo(f)
+                }}
+              />
+            </label>
+            {brandLogoFile && (
+              <button
+                type="button"
+                onClick={() => setBrandLogoFile('')}
+                className="font-mono text-xs uppercase text-grey-light hover:text-danger transition-colors"
+              >
+                REMOVE LOGO
+              </button>
+            )}
+          </div>
+          {brandError && <p className="font-mono text-xs text-danger">{brandError}</p>}
+          {brandMessage && <p className="font-mono text-xs text-success">{brandMessage}</p>}
+          <Button onClick={savePrintBranding} loading={brandSaving} size="sm" disabled={!venueId}>
+            SAVE PRINT BRANDING
+          </Button>
         </div>
       </div>
 
