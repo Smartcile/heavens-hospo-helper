@@ -14,6 +14,7 @@ import {
   normaliseMasterGroupLocationMap,
   type SwiftPosMasterGroupLocationMap,
 } from '@/lib/swiftpos-master-groups'
+import { normaliseSwiftPosExcludedTableNumbers } from '@/lib/swiftpos-pending-sales'
 
 /** Location labels cached by the last SwiftPOS connection check. */
 export function venueSwiftPosLookupLocations(venue: {
@@ -54,4 +55,15 @@ export function venueMasterGroupLocationMap(venue: {
   swiftPosMasterGroupLocationMap?: unknown
 }): SwiftPosMasterGroupLocationMap {
   return normaliseMasterGroupLocationMap(venue.swiftPosMasterGroupLocationMap)
+}
+
+/**
+ * The venue's venue-wide excluded table numbers for the dashboard PENDING
+ * SALES block (#558), normalised. Consumer-scoped like the configured location
+ * ids; empty = no exclusions.
+ */
+export function venueSwiftPosExcludedTableNumbers(venue: {
+  swiftPosExcludedTableNumbers?: unknown
+}): string[] {
+  return normaliseSwiftPosExcludedTableNumbers(venue.swiftPosExcludedTableNumbers)
 }

@@ -83,7 +83,8 @@ export interface LoadKitchenDocketsInput {
   /**
    * Selected dashboard SwiftPOS locations (#443) — filters paid/straight
    * receipts AFTER the shared vendor cache by `Receipt.LocationNumber`. Open
-   * table dockets have no location yet and are returned unfiltered.
+   * table dockets keep the existing unfiltered LIVE DOCKETS behaviour (#558's
+   * pending-sales block applies the location scope separately).
    */
   locations?: number[]
 }
@@ -271,7 +272,8 @@ export async function loadKitchenDockets(
   const value = loaded.value
   const appliedLocations = input.locations ?? []
   // Post-cache location filter (#443): paid/straight receipts carry
-  // Receipt.LocationNumber; open-table dockets have no location today.
+  // Receipt.LocationNumber; open-table dockets stay unfiltered on the dockets
+  // board (the pending-sales block scopes them separately, #558).
   const scopedStraightBase = filterDocketsByLocations(
     value.straightDockets,
     appliedLocations,

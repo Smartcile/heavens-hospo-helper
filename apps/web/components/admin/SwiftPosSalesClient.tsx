@@ -45,6 +45,10 @@ import {
   parseDocketRefreshSeconds,
 } from '@/lib/swiftpos-dockets'
 import {
+  normaliseSwiftPosExcludedTableNumbers,
+  parseVenueExcludedTableNumbersInput,
+} from '@/lib/swiftpos-pending-sales'
+import {
   SWIFTPOS_MAX_REPORT_CALLS,
   SWIFTPOS_REPEATABLE_LOCATION,
   buildSalesReportPlan,
@@ -87,6 +91,8 @@ interface VenueRow {
   swiftPosLocationIds?: string[] | null
   /** Master-group → venue location attribution map (#482); null/empty = unmapped. */
   swiftPosMasterGroupLocationMap?: unknown
+  /** Venue-wide excluded table numbers for dashboard PENDING SALES (#558). */
+  swiftPosExcludedTableNumbers?: string[] | null
   /** #423: this venue resolves a shared SwiftPOS source venue. */
   sharedSwiftPosVenueId?: string | null
   sharedSwiftPosVenueName?: string | null
@@ -353,6 +359,10 @@ export function SwiftPosSalesClient({
   const [masterGroupsNote, setMasterGroupsNote] = useState<string | null>(null)
   const [masterGroupsTruncated, setMasterGroupsTruncated] = useState(false)
   const [savingMasterGroupMap, setSavingMasterGroupMap] = useState(false)
+  // PENDING SALES excluded table numbers (#558) — venue-wide, consumer-scoped.
+  const [excludedTableNumbers, setExcludedTableNumbers] = useState<string[]>([])
+  const [excludedTableInput, setExcludedTableInput] = useState('')
+  const [savingExcludedTables, setSavingExcludedTables] = useState(false)
 
   const healthUrl = `/api/admin/swiftpos/health${venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''}`
 
@@ -369,6 +379,8 @@ export function SwiftPosSalesClient({
       setSalesPullTime(DEFAULT_SWIFTPOS_SALES_PULL_TIME)
       setVenueLocations([])
       setMasterGroupMap({})
+      setExcludedTableNumbers([])
+      setExcludedTableInput('')
       setRunsState(null)
       setSharedFrom(null)
       setLoaded(true)
@@ -399,6 +411,9 @@ export function SwiftPosSalesClient({
             : [],
         )
         setMasterGroupMap(normaliseMasterGroupLocationMap(row?.swiftPosMasterGroupLocationMap))
+        setExcludedTableNumbers(
+          normaliseSwiftPosExcludedTableNumbers(row?.swiftPosExcludedTableNumbers),
+        )
         setLoaded(true)
       })
       .catch(() => setLoaded(true))
@@ -831,6 +846,70 @@ export function SwiftPosSalesClient({
       pushToast('COULD NOT REACH THE SERVER', 'error')
     } finally {
       setSavingMasterGroupMap(false)
+    }
+  }
+
+  /** Add one or more excluded table numbers from the editor input (#558). */
+  function addExcludedTableNumbers() {
+    const tokens = excludedTableInput
+      .split(/[,\s]+/)
+      .map((value) => value.trim())
+      .filter(Boolean)
+    if (tokens.length === 0) return
+    const parsed = parseVenueExcludedTableNumbersInput(tokens)
+    if (!parsed.ok) {
+      pushToast(parsed.error, 'error')
+      return
+    }
+    setExcludedTableNumbers((current) =>
+      normaliseSwiftPosExcludedTableNumbers([...current, ...parsed.tableNumbers]),
+    )
+    setExcludedTableInput('')
+  }
+
+  function removeExcludedTableNumber(tableNumber: string) {
+    setExcludedTableNumbers((current) =>
+      normaliseSwiftPosExcludedTableNumbers(
+        current.filter((value) => value !== tableNumber),
+      ),
+    )
+  }
+
+  /** Save the venue-wide PENDING SALES excluded table numbers (#558). */
+  async function saveExcludedTableNumbers() {
+    if (!venueId) {
+      pushToast('SELECT A VENUE IN THE LEFT PANEL', 'error')
+      return
+    }
+    const parsed = parseVenueExcludedTableNumbersInput(excludedTableNumbers)
+    if (!parsed.ok) {
+      pushToast(parsed.error, 'error')
+      return
+    }
+    setSavingExcludedTables(true)
+    try {
+      const r = await fetch(`/api/admin/venues/${venueId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ swiftPosExcludedTableNumbers: parsed.tableNumbers }),
+      })
+      const body = (await r.json().catch(() => null)) as (VenueRow & { error?: string }) | null
+      if (!r.ok) {
+        pushToast(String(body?.error ?? 'SAVE FAILED'), 'error')
+        return
+      }
+      if (body && Array.isArray(body.swiftPosExcludedTableNumbers)) {
+        setExcludedTableNumbers(
+          normaliseSwiftPosExcludedTableNumbers(body.swiftPosExcludedTableNumbers),
+        )
+      } else {
+        setExcludedTableNumbers(parsed.tableNumbers)
+      }
+      pushToast('EXCLUDED TABLE NUMBERS SAVED', 'success')
+    } catch {
+      pushToast('COULD NOT REACH THE SERVER', 'error')
+    } finally {
+      setSavingExcludedTables(false)
     }
   }
 
@@ -1714,6 +1793,79 @@ export function SwiftPosSalesClient({
               : 'ONE MASTER GROUP CAN ONLY BELONG TO ONE LOCATION.'}
           </span>
         </div>
+      </div>
+
+      {/* PENDING SALES excluded table numbers (#558) — venue-wide across the
+          venue's POS locations; consumer-scoped even when SwiftPOS is shared. */}
+      <div className="border border-grey-mid p-3 space-y-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">
+            PENDING SALES — EXCLUDED TABLE NUMBERS
+          </h3>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {excludedTableNumbers.length === 0
+              ? 'NONE EXCLUDED'
+              : `${excludedTableNumbers.length} EXCLUDED`}
+          </span>
+        </div>
+        <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+          TABLE NUMBERS MATCHED AGAINST THE SWIFTPOS OPEN-SALE TABLE NUMBER (FOR EXAMPLE STAFF
+          TABS LEFT OPEN). EXCLUDED TABLES STAY IN THE DASHBOARD PENDING SALES BREAKDOWN WITH AN
+          EXCLUDED BADGE AND SUBTOTAL BUT ARE LEFT OUT OF THE HEADLINE FIGURE. APPLIES
+          VENUE-WIDE ACROSS THE VENUE&apos;S POS LOCATIONS AND STAYS LOCAL TO THIS VENUE EVEN WHEN
+          SWIFTPOS IS SHARED.
+        </p>
+        {excludedTableNumbers.length === 0 ? (
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            NO EXCLUDED TABLE NUMBERS — EVERY OPEN TABLE COUNTS IN PENDING SALES.
+          </p>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {excludedTableNumbers.map((tableNumber) => (
+              <button
+                key={tableNumber}
+                type="button"
+                disabled={noVenue}
+                aria-label={`REMOVE TABLE ${tableNumber} FROM EXCLUDED`}
+                onClick={() => removeExcludedTableNumber(tableNumber)}
+                className="border border-grey-mid px-2 py-1 font-mono text-2xs uppercase tracking-wider text-white hover:border-danger hover:text-danger disabled:opacity-40"
+              >
+                TABLE {tableNumber} ×
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="flex flex-wrap items-end gap-2">
+          <Input
+            label="EXCLUDED TABLE NUMBER"
+            aria-label="EXCLUDED TABLE NUMBER"
+            value={excludedTableInput}
+            disabled={noVenue}
+            placeholder="e.g. 12"
+            onChange={(e) => setExcludedTableInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                addExcludedTableNumbers()
+              }
+            }}
+            className="w-40"
+          />
+          <Button size="sm" variant="ghost" onClick={addExcludedTableNumbers} disabled={noVenue}>
+            ADD
+          </Button>
+          <Button
+            size="sm"
+            onClick={saveExcludedTableNumbers}
+            loading={savingExcludedTables}
+            disabled={noVenue}
+          >
+            SAVE EXCLUDED TABLE NUMBERS
+          </Button>
+        </div>
+        <span className="font-mono text-2xs uppercase text-grey-light">
+          WHOLE POSITIVE TABLE NUMBERS; SAVING APPLIES TO THE NEXT PENDING SALES READ.
+        </span>
       </div>
 
       {/* Multi-location / terminal filter */}
