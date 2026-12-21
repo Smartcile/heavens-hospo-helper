@@ -1353,7 +1353,8 @@ Performance → **Sales** (`/admin/sales`, `SalesReportClient`) is the date-rang
 reports area beside the dashboard widgets. It is read-only and backed by
 `GET /api/admin/swiftpos/sales/report` (`ops.inventory.view`).
 
-- **Page.** Venue-trading-day date presets + custom range, the vendor `groupBy`
+- **Page.** Shared header-right `DateNav` calendar picker (range mode) +
+  venue-trading-day date presets, the vendor `groupBy`
   whitelist (`day`, `week`, `month`, `hour`, `dow`, `location`, `terminal`,
   `clerk`, `membertype`, `product`, `category`, `printgroup`, `media`),
   repeated `location=` filter chips (shared #443 parser), summary cards (gross
@@ -1664,8 +1665,9 @@ On the HHH node and on the venue NUC:
   06:00 day boundary against its own day-end report (vendor `from`/`to` are
   date-only — see §6).
 - **Sales reports area (#541):** Performance → **Sales** (`/admin/sales`) opens
-  on the venue trading day; the date presets, custom range, groupBy selector
-  and location chips all re-query `GET /api/admin/swiftpos/sales/report`.
+  on the venue trading day; the shared `DateNav` calendar picker, date presets,
+  groupBy selector and location chips all re-query
+  `GET /api/admin/swiftpos/sales/report`.
   Verify COMPLETE/PARTIAL/TRUNCATED + FETCHED, the share-% table + inline SVG
   chart, the HOW THESE NUMBERS WORK explainer, and **RECONCILE** (day /
   location / tender-media totals from the same endpoint). On a SwiftDOSnet
