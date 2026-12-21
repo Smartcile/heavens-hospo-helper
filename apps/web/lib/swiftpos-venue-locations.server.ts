@@ -204,8 +204,7 @@ export async function loadVenueLocationScope(
           row.deletedAt == null &&
           row.isActive !== false &&
           row.sharingEnabled === true &&
-          row.sharedSwiftPosVenueId === sourceVenueId &&
-          sharesSwiftPos(row),
+          row.sharedSwiftPosVenueId === sourceVenueId,
       )
     : []
   let familyRows: VenueLocationRow[] = source ? [source, ...receivers] : []
@@ -285,8 +284,7 @@ export async function findSwiftPosLocationSaveConflict(
         row.deletedAt == null &&
         row.isActive !== false &&
         row.sharingEnabled === true &&
-        row.sharedSwiftPosVenueId === sourceVenueId &&
-        sharesSwiftPos(row),
+        row.sharedSwiftPosVenueId === sourceVenueId,
     )
     const byId = new Map<string, VenueLocationRow>()
     byId.set(source.id, source)
@@ -312,8 +310,7 @@ export async function findSwiftPosLocationSaveConflict(
         row.deletedAt == null &&
         row.isActive !== false &&
         row.sharingEnabled === true &&
-        row.sharedSwiftPosVenueId === venueId &&
-        sharesSwiftPos(row),
+        row.sharedSwiftPosVenueId === venueId,
     )
     familyRows = [current, ...liveReceivers]
   }
