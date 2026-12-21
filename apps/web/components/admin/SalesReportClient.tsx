@@ -21,6 +21,12 @@ import { isSalesDateKey } from '@/lib/swiftpos'
 import { describeLocationFilter } from '@/lib/swiftpos-location-filter'
 import type { SwiftPosGroupedSalesRow } from '@/lib/swiftpos-grouped'
 import {
+  masterGroupAttributionCaption,
+  masterGroupAttributionWarning,
+  normaliseMasterGroupAttributionStatus,
+  type MasterGroupAttributionStatus,
+} from '@/lib/swiftpos-master-groups'
+import {
   SALES_DATE_PRESETS,
   SWIFTPOS_SALES_REPORT_GROUPS,
   SWIFTPOS_SALES_REPORT_GROUP_LABELS,
@@ -29,11 +35,13 @@ import {
   formatSalesReportMoney,
   formatSalesReportShare,
   formatSalesReportSignedMoney,
+  normaliseSalesReportLocationScope,
   reconciledHeaderGross,
   salesDatePresetRange,
   salesReportAverage,
   salesReportGroupLabel,
   salesReportRowLabel,
+  salesReportScopeLocationIds,
   salesReportStatus,
   type SalesDatePreset,
   type SalesDatePresetKey,
@@ -95,7 +103,9 @@ function readDefaults(body: Record<string, unknown> | null): ReportDefaults | un
 
 function normaliseView(raw: Record<string, unknown>): SalesReportView {
   const view = raw as unknown as SalesReportView
-  return {
+  const locationScope = normaliseSalesReportLocationScope(raw.locationScope)
+  const masterGroupAttribution = normaliseMasterGroupAttributionStatus(raw.masterGroupAttribution)
+  const next: SalesReportView = {
     ...view,
     rows: Array.isArray(view.rows) ? view.rows : [],
     locationOptions: Array.isArray(view.locationOptions) ? view.locationOptions : [],
@@ -109,6 +119,11 @@ function normaliseView(raw: Record<string, unknown>): SalesReportView {
         }
       : null,
   }
+  if (locationScope) next.locationScope = locationScope
+  else delete next.locationScope
+  if (masterGroupAttribution) next.masterGroupAttribution = masterGroupAttribution
+  else delete next.masterGroupAttribution
+  return next
 }
 
 async function requestReport(params: {
@@ -357,8 +372,33 @@ function RowsTable({ view }: { view: SalesReportView }) {
   )
 }
 
+function AttributionNotes({ status }: { status?: MasterGroupAttributionStatus }) {
+  const caption = masterGroupAttributionCaption(status)
+  const warning = masterGroupAttributionWarning(status)
+  return (
+    <>
+      {caption && (
+        <p className="font-mono text-2xs uppercase text-grey-light">{caption}</p>
+      )}
+      {warning && (
+        <p role="status" className="font-mono text-2xs uppercase text-warning">
+          {warning}
+        </p>
+      )}
+    </>
+  )
+}
+
 function AdjustmentsBlock({ view }: { view: SalesReportView }) {
   if (!view.adjustments) {
+    if (view.masterGroupAttribution?.applied) {
+      return (
+        <p className="font-mono text-2xs uppercase text-warning">
+          HEADER ADJUSTMENTS CANNOT BE RECONCILED WHILE SALES ARE ATTRIBUTED BY MASTER GROUP —
+          TOTALS ARE COUNTED REVENUE LINES ONLY.
+        </p>
+      )
+    }
     return (
       <p className="font-mono text-2xs uppercase text-warning">
         HEADER ADJUSTMENTS NOT REPORTED — THIS SWIFTDOSNET BUILD CANNOT RECONCILE TIPS / HEADER
@@ -427,7 +467,7 @@ function ReportViewPanel({ view }: { view: SalesReportView }) {
   const status = salesReportStatus(view)
   const groupLabel = salesReportGroupLabel(view.groupBy)
   const scopeLabel = describeLocationFilter(
-    view.appliedLocations.map((id) => String(id)),
+    salesReportScopeLocationIds(view),
     view.locationOptions,
   )
   const chartRows: SwiftPosGroupedSalesRow[] = view.rows.map((row) => ({
@@ -469,6 +509,7 @@ function ReportViewPanel({ view }: { view: SalesReportView }) {
             {view.tradingDay.defaulted ? ' · DEFAULTED' : ''}
           </span>
         </div>
+        <AttributionNotes status={view.masterGroupAttribution} />
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           <Stat label="GROSS (GST INCL)" value={formatSalesReportMoney(view.totals.gross)} />
           <Stat label="NET" value={formatSalesReportMoney(view.totals.net)} />
@@ -545,6 +586,7 @@ function ReconcileSection({
           {status}
         </span>
       </div>
+      <AttributionNotes status={view.masterGroupAttribution} />
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <Stat label="GROSS (GST INCL)" value={formatSalesReportMoney(view.totals.gross)} />
         <Stat
@@ -571,8 +613,9 @@ function ReconcileSection({
         </p>
       ) : (
         <p className="font-mono text-2xs uppercase text-warning">
-          ADJUSTMENTS NOT REPORTED — OLDER SWIFTDOSNET BUILD OR A RESTRICTED LOCATION SUBSET;
-          HEADER RESIDUAL CANNOT BE RECONCILED ON THIS BREAKDOWN.
+          {view.masterGroupAttribution?.applied
+            ? 'ADJUSTMENTS NOT REPORTED — SALES ARE ATTRIBUTED BY MASTER GROUP; HEADER RESIDUAL CANNOT BE SPLIT BY MASTER GROUP.'
+            : 'ADJUSTMENTS NOT REPORTED — OLDER SWIFTDOSNET BUILD OR A RESTRICTED LOCATION SUBSET; HEADER RESIDUAL CANNOT BE RECONCILED ON THIS BREAKDOWN.'}
         </p>
       )}
       <Warnings view={view} />

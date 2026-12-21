@@ -47,6 +47,11 @@ import {
   type SwiftPosSalesSummaryResult,
   type SwiftPosSalesSummaryView,
 } from '@/lib/swiftpos-sales-summary'
+import {
+  MASTER_GROUP_ATTRIBUTION_BUDGET_CAPTION,
+  masterGroupAttributionCaption,
+  masterGroupAttributionWarning,
+} from '@/lib/swiftpos-master-groups'
 
 const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
 /** Services editor — where opening hours are configured (#495). */
@@ -370,6 +375,9 @@ function AllVenuesSalesPacePanel({
               const venueView = row.view
               const details = venuePaceDetails(venueView)
               const showDate = Boolean(firstDate && venueView.date && venueView.date !== firstDate)
+              const attributionWarning = masterGroupAttributionWarning(
+                venueView.masterGroupAttribution,
+              )
               return (
                 <div
                   key={venueView.venueId || 'ok-venue'}
@@ -397,6 +405,19 @@ function AllVenuesSalesPacePanel({
                         <span className="font-mono text-2xs uppercase text-warning">PARTIAL</span>
                       )}
                     </div>
+                    {masterGroupAttributionCaption(venueView.masterGroupAttribution) && (
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        {MASTER_GROUP_ATTRIBUTION_BUDGET_CAPTION}
+                      </div>
+                    )}
+                    {attributionWarning && (
+                      <div
+                        role="status"
+                        className="font-mono text-2xs uppercase text-warning"
+                      >
+                        {attributionWarning}
+                      </div>
+                    )}
                   </div>
                   <span className="font-mono text-xs text-white">
                     {money(venueView.totals.gross)}
@@ -612,6 +633,8 @@ export function SalesPaceWidget({
           tradingDayStart: pace.tradingDayStart,
         })
       : null
+  const attributionCaption = masterGroupAttributionCaption(view.masterGroupAttribution)
+  const attributionWarning = masterGroupAttributionWarning(view.masterGroupAttribution)
 
   return (
     <Panel padding="lg" className="h-full space-y-4">
@@ -631,6 +654,16 @@ export function SalesPaceWidget({
           <p className="font-mono text-2xs uppercase text-grey-light">
             SALES: {locationLabel} · BUDGET: VENUE-WIDE (NO PER-LOCATION BUDGET)
             <InfoTip helpId="SALES_PACE.LOCATION_NOTE" className="ml-1" />
+          </p>
+        )}
+        {attributionCaption && (
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            {MASTER_GROUP_ATTRIBUTION_BUDGET_CAPTION}
+          </p>
+        )}
+        {attributionWarning && (
+          <p role="status" className="font-mono text-2xs uppercase text-warning">
+            {attributionWarning}
           </p>
         )}
         {!closedToday && (
@@ -934,7 +967,8 @@ export function SalesPaceWidget({
               )}
               {monthAchievement && monthToDate.salesPartial && (
                 <p className="font-mono text-2xs uppercase text-warning">
-                  MONTH-TO-DATE SALES MAY BE INCOMPLETE — THE POS RETURNED ITS ROW LIMIT.
+                  MONTH-TO-DATE SALES MAY BE INCOMPLETE — THE POS RETURNED ITS ROW LIMIT OR A
+                  LOCATION CALL FAILED.
                 </p>
               )}
             </>

@@ -1003,8 +1003,9 @@ edit under Settings → SWIFT POS → SALES → VENUE LOCATIONS).
   one `Staff.swiftPosId`; `hospoRateForSwiftPos` now filters role candidates to
   Positions belonging to the current venue so a same-named role at two venues
   resolves the venue's own rate (never the base-rate fallback from an ambiguous
-  match). SwiftPOS clerk **sales** scope is unchanged until #482 ships
-  attributed-location reads.
+  match). SwiftPOS clerk **sales** in LIVE_STAFF stay POS-location scoped (not
+  master-group attributed; #552's attributed-location reads cover the dashboard
+  sales widgets and `/admin/sales` only).
 - **Payroll.** `generatePayPeriod` includes shared operational staff from a
   home venue that shares STAFF plus a live `StaffVenue` link to the venue, so
   APPROVED clocks they worked here produce a per-venue `PayrollEntry` at that
@@ -1032,7 +1033,18 @@ edit under Settings → SWIFT POS → SALES → VENUE LOCATIONS).
 **SALES TODAY — BY LOCATION** widget. It reads
 `GET /api/analytics/sales?groupBy=location&from=<today>&to=<today>` where
 `<today>` is the venue-local **trading day** from `Venue.swiftPosTradingDayStart`
-(default 06:00; date-only vendor bounds, same caveat as §6). Guards run in order:
+(default 06:00; date-only vendor bounds, same caveat as §6). The consumer venue's
+configured locations (`swiftPosLocationIds`) scope location rows/totals when
+they exclude a cached lookup location; the consumer venue's master-group map is
+serialised to SwiftDOSnet's optional `attribute=<masterGroupId>:<locationId>,...`
+scalar (#552 / SwiftDOSnet #92) so every counted line is attributed to its
+master group's owning location (unmapped / no-group falls back to the receipt
+POS location). Responses add `locationScope: { source, locations }` and additive
+`masterGroupAttribution: { configured, applied, reason, ignoredMasterGroupKeys? }`;
+the vendor's `attribution: "mastergroup"` echo is required before `applied` is
+true — an old build that ignores the parameter fails soft to POS-location
+numbers with a visible not-applied note. Cache keys include the serialised
+attribution map so saving a mapping never serves stale totals. Guards run in order:
 session → `ops.inventory.view` → ADMIN ALL VENUES with no explicit `venueId`
 gets 200 `state: 'ALL_VENUES'` (one row per accessible venue reusing the
 single-venue logic/caches, venue-scoped grants, combined totals excluding
@@ -1073,6 +1085,17 @@ vendor read — `GET /api/analytics/sales?groupBy=hour&from=<today>&to=<today>` 
 cached separately in the same ~60 s #374 cache (key = venue + date +
 `groupBy=hour` + non-secret connection fingerprint, success-only, single-flight,
 `?refresh=1` bypasses both reads; a plain summary request makes no hourly call).
+The hourly read and the month-to-date `groupBy=day` read auto-scope to the
+venue's effective locations (#552): an explicit `location=` filter wins;
+otherwise a non-empty `swiftPosLocationIds` list that excludes at least one
+cached lookup location fans out one vendor call per configured location
+(bounded concurrency 4, cached per location, merged with partial/truncated
+propagation). The same master-group attribution map is sent on every read and
+`location=` filters mean attributed location, so today, hourly and
+month-to-date all reconcile. Budget stays venue-wide. The widget shows an
+`SALES ATTRIBUTED BY MASTER GROUP — BUDGET STAYS VENUE-WIDE` caption when
+attribution is applied, or a visible not-applied warning (old build / name-only
+keys) while still reporting POS-location numbers.
 A plain-half failure is honest: one read failing (or an hourly `groupBy` that is
 not `hour`) returns 200 `OK` with `partial: true` — hourly failure keeps
 location rows/totals with `hourOk: false` and an empty hourly array; location
@@ -1219,12 +1242,17 @@ refresh.
   to that list; `sales/summary` `locationOptions`, rows and totals are limited
   the same way. With a non-empty configured list and no `location=` selection,
   out-of-config vendor rows are dropped and totals are recomputed from the kept
-  rows (a truncated vendor page marks the subset partial); an empty config
-  leaves all vendor rows/totals unchanged. The configured list scopes the
-  returned summary rows/totals even for an explicit `location=` selection (an
-  out-of-config location yields no row); `location=` params are still validated
-  1–32767 on every route. Shared SwiftPOS venues keep their own configured
-  locations (consumer-scoped).
+  rows (a truncated vendor page marks the subset partial); non-location reads
+  (`day`/`hour`/`week`/`month`/`dow`/`category`/`product`/`terminal`/`clerk`/
+  `membertype`/`media`/`printgroup`) auto-scope by fanning out one vendor call
+  per configured location and merging when the configured list excludes at least
+  one cached lookup location; an empty config leaves all vendor rows/totals
+  unchanged. The configured list scopes the returned summary rows/totals even
+  for an explicit `location=` selection (an out-of-config location yields no
+  row) while non-location reads keep the explicit `location=` selection;
+  `location=` params are still validated 1–32767 on every route. Shared SwiftPOS
+  venues keep their own configured locations and master-group map
+  (consumer-scoped).
 - **Query contract + fan-out.** Repeated `location=` params (`Location_Number`
   1–32767, deduped/sorted, max 16) are accepted on
   `GET /api/admin/swiftpos/sales/summary` (location, hour and month-to-date
@@ -1254,17 +1282,53 @@ refresh.
   connection/warehouse-wide with a `CONNECTION HEALTH — VENUE-WIDE` caption
   when a filter is active. With no location selected and no configured location
   list the rendering is unchanged; with a configured list the `SALES TODAY — BY
-  LOCATION` rows/totals stay limited to those locations (see above).
+  LOCATION` rows/totals stay limited to those locations (see above), and
+  non-location dashboard sales reads (hourly pace + month-to-date day) fan out
+  per configured location so they no longer count other locations on the
+  connection. Sales reads also apply the venue master-group attribution map
+  (#552) — budget stays venue-wide.
 
-### Master group attribution — Phase 1 storage + editor (#482)
+### Master group attribution — storage, editor and sales wiring (#482, #552)
 
 SwiftPOS master groups (`MasterProductGroupTable.MasterGroup` /
 `MasterGroupDescription`) are the real ownership boundary, not the POS
-`Location_Number`. **Phase 1 ships the mapping editor + storage only — sales
-counts do not change yet.** Counting switches over when the SwiftDOSnet
-companion adds attributed-location support to `/api/analytics/sales`; covers,
-clocks, dockets and the scheduled sales pull stay POS-location/venue-wide.
+`Location_Number`. #482 shipped the mapping editor + storage; #552 wires it to
+every sales read (dashboard `SALES TODAY — BY LOCATION`, `SALES VS BUDGET`
+hourly + month-to-date, and every `/admin/sales` report breakdown). Covers,
+clocks, dockets, scheduled sales pulls/runs and meeting metrics stay
+POS-location/venue-wide; budget stays venue-wide.
 
+- **Vendor contract (paired SwiftDOSnet #92, contract §5.2):** `attribute` is
+  optional, but only on `GET /api/analytics/sales`, and takes a scalar
+  `attribute=<masterGroupId>:<locationNumber>[,<...>]` map. When supplied,
+  SwiftDOSnet attributes every counted line to the mapped location of its master
+  group and falls back to the receipt POS `Location_Number` for unmapped groups,
+  no-group / missing-product lines; the `location` filter and `location`
+  dimension key/label use the attributed location (so `day`/`hour`/`week`/
+  `month`/`dow` + `location=` are attributed too), mixed-master-group receipts
+  count in each attributed bucket (bucket receipts can sum above venue-distinct
+  totals; gross/net/gst/qty count each line once), the response envelope echoes
+  nullable `"attribution": "mastergroup"` (omitted when no map was sent or on an
+  old build that ignored the param), and `adjustments` is omitted while
+  attribution is active. Malformed/duplicate maps return a readable 400. Default
+  responses are unchanged.
+- **HHH serialisation + metadata:** the consumer venue's map is normalised and
+  serialised to numeric `masterGroup:location` pairs only (location ascending,
+  then master group ascending, deduped). Name-only fallback keys cannot match
+  the vendor's numeric `MasterGroup` — they are ignored (their lines fall back to
+  the receipt POS location) and reported in `ignoredMasterGroupKeys` with a
+  reason note; a map with only name-only keys sends no `attribute` param. Each
+  sales route adds `masterGroupAttribution: { configured, applied, reason,
+  ignoredMasterGroupKeys? }`. `applied` is true only when every successful
+  vendor read echoed `attribution: "mastergroup"`; if an old build omits the
+  echo, the route fails soft to POS-location numbers with `applied: false` and a
+  visible reason, never pretending attribution applied. When attribution is
+  applied the widgets/report show a caption (`SALES ATTRIBUTED BY MASTER GROUP
+  — BUDGET STAYS VENUE-WIDE` on the pace widget, `SALES ATTRIBUTED BY MASTER
+  GROUP` on the sales widget/report) and the report skips header-adjustments
+  reconciliation because a receipt-header residual cannot be split by master
+  group. The serialised map is part of both route cache keys (`sales-summary`,
+  `sales-report`) so saving a mapping never serves stale totals.
 - **Schema:** additive `Venue.swiftPosMasterGroupLocationMap Json?` —
   `{ "<locationId>": ["<masterGroupKey>", ...] }`; null / empty = today's
   behaviour. Consumer-scoped like `swiftPosLocationIds` (stays on the consuming
@@ -1289,16 +1353,17 @@ clocks, dockets and the scheduled sales pull stay POS-location/venue-wide.
   beneath VENUE LOCATIONS — one row per configured location (fallback: numeric
   lookup locations) plus saved rows for locations removed from the config
   (`LOCATION n`, NOT SELECTED); add/remove chips and **SAVE MASTER GROUP
-  ATTRIBUTION**. Copy states it applies to dashboard sales attribution only,
-  needs the matching SwiftDOSnet build, and that covers/clocks/dockets stay
-  POS-location.
+  ATTRIBUTION**. Copy states it applies to sales attribution, needs the matching
+  SwiftDOSnet build, and that covers/clocks/dockets stay POS-location.
 - **Pure brain:** `lib/swiftpos-master-groups.ts` — map normalise/validate,
-  key/label/option helpers, editor row builder, reverse lookup and the tested
-  attribution planner (`planMasterGroupAttribution`: mapped groups move to the
-  owning location, unmapped/no-group rows fall back to the POS location, a
-  mixed-group receipt is counted in each bucket (matches grouped SQL), and
-  partial/truncated/complete flags propagate). Renamed groups keep their id
-  key; removed keys stay saved and render `UNKNOWN MASTER GROUP`.
+  key/label/option helpers, editor row builder, reverse lookup, the
+  `attribute` serializer + `masterGroupAttribution` metadata/caption/warning
+  helpers (numeric keys only; name-only ignored; old-build fail-soft) and the
+  retained cross-tab attribution planner (`planMasterGroupAttribution`: mapped
+  groups move to the owning location, unmapped/no-group rows fall back to the
+  POS location, a mixed-group receipt is counted in each bucket (matches
+  grouped SQL), and partial/truncated/complete flags propagate). Renamed groups
+  keep their id key; removed keys stay saved and render `UNKNOWN MASTER GROUP`.
 
 ### Member mapping lookups — SwiftPOS types + statuses (#550)
 
@@ -1376,14 +1441,20 @@ reports area beside the dashboard widgets. It is read-only and backed by
   repeated-location validation (422 before venue/vendor reads) → venue/source
   → query validation (400) → identity check BEFORE the shared ~60 s
   `swiftPosSalesCache` (scope `swiftpos:sales-report`, key = venue +
-  from/to/groupBy/location + non-secret fingerprint, success-only,
-  single-flight, `?refresh=1` bypass, original `fetchedAt` + `cached`).
-  `from`/`to` are `YYYY-MM-DD` (blank = venue-local current trading day,
-  ordered, max **366** days; a range >31 days adds the shared wide-range
-  warning); repeated/unknown params are strict 400s. `location` values are
-  validated 1–32767, deduped/sorted, max 16 — one vendor call per selected
-  location (bounded concurrency 4, cached per location), merged with
-  partial/truncated propagation and global-auth abort.
+  from/to/groupBy/location + serialised attribution map + non-secret
+  fingerprint, success-only, single-flight, `?refresh=1` bypass, original
+  `fetchedAt` + `cached`). `from`/`to` are `YYYY-MM-DD` (blank = venue-local
+  current trading day, ordered, max **366** days; a range >31 days adds the
+  shared wide-range warning); repeated/unknown params are strict 400s.
+  `location` values are validated 1–32767, deduped/sorted, max 16 — one vendor
+  call per selected location (bounded concurrency 4, cached per location),
+  merged with partial/truncated propagation and global-auth abort. With no
+  explicit `location=` filter, non-location breakdowns auto-scope to the venue's
+  configured locations when they exclude at least one cached lookup location
+  (same per-location fan-out/cache/merge; budget does not apply here); location
+  rows keep the single unfiltered read + configured subset restriction. Every
+  read sends the venue's serialised master-group attribution map (#552) so
+  `location` filters/dimensions and every breakdown use attributed locations.
 - **Response states + honesty.** Expected states are 200 `{ state }`: `OK`,
   `NOT_CONFIGURED`, `SELECT_VENUE`, `AUTH_FAILED` (identity blocked or vendor
   401/403; includes `authFailed`/`vendorCode`), `ERROR` (contract drift); a
@@ -1398,11 +1469,20 @@ reports area beside the dashboard widgets. It is read-only and backed by
   `locationOptions` and scope location-grouped rows/totals when they exclude
   a lookup location (out-of-config rows dropped, totals recomputed from kept
   rows, adjustments omitted because a header residual cannot be attributed to
-  a location subset); a non-location breakdown with configured locations and
-  no filter warns that it counts every location on the source connection.
-  Shared SwiftPOS receivers use the source connection/settings and report
-  `sharedFrom`, while configured locations stay consumer-scoped. Nothing is
-  written to SwiftPOS or SwiftDOSnet; no schema change.
+  a location subset); non-location breakdowns auto-scope to the configured
+  locations by fan-out/merge when no `location=` filter is supplied and warn
+  that the breakdown is limited to the venue configured locations (the old
+  counts-every-location warning remains only when no configured scope applies).
+  The response adds `locationScope: { source: 'EXPLICIT' | 'CONFIGURED' | 'ALL',
+  locations }` and `masterGroupAttribution: { configured, applied, reason,
+  ignoredMasterGroupKeys? }`; when attribution is applied the page shows the
+  `SALES ATTRIBUTED BY MASTER GROUP` caption, omits adjustments as
+  unreconcilable, and on an old SwiftDOSnet build (missing echo) fails soft to
+  POS-location numbers with a visible not-applied warning; name-only stored keys
+  are ignored with a reason. Shared SwiftPOS receivers use the source
+  connection/settings and report `sharedFrom`, while configured locations and
+  the master-group map stay consumer-scoped (never the source venue's map).
+  Nothing is written to SwiftPOS or SwiftDOSnet; no schema change.
 - **Discrepancy audit (20 Dec backups, read-only throwaway restore in #541).**
   SwiftDOSnet `/api/analytics/sales` under-counted money taken: 1–20 Dec
   receipt-header `Sale_Total` **$311,374.00** (5,142 receipts) vs analytics

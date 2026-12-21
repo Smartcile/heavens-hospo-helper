@@ -320,6 +320,42 @@ describe('selectLocationSales', () => {
   })
 })
 
+describe('parseSalesSummaryResponse locationScope + masterGroupAttribution (#552)', () => {
+  it('parses additive scope and attribution metadata and omits malformed values', () => {
+    const parsed = parseSalesSummaryResponse(200, {
+      state: 'OK',
+      ...VIEW,
+      locationScope: { source: 'configured', locations: ['2', 1] },
+      masterGroupAttribution: {
+        configured: true,
+        applied: true,
+        reason: null,
+        ignoredMasterGroupKeys: ['FOOD', 'FOOD'],
+      },
+    })
+    expect(parsed.status).toBe('OK')
+    if (parsed.status !== 'OK') return
+    expect(parsed.view.locationScope).toEqual({ source: 'CONFIGURED', locations: [1, 2] })
+    expect(parsed.view.masterGroupAttribution).toEqual({
+      configured: true,
+      applied: true,
+      reason: null,
+      ignoredMasterGroupKeys: ['FOOD'],
+    })
+
+    const legacy = parseSalesSummaryResponse(200, {
+      state: 'OK',
+      ...VIEW,
+      locationScope: { source: 'NOPE', locations: [1] },
+      masterGroupAttribution: 'bad',
+    })
+    expect(legacy.status).toBe('OK')
+    if (legacy.status !== 'OK') return
+    expect(legacy.view.locationScope).toBeUndefined()
+    expect(legacy.view.masterGroupAttribution).toBeUndefined()
+  })
+})
+
 describe('parseSalesSummaryResponse location filter (#443)', () => {
   it('parses additive appliedLocations and omits it when empty', () => {
     const scoped = parseSalesSummaryResponse(200, {

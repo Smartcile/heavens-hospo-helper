@@ -58,14 +58,21 @@ import {
 import {
   mergeGroupedSalesCalls,
   parseLocationFilterParams,
+  resolveSwiftPosLocationScope,
   restrictGroupedSalesToLocations,
   type LocationCallFailure,
   type MergedGroupedSales,
 } from '@/lib/swiftpos-location-filter'
 import {
   venueConfiguredLocationIds,
+  venueMasterGroupLocationMap,
   venueSwiftPosLocations,
+  venueSwiftPosLookupLocations,
 } from '@/lib/swiftpos-location-filter.server'
+import {
+  buildMasterGroupAttributionStatus,
+  serialiseMasterGroupAttribution,
+} from '@/lib/swiftpos-master-groups'
 import { SWIFTPOS_REPORT_CONCURRENCY, mapWithConcurrency } from '@/lib/swiftpos-multi'
 import type {
   SwiftPosGroupedSalesRow,
@@ -240,12 +247,29 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
   }
 
   const fingerprint = resolved.context.fingerprint
-  // Configured venue locations only (#443): empty config = all lookup locations.
+  // Configured venue locations only (#443/#552): empty config = all lookup locations.
   const configuredLocationIds = venueConfiguredLocationIds(venue)
+  const lookupLocations = venueSwiftPosLookupLocations(venue)
+  // Effective scope (#552): explicit query locations win; otherwise configured
+  // locations auto-scope non-location reads when they exclude a cached lookup.
+  const locationScope = resolveSwiftPosLocationScope({
+    appliedLocations,
+    configuredIds: configuredLocationIds,
+    lookupLocations,
+  })
+  const locationScopeInfo = {
+    source: locationScope.source,
+    locations: locationScope.source === 'ALL' ? [] : locationScope.locations,
+  }
   const locationOptions = venueSwiftPosLocations(venue).map((option) => ({
     id: option.id,
     name: option.name,
   }))
+  // Consumer-scoped master-group attribution (#482/#552): numeric ids only are
+  // serialised to SwiftDOSnet's `attribute` scalar; name-only keys are ignored.
+  const masterGroupMap = venueMasterGroupLocationMap(venue)
+  const attribution = serialiseMasterGroupAttribution(masterGroupMap)
+  const attributeParam = attribution.param
 
   const runCachedGrouped = async (call: {
     query: Record<string, string | number | null>
@@ -254,7 +278,9 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
     const key = buildCacheKey({
       scope: 'swiftpos:sales-summary',
       venueId: venue.id,
-      query: call.query,
+      // The attribution map is part of the key: saving a mapping must not serve
+      // stale totals.
+      query: { ...call.query, ...(attributeParam ? { attribute: attributeParam } : {}) },
       fingerprint,
     })
     const loaded = await swiftPosSalesCache.getOrLoad(
@@ -272,21 +298,22 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
 
   const loadGrouped = async (call: {
     query: Record<string, string | number | null>
+    locations: readonly number[]
     run: (location: number | null) => Promise<SwiftPosLocationSalesResult>
   }): Promise<{
     result: SwiftPosLocationSalesResult | MergedGroupedSales | LocationCallFailure
     fetchedAt: number
     cached: boolean
   }> => {
-    if (appliedLocations.length === 0) {
+    if (call.locations.length === 0) {
       return runCachedGrouped({ query: call.query, run: () => call.run(null) })
     }
-    // One vendor call per selected location (cached per location so another
-    // selection reuses the per-location vendor read), capped at 4 concurrent
-    // calls and merged with partial / truncated propagation — one failed call
-    // is never a complete total.
+    // One vendor call per location (cached per location so another selection
+    // reuses the per-location vendor read), capped at 4 concurrent calls and
+    // merged with partial / truncated propagation — one failed call is never a
+    // complete total.
     const perLocation = await mapWithConcurrency(
-      appliedLocations,
+      call.locations,
       SWIFTPOS_REPORT_CONCURRENCY,
       async (location) => ({
         ...(await runCachedGrouped({
@@ -306,7 +333,17 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
 
   const locationLoad = loadGrouped({
     query: { date, groupBy: 'location' },
-    run: (location) => runSwiftPosLocationSales({ connection: linked, date, location }),
+    // Location-grouped reads keep the single unfiltered call plus the existing
+    // configured-locations post-filter; an explicit `location=` selection
+    // still fans out per location.
+    locations: appliedLocations,
+    run: (location) =>
+      runSwiftPosLocationSales({
+        connection: linked,
+        date,
+        location,
+        attribute: attributeParam,
+      }),
   })
 
   if (!paceRequested) {
@@ -314,6 +351,10 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
     const { result, fetchedAt } = loaded
     if (!result.ok) return failureEnvelope(base, result)
     const scoped = restrictGroupedSalesToLocations(result, configuredLocationIds)
+    const masterGroupAttribution = buildMasterGroupAttributionStatus({
+      map: masterGroupMap,
+      vendorConfirmed: result.attributionApplied === true,
+    })
     return {
       status: 200,
       body: {
@@ -324,6 +365,8 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
         rows: scoped.rows,
         totals: scoped.totals,
         locationOptions,
+        locationScope: locationScopeInfo,
+        masterGroupAttribution,
         truncated: scoped.truncated,
         partial: scoped.partial,
         complete: scoped.complete,
@@ -333,7 +376,16 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
 
   const hourLoad = loadGrouped({
     query: { date, groupBy: 'hour' },
-    run: (location) => runSwiftPosHourSales({ connection: linked, date, location }),
+    // Non-location reads are scoped to the effective locations (#552): explicit
+    // query filters win; otherwise the configured venue locations auto-apply.
+    locations: locationScope.locations,
+    run: (location) =>
+      runSwiftPosHourSales({
+        connection: linked,
+        date,
+        location,
+        attribute: attributeParam,
+      }),
   })
   // Service opening hours (#495): read-only and fail-soft — a DB hiccup falls
   // back to the legacy 24-hour trading-day pace instead of breaking the widget.
@@ -372,6 +424,9 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
   ])
   const locResult = locLoaded.result
   const hrResult = hrLoaded.result
+  const attributionChecks: boolean[] = []
+  if (locResult.ok) attributionChecks.push(locResult.attributionApplied === true)
+  if (hrResult.ok) attributionChecks.push(hrResult.attributionApplied === true)
 
   if (!locResult.ok && !hrResult.ok) {
     const primary =
@@ -439,12 +494,20 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
   if (budgetInfo.budgetAccess && budgetInfo.monthBudget) {
     const monthLoad = await loadGrouped({
       query: { date, from: monthFrom, to: date, groupBy: 'day' },
+      locations: locationScope.locations,
       run: (location) =>
-        runSwiftPosDaySales({ connection: linked, from: monthFrom, to: date, location }),
+        runSwiftPosDaySales({
+          connection: linked,
+          from: monthFrom,
+          to: date,
+          location,
+          attribute: attributeParam,
+        }),
     })
     todayCached = todayCached && monthLoad.cached
     const monthResult = monthLoad.result
     if (monthResult.ok) {
+      attributionChecks.push(monthResult.attributionApplied === true)
       monthSalesActual = Math.round(monthResult.totals.gross * 100) / 100
       monthSalesOk = true
       monthSalesPartial = monthResult.partial
@@ -517,6 +580,10 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
       : openHoursMode === 'CLOSED'
         ? { date, start: tradingDayStart, label: swiftPosClosedTradingDayCaption(date) }
         : base.tradingDay
+  const masterGroupAttribution = buildMasterGroupAttributionStatus({
+    map: masterGroupMap,
+    vendorConfirmed: attributionChecks.length > 0 && attributionChecks.every(Boolean),
+  })
 
   return {
     status: 200,
@@ -529,6 +596,8 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
       rows,
       totals,
       locationOptions,
+      locationScope: locationScopeInfo,
+      masterGroupAttribution,
       truncated,
       partial,
       complete,
@@ -670,6 +739,7 @@ export async function GET(req: NextRequest) {
       ...SWIFTPOS_CONSUMER_SELECT,
       swiftPosLastCheck: true,
       swiftPosLocationIds: true,
+      swiftPosMasterGroupLocationMap: true,
     },
   })
   if (!venue) return json({ error: 'Venue not found' }, 404)

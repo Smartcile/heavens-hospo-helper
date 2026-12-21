@@ -48,6 +48,9 @@ export interface SwiftPosGroupedSalesAdjustments {
   gst: number
 }
 
+/** Vendor echo value when master-group attributed-location mode is active (#552). */
+export const SWIFTPOS_GROUPED_ATTRIBUTION_MASTERGROUP = 'mastergroup'
+
 export interface SwiftPosGroupedSalesReport {
   groupBy: string
   rows: SwiftPosGroupedSalesRow[]
@@ -55,9 +58,23 @@ export interface SwiftPosGroupedSalesReport {
   totals: SwiftPosGroupedSalesTotals | null
   /** Additive header residual; null/absent must keep working (older builds). */
   adjustments: SwiftPosGroupedSalesAdjustments | null
+  /**
+   * Additive #552 echo (`attribution: "mastergroup"`) when the vendor applied
+   * the caller-supplied `attribute` map; null/absent when no map was sent or an
+   * older build ignored the parameter (fail-soft signal).
+   */
+  attribution: string | null
   truncated: boolean
   /** True when the response `groupBy` is missing or differs from requested. */
   groupByMismatch: boolean
+}
+
+/** True only for the SwiftDOSnet `attribution: "mastergroup"` echo. */
+export function isMasterGroupAttributionEcho(value: unknown): boolean {
+  return (
+    typeof value === 'string' &&
+    value.trim().toLowerCase() === SWIFTPOS_GROUPED_ATTRIBUTION_MASTERGROUP
+  )
 }
 
 function num(v: unknown): number {
@@ -209,11 +226,13 @@ export function parseGroupedSales(
   }
   const groupBy = str(pick(o, 'groupBy', 'GroupBy')).toLowerCase()
   const requested = requestedGroupBy.trim().toLowerCase()
+  const attribution = str(pick(o, 'attribution', 'Attribution')).toLowerCase()
   return {
     groupBy,
     rows,
     totals: parseGroupedTotals(pick(o, 'totals', 'Totals')),
     adjustments: parseGroupedAdjustments(pick(o, 'adjustments', 'Adjustments')),
+    attribution: attribution || null,
     truncated: parseTruncated(
       pick(o, 'truncated', 'Truncated'),
       rowList.length,

@@ -867,7 +867,14 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   summary cards (gross GST incl / net / GST / receipts / avg / qty), share-%
   table, inline-SVG chart, COMPLETE/PARTIAL/TRUNCATED + fetched caption,
   warnings, a **RECONCILE** view (day / location / tender-media totals from the
-  same endpoint) and **HOW THESE NUMBERS WORK** caveats. Additive header
+  same endpoint) and **HOW THESE NUMBERS WORK** caveats. Without an explicit
+  `location=` filter every breakdown auto-scopes to the venue's configured
+  SwiftPOS locations (per-location fan-out/merge), and the venue's master-group
+  attribution map is sent to SwiftDOSnet (`attribute=<masterGroupId>:<locationId>`)
+  so location, day/hour/week/month and every dimension count attributed
+  locations; applying the map shows a caption and omits header adjustments,
+  while an old SwiftDOSnet build fails soft to POS-location numbers with a
+  visible not-applied note. Additive header
   adjustments from SwiftDOSnet #84 (`adjustments: { gross, net, gst }`, Tips
   Held + rounding; `totals.gross + adjustments.gross = receipt header /
   tender total`) display when present; older builds stay supported and say
@@ -909,7 +916,10 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   SERVICES. The trading-day date key/scheduled pull boundary stays
   `Venue.swiftPosTradingDayStart` (shown alongside services when they differ),
   the hourly chart shades the open hours, and vendor `from`/`to` reads stay
-  date-only. No schema change. The widget links to the reports area
+  date-only. Without an explicit `location=` filter the hourly and month-to-date
+  day reads auto-scope to the venue's configured SwiftPOS locations (per-location
+  fan-out/merge, budget stays venue-wide) and apply the venue's master-group
+  attribution map (#552). No schema change. The widget links to the reports area
   (`SALES REPORT →` → `/admin/sales`), where #84 also reconciles header
   adjustments / tips.
 - **Master group attribution** — Settings → SWIFT POS → SALES → **VENUE
@@ -918,10 +928,15 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   to the venue location that owns them, saved as the consumer-scoped
   `Venue.swiftPosMasterGroupLocationMap` (additive `prisma db push`). A master
   group can belong to one location only; unknown saved keys stay and render
-  `UNKNOWN MASTER GROUP`; unmapped groups fall back to the receipt's POS
-  location. **Storage/editor only for now** — counting switches over when
-  SwiftDOSnet ships attributed-location support on `/api/analytics/sales`;
-  covers, clocks and dockets stay POS-location.
+  `UNKNOWN MASTER GROUP`; unmapped groups (and no-group / name-only-key items)
+  fall back to the receipt's POS location. **Wired to sales since #552:** the
+  numeric map is sent to SwiftDOSnet's `attribute` param on the dashboard sales
+  widgets and `/admin/sales` (every breakdown), which attribute lines to the
+  owning location; mixed-group receipts count in each bucket (bucket receipts
+  may sum above venue-distinct receipts), attributed mode omits header
+  adjustments, and an old SwiftDOSnet build without the echo fails soft to
+  POS-location numbers with a visible note. Covers, clocks, dockets, sales
+  pull/runs and meeting metrics stay POS-location; budgets stay venue-wide.
 - **STAFF SYNC** — pull the POS clerks and LINK them to staff (setting
   `Staff.swiftPosId`, and the worker PIN from the clerk id when the staff has no
   PIN) or CREATE a floor profile (clerk number as the PIN). A daily 07:00

@@ -12,6 +12,7 @@ import {
   swiftPosFailureResponse,
 } from '@/lib/swiftpos.server'
 import {
+  isMasterGroupAttributionEcho,
   summariseGroupedSales,
   type SwiftPosGroupedSalesAdjustments,
   type SwiftPosGroupedSalesReport,
@@ -28,6 +29,8 @@ export interface SwiftPosLocationSalesSuccess {
   totalsSource: 'VENDOR' | 'ROWS'
   /** Additive header residual (#84); null when the vendor omitted it. */
   adjustments?: SwiftPosGroupedSalesAdjustments | null
+  /** True when the vendor echoed `attribution: "mastergroup"` (#552). */
+  attributionApplied: boolean
   truncated: boolean
   partial: boolean
   complete: boolean
@@ -54,15 +57,19 @@ export async function runSwiftPosGroupedSales(options: {
   groupBy: string
   /** Optional single SwiftPOS `Location_Number` filter (#443). */
   location?: number | null
+  /** Optional master-group attributed-location map (`id:loc,...`, #552). */
+  attribute?: string | null
 }): Promise<SwiftPosLocationSalesResult> {
   const startedAt = Date.now()
   let parsed: SwiftPosGroupedSalesReport
+  const attribute = typeof options.attribute === 'string' ? options.attribute.trim() : ''
   try {
     parsed = await fetchGroupedSales(options.connection, {
       groupBy: options.groupBy,
       from: options.from,
       to: options.to,
       ...(options.location != null ? { location: options.location } : {}),
+      ...(attribute ? { attribute } : {}),
     })
   } catch (error) {
     if (isSwiftPosAuthFailure(error)) {
@@ -87,12 +94,16 @@ export async function runSwiftPosGroupedSales(options: {
   }
 
   const summary = summariseGroupedSales(parsed)
+  const attributionApplied = isMasterGroupAttributionEcho(parsed.attribution)
   return {
     ok: true,
     rows: parsed.rows,
     totals: summary.totals,
     totalsSource: summary.totalsSource,
-    adjustments: parsed.adjustments ?? null,
+    // Attributed-location mode cannot split the header residual by master
+    // group (SwiftDOSnet #92 returns `adjustments: null`); never surface one.
+    adjustments: attributionApplied ? null : (parsed.adjustments ?? null),
+    attributionApplied,
     truncated: parsed.truncated,
     partial: summary.partial,
     complete: summary.complete,
@@ -112,6 +123,7 @@ export async function runSwiftPosLocationSales(options: {
   date: string
   /** Optional single SwiftPOS `Location_Number` filter (#443). */
   location?: number | null
+  attribute?: string | null
 }): Promise<SwiftPosLocationSalesResult> {
   return runSwiftPosGroupedSales({
     connection: options.connection,
@@ -119,6 +131,7 @@ export async function runSwiftPosLocationSales(options: {
     from: options.date,
     to: options.date,
     location: options.location ?? null,
+    attribute: options.attribute ?? null,
   })
 }
 
@@ -132,6 +145,7 @@ export async function runSwiftPosHourSales(options: {
   connection: SwiftPosConnection
   date: string
   location?: number | null
+  attribute?: string | null
 }): Promise<SwiftPosLocationSalesResult> {
   return runSwiftPosGroupedSales({
     connection: options.connection,
@@ -139,6 +153,7 @@ export async function runSwiftPosHourSales(options: {
     from: options.date,
     to: options.date,
     location: options.location ?? null,
+    attribute: options.attribute ?? null,
   })
 }
 
@@ -153,6 +168,7 @@ export async function runSwiftPosDaySales(options: {
   from: string
   to: string
   location?: number | null
+  attribute?: string | null
 }): Promise<SwiftPosLocationSalesResult> {
   return runSwiftPosGroupedSales({
     connection: options.connection,
@@ -160,6 +176,7 @@ export async function runSwiftPosDaySales(options: {
     from: options.from,
     to: options.to,
     location: options.location ?? null,
+    attribute: options.attribute ?? null,
   })
 }
 

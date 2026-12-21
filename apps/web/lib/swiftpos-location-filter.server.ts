@@ -45,10 +45,10 @@ export function venueSwiftPosLocations(venue: {
 }
 
 /**
- * The venue's SwiftPOS master-group → location attribution map (#482),
+ * The venue's SwiftPOS master-group → location attribution map (#482/#552),
  * normalised. Consumer-scoped like the configured location ids; empty when
- * unset. Stored for the upcoming attributed-location reads — sales counts do
- * not use it yet.
+ * unset. Sales widgets/report serialise its numeric keys to SwiftDOSnet's
+ * `attribute` scalar; covers/clocks/dockets stay POS-location.
  */
 export function venueMasterGroupLocationMap(venue: {
   swiftPosMasterGroupLocationMap?: unknown

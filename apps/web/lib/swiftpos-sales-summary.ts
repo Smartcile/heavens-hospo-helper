@@ -15,7 +15,15 @@ import {
   parseSalesPacePayload,
   type SalesPacePayload,
 } from './sales-pace'
-import { normaliseAppliedLocationIds } from './swiftpos-location-filter'
+import {
+  normaliseAppliedLocationIds,
+  type SwiftPosLocationScopeInfo,
+  type SwiftPosLocationScopeSource,
+} from './swiftpos-location-filter'
+import {
+  normaliseMasterGroupAttributionStatus,
+  type MasterGroupAttributionStatus,
+} from './swiftpos-master-groups'
 import {
   allVenuesComplete,
   allVenuesPartial,
@@ -69,6 +77,10 @@ export interface SwiftPosSalesSummaryView {
   complete: boolean
   /** Sorted SwiftPOS Location_Number ids applied by the server (#443); empty = all. */
   appliedLocations?: number[]
+  /** Effective location scope (#552): explicit filter, configured auto-scope, or ALL. */
+  locationScope?: SwiftPosLocationScopeInfo
+  /** Additive master-group attribution metadata (#552); absent on older servers. */
+  masterGroupAttribution?: MasterGroupAttributionStatus
   /** Additive pace/hourly/budget block returned only when requested with `?pace=1` (#370). */
   pace?: SalesPacePayload
 }
@@ -214,6 +226,18 @@ function normaliseLocationOptions(raw: unknown): SwiftPosLocationOption[] {
   return options
 }
 
+function normaliseLocationScope(raw: unknown): SwiftPosLocationScopeInfo | null {
+  if (!isRecord(raw)) return null
+  const sourceText = text(raw.source).toUpperCase()
+  const source: SwiftPosLocationScopeSource | null =
+    sourceText === 'EXPLICIT' || sourceText === 'CONFIGURED' || sourceText === 'ALL'
+      ? sourceText
+      : null
+  if (!source) return null
+  const locations = normaliseAppliedLocationIds(raw.locations)
+  return { source, locations: source === 'ALL' ? [] : locations }
+}
+
 function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
   const date = text(o.date)
   const tradingDayRaw = isRecord(o.tradingDay) ? o.tradingDay : {}
@@ -224,6 +248,8 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
   }
   const pace = parseSalesPacePayload(o.pace)
   const appliedLocations = normaliseAppliedLocationIds(o.appliedLocations)
+  const locationScope = normaliseLocationScope(o.locationScope)
+  const masterGroupAttribution = normaliseMasterGroupAttributionStatus(o.masterGroupAttribution)
   return {
     venueId: text(o.venueId),
     venueName: text(o.venueName),
@@ -240,6 +266,8 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
     partial: o.partial === true,
     complete: o.complete === true,
     ...(appliedLocations.length > 0 ? { appliedLocations } : {}),
+    ...(locationScope ? { locationScope } : {}),
+    ...(masterGroupAttribution ? { masterGroupAttribution } : {}),
     ...(pace ? { pace } : {}),
   }
 }

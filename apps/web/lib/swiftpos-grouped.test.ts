@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  isMasterGroupAttributionEcho,
   parseGroupedSales,
   sumGroupedSalesAdjustments,
   sumGroupedSalesRows,
@@ -197,6 +198,22 @@ describe('parseGroupedSales', () => {
       )
       expect(parsed.adjustments).toBeNull()
     }
+  })
+
+  it('parses the additive attribution echo and leaves it null when absent (#552)', () => {
+    expect(
+      parseGroupedSales({ groupBy: 'location', rows: [], attribution: 'mastergroup' }, 'location')
+        .attribution,
+    ).toBe('mastergroup')
+    expect(
+      parseGroupedSales({ groupBy: 'location', rows: [], Attribution: 'MASTERGROUP' }, 'location')
+        .attribution,
+    ).toBe('mastergroup')
+    expect(parseGroupedSales({ groupBy: 'location', rows: [] }, 'location').attribution).toBeNull()
+    expect(isMasterGroupAttributionEcho('mastergroup')).toBe(true)
+    expect(isMasterGroupAttributionEcho(' MASTERGROUP ')).toBe(true)
+    expect(isMasterGroupAttributionEcho(null)).toBe(false)
+    expect(isMasterGroupAttributionEcho('other')).toBe(false)
   })
 
   it('returns null totals and empty rows for junk input', () => {

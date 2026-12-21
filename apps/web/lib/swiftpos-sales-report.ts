@@ -18,6 +18,12 @@ import type {
   SwiftPosGroupedSalesRow,
   SwiftPosGroupedSalesTotals,
 } from './swiftpos-grouped'
+import {
+  normaliseAppliedLocationIds,
+  type SwiftPosLocationScopeInfo,
+  type SwiftPosLocationScopeSource,
+} from './swiftpos-location-filter'
+import type { MasterGroupAttributionStatus } from './swiftpos-master-groups'
 
 /** The vendor's `/api/analytics/sales` `groupBy` whitelist (SwiftDOSnet §5.2). */
 export const SWIFTPOS_SALES_REPORT_GROUPS = [
@@ -211,6 +217,12 @@ export interface SalesReportWarningOptions {
   hasUnscopedConfiguredLocations?: boolean
   /** True when location rows/totals were restricted to configured locations. */
   locationSubsetRestricted?: boolean
+  /**
+   * True when the venue configured locations auto-scoped this non-location
+   * read (#552) — replaces the "counts every location" warning with a scoped
+   * notice.
+   */
+  configuredScopeApplied?: boolean
 }
 
 export function salesReportWarnings(options: SalesReportWarningOptions): string[] {
@@ -224,7 +236,9 @@ export function salesReportWarnings(options: SalesReportWarningOptions): string[
     options.hasUnscopedConfiguredLocations !== false
   ) {
     warnings.push(
-      `VENUE LOCATIONS CONFIGURED (${options.configuredLocationCount}) — NO LOCATION FILTER SELECTED; THIS ${options.groupBy.toUpperCase()} BREAKDOWN COUNTS EVERY LOCATION ON THE SWIFTPOS CONNECTION.`,
+      options.configuredScopeApplied
+        ? `VENUE LOCATIONS CONFIGURED (${options.configuredLocationCount}) — NO LOCATION FILTER SELECTED; THIS ${options.groupBy.toUpperCase()} BREAKDOWN IS LIMITED TO THE VENUE CONFIGURED LOCATIONS.`
+        : `VENUE LOCATIONS CONFIGURED (${options.configuredLocationCount}) — NO LOCATION FILTER SELECTED; THIS ${options.groupBy.toUpperCase()} BREAKDOWN COUNTS EVERY LOCATION ON THE SWIFTPOS CONNECTION.`,
     )
   }
   if (options.locationSubsetRestricted) {
@@ -262,6 +276,10 @@ export interface SalesReportView {
   tradingDay: SalesReportTradingDay
   locationOptions: SalesReportLocationOption[]
   appliedLocations: number[]
+  /** Effective location scope (#552): explicit filter, auto-applied configured locations, or ALL. */
+  locationScope?: SwiftPosLocationScopeInfo
+  /** Additive master-group attribution metadata (#552). */
+  masterGroupAttribution?: MasterGroupAttributionStatus
   filter?: { locations: number[] }
   rows: SwiftPosGroupedSalesRow[]
   totals: SwiftPosGroupedSalesTotals
@@ -335,6 +353,38 @@ export function salesReportRowLabel(
   const option = locationOptions?.find((entry) => entry.id === row.key)
   if (option?.name.trim()) return option.name.trim()
   return row.key.trim() || '—'
+}
+
+/** Tolerant client parse of the additive `locationScope` metadata (#552). */
+export function normaliseSalesReportLocationScope(
+  raw: unknown,
+): SwiftPosLocationScopeInfo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  const sourceText = typeof o.source === 'string' ? o.source.trim().toUpperCase() : ''
+  const source: SwiftPosLocationScopeSource | null =
+    sourceText === 'EXPLICIT' || sourceText === 'CONFIGURED' || sourceText === 'ALL'
+      ? sourceText
+      : null
+  if (!source) return null
+  const locations = normaliseAppliedLocationIds(o.locations)
+  return { source, locations: source === 'ALL' ? [] : locations }
+}
+
+/**
+ * Locations that scope the report's numbers: the server's effective scope
+ * (`locationScope`) when present, else the explicit `appliedLocations` for
+ * older payloads. ALL scope → `[]` (renders `ALL LOCATIONS`).
+ */
+export function salesReportScopeLocationIds(
+  view: Pick<SalesReportView, 'locationScope' | 'appliedLocations'>,
+): string[] {
+  if (view.locationScope) {
+    return view.locationScope.source === 'ALL'
+      ? []
+      : view.locationScope.locations.map((id) => String(id))
+  }
+  return view.appliedLocations.map((id) => String(id))
 }
 
 export type SalesReportStatus = 'COMPLETE' | 'PARTIAL' | 'TRUNCATED'

@@ -185,6 +185,50 @@ describe('SalesReportClient — report states, chart and explainer', () => {
     expect(screen.getByText(/TOTALS\.GROSS \+ ADJUSTMENTS\.GROSS = RECEIPT HEADER \/ TENDER TOTAL/)).toBeTruthy()
   })
 
+  it('shows configured-location scope, master-group attribution caption and the attributed-no-adjustments caveat (#552)', async () => {
+    setupFetch({
+      body: view({
+        locationScope: { source: 'CONFIGURED', locations: [1] },
+        locationOptions: [{ id: '1', name: 'AKARANA EATERY' }],
+        masterGroupAttribution: { configured: true, applied: true, reason: null },
+        adjustments: null,
+      }),
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    expect(screen.getByText('SCOPE AKARANA EATERY')).toBeTruthy()
+    expect(screen.getByText('SALES ATTRIBUTED BY MASTER GROUP')).toBeTruthy()
+    expect(
+      screen.getByText(
+        /HEADER ADJUSTMENTS CANNOT BE RECONCILED WHILE SALES ARE ATTRIBUTED BY MASTER GROUP/,
+      ),
+    ).toBeTruthy()
+    expect(screen.queryByText(/THIS SWIFTDOSNET BUILD CANNOT RECONCILE/)).toBeNull()
+  })
+
+  it('shows a visible not-applied note when the vendor ignores the attribution map (#552)', async () => {
+    setupFetch({
+      body: view({
+        masterGroupAttribution: {
+          configured: true,
+          applied: false,
+          reason:
+            'SWIFTDOSNET DID NOT CONFIRM MASTER-GROUP ATTRIBUTION — AN OLD BUILD IGNORES THE ATTRIBUTE PARAMETER; SHOWING POS-LOCATION SALES.',
+        },
+      }),
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    expect(
+      screen.getByText(
+        'MASTER GROUP ATTRIBUTION NOT APPLIED — SWIFTDOSNET DID NOT CONFIRM MASTER-GROUP ATTRIBUTION — AN OLD BUILD IGNORES THE ATTRIBUTE PARAMETER; SHOWING POS-LOCATION SALES.',
+      ),
+    ).toBeTruthy()
+    expect(screen.queryByText('SALES ATTRIBUTED BY MASTER GROUP')).toBeNull()
+  })
+
   it('uses venue-aware presets, custom dates, groupBy and repeated location params in the request URL', async () => {
     const fetchMock = setupFetch((url) => ({
       body: view({
