@@ -30,6 +30,7 @@ interface CustomerDetail {
   }
   counts: { bookings: number; orders: number; events: number; memberships: number }
   canEdit: boolean
+  canCelebrate?: boolean
   timeline: {
     bookings: Array<{
       id: string
@@ -356,6 +357,7 @@ export function CustomerDrawer({
 
   const counts = detail?.counts
   const canEdit = Boolean(detail?.canEdit)
+  const canCelebrate = Boolean(detail?.canCelebrate)
   const hidden = Boolean(detail?.customer.hidden)
 
   return (
@@ -390,19 +392,27 @@ export function CustomerDrawer({
                   {counts.bookings} BOOKINGS · {counts.orders} ORDERS · {counts.events} EVENTS · {counts.memberships} MEMBERSHIPS
                 </div>
               )}
-              {canEdit && (
+              {(canEdit || canCelebrate) && (
                 <div className="flex flex-wrap gap-2 pt-2">
                   {!hidden && (
                     <>
-                      <Button size="sm" variant="ghost" onClick={() => setEditOpen((v) => !v)}>EDIT</Button>
-                      <Button size="sm" variant="ghost" onClick={() => setCelebrateOpen(true)}>CELEBRATION CARD</Button>
-                      <Button size="sm" variant="ghost" onClick={() => void openMergePicker()}>MERGE INTO…</Button>
-                      <Button size="sm" variant="danger" onClick={() => setConfirmHide(true)} disabled={busy !== ''}>
-                        HIDE
-                      </Button>
+                      {canEdit && (
+                        <Button size="sm" variant="ghost" onClick={() => setEditOpen((v) => !v)}>EDIT</Button>
+                      )}
+                      {canCelebrate && (
+                        <Button size="sm" variant="ghost" onClick={() => setCelebrateOpen(true)}>CELEBRATION CARD</Button>
+                      )}
+                      {canEdit && (
+                        <>
+                          <Button size="sm" variant="ghost" onClick={() => void openMergePicker()}>MERGE INTO…</Button>
+                          <Button size="sm" variant="danger" onClick={() => setConfirmHide(true)} disabled={busy !== ''}>
+                            HIDE
+                          </Button>
+                        </>
+                      )}
                     </>
                   )}
-                  {hidden && (
+                  {hidden && canEdit && (
                     <Button size="sm" variant="ghost" onClick={() => void restore()} loading={busy === 'restore'}>
                       RESTORE
                     </Button>

@@ -247,6 +247,36 @@ describe('EventBuilder', () => {
     })
   })
 
+  it('hides the celebration card entry when the venue lacks gift-card view', () => {
+    render(
+      <EventBuilder
+        event={EVENT}
+        venueId="v1"
+        refs={REFS}
+        canCelebrate={false}
+        onBack={() => {}}
+        onSaved={() => {}}
+      />,
+    )
+    expect(screen.queryByText('CELEBRATION CARD')).toBeNull()
+    expect(screen.getByText('FULL BEO')).toBeTruthy()
+  })
+
+  it('uses the event owner venue for the celebration subject on a cross-venue deep link', () => {
+    render(
+      <EventBuilder
+        event={{ ...EVENT, venueId: 'v2' }}
+        venueId="v1"
+        refs={REFS}
+        onBack={() => {}}
+        onSaved={() => {}}
+      />,
+    )
+    fireEvent.click(screen.getByText('CELEBRATION CARD'))
+    const open = celebrationMocks.calls.find((c) => c.isOpen === true)
+    expect(open?.subject).toMatchObject({ type: 'EVENT', id: 'e1', venueId: 'v2' })
+  })
+
   it('shows the activity log including an LLM_PASTE entry', () => {
     renderBuilder()
     expect(screen.getByTestId('event-history')).toBeTruthy()

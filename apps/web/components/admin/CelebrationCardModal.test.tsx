@@ -54,8 +54,11 @@ const CARDS = [
 
 const previewBodies: Record<string, unknown>[] = []
 const issueBodies: Record<string, unknown>[] = []
+const issueUrls: string[] = []
 let failPreview: string | null = null
 let failIssue: string | null = null
+const originalUrlCreate = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+const originalUrlRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
 
 const jsonResponse = (data: unknown, ok = true, status = ok ? 200 : 400) =>
   ({ ok, status, json: async () => data } as Response)
@@ -68,6 +71,7 @@ beforeEach(() => {
   mocks.docCalls.length = 0
   previewBodies.length = 0
   issueBodies.length = 0
+  issueUrls.length = 0
   failPreview = null
   failIssue = null
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -96,8 +100,9 @@ beforeEach(() => {
       if (failPreview) return jsonResponse({ error: failPreview }, false, 422)
       return pdfResponse()
     }
-    if (url === '/api/admin/gift-cards/issue-next' && method === 'POST') {
+    if (url.startsWith('/api/admin/gift-cards/issue-next') && method === 'POST') {
       const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      issueUrls.push(url)
       issueBodies.push(body)
       if (failIssue) return jsonResponse({ error: failIssue }, false, 400)
       return jsonResponse(
@@ -118,6 +123,10 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  if (originalUrlCreate) Object.defineProperty(URL, 'createObjectURL', originalUrlCreate)
+  else Reflect.deleteProperty(URL, 'createObjectURL')
+  if (originalUrlRevoke) Object.defineProperty(URL, 'revokeObjectURL', originalUrlRevoke)
+  else Reflect.deleteProperty(URL, 'revokeObjectURL')
 })
 
 function renderModal(subject: CelebrationCardSubject | null = CUSTOMER, onClose = () => {}) {
@@ -195,6 +204,7 @@ describe('CelebrationCardModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'ISSUE NEW + ATTACH' }))
 
     await waitFor(() => expect(issueBodies).toHaveLength(1))
+    expect(issueUrls).toEqual(['/api/admin/gift-cards/issue-next?venueId=v1'])
     expect(issueBodies[0]).toEqual({
       amount: 100,
       customerName: 'Sue Lane',
@@ -206,6 +216,35 @@ describe('CelebrationCardModal', () => {
     const select = (await screen.findByLabelText('Voucher')) as HTMLSelectElement
     expect(select.value).toBe('g-new')
     await waitFor(() => expect(previewBodies.at(-1)?.voucherId).toBe('g-new'), { timeout: 2500 })
+  })
+
+  it('selecting BUILT-IN A5 DEFAULT sends the builtin sentinel, not the saved default id', async () => {
+    renderModal()
+    await waitForPreviewCount(1)
+
+    const select = screen.getByLabelText('Print profile') as HTMLSelectElement
+    expect(select.value).toBe('p1') // saved venue default initially selected
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['builtin', 'p1'])
+    expect(Array.from(select.options)[0].textContent).toBe('BUILT-IN A5 DEFAULT')
+
+    fireEvent.change(select, { target: { value: 'builtin' } })
+    await waitFor(() => expect(previewBodies.at(-1)?.profileId).toBe('builtin'), { timeout: 2500 })
+  })
+
+  it('releases the preview blob URL on unmount', async () => {
+    const view = renderModal()
+    await waitFor(() => expect(mocks.canvasCalls.length).toBeGreaterThanOrEqual(1), { timeout: 2500 })
+    view.unmount()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:celebration-preview')
+  })
+
+  it('issues a new voucher into the subject venue even when it differs from the active cookie', async () => {
+    renderModal({ ...CUSTOMER, venueId: 'v2' })
+    await waitForPreviewCount(1)
+    fireEvent.change(screen.getByLabelText('Voucher option'), { target: { value: 'ISSUE_NEW' } })
+    fireEvent.change(screen.getByLabelText('New voucher amount'), { target: { value: '25' } })
+    fireEvent.click(screen.getByRole('button', { name: 'ISSUE NEW + ATTACH' }))
+    await waitFor(() => expect(issueUrls).toEqual(['/api/admin/gift-cards/issue-next?venueId=v2']))
   })
 
   it('opens the in-app PdfDocumentView for print/share/download and returns on back', async () => {

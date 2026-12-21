@@ -13,6 +13,7 @@ import {
 import { renderCelebrationCardPdf } from '@/lib/celebration-card-pdf'
 import { loadPrintImage } from '@/lib/print-media.server'
 import {
+  BUILTIN_PRINT_PROFILE_ID,
   DEFAULT_PRINT_PROFILE,
   parsePrintProfileDraft,
   type PrintProfileSpec,
@@ -95,12 +96,18 @@ export async function POST(req: NextRequest) {
   }
   const recipientName = input.recipientName || defaultRecipient || 'GUEST'
 
-  const profileRow = await prisma.printProfile.findFirst({
-    where: input.profileId
-      ? { id: input.profileId, venueId: scoped.venueId, deletedAt: null }
-      : { venueId: scoped.venueId, isDefault: true, deletedAt: null },
-  })
-  if (input.profileId && !profileRow) {
+  // `builtin` always selects DEFAULT_PRINT_PROFILE (even when a saved venue
+  // default exists); omitted/empty still resolves the saved default, falling
+  // back to the built-in profile when the venue has none.
+  const builtinOnly = input.profileId === BUILTIN_PRINT_PROFILE_ID
+  const profileRow = builtinOnly
+    ? null
+    : await prisma.printProfile.findFirst({
+        where: input.profileId
+          ? { id: input.profileId, venueId: scoped.venueId, deletedAt: null }
+          : { venueId: scoped.venueId, isDefault: true, deletedAt: null },
+      })
+  if (!builtinOnly && input.profileId && !profileRow) {
     return NextResponse.json({ error: 'Print profile not found' }, { status: 404 })
   }
 

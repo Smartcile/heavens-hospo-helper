@@ -64,6 +64,9 @@ export interface EventHistoryEntry {
 
 export interface EventDetail {
   id: string
+  /** Owner venue of the event (API returns the scalar); may differ from the
+   *  active venue for a cross-venue ADMIN deep link. */
+  venueId?: string
   name: string
   eventType: string | null
   status: string
@@ -201,6 +204,7 @@ export function EventBuilder({
   menuDataAvailable,
   refs,
   library = BEO_BLOCKS,
+  canCelebrate = true,
   onBack,
   onSaved,
 }: {
@@ -208,6 +212,8 @@ export function EventBuilder({
   venueId: string
   /** Venue timezone for the lead-time "today" (falls back to device-local). */
   venueTimezone?: string | null
+  /** Server-computed capability (events view + performance.giftcards.view). */
+  canCelebrate?: boolean
   /**
    * Whether the menu list actually loaded. `true` = a bound menu missing from
    * it is purged; `false` = menu data is unavailable (do not claim purged).
@@ -805,13 +811,15 @@ export function EventBuilder({
               ATTACHED BEO
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setCelebrateOpen(true)}
-            className="font-mono text-xs uppercase tracking-wider border border-grey-mid text-white px-2 py-1 hover:border-white transition-colors"
-          >
-            CELEBRATION CARD
-          </button>
+          {canCelebrate && (
+            <button
+              type="button"
+              onClick={() => setCelebrateOpen(true)}
+              className="font-mono text-xs uppercase tracking-wider border border-grey-mid text-white px-2 py-1 hover:border-white transition-colors"
+            >
+              CELEBRATION CARD
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1033,7 +1041,7 @@ export function EventBuilder({
         subject={{
           type: 'EVENT',
           id: event.id,
-          venueId,
+          venueId: event.venueId || venueId,
           name: draft.name,
           contactName: draft.contactName,
           email: draft.contactEmail,

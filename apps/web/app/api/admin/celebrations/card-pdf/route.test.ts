@@ -307,6 +307,60 @@ describe('POST /api/admin/celebrations/card-pdf', () => {
     )
   })
 
+  it('omitted/empty profileId still resolves the venue saved default', async () => {
+    mocks.prisma.printProfile.findFirst.mockResolvedValue({
+      ...PROFILE,
+      paper: 'A4',
+      stubSide: 'RIGHT',
+      stubRatio: 0.25,
+    })
+    const omitted = await POST(request(baseBody(), '?venueId=v1'))
+    expect(omitted.status).toBe(200)
+    expect(mocks.renderCelebrationCardPdf).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        profile: expect.objectContaining({ paper: 'A4', stubSide: 'RIGHT', stubRatio: 0.25 }),
+      }),
+    )
+
+    const empty = await POST(request(baseBody({ profileId: '' }), '?venueId=v1'))
+    expect(empty.status).toBe(200)
+    expect(mocks.prisma.printProfile.findFirst).toHaveBeenCalledWith({
+      where: { venueId: 'v1', isDefault: true, deletedAt: null },
+    })
+    expect(mocks.renderCelebrationCardPdf).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        profile: expect.objectContaining({ paper: 'A4', stubSide: 'RIGHT', stubRatio: 0.25 }),
+      }),
+    )
+  })
+
+  it('explicit profileId=builtin renders the built-in A5 default even when a saved default exists', async () => {
+    // A saved venue default exists with different geometry; it must NOT be used.
+    mocks.prisma.printProfile.findFirst.mockResolvedValue({
+      ...PROFILE,
+      paper: 'A4',
+      orientation: 'PORTRAIT',
+      stubSide: 'RIGHT',
+      stubRatio: 0.25,
+      remainderKind: 'MESSAGE',
+    })
+    const res = await POST(request(baseBody({ profileId: 'builtin' }), '?venueId=v1'))
+    expect(res.status).toBe(200)
+    expect(mocks.prisma.printProfile.findFirst).not.toHaveBeenCalled()
+    expect(mocks.renderCelebrationCardPdf).toHaveBeenCalledWith(
+      expect.objectContaining({
+        profile: expect.objectContaining({
+          name: 'A5 VOUCHER',
+          paper: 'A5',
+          orientation: 'LANDSCAPE',
+          marginMm: 8,
+          stubRatio: 0.3,
+          stubSide: 'LEFT',
+        }),
+      }),
+    )
+  })
+
   it('validates an existing voucher (venue scope + ISSUED/SENT) and never mutates or issues anything', async () => {
     const card = { ...CARD }
     const before = JSON.stringify(card)

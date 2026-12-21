@@ -14,6 +14,7 @@ import {
   type CelebrationOccasion,
   type CelebrationSubjectType,
 } from '@/lib/celebration-card'
+import { BUILTIN_PRINT_PROFILE_ID } from '@/lib/print-profiles'
 
 export interface CelebrationCardSubject {
   type: CelebrationSubjectType
@@ -41,6 +42,13 @@ interface VoucherOption {
 }
 
 type VoucherMode = 'NONE' | 'EXISTING' | 'ISSUE_NEW'
+
+function releaseBlobUrl(url: string | null | undefined): void {
+  if (!url) return
+  if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(url)
+  }
+}
 
 function dateOnly(iso: string): string {
   return String(iso ?? '').slice(0, 10)
@@ -105,7 +113,7 @@ export function CelebrationCardModal({
   const [date, setDate] = useState('')
   const [message, setMessage] = useState('')
   const [profiles, setProfiles] = useState<PrintProfileOption[]>([])
-  const [profileId, setProfileId] = useState('')
+  const [profileId, setProfileId] = useState(BUILTIN_PRINT_PROFILE_ID)
   const [cards, setCards] = useState<VoucherOption[]>([])
   const [voucherMode, setVoucherMode] = useState<VoucherMode>('NONE')
   const [voucherId, setVoucherId] = useState('')
@@ -131,7 +139,8 @@ export function CelebrationCardModal({
 
   useEffect(
     () => () => {
-      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current)
+      previewSeq.current += 1
+      releaseBlobUrl(previewUrlRef.current)
     },
     [],
   )
@@ -139,6 +148,14 @@ export function CelebrationCardModal({
   // Reset the form + load venue profiles and issued/sent vouchers when opened.
   useEffect(() => {
     if (!isOpen || !subjectType || !subjectId || !subjectVenueId) return
+    // Invalidate any in-flight preview from a prior open/subject and release
+    // the previous blob so a stale response can never land on the new form.
+    previewSeq.current += 1
+    setPreviewUrl((old) => {
+      releaseBlobUrl(old)
+      return null
+    })
+    setPreviewing(false)
     const occ = initialOccasion(subjectEventType)
     const recipient = defaultRecipient(subjectType, subjectName, subjectContactName)
     setOccasion(occ.occasion)
@@ -147,7 +164,7 @@ export function CelebrationCardModal({
     setDate(subjectEventDate ? dateOnly(subjectEventDate) : localToday())
     setMessage(defaultCelebrationMessage(occ.occasion, recipient))
     setProfiles([])
-    setProfileId('')
+    setProfileId(BUILTIN_PRINT_PROFILE_ID)
     setCards([])
     setVoucherMode('NONE')
     setVoucherId('')
@@ -183,7 +200,7 @@ export function CelebrationCardModal({
           .map((p) => ({ id: p.id, name: p.name, isDefault: p.isDefault === true }))
         setProfiles(usable)
         const chosen = usable.find((p) => p.isDefault) ?? usable[0]
-        setProfileId(chosen?.id ?? '')
+        setProfileId(chosen?.id ?? BUILTIN_PRINT_PROFILE_ID)
       }
       if (Array.isArray(cardRows)) {
         const usable = cardRows
@@ -224,11 +241,12 @@ export function CelebrationCardModal({
   // Release the preview blob and close the viewer when the modal closes.
   useEffect(() => {
     if (isOpen) return
+    previewSeq.current += 1
     setViewerOpen(false)
     setPreviewing(false)
     setPreviewError('')
     setPreviewUrl((old) => {
-      if (old) URL.revokeObjectURL(old)
+      releaseBlobUrl(old)
       return null
     })
   }, [isOpen])
@@ -278,7 +296,7 @@ export function CelebrationCardModal({
         if (!res.ok) {
           const data = await res.json().catch(() => null)
           setPreviewUrl((old) => {
-            if (old) URL.revokeObjectURL(old)
+            releaseBlobUrl(old)
             return null
           })
           setPreviewError(String(data?.error ?? 'PREVIEW UNAVAILABLE'))
@@ -289,14 +307,14 @@ export function CelebrationCardModal({
         if (seq !== previewSeq.current) return
         setPreviewError('')
         setPreviewUrl((old) => {
-          if (old) URL.revokeObjectURL(old)
+          releaseBlobUrl(old)
           return URL.createObjectURL(blob)
         })
         setPreviewing(false)
       } catch {
         if (seq === previewSeq.current) {
           setPreviewUrl((old) => {
-            if (old) URL.revokeObjectURL(old)
+            releaseBlobUrl(old)
             return null
           })
           setPreviewError('PREVIEW FAILED')
@@ -350,7 +368,10 @@ export function CelebrationCardModal({
     setIssuing(true)
     setIssueError('')
     try {
-      const res = await fetch('/api/admin/gift-cards/issue-next', {
+      // Pass the subject's venue explicitly so ALL VENUES / cross-venue ADMIN
+      // deep links issue into the celebration's venue, never the active cookie.
+      const venueQuery = subjectVenueId ? `?venueId=${encodeURIComponent(subjectVenueId)}` : ''
+      const res = await fetch(`/api/admin/gift-cards/issue-next${venueQuery}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -486,7 +507,7 @@ export function CelebrationCardModal({
               onChange={(e) => setProfileId(e.target.value)}
               className="field w-full"
             >
-              <option value="">BUILT-IN A5 DEFAULT</option>
+              <option value={BUILTIN_PRINT_PROFILE_ID}>BUILT-IN A5 DEFAULT</option>
               {profiles.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}{p.isDefault ? ' — DEFAULT' : ''}

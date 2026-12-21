@@ -118,6 +118,7 @@ describe('GET /api/admin/customers/[id]', () => {
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.canEdit).toBe(true)
+    expect(body.canCelebrate).toBe(true)
     expect(body.counts).toEqual({ bookings: 1, orders: 1, events: 1, memberships: 1 })
     expect(body.timeline.bookings[0]).toMatchObject({ id: 'b1', date: '2026-11-12' })
     expect(body.timeline.orders[0]).toMatchObject({ id: 'o1', ref: 'M-0001', serviceDate: '2026-11-20' })
@@ -127,6 +128,31 @@ describe('GET /api/admin/customers/[id]', () => {
       groupName: 'RAYC',
       membershipNumber: '444',
     })
+  })
+
+  it('exposes canCelebrate only when the venue has customers.view AND performance.giftcards.view', async () => {
+    canAccess.mockImplementation(async (_s: unknown, _r: unknown, key: string) => key === 'customers.customers.edit')
+    const editOnly = await GET(request('GET'), params)
+    expect((await editOnly.json()).canCelebrate).toBe(false)
+
+    canAccess.mockImplementation(
+      async (_s: unknown, _r: unknown, key: string) =>
+        key === 'customers.customers.view' || key === 'performance.giftcards.view',
+    )
+    const viewOnly = await GET(request('GET'), params)
+    const viewBody = await viewOnly.json()
+    expect(viewBody.canCelebrate).toBe(true)
+    expect(viewBody.canEdit).toBe(false)
+  })
+
+  it('hides canCelebrate when gift-card view is absent, even for customer editors', async () => {
+    canAccess.mockImplementation(async (_s: unknown, _r: unknown, key: string) =>
+      key === 'customers.customers.edit' || key === 'customers.customers.view',
+    )
+    const res = await GET(request('GET'), params)
+    const body = await res.json()
+    expect(body.canEdit).toBe(true)
+    expect(body.canCelebrate).toBe(false)
   })
 
   it('locks a manager to their effective venue', async () => {

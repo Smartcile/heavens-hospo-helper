@@ -24,8 +24,15 @@ export async function GET(req: NextRequest, { params }: Params) {
   const detail = await getCustomerDetail(params.id, venueIds)
   if (!detail) return NextResponse.json({ error: 'CUSTOMER NOT FOUND' }, { status: 404 })
 
-  const canEdit = await canAccess(session, req, 'customers.customers.edit')
-  return NextResponse.json({ ...detail, canEdit })
+  const [canEdit, canViewCustomers, canViewGiftCards] = await Promise.all([
+    canAccess(session, req, 'customers.customers.edit'),
+    canAccess(session, req, 'customers.customers.view'),
+    canAccess(session, req, 'performance.giftcards.view'),
+  ])
+  // Celebration cards need customer view + gift-card/profile view at this
+  // venue; do NOT gate the entry on customers.customers.edit.
+  const canCelebrate = canViewCustomers && canViewGiftCards
+  return NextResponse.json({ ...detail, canEdit, canCelebrate })
 }
 
 /** PUT /api/admin/customers/[id] — edit contact/notes and re-derive keys. */

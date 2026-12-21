@@ -60,6 +60,14 @@ export const PRINT_PROFILE_LIMITS = {
   defaultStubRatio: 0.3,
 } as const
 
+/**
+ * Explicit sentinel selecting the built-in A5 default regardless of any saved
+ * venue default profile (used by the celebration-card modal's
+ * "BUILT-IN A5 DEFAULT" option). Empty/omitted profileId still means "venue
+ * default if one exists, else built-in".
+ */
+export const BUILTIN_PRINT_PROFILE_ID = 'builtin'
+
 export const DEFAULT_PRINT_PROFILE: PrintProfileSpec = {
   name: 'A5 VOUCHER',
   paper: 'A5',

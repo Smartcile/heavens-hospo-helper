@@ -31,6 +31,7 @@ const detail = {
   },
   counts: { bookings: 1, orders: 1, events: 1, memberships: 1 },
   canEdit: true,
+  canCelebrate: true,
   timeline: {
     bookings: [
       {
@@ -290,6 +291,28 @@ describe('CustomerDrawer', () => {
         email: 'sue@example.com',
       })
     })
+  })
+
+  it('shows CELEBRATION CARD for a view-only manager with gift-card view (no edit grant)', async () => {
+    mockDetail = { ...detail, canEdit: false, canCelebrate: true }
+    render(<CustomerDrawer isOpen onClose={() => {}} customerId="c1" />)
+    await screen.findByText('SUE LANE')
+
+    expect(screen.queryByRole('button', { name: 'EDIT' })).toBeNull()
+    const celebrate = screen.getByRole('button', { name: 'CELEBRATION CARD' })
+    fireEvent.click(celebrate)
+    await waitFor(() => {
+      expect(celebrationMocks.calls.some((c) => c.isOpen === true)).toBe(true)
+    })
+  })
+
+  it('hides CELEBRATION CARD when performance.giftcards.view is absent', async () => {
+    mockDetail = { ...detail, canEdit: true, canCelebrate: false }
+    render(<CustomerDrawer isOpen onClose={() => {}} customerId="c1" />)
+    await screen.findByText('SUE LANE')
+
+    expect(screen.getByRole('button', { name: 'EDIT' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'CELEBRATION CARD' })).toBeNull()
   })
 
   it('falls back to the contact search for an unlinked booking', async () => {

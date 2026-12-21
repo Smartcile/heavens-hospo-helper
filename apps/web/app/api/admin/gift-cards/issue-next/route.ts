@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
   const amount = Number(body.amount)
   if (!amount || amount <= 0) return NextResponse.json({ error: 'Amount is required' }, { status: 400 })
 
-  const scoped = requireScopedVenueId(session, req)
+  const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
   try {

@@ -2,7 +2,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { cookies } from 'next/headers'
 import { prisma } from '@hospo-ops/db'
-import { sessionGrantedAreas } from '@/lib/permissions'
+import { canAccessAtVenue, sessionGrantedAreas } from '@/lib/permissions'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { EventsClient } from '@/components/admin/EventsClient'
 
@@ -13,9 +13,15 @@ export default async function EventsPage() {
   const activeVenueId = resolveActiveVenueId(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value ?? null)
   const pageVenueId = resolveActiveVenuePageId(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value ?? null)
   const venueId = activeVenueId || session.user.venueId
-  const [grantedAreas, venue] = await Promise.all([
+  const [grantedAreas, venue, canCelebrate] = await Promise.all([
     sessionGrantedAreas(session, activeVenueId),
     venueId ? prisma.venue.findUnique({ where: { id: venueId }, select: { timezone: true } }) : null,
+    venueId
+      ? Promise.all([
+          canAccessAtVenue(session, venueId, 'events.events.view'),
+          canAccessAtVenue(session, venueId, 'performance.giftcards.view'),
+        ]).then(([eventsView, giftCards]) => eventsView && giftCards)
+      : Promise.resolve(false),
   ])
 
   return (
@@ -25,6 +31,7 @@ export default async function EventsPage() {
       defaultVenueId={pageVenueId}
       grantedAreas={grantedAreas}
       venueTimezone={venue?.timezone ?? null}
+      canCelebrate={canCelebrate}
     />
   )
 }
