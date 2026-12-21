@@ -3,6 +3,7 @@ import {
   buildGiftCardPosLinkReport,
   parseSwiftPosMemberNumber,
   parseSwiftPosMembers,
+  parseSwiftPosMembersPayload,
   resolveMemberCategory,
   stripSwiftPosMemberPii,
   type GiftCardPosLinkCardInput,
@@ -299,9 +300,7 @@ describe('parseSwiftPosMembers', () => {
     ])
   })
 
-  it('skips malformed rows and tolerates wrapped envelopes', () => {
-    expect(parseSwiftPosMembers(null)).toEqual([])
-    expect(parseSwiftPosMembers({ nope: 1 })).toEqual([])
+  it('skips malformed rows and tolerates array / members / rows / items / data envelopes', () => {
     const rows = [
       null,
       'row',
@@ -315,6 +314,29 @@ describe('parseSwiftPosMembers', () => {
     expect(parseSwiftPosMembers({ members: rows }).map((row) => row.memberNumber)).toEqual([20260003])
     expect(parseSwiftPosMembers({ rows }).map((row) => row.memberNumber)).toEqual([20260003])
     expect(parseSwiftPosMembers({ Members: rows }).map((row) => row.memberNumber)).toEqual([20260003])
+    expect(parseSwiftPosMembers({ items: rows }).map((row) => row.memberNumber)).toEqual([20260003])
+    expect(parseSwiftPosMembers({ data: rows }).map((row) => row.memberNumber)).toEqual([20260003])
+    expect(parseSwiftPosMembers({ Data: [] })).toEqual([])
+    expect(parseSwiftPosMembers([])).toEqual([])
+  })
+
+  it('throws SyntaxError for an unrecognised 200 shape instead of returning an empty list', () => {
+    for (const raw of [null, undefined, 'oops', 42, { nope: 1 }, { members: null }, { data: 'nope' }]) {
+      expect(() => parseSwiftPosMembers(raw)).toThrow(SyntaxError)
+      expect(() => parseSwiftPosMembersPayload(raw)).toThrow(SyntaxError)
+    }
+  })
+
+  it('reports whether optional balance fields were present even when every value is null', () => {
+    const oldBuild = parseSwiftPosMembersPayload([{ memberNumber: 1 }])
+    expect(oldBuild.fields).toEqual({ accountBalance: false, pointsBalance: false })
+    expect(oldBuild.members[0]).toMatchObject({ accountBalance: null, pointsBalance: null })
+
+    const nullFields = parseSwiftPosMembersPayload([
+      { Member_Number: 1, Account_Balance: null, Points_Balance: null },
+    ])
+    expect(nullFields.fields).toEqual({ accountBalance: true, pointsBalance: true })
+    expect(nullFields.members[0]).toMatchObject({ accountBalance: null, pointsBalance: null })
   })
 })
 
@@ -443,6 +465,21 @@ describe('buildGiftCardPosLinkReport', () => {
       statusMismatch: false,
     })
     expect(result.summary.categoryMismatch).toBe(1)
+  })
+
+  it('does not flag CATEGORY MISMATCH when the POS membershipType is null', () => {
+    const result = buildGiftCardPosLinkReport({
+      cards: [card({ status: 'SENT' })],
+      members: [member({ membershipType: null, membershipStatus: null })],
+      mapping: MAPPING,
+    })
+
+    expect(result.cards[0]).toMatchObject({
+      linkState: 'LINKED',
+      categoryMismatch: false,
+      statusMismatch: false,
+    })
+    expect(result.summary.categoryMismatch).toBe(0)
   })
 
   it('handles VOIDED, EXPIRED and DRAFT cards as non-members with the removed mapping', () => {
@@ -626,5 +663,44 @@ describe('buildGiftCardPosLinkReport', () => {
       mapping: MAPPING,
     })
     expect(disconnected.summary.pointsProvided).toBe(false)
+  })
+
+  it('tracks balance/points field presence separately from non-null values', () => {
+    const fieldsPresent = buildGiftCardPosLinkReport({
+      cards: [card()],
+      members: [member({ accountBalance: null, pointsBalance: null })],
+      fields: { accountBalance: true, pointsBalance: true },
+      mapping: MAPPING,
+    })
+    expect(fieldsPresent.summary).toMatchObject({
+      balanceProvided: false,
+      pointsProvided: false,
+      balanceFieldPresent: true,
+      pointsFieldPresent: true,
+    })
+
+    const oldBuild = buildGiftCardPosLinkReport({
+      cards: [card()],
+      members: [member({ accountBalance: null, pointsBalance: null })],
+      mapping: MAPPING,
+    })
+    expect(oldBuild.summary).toMatchObject({
+      balanceProvided: false,
+      pointsProvided: false,
+      balanceFieldPresent: false,
+      pointsFieldPresent: false,
+    })
+
+    const disconnected = buildGiftCardPosLinkReport({
+      cards: [card()],
+      members: [member()],
+      fields: { accountBalance: true, pointsBalance: true },
+      connected: false,
+      mapping: MAPPING,
+    })
+    expect(disconnected.summary).toMatchObject({
+      balanceFieldPresent: false,
+      pointsFieldPresent: false,
+    })
   })
 })
