@@ -32,6 +32,7 @@ import {
   parseTimeClockReport,
   type SwiftPosTimeClockReport,
 } from '@/lib/swiftpos-timeclock'
+import { parseSwiftPosMembers, type SwiftPosMember } from '@/lib/swiftpos-members'
 import {
   SWIFTPOS_AUTH_FAILED_MESSAGE,
   asSwiftPosConnection,
@@ -494,4 +495,18 @@ export async function fetchTimeClock(
   const query = params.toString()
   const raw = await getJson(connection, `/api/timeclock${query ? `?${query}` : ''}`)
   return parseTimeClockReport(raw)
+}
+
+/**
+ * Read-only SwiftPOS members (#540 Phase 1): `GET /api/members`. Follows the
+ * shared connection/auth/timeout/getJson stack; the parser is tolerant
+ * (camel/Pascal, optional fields) and strips PII. Throws `SwiftPosHttpError`
+ * so auth (401/403) stays distinguishable from an outage/404. Nothing is
+ * written to SwiftPOS.
+ */
+export async function fetchMembers(
+  value: SwiftPosConnection | string,
+): Promise<SwiftPosMember[]> {
+  const raw = await getJson(value, '/api/members')
+  return parseSwiftPosMembers(raw)
 }

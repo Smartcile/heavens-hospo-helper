@@ -363,6 +363,52 @@ describe('GiftCardsClient', () => {
     })
   })
 
+  it('mounts the read-only Swift POS link panel for the active venue', async () => {
+    const fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/admin/customer-memberships/gift-cards/pos-link')) {
+        return mockResponse({
+          venueId: 'v1',
+          venueName: 'VENUE V1',
+          state: 'NOT_CONNECTED',
+          error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE',
+          fetchedAt: null,
+          cached: false,
+          summary: {
+            cards: 0,
+            matched: 0,
+            unmatched: 0,
+            notConnected: 0,
+            draft: 0,
+            voided: 0,
+            expired: 0,
+            categoryMismatch: 0,
+            statusMismatch: 0,
+            ambiguous: 0,
+            posMembers: 0,
+            posMembersMatched: 0,
+            posMembersUnmatched: 0,
+            balanceProvided: false,
+          },
+          cards: [],
+        })
+      }
+      if (url.includes('/api/admin/gift-cards?')) return mockResponse([card])
+      return mockResponse([])
+    })
+
+    render(<GiftCardsClient venueId="v1" />)
+
+    expect(await screen.findByText('SWIFT POS LINK (READ-ONLY)')).toBeTruthy()
+    expect(await screen.findByText('SWIFT POS: NOT CONNECTED')).toBeTruthy()
+    const call = fetchSpy.mock.calls.find(([input]) =>
+      String(input).includes('/api/admin/customer-memberships/gift-cards/pos-link'),
+    )
+    expect(call).toBeTruthy()
+    expect(String(call?.[0])).toContain('venueId=v1')
+    expect(String((call?.[1] as RequestInit | undefined)?.method ?? 'GET').toUpperCase()).toBe('GET')
+  })
+
   it('lets the issue popup choose which template the card prints on', async () => {
     const issue = vi.fn()
     vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
