@@ -6,6 +6,7 @@ import {
   fetchGroupedSales,
   fetchKitchenDockets,
   fetchLookups,
+  fetchMemberTypes,
   fetchMembers,
   fetchPaidDockets,
   fetchProductSales,
@@ -999,6 +1000,111 @@ describe('fetchMembers (#540 Phase 1)', () => {
     ) as unknown as typeof fetch
 
     await expect(fetchMembers(CONNECTION)).rejects.toThrow(/timeout/i)
+  })
+})
+
+describe('fetchMemberTypes (#550)', () => {
+  const TOKEN = 'sdos_MemberTypesToken1234'
+  const CONNECTION = {
+    baseUrl: 'http://swift:5080/',
+    authMode: 'TOKEN' as const,
+    authToken: TOKEN,
+  }
+
+  it('GETs /api/members/types with Bearer auth, no token in the URL and parses both lists', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = []
+    globalThis.fetch = vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      return Promise.resolve(
+        jsonResponse({
+          types: [
+            { value: '4', text: 'Gift Cards', groupDescription: null },
+            { value: '2', text: 'Member', groupDescription: 'Loyalty' },
+          ],
+          statuses: [],
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const lookups = await fetchMemberTypes(CONNECTION)
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0].url).toBe('http://swift:5080/api/members/types')
+    expect(calls[0].url).not.toContain(TOKEN)
+    const headers = (calls[0].init?.headers ?? {}) as Record<string, string>
+    expect(headers.Authorization).toBe(`Bearer ${TOKEN}`)
+    expect(String(calls[0].init?.method ?? 'GET').toUpperCase()).toBe('GET')
+    expect(calls[0].init?.signal).toBeInstanceOf(AbortSignal)
+    expect(lookups).toEqual({
+      types: [
+        { value: '2', text: 'Member', groupDescription: 'Loyalty' },
+        { value: '4', text: 'Gift Cards', groupDescription: null },
+      ],
+      statuses: [],
+    })
+  })
+
+  it('tolerates PascalCase keys and malformed rows', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(
+        jsonResponse({
+          Types: [
+            { Value: 4, Text: 'Gift Cards', GroupDescription: 'Gift Cards' },
+            { Value: '', Text: 'Blank' },
+            null,
+          ],
+          Statuses: [{ Value: 1, Text: 'Active' }],
+        }),
+      ),
+    ) as unknown as typeof fetch
+
+    const lookups = await fetchMemberTypes('http://swift:5080')
+
+    expect(lookups.types).toEqual([
+      { value: '4', text: 'Gift Cards', groupDescription: 'Gift Cards' },
+    ])
+    expect(lookups.statuses).toEqual([{ value: '1', text: 'Active' }])
+  })
+
+  it('maps 401 to the shared auth failure without echoing the vendor body', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ error: 'AUTH_INVALID', detail: 'secret' }, 401)),
+    ) as unknown as typeof fetch
+
+    const failure = await fetchMemberTypes(CONNECTION).catch((e: unknown) => e)
+    expect(failure).toBeInstanceOf(SwiftPosHttpError)
+    expect(isSwiftPosAuthFailure(failure)).toBe(true)
+    expect(swiftPosFailureResponse(failure).body.error).toBe(SWIFTPOS_AUTH_FAILED_MESSAGE)
+    expect((failure as Error).message).not.toContain('secret')
+  })
+
+  it('keeps a 404 distinguishable for an older build and surfaces 500 detail', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ title: 'Not Found' }, 404)),
+    ) as unknown as typeof fetch
+
+    const missing = await fetchMemberTypes(CONNECTION).catch((e: unknown) => e)
+    expect(missing).toBeInstanceOf(SwiftPosHttpError)
+    expect((missing as SwiftPosHttpError).status).toBe(404)
+
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(
+        jsonResponse({ title: 'Member lookups are unavailable', detail: 'LIVE SQL OFFLINE' }, 500),
+      ),
+    ) as unknown as typeof fetch
+    await expect(fetchMemberTypes(CONNECTION)).rejects.toThrow(/LIVE SQL OFFLINE/)
+  })
+
+  it('propagates a timeout/abort instead of returning empty lists', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.reject(
+        Object.assign(new Error('The operation was aborted due to timeout'), {
+          name: 'TimeoutError',
+        }),
+      ),
+    ) as unknown as typeof fetch
+
+    await expect(fetchMemberTypes(CONNECTION)).rejects.toThrow(/timeout/i)
   })
 })
 

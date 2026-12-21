@@ -6,6 +6,15 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { pushToast } from '@/components/ui/Toast'
 import type { CustomerGroupRow } from '@/components/admin/member-types'
+import {
+  filterMemberTypeOptions,
+  memberLookupFallbackNotice,
+  memberStatusOptions,
+  memberTypeOptions,
+  parseSwiftPosMemberLookups,
+  type MemberLookupOption,
+  type SwiftPosMemberLookups,
+} from '@/lib/swiftpos-member-lookups'
 
 interface MappingDraft {
   typeActive: string
@@ -13,6 +22,14 @@ interface MappingDraft {
   typeRemoved: string
   statusRemoved: string
   exportEncoding: string
+}
+
+interface MemberLookupView {
+  loading: boolean
+  state: string
+  types: SwiftPosMemberLookups['types']
+  statuses: SwiftPosMemberLookups['statuses']
+  error: string
 }
 
 function draftFrom(group: CustomerGroupRow): MappingDraft {
@@ -31,6 +48,14 @@ export function SwiftPosMembersPanel({ venueId }: { venueId: string }) {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
+  const [lookup, setLookup] = useState<MemberLookupView>({
+    loading: true,
+    state: '',
+    types: [],
+    statuses: [],
+    error: '',
+  })
+  const [typeFilter, setTypeFilter] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -57,6 +82,53 @@ export function SwiftPosMembersPanel({ venueId }: { venueId: string }) {
   useEffect(() => {
     void load()
   }, [load])
+
+  // Lookups load independently: a lookup failure must never hide the groups or
+  // block saving the mapping (the form falls back to number inputs).
+  useEffect(() => {
+    let cancelled = false
+    async function loadLookups() {
+      const params = new URLSearchParams()
+      if (venueId) params.set('venueId', venueId)
+      try {
+        const res = await fetch(`/api/admin/swiftpos/members/lookups?${params.toString()}`)
+        const body = await res.json().catch(() => ({}))
+        if (cancelled) return
+        const lookupError = typeof body.error === 'string' ? body.error : ''
+        if (!res.ok) {
+          setLookup({
+            loading: false,
+            state: 'UNAVAILABLE',
+            types: [],
+            statuses: [],
+            error: lookupError || 'COULD NOT LOAD SWIFT POS MEMBER OPTIONS',
+          })
+          return
+        }
+        const parsed = parseSwiftPosMemberLookups(body)
+        setLookup({
+          loading: false,
+          state: typeof body.state === 'string' ? body.state : 'UNAVAILABLE',
+          types: parsed.types,
+          statuses: parsed.statuses,
+          error: lookupError,
+        })
+      } catch {
+        if (cancelled) return
+        setLookup({
+          loading: false,
+          state: 'UNAVAILABLE',
+          types: [],
+          statuses: [],
+          error: 'COULD NOT LOAD SWIFT POS MEMBER OPTIONS',
+        })
+      }
+    }
+    void loadLookups()
+    return () => {
+      cancelled = true
+    }
+  }, [venueId])
 
   async function save(group: CustomerGroupRow) {
     const draft = drafts[group.id]
@@ -91,6 +163,18 @@ export function SwiftPosMembersPanel({ venueId }: { venueId: string }) {
     }
   }
 
+  const lookupsOk = lookup.state === 'OK'
+  const typesAvailable = lookupsOk && lookup.types.length > 0
+  const statusesAvailable = lookupsOk && lookup.statuses.length > 0
+
+  function typeOptionsFor(savedCode: string): MemberLookupOption[] {
+    return filterMemberTypeOptions(
+      memberTypeOptions(lookup.types, savedCode),
+      typeFilter,
+      savedCode,
+    )
+  }
+
   if (loading) return <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
 
   return (
@@ -98,10 +182,42 @@ export function SwiftPosMembersPanel({ venueId }: { venueId: string }) {
       <div className="border border-grey-mid p-3 space-y-1">
         <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">SWIFTPOS MEMBER EXPORT</h3>
         <p className="font-mono text-2xs uppercase text-grey-light">
-          EACH DATABASE EXPORTS ACTIVE AND INACTIVE MEMBERS TO SWIFTPOS WITH THE TYPE / STATUS BELOW.
-          GIFT CARDS CAN USE THEIR OWN CLASSIFICATION.
+          ACTIVE AND REMOVED TYPE COME FROM SWIFT POS MEMBER TYPES. STATUS LABELS ARE USED WHEN
+          SWIFT POS PROVIDES THEM. GIFT CARDS CAN USE THEIR OWN CLASSIFICATION.
         </p>
       </div>
+
+      {lookup.loading ? (
+        <p className="font-mono text-xs text-grey-light loading-cursor">
+          LOADING SWIFT POS MEMBER OPTIONS
+        </p>
+      ) : !lookupsOk ? (
+        <p className="font-mono text-2xs uppercase text-warning">
+          {memberLookupFallbackNotice(lookup.state, lookup.error)}
+        </p>
+      ) : (
+        <>
+          {!typesAvailable && (
+            <p className="font-mono text-2xs uppercase text-warning">
+              NO MEMBER TYPES RETURNED BY SWIFT POS — ENTER THE CODE MANUALLY
+            </p>
+          )}
+          {!statusesAvailable && (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              NO MEMBER STATUS LABELS IN SWIFTPOS — ENTER THE CODE
+            </p>
+          )}
+        </>
+      )}
+
+      {typesAvailable && (
+        <Input
+          label="FILTER MEMBER TYPES"
+          placeholder="SEARCH TYPE OR DESCRIPTION"
+          value={typeFilter}
+          onChange={(e) => setTypeFilter(e.target.value)}
+        />
+      )}
 
       {error && <p className="font-mono text-xs text-danger">{error}</p>}
 
@@ -128,30 +244,66 @@ export function SwiftPosMembersPanel({ venueId }: { venueId: string }) {
                 </div>
 
                 <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
-                  <Input
-                    label="ACTIVE TYPE"
-                    type="number"
-                    value={draft.typeActive}
-                    onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, typeActive: e.target.value } })}
-                  />
-                  <Input
-                    label="ACTIVE STATUS"
-                    type="number"
-                    value={draft.statusActive}
-                    onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, statusActive: e.target.value } })}
-                  />
-                  <Input
-                    label="REMOVED TYPE"
-                    type="number"
-                    value={draft.typeRemoved}
-                    onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, typeRemoved: e.target.value } })}
-                  />
-                  <Input
-                    label="REMOVED STATUS"
-                    type="number"
-                    value={draft.statusRemoved}
-                    onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, statusRemoved: e.target.value } })}
-                  />
+                  {typesAvailable ? (
+                    <Select
+                      label="ACTIVE TYPE"
+                      value={draft.typeActive}
+                      onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, typeActive: e.target.value } })}
+                      options={typeOptionsFor(draft.typeActive)}
+                    />
+                  ) : (
+                    <Input
+                      label="ACTIVE TYPE"
+                      type="number"
+                      value={draft.typeActive}
+                      onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, typeActive: e.target.value } })}
+                    />
+                  )}
+                  {statusesAvailable ? (
+                    <Select
+                      label="ACTIVE STATUS"
+                      value={draft.statusActive}
+                      onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, statusActive: e.target.value } })}
+                      options={memberStatusOptions(lookup.statuses, draft.statusActive)}
+                    />
+                  ) : (
+                    <Input
+                      label="ACTIVE STATUS"
+                      type="number"
+                      value={draft.statusActive}
+                      onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, statusActive: e.target.value } })}
+                    />
+                  )}
+                  {typesAvailable ? (
+                    <Select
+                      label="REMOVED TYPE"
+                      value={draft.typeRemoved}
+                      onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, typeRemoved: e.target.value } })}
+                      options={typeOptionsFor(draft.typeRemoved)}
+                    />
+                  ) : (
+                    <Input
+                      label="REMOVED TYPE"
+                      type="number"
+                      value={draft.typeRemoved}
+                      onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, typeRemoved: e.target.value } })}
+                    />
+                  )}
+                  {statusesAvailable ? (
+                    <Select
+                      label="REMOVED STATUS"
+                      value={draft.statusRemoved}
+                      onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, statusRemoved: e.target.value } })}
+                      options={memberStatusOptions(lookup.statuses, draft.statusRemoved)}
+                    />
+                  ) : (
+                    <Input
+                      label="REMOVED STATUS"
+                      type="number"
+                      value={draft.statusRemoved}
+                      onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, statusRemoved: e.target.value } })}
+                    />
+                  )}
                   <Select
                     label="ENCODING"
                     value={draft.exportEncoding}
