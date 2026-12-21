@@ -215,11 +215,18 @@ describe('GET /api/admin/customer-memberships/gift-cards/pos-link guards + venue
         notConnected: 0,
         balanceProvided: true,
         pointsProvided: true,
+        posGiftCardMembers: 1,
+        posGiftCardMembersMatched: 1,
+        posGiftCardMembersNotInHhh: 0,
+        otherPosMembers: 0,
       },
     })
+    expect(body.posGiftCardsNotInHhh).toEqual([])
     expect(body.cards[0]).toMatchObject({
       number: '20260001',
       linkState: 'LINKED',
+      linkedManually: false,
+      swiftPosMemberNumber: null,
       member: {
         memberNumber: 20260001,
         accountBalance: 50,

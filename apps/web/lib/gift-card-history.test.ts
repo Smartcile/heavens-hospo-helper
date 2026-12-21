@@ -34,4 +34,9 @@ describe('EVENT_LABELS', () => {
   it('labels a PDF reprint', () => {
     expect(EVENT_LABELS.PDF_UPDATED).toBe('PDF UPDATED')
   })
+
+  it('labels SwiftPOS manual link events', () => {
+    expect(EVENT_LABELS.POS_LINK).toBe('SWIFT POS LINK')
+    expect(EVENT_LABELS.POS_UNLINK).toBe('SWIFT POS UNLINK')
+  })
 })
