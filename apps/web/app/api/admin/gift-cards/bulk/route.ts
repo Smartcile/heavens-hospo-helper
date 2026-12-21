@@ -12,15 +12,29 @@ export async function POST(req: NextRequest) {
   const denied = await guardAccess(session, req, 'performance.giftcards.redeem')
   if (denied) return denied
 
-  const { count } = await req.json()
+  const body = (await req.json().catch(() => null)) as { count?: unknown; year?: unknown } | null
+  const count = body?.count
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 1000) {
+    return NextResponse.json(
+      { error: 'Count must be a whole number between 1 and 1000' },
+      { status: 400 },
+    )
+  }
 
-  if (!count || count < 1) return NextResponse.json({ error: 'Count must be at least 1' }, { status: 400 })
+  const rawYear = body?.year
+  let year: number | undefined
+  if (rawYear !== undefined && rawYear !== null && rawYear !== '') {
+    if (typeof rawYear !== 'number' || !Number.isInteger(rawYear)) {
+      return NextResponse.json({ error: 'YEAR MUST BE A WHOLE NUMBER' }, { status: 400 })
+    }
+    year = rawYear
+  }
 
   const scoped = requireScopedVenueId(session, req)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
   try {
-    const numbers = await premadeCards(scoped.venueId, count, 0)
+    const numbers = await premadeCards(scoped.venueId, count, 0, year)
     return NextResponse.json({ numbers, count: numbers.length }, { status: 201 })
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 400 })

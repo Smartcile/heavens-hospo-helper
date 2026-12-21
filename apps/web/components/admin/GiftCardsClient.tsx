@@ -8,6 +8,7 @@ import { GiftCardModal } from '@/components/admin/GiftCardModal'
 import { IssueGiftCardModal } from '@/components/admin/IssueGiftCardModal'
 import { GiftCardPosLinkPanel } from '@/components/admin/GiftCardPosLinkPanel'
 import { PdfDocumentView } from '@/components/ui/PdfDocumentView'
+import { giftCardCreateYears } from '@/lib/gift-card-numbers'
 
 interface GiftCard {
   id: string
@@ -66,18 +67,24 @@ const STATUS_COLORS: Record<string, string> = {
 }
 
 export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string; venueId: string }) {
+  const fallbackYear = new Date().getFullYear()
+  const currentVenueYear = parseInt(defaultYear ?? String(fallbackYear), 10) || fallbackYear
+  const createYears = giftCardCreateYears(currentVenueYear)
+
   const [cards, setCards] = useState<GiftCard[]>([])
   const [templates, setTemplates] = useState<GiftCardTemplate[]>([])
   const [loading, setLoading] = useState(true)
   const [openCardId, setOpenCardId] = useState<string | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
-  const [showBulk, setShowBulk] = useState(false)
+  const [anchorId, setAnchorId] = useState<string | null>(null)
+  const [createMode, setCreateMode] = useState<'single' | 'bulk' | null>(null)
 
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   // Default to the CURRENT year (computed server-side in the active venue's
   // timezone) so a refresh always shows this year's cards; ALL is one click away.
-  const [yearFilter, setYearFilter] = useState(defaultYear ?? String(new Date().getFullYear()))
+  const [yearFilter, setYearFilter] = useState(defaultYear ?? String(fallbackYear))
   // The next premade card (server-authoritative — independent of the list
   // filters above).
   const [nextDraft, setNextDraft] = useState<{ id: string; number: string } | null>(null)
@@ -88,6 +95,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
   const [saving, setSaving] = useState(false)
 
   const [bulkCount, setBulkCount] = useState('10')
+  const [createYear, setCreateYear] = useState(String(currentVenueYear))
 
   const [templateFile, setTemplateFile] = useState<File | null>(null)
   const [templateName, setTemplateName] = useState('')
@@ -98,32 +106,73 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [previewError, setPreviewError] = useState('')
   const previewSeq = useRef(0)
+  const cardsSeq = useRef(0)
   // In-app template preview (the row's PREVIEW button) — never a browser tab.
   const [templatePreview, setTemplatePreview] = useState<GiftCardTemplate | null>(null)
   const [bulkError, setBulkError] = useState('')
+  const [bulkNotice, setBulkNotice] = useState('')
 
-  const load = useCallback(async () => {
+  // Debounce the search so typing does not fire one request per keystroke.
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 250)
+    return () => clearTimeout(timer)
+  }, [search])
+
+  const loadCards = useCallback(async () => {
+    const seq = ++cardsSeq.current
     setLoading(true)
     const params = new URLSearchParams({ venueId })
     if (statusFilter) params.set('status', statusFilter)
-    if (search) params.set('search', search)
+    if (debouncedSearch) params.set('search', debouncedSearch)
     if (yearFilter) params.set('year', yearFilter)
+    try {
+      const res = await fetch(`/api/admin/gift-cards?${params}`)
+      if (seq !== cardsSeq.current) return
+      if (res.ok) {
+        const data = await res.json()
+        if (seq !== cardsSeq.current) return
+        const rows: GiftCard[] = Array.isArray(data) ? data : []
+        setCards(rows)
+        // The list changed (filter/search/reload): old shift-click anchors are
+        // stale and any selected card no longer visible is dropped.
+        setAnchorId(null)
+        setSelectedIds((prev) => {
+          if (prev.size === 0) return prev
+          const visible = new Set(rows.map((c) => c.id))
+          const next = new Set([...prev].filter((id) => visible.has(id)))
+          return next.size === prev.size ? prev : next
+        })
+      }
+    } catch {
+      // Keep the last good list on a transient failure.
+    } finally {
+      if (seq === cardsSeq.current) setLoading(false)
+    }
+  }, [debouncedSearch, statusFilter, yearFilter, venueId])
+
+  const loadMeta = useCallback(async () => {
     const venueParam = `?venueId=${encodeURIComponent(venueId)}`
-    const [cardsRes, templatesRes, nextRes] = await Promise.all([
-      fetch(`/api/admin/gift-cards?${params}`),
+    const [templatesRes, nextRes] = await Promise.all([
       fetch(`/api/admin/gift-card-templates${venueParam}`),
       fetch(`/api/admin/gift-cards/next-number${venueParam}`),
     ])
-    if (cardsRes.ok) setCards(await cardsRes.json())
-    if (templatesRes.ok) setTemplates(await templatesRes.json())
+    if (templatesRes.ok) {
+      const rows = await templatesRes.json().catch(() => null)
+      if (Array.isArray(rows)) setTemplates(rows)
+    }
     if (nextRes.ok) {
-      const d = await nextRes.json()
+      const d = await nextRes.json().catch(() => null)
       setNextDraft(d?.draft ?? null)
     }
-    setLoading(false)
-  }, [search, statusFilter, yearFilter, venueId])
+  }, [venueId])
 
-  useEffect(() => { load() }, [load])
+  const refreshAll = useCallback(() => {
+    void loadCards()
+    void loadMeta()
+  }, [loadCards, loadMeta])
+
+  useEffect(() => { void loadCards() }, [loadCards])
+  useEffect(() => { void loadMeta() }, [loadMeta])
 
   // Live preview for the mapping editor: every change to the draft mapping
   // re-renders the filled sample PDF (debounced) into the right-hand panel.
@@ -163,45 +212,176 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
 
   const activeTemplate = templates.find((t) => t.isActive) ?? null
 
-  async function handleCreateBlank() {
-    setSaving(true)
-    const r = await fetch('/api/admin/gift-cards', { method: 'POST' })
-    if (r.ok) load()
-    setSaving(false)
+  function clearSelection() {
+    setSelectedIds(new Set())
+    setAnchorId(null)
   }
 
-  async function handleCreateChosen(action: 'single' | 'bulk') {
+  function afterCreate(createdYear: number) {
+    setCreateMode(null)
+    clearSelection()
+    if (yearFilter !== String(createdYear)) setYearFilter(String(createdYear))
+    else void loadCards()
+    void loadMeta()
+  }
+
+  async function handleCreateBlank() {
+    const year = parseInt(createYear, 10)
+    setBulkError('')
+    setBulkNotice('')
+    setSaving(true)
+    try {
+      const r = await fetch('/api/admin/gift-cards', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ year }),
+      })
+      if (r.ok) {
+        afterCreate(year)
+      } else {
+        const err = await r.json().catch(() => null)
+        setBulkError(err?.error ?? 'CREATE FAILED')
+      }
+    } catch {
+      setBulkError('CREATE FAILED')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function handleCreateChosen(action: 'single' | 'bulk') {
     setCreateOpen(false)
-    if (action === 'single') await handleCreateBlank()
-    else setShowBulk(true)
+    setCreateYear(String(currentVenueYear))
+    setBulkError('')
+    setBulkNotice('')
+    setCreateMode(action)
   }
 
   async function handleBulkCreate() {
-    if (!bulkCount) return
+    const count = parseInt(bulkCount, 10)
+    const year = parseInt(createYear, 10)
+    if (!Number.isFinite(count) || count < 1) {
+      setBulkError('COUNT MUST BE AT LEAST 1')
+      return
+    }
+    setBulkError('')
+    setBulkNotice('')
     setSaving(true)
-    await fetch('/api/admin/gift-cards/bulk', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ count: parseInt(bulkCount) }),
-    })
-    setSaving(false)
-    setShowBulk(false)
-    load()
+    try {
+      const r = await fetch('/api/admin/gift-cards/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ count, year }),
+      })
+      if (r.ok) {
+        afterCreate(year)
+      } else {
+        const err = await r.json().catch(() => null)
+        setBulkError(err?.error ?? 'CREATE FAILED')
+      }
+    } catch {
+      setBulkError('CREATE FAILED')
+    } finally {
+      setSaving(false)
+    }
   }
 
-  function toggleSelected(id: string) {
+  function toggleSelected(id: string, shiftKey = false) {
+    // Shift+click selects the inclusive range in the currently displayed
+    // order when the anchor is still selected; otherwise it falls back to a
+    // normal single toggle and starts a fresh anchor at the clicked card.
+    if (shiftKey && anchorId && anchorId !== id && selectedIds.has(anchorId)) {
+      const anchorIndex = cards.findIndex((c) => c.id === anchorId)
+      const clickedIndex = cards.findIndex((c) => c.id === id)
+      if (anchorIndex !== -1 && clickedIndex !== -1) {
+        const start = Math.min(anchorIndex, clickedIndex)
+        const end = Math.max(anchorIndex, clickedIndex)
+        setSelectedIds((prev) => {
+          const next = new Set(prev)
+          for (let i = start; i <= end; i++) next.add(cards[i].id)
+          return next
+        })
+        return
+      }
+    }
     setSelectedIds((prev) => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
       return next
     })
+    setAnchorId(id)
+  }
+
+  function selectAllDraft() {
+    const draftIds = cards.filter((c) => c.status === 'DRAFT').map((c) => c.id)
+    if (draftIds.length === 0) return
+    setSelectedIds(new Set(draftIds))
+    setAnchorId(null)
+  }
+
+  function isDeletableCard(card: GiftCard): boolean {
+    return card.status === 'DRAFT' || card.status === 'VOIDED'
+  }
+
+  async function handleBulkDelete() {
+    const ids = [...selectedIds]
+    if (ids.length === 0) return
+    const selectedCards = cards.filter((c) => selectedIds.has(c.id))
+    const deletable = selectedCards.filter(isDeletableCard).length
+    const skipped = selectedCards.length - deletable
+    const confirmText = [
+      `DELETE ${ids.length} SELECTED CARD${ids.length === 1 ? '' : 'S'}?`,
+      '',
+      `DELETABLE (DRAFT / VOIDED): ${deletable}`,
+      `SKIPPED (ISSUED / SENT / REDEEMED / EXPIRED): ${skipped}`,
+      '',
+      'ONLY DRAFT AND VOIDED CARDS ARE DELETED. NUMBERS ARE NOT REUSED — THEY STAY RETIRED AND HISTORY IS KEPT. LINKED MEMBERS ARE DEACTIVATED.',
+    ].join('\n')
+    if (!window.confirm(confirmText)) return
+    setBulkError('')
+    setBulkNotice('')
+    setSaving(true)
+    try {
+      const r = await fetch('/api/admin/gift-cards/bulk-delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cardIds: ids }),
+      })
+      if (r.ok) {
+        const result = await r.json().catch(() => null)
+        const deleted = Number(result?.deleted ?? 0)
+        const skippedRows: { number?: string; status?: string }[] = Array.isArray(result?.skipped)
+          ? result.skipped
+          : []
+        clearSelection()
+        if (skippedRows.length > 0) {
+          setBulkNotice(
+            `DELETED ${deleted} CARD${deleted === 1 ? '' : 'S'} — SKIPPED ${skippedRows.length}: ${skippedRows
+              .map((s) => `#${s.number} (${s.status})`)
+              .join(', ')}`,
+          )
+        } else {
+          setBulkNotice(`DELETED ${deleted} CARD${deleted === 1 ? '' : 'S'}`)
+        }
+        await loadCards()
+        void loadMeta()
+      } else {
+        const err = await r.json().catch(() => null)
+        setBulkError(err?.error ?? 'DELETE FAILED')
+      }
+    } catch {
+      setBulkError('DELETE FAILED')
+    } finally {
+      setSaving(false)
+    }
   }
 
   async function handleBulkPrint() {
     const ids = [...selectedIds]
     if (ids.length === 0) return
     setBulkError('')
+    setBulkNotice('')
     setSaving(true)
     const r = await fetch('/api/admin/gift-cards/bulk-pdf', {
       method: 'POST',
@@ -217,12 +397,49 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
       a.download = `Gift Cards - ${ids.length} cards.pdf`
       a.click()
       URL.revokeObjectURL(url)
-      setSelectedIds(new Set())
+      clearSelection()
     } else {
       const err = await r.json().catch(() => null)
       setBulkError(err?.error ?? 'Print failed')
     }
     setSaving(false)
+  }
+
+  async function handleExportSelected() {
+    const ids = [...selectedIds]
+    if (ids.length === 0) return
+    setBulkError('')
+    setBulkNotice('')
+    setSaving(true)
+    try {
+      const params = new URLSearchParams({ venueId })
+      const r = await fetch(`/api/admin/gift-cards/export?${params.toString()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cardIds: ids }),
+      })
+      if (r.ok) {
+        const blob = await r.blob()
+        const url = URL.createObjectURL(blob)
+        const disposition = r.headers?.get?.('Content-Disposition') ?? ''
+        const filename =
+          /filename="([^"]+)"/.exec(disposition)?.[1] ??
+          `gift-cards-swiftpos-${new Date().toISOString().slice(0, 10)}.csv`
+        const a = document.createElement('a')
+        a.href = url
+        // csv-download-ok: gift card SwiftPOS selected export
+        a.download = filename
+        a.click()
+        URL.revokeObjectURL(url)
+      } else {
+        const err = await r.json().catch(() => null)
+        setBulkError(err?.error ?? 'EXPORT FAILED')
+      }
+    } catch {
+      setBulkError('EXPORT FAILED')
+    } finally {
+      setSaving(false)
+    }
   }
 
   async function handleUpload() {
@@ -237,7 +454,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
       const created = await r.json()
       setTemplateFile(null)
       setTemplateName('')
-      load()
+      refreshAll()
       setMappingTemplate(created)
     } else {
       const err = await r.json().catch(() => null)
@@ -269,7 +486,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
     })
     if (r.ok) {
       setMappingTemplate(null)
-      load()
+      refreshAll()
     } else {
       const err = await r.json().catch(() => null)
       setMappingError(err?.error ?? 'Save failed')
@@ -282,13 +499,13 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ isActive: true }),
     })
-    load()
+    refreshAll()
   }
 
   async function handleDeleteTemplate(t: GiftCardTemplate) {
     if (!window.confirm(`DELETE TEMPLATE "${t.name}"?`)) return
     await fetch(`/api/admin/gift-card-templates/${t.id}`, { method: 'DELETE' })
-    load()
+    refreshAll()
   }
 
   async function handleReplaceFile(t: GiftCardTemplate, file: File) {
@@ -305,7 +522,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
       setTemplates((prev) => [updated, ...prev.filter((x) => x.id !== t.id)])
       setMappingError('')
       setMappingTemplate(updated)
-      load()
+      refreshAll()
     } else {
       const err = await r.json().catch(() => null)
       setTemplateError(err?.error ?? 'Replace failed')
@@ -329,20 +546,43 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
     }
   }
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
-      </div>
-    )
-  }
-
   const draftCount = cards.filter((c) => c.status === 'DRAFT').length
+  const yearFilterOptions = Array.from(
+    new Set<number>([
+      currentVenueYear - 1,
+      ...createYears,
+      ...(Number.isFinite(parseInt(yearFilter, 10)) ? [parseInt(yearFilter, 10)] : []),
+    ]),
+  ).sort((a, b) => a - b)
+  const exportParams = new URLSearchParams({ venueId })
+  if (statusFilter) exportParams.set('status', statusFilter)
+  if (debouncedSearch) exportParams.set('search', debouncedSearch)
+  if (yearFilter) exportParams.set('year', yearFilter)
+  const exportHref = `/api/admin/gift-cards/export?${exportParams.toString()}`
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest text-white">GIFT CARDS</h1>
+        {selectedIds.size > 0 ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={handleExportSelected}
+            disabled={saving}
+            title="EXPORT THE SELECTED CARDS AS A SWIFT POS GIFT-CARD CSV"
+          >
+            SWIFT POS CSV
+          </Button>
+        ) : (
+          <a
+            href={exportHref}
+            className="btn btn-sm btn-ghost"
+            title="EXPORT THE FILTERED CARDS AS A SWIFT POS GIFT-CARD CSV"
+          >
+            SWIFT POS CSV
+          </a>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -382,7 +622,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
               templates={templates}
               activeTemplateId={activeTemplate?.id ?? null}
               onClose={() => setIssueOpen(false)}
-              onIssued={() => { setIssueOpen(false); load() }}
+              onIssued={() => { setIssueOpen(false); refreshAll() }}
             />
           )}
 
@@ -474,7 +714,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
               <h2 className="font-mono text-xs font-bold text-white uppercase">
                 CARDS ({cards.length})
               </h2>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 flex-wrap justify-end">
                 {/* Create Gift Cards — split control: main part = SINGLE,
                     the ▾ to the right opens SINGLE / BULK choices */}
                 <div className="relative">
@@ -514,28 +754,47 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
                 <Button
                   variant="ghost"
                   size="sm"
+                  onClick={selectAllDraft}
+                  disabled={saving || draftCount === 0}
+                  title="SELECT EVERY LOADED DRAFT CARD"
+                >
+                  SELECT ALL DRAFT
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
                   onClick={handleBulkPrint}
                   disabled={saving || selectedIds.size === 0}
                   title="PRINT SELECTED CARDS AS ONE PDF"
                 >
                   BULK PRINT ({selectedIds.size})
                 </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={handleBulkDelete}
+                  disabled={saving || selectedIds.size === 0}
+                  title="SOFT-DELETE SELECTED DRAFT / VOIDED CARDS — NUMBERS STAY RETIRED"
+                >
+                  BULK DELETE ({selectedIds.size})
+                </Button>
               </div>
             </div>
 
             {bulkError && <p className="font-mono text-xs text-danger mb-2">{bulkError}</p>}
+            {bulkNotice && <p className="font-mono text-xs text-warning mb-2">{bulkNotice}</p>}
 
             <div className="space-y-2 mb-3">
               <Input
                 placeholder="SEARCH..."
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => { setSearch(e.target.value); clearSelection() }}
                 className="text-xs"
               />
               <div className="flex gap-2">
                 <select
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
+                  onChange={(e) => { setStatusFilter(e.target.value); clearSelection() }}
                   className="bg-grey-dark border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white flex-1"
                 >
                   <option value="">ALL</option>
@@ -548,22 +807,22 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
                 </select>
                 <select
                   value={yearFilter}
-                  onChange={(e) => setYearFilter(e.target.value)}
+                  onChange={(e) => { setYearFilter(e.target.value); clearSelection() }}
                   title={yearFilter ? `SHOWING CARDS NUMBERED ${yearFilter}####` : 'SHOWING CARDS FROM EVERY YEAR'}
                   className="bg-grey-dark border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
                 >
                   <option value="">ALL</option>
-                  {(() => {
-                    const base = parseInt(yearFilter, 10) || new Date().getFullYear()
-                    return [base - 1, base, base + 1, base + 2].map((y) => (
-                      <option key={y} value={y}>{y}</option>
-                    ))
-                  })()}
+                  {yearFilterOptions.map((y) => (
+                    <option key={y} value={y}>{y}</option>
+                  ))}
                 </select>
               </div>
             </div>
 
             <div className="space-y-0.5 max-h-[70vh] overflow-y-auto">
+              {loading && (
+                <p className="font-mono text-xs text-grey-light px-2 py-1 loading-cursor">LOADING</p>
+              )}
               {cards.map((c) => (
                 <button
                   key={c.id}
@@ -574,8 +833,11 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
                   <input
                     type="checkbox"
                     checked={selectedIds.has(c.id)}
-                    onChange={(e) => { e.stopPropagation(); toggleSelected(c.id) }}
-                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => {}}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      toggleSelected(c.id, e.shiftKey)
+                    }}
                     className="bg-grey-dark border border-grey-mid accent-white shrink-0"
                   />
                   <span className="flex-1 min-w-0">
@@ -601,7 +863,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
                   </span>
                 </button>
               ))}
-              {cards.length === 0 && (
+              {!loading && cards.length === 0 && (
                 <p className="font-mono text-xs text-grey-light px-2 py-1">No gift cards. Click CREATE GIFT CARDS to make some.</p>
               )}
             </div>
@@ -612,23 +874,49 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
       {/* Read-only SwiftPOS member link visibility (#540 Phase 1) */}
       <GiftCardPosLinkPanel venueId={venueId} />
 
-      {/* Bulk Create Modal */}
-      {showBulk && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70" onClick={() => setShowBulk(false)}>
+      {/* Single / Bulk Create Modal */}
+      {createMode && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70" onClick={() => setCreateMode(null)}>
           <Panel padding="xl" className="w-full max-w-sm space-y-4" onClick={(e) => e.stopPropagation()}>
-            <h2 className="font-mono text-sm uppercase tracking-widest text-white">BULK CREATE</h2>
-            <p className="font-mono text-xs text-grey-light">NUMBERS 1–100 — THE LOWEST FREE ARE USED FIRST</p>
+            <h2 className="font-mono text-sm uppercase tracking-widest text-white">
+              {createMode === 'single' ? 'CREATE GIFT CARD' : 'BULK CREATE'}
+            </h2>
+            <p className="font-mono text-xs text-grey-light">
+              {createMode === 'single'
+                ? "CREATES ONE BLANK DRAFT CARD CONTINUING THE SELECTED YEAR'S SERIES — DELETED NUMBERS ARE NEVER REUSED."
+                : "CONTINUES THE SELECTED YEAR'S SERIES AFTER THE HIGHEST NUMBER — DELETED NUMBERS ARE NEVER REUSED."}
+            </p>
             <div className="grid grid-cols-2 gap-3">
-              <div className="col-span-2">
-                <label className="font-mono text-xs uppercase text-grey-light block mb-1">COUNT</label>
-                <Input type="number" value={bulkCount} onChange={(e) => setBulkCount(e.target.value)} className="text-right" />
+              <div className={createMode === 'single' ? 'col-span-2' : ''}>
+                <label htmlFor="gift-card-create-year" className="font-mono text-xs uppercase text-grey-light block mb-1">YEAR</label>
+                <select
+                  id="gift-card-create-year"
+                  value={createYear}
+                  onChange={(e) => setCreateYear(e.target.value)}
+                  className="bg-grey-dark border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white w-full"
+                >
+                  {createYears.map((y) => (
+                    <option key={y} value={y}>{y}</option>
+                  ))}
+                </select>
               </div>
+              {createMode === 'bulk' && (
+                <div>
+                  <label htmlFor="gift-card-create-count" className="font-mono text-xs uppercase text-grey-light block mb-1">COUNT</label>
+                  <Input id="gift-card-create-count" type="number" value={bulkCount} onChange={(e) => setBulkCount(e.target.value)} className="text-right" />
+                </div>
+              )}
             </div>
+            {bulkError && <p className="font-mono text-xs text-danger">{bulkError}</p>}
             <div className="border-t border-grey-mid pt-3 flex items-center gap-2">
-              <Button size="sm" onClick={handleBulkCreate} disabled={saving || !bulkCount}>
+              <Button
+                size="sm"
+                onClick={createMode === 'single' ? handleCreateBlank : handleBulkCreate}
+                disabled={saving || (createMode === 'bulk' && !bulkCount)}
+              >
                 {saving ? 'CREATING' : 'CREATE'}
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => setShowBulk(false)}>CANCEL</Button>
+              <Button variant="ghost" size="sm" onClick={() => setCreateMode(null)}>CANCEL</Button>
             </div>
           </Panel>
         </div>
@@ -724,7 +1012,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
         <GiftCardModal
           cardId={openCardId}
           onClose={() => setOpenCardId(null)}
-          onChanged={() => load()}
+          onChanged={() => refreshAll()}
         />
       )}
 

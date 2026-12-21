@@ -153,31 +153,42 @@ describe('GiftCardModal replacement', () => {
     expect(await screen.findByText('RESET TO DRAFT — SAME NUMBER, HISTORY KEPT')).toBeTruthy()
   })
 
-  it('DELETE only appears for VOIDED cards and issues a DELETE request', async () => {
-    const voided = { ...cardDetail, card: { ...cardDetail.card, status: 'VOIDED' } }
+  it('DELETE appears for VOIDED and DRAFT cards, not ISSUED, and confirms the number stays retired', async () => {
     const del = vi.fn()
-    mocks.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
-      if (init?.method === 'DELETE') {
-        del(init)
-        return { ok: true, json: async () => ({ success: true }) } as Response
-      }
-      if (url.endsWith('/detail')) return { ok: true, json: async () => voided } as Response
-      return { ok: true, json: async () => ({}) } as Response
+    const withStatus = (status: string) => ({
+      ...cardDetail,
+      card: { ...cardDetail.card, status, pdfPath: null },
     })
-    const { unmount } = render(<GiftCardModal cardId="card-1" onClose={() => {}} onChanged={() => {}} />)
-    const delBtn = await screen.findByRole('button', { name: 'DELETE' })
-    expect(delBtn).toBeTruthy()
-    fireEvent.click(delBtn)
-    await waitFor(() => expect(del).toHaveBeenCalledTimes(1))
+    const mockDetail = (detail: unknown) => {
+      mocks.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (init?.method === 'DELETE') {
+          del(init)
+          return { ok: true, json: async () => ({ success: true }) } as Response
+        }
+        if (url.endsWith('/detail')) return { ok: true, json: async () => detail } as Response
+        return { ok: true, json: async () => ({}) } as Response
+      })
+    }
 
-    // An ISSUED card must not offer DELETE (void first).
-    unmount()
-    mocks.fetch.mockImplementation(async (input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url.endsWith('/detail')) return { ok: true, json: async () => cardDetail } as Response
-      return { ok: true, json: async () => ({}) } as Response
-    })
+    mockDetail(withStatus('VOIDED'))
+    const voidedRender = render(<GiftCardModal cardId="card-1" onClose={() => {}} onChanged={() => {}} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'DELETE' }))
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(1))
+    const confirmText = (window.confirm as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0] as string
+    expect(confirmText).toContain('NUMBER IS RETIRED')
+    expect(confirmText).toContain('NEVER REUSED')
+    expect(confirmText).toContain('HISTORY ARE KEPT')
+    expect(confirmText).toContain('ONLY DRAFT OR VOIDED CARDS CAN BE DELETED')
+    voidedRender.unmount()
+
+    mockDetail(withStatus('DRAFT'))
+    const draftRender = render(<GiftCardModal cardId="card-1" onClose={() => {}} onChanged={() => {}} />)
+    expect(await screen.findByRole('button', { name: 'DELETE' })).toBeTruthy()
+    draftRender.unmount()
+
+    // An ISSUED card must not offer DELETE (void or reset first).
+    mockDetail(withStatus('ISSUED'))
     render(<GiftCardModal cardId="card-1" onClose={() => {}} onChanged={() => {}} />)
     await screen.findByRole('button', { name: 'REPLACE CARD' })
     expect(screen.queryByRole('button', { name: 'DELETE' })).toBeNull()

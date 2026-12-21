@@ -288,7 +288,7 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
 
   async function deleteCard() {
     if (!card) return
-    if (!window.confirm(`DELETE CARD #${card.number}?\n\nTHE ROW IS REMOVED AND ITS NUMBER BECOMES AVAILABLE FOR A NEW PREMADE CARD. THE HISTORY IS LOST — ONLY DO THIS FOR VOIDED CARDS THAT MUST NEVER BE USED.`)) return
+    if (!window.confirm(`DELETE CARD #${card.number}?\n\nTHE CARD IS SOFT-DELETED AND ITS NUMBER IS RETIRED — IT IS NEVER REUSED FOR A NEW PREMADE CARD. THE ROW AND HISTORY ARE KEPT; ONLY DRAFT OR VOIDED CARDS CAN BE DELETED.`)) return
     setSaving(true); setError(''); setMessage('')
     const r = await fetch(`/api/admin/gift-cards/${card.id}`, { method: 'DELETE' })
     if (r.ok) { onChanged(); onClose() }
@@ -562,7 +562,7 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
                 {(card?.status === 'ISSUED' || card?.status === 'SENT' || card?.status === 'VOIDED') && (
                   <Button size="sm" variant="ghost" onClick={resetCard} disabled={saving}>RESET</Button>
                 )}
-                {card?.status === 'VOIDED' && (
+                {(card?.status === 'DRAFT' || card?.status === 'VOIDED') && (
                   <Button size="sm" variant="danger" onClick={deleteCard} disabled={saving}>DELETE</Button>
                 )}
               </div>

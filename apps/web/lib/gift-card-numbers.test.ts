@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import {
+  giftCardCreateYears,
   giftCardNumberForYear,
+  isAllowedGiftCardCreateYear,
   parseGiftCardNumber,
   giftCardSortValue,
+  GIFT_CARD_CREATE_YEARS_AHEAD,
   GIFT_CARD_YEAR_MAX_SEQUENCE,
 } from './gift-card-numbers'
 
@@ -58,4 +61,21 @@ describe('giftCardSortValue', () => {
 
 it('the max sequence is 9999', () => {
   expect(GIFT_CARD_YEAR_MAX_SEQUENCE).toBe(9999)
+})
+
+describe('giftCardCreateYears / isAllowedGiftCardCreateYear', () => {
+  it('offers the current venue year plus the next 3', () => {
+    expect(GIFT_CARD_CREATE_YEARS_AHEAD).toBe(3)
+    expect(giftCardCreateYears(2026)).toEqual([2026, 2027, 2028, 2029])
+  })
+
+  it('only allows whole years within current..current+3', () => {
+    expect(isAllowedGiftCardCreateYear(2026, 2026)).toBe(true)
+    expect(isAllowedGiftCardCreateYear(2029, 2026)).toBe(true)
+    expect(isAllowedGiftCardCreateYear(2025, 2026)).toBe(false)
+    expect(isAllowedGiftCardCreateYear(2030, 2026)).toBe(false)
+    expect(isAllowedGiftCardCreateYear(2026.5, 2026)).toBe(false)
+    expect(isAllowedGiftCardCreateYear('2027', 2026)).toBe(false)
+    expect(isAllowedGiftCardCreateYear(undefined, 2026)).toBe(false)
+  })
 })

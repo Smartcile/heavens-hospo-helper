@@ -3,6 +3,7 @@
 // the client and the commit route can reuse exactly the same rules.
 
 import { parseCsv, toCsv } from './csv'
+import { giftCardMemberIsActiveForCard } from './gift-card-members'
 import {
   buildFamilyLastName,
   dedupeSurnameFromFirstName,
@@ -604,6 +605,47 @@ export function toSwiftPosCsv(rows: MemberImportRow[], mapping: SwiftPosMemberMa
       row.baseNumber,
       row.isActive ? mapping.typeActive : mapping.typeRemoved,
       row.isActive ? mapping.statusActive : mapping.statusRemoved,
+    ])
+  }
+  return toCsv(out)
+}
+
+// SwiftPOS gift-card detail import layout (confirmed with the owner): one row
+// per card, no balances or extra columns. The card number is both the gift
+// card number and the member surname. DRAFT cards and active (ISSUED / SENT
+// unexpired) cards use the group's active type/status codes; other inactive
+// cards (VOIDED, REDEEMED, EXPIRED, expired-by-date) use its removed codes.
+export const SWIFTPOS_GIFT_CARD_HEADER = [
+  'Gift Card Number',
+  'First Name',
+  'Last Name',
+  'Member Type',
+  'Member Status',
+] as const
+
+export interface SwiftPosGiftCardRow {
+  number: string
+  status: string
+  expiresAt?: Date | string | null
+}
+
+export function toSwiftPosGiftCardCsv(
+  cards: SwiftPosGiftCardRow[],
+  mapping: SwiftPosMemberMappingValues,
+  now = new Date(),
+): string {
+  const out: (string | number)[][] = [[...SWIFTPOS_GIFT_CARD_HEADER]]
+  for (const card of cards) {
+    // Premade DRAFT cards are exported with the active mapping codes too so
+    // SwiftPOS can import the whole series; only non-DRAFT inactive cards use
+    // the removed codes.
+    const active = card.status.toUpperCase() === 'DRAFT' || giftCardMemberIsActiveForCard(card, now)
+    out.push([
+      card.number,
+      'Gift Card',
+      card.number,
+      active ? mapping.typeActive : mapping.typeRemoved,
+      active ? mapping.statusActive : mapping.statusRemoved,
     ])
   }
   return toCsv(out)
