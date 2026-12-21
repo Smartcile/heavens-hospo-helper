@@ -26,6 +26,7 @@ function state(overrides: Partial<CronState> = {}): CronState {
     lastIvvySyncDate: null,
     lastSwiftPosStaffSyncDate: null,
     lastDocketPruneDate: null,
+    lastFeedbackSyncDate: null,
     ...overrides,
   }
 }
@@ -254,6 +255,32 @@ describe('dueJobs — docket line state prune (#415)', () => {
   it('is due again the next local day', () => {
     expect(
       dueJobs(state({ lastDocketPruneDate: '2026-07-15' }), UTC_2000, TZ).docketPrune,
+    ).toBe(true)
+  })
+})
+
+describe('dueJobs — feedback source sync (#539)', () => {
+  // 2026-07-15 21:00 UTC = 2026-07-16 09:00 NZST
+  const UTC_2000 = new Date('2026-07-15T20:00:00Z') // 08:00 local
+  const UTC_2100 = new Date('2026-07-15T21:00:00Z')
+
+  it('is NOT due before 09:00 local time', () => {
+    expect(dueJobs(state(), UTC_2000, TZ).feedbackSync).toBe(false) // 08:00 local
+  })
+
+  it('is due at 09:00 local time when not yet run today', () => {
+    expect(dueJobs(state(), UTC_2100, TZ).feedbackSync).toBe(true) // 09:00 local
+  })
+
+  it('is NOT due again on the same local date', () => {
+    expect(
+      dueJobs(state({ lastFeedbackSyncDate: '2026-07-16' }), UTC_2100, TZ).feedbackSync,
+    ).toBe(false)
+  })
+
+  it('is due again the next local day', () => {
+    expect(
+      dueJobs(state({ lastFeedbackSyncDate: '2026-07-15' }), UTC_2100, TZ).feedbackSync,
     ).toBe(true)
   })
 })

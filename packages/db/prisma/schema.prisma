@@ -665,6 +665,7 @@ model Venue {
   sectionWorkReviews  SectionWorkReview[]
   followUps           FollowUp[]
   feedbackItems       FeedbackItem[]
+  feedbackConnectors  FeedbackConnector[]
   checklists          Checklist[]
   taskPushes          TaskPush[]
   floorPlans          FloorPlan[]
@@ -4367,6 +4368,7 @@ enum SyncEntity {
   PRODUCT
   ORDER
   CATEGORY
+  FEEDBACK
 }
 
 enum SyncStatus {
@@ -7550,4 +7552,32 @@ model FeedbackItem {
   @@index([venueId, source, receivedAt])
   @@index([venueId, riskFlag])
   @@index([assigneeId])
+}
+
+// Per-venue scheduled feedback source connector (#539). One row per venue +
+// auto-importable source (DISHCULT | GOOGLE | TRIPADVISOR; RESDIARY stays
+// CSV-only). Phase 1 stores only public source URLs in `config` — no
+// credentials or OAuth tokens. Additive: db push creates the table; no backfill.
+model FeedbackConnector {
+  id                  String         @id @default(uuid())
+  venueId             String
+  source              FeedbackSource
+  config              Json?
+  isEnabled           Boolean        @default(false)
+  lastAttemptAt       DateTime?
+  lastSyncAt          DateTime?
+  lastStatus          SyncStatus?
+  lastError           String?
+  lastResult          Json?
+  consecutiveFailures Int            @default(0)
+  nextAttemptAt       DateTime?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+  deletedAt           DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, source])
+  @@index([venueId])
+  @@index([isEnabled, nextAttemptAt])
 }

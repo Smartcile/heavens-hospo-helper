@@ -346,6 +346,7 @@ describe('FeedbackClient (inbox)', () => {
     expect(screen.queryByLabelText('VENUE FILTER')).toBeNull()
     expect(screen.queryByRole('button', { name: '+ ADD FEEDBACK' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'IMPORT CSV' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'SOURCES' })).toBeNull()
     expect(String(fetchMock.mock.calls[0][0])).toContain('venueId=v1')
   })
 
@@ -405,6 +406,70 @@ describe('FeedbackClient (inbox)', () => {
         (call) => String(call[0]) === '/api/admin/feedback/import' && (call[1] as RequestInit).method === 'POST',
       ),
     ).toHaveLength(1)
+  })
+
+  it('switches to the SOURCES tab and loads the feedback connectors panel', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback/connectors?')) {
+        return json({
+          venueId: 'v1',
+          canEdit: true,
+          notice: 'UNOFFICIAL AUTO-IMPORT - EXISTING FEEDBACK IS NEVER DELETED.',
+          resdiary: { csvOnly: true, note: 'RESDIARY STAYS CSV-ONLY.' },
+          connectors: [],
+          recentRuns: [],
+        })
+      }
+      if (url.startsWith('/api/admin/feedback?')) return json(inboxPayload(makeItem()))
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="ADMIN"
+        initialTab="inbox"
+      />,
+    )
+    await screen.findByText('Lovely view and fresh fish')
+
+    fireEvent.click(screen.getByRole('button', { name: 'SOURCES' }))
+    expect(await screen.findByTestId('feedback-connector-DISHCULT')).toBeTruthy()
+    expect(screen.getByTestId('feedback-connectors-notice').textContent).toContain('UNOFFICIAL AUTO-IMPORT')
+    expect(screen.getByTestId('feedback-connector-resdiary').textContent).toContain('RESDIARY')
+    const connectorsCall = fetchMock.mock.calls.find((call) =>
+      String(call[0]).startsWith('/api/admin/feedback/connectors?'),
+    )
+    expect(String(connectorsCall?.[0])).toContain('venueId=v1')
+  })
+
+  it('opens the SOURCES tab directly from the initialTab param', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback/connectors?')) {
+        return json({
+          venueId: 'v1',
+          connectors: [],
+          resdiary: { csvOnly: true, note: 'RESDIARY STAYS CSV-ONLY.' },
+          recentRuns: [],
+        })
+      }
+      if (url.startsWith('/api/admin/feedback?')) return json(inboxPayload(makeItem()))
+      return json({}, 404)
+    })
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="ADMIN"
+        initialTab="sources"
+      />,
+    )
+    expect(await screen.findByTestId('feedback-connector-DISHCULT')).toBeTruthy()
   })
 
   it('keeps a MANAGER capture draft when the inbox reloads in the background', async () => {

@@ -14,6 +14,7 @@
 //   SWIFTPOS STAFF  — daily at 07:00, once per venue-local day (#311; snapshots
 //                     clerks only — it never links, creates or unlinks staff)
 //   DOCKET PRUNE    — daily at 08:00 (soft-delete stale KVS line states, #415)
+//   FEEDBACK SYNC   — daily at 09:00 (enabled feedback source connectors, #539)
 //   SWIFTPOS SALES  — every tick, self-gated per venue from the DB (#123; at
 //                     the venue's swiftPosSalesPullTime, just-closed trading day)
 //   BACKUP          — daily at the admin-set time (02:00 default), global
@@ -30,6 +31,7 @@ export const PARKING_HEALTH_HOUR = 5
 export const IVVY_SYNC_HOUR = 6
 export const SWIFTPOS_STAFF_SYNC_HOUR = 7
 export const DOCKET_PRUNE_HOUR = 8
+export const FEEDBACK_SYNC_HOUR = 9
 /** The FTP claim-pipeline probe runs once per bucket of this many minutes. */
 export const CLAIM_PIPELINE_INTERVAL_MINUTES = 5
 
@@ -47,6 +49,8 @@ export interface CronState {
   lastSwiftPosStaffSyncDate: string | null
   /** `YYYY-MM-DD` in DEFAULT_TIMEZONE — the once-a-day docket state prune marker. */
   lastDocketPruneDate: string | null
+  /** `YYYY-MM-DD` in DEFAULT_TIMEZONE — the once-a-day feedback connector sync marker. */
+  lastFeedbackSyncDate: string | null
 }
 
 export interface DueJobs {
@@ -58,6 +62,7 @@ export interface DueJobs {
   ivvySync: boolean
   swiftPosStaffSync: boolean
   docketPrune: boolean
+  feedbackSync: boolean
 }
 
 // Local calendar date key, hour and minute for a timezone,
@@ -107,6 +112,7 @@ export function dueJobs(state: CronState, now: Date, timezone: string): DueJobs 
   const swiftPosStaffSync =
     hour >= SWIFTPOS_STAFF_SYNC_HOUR && state.lastSwiftPosStaffSyncDate !== dateKey
   const docketPrune = hour >= DOCKET_PRUNE_HOUR && state.lastDocketPruneDate !== dateKey
+  const feedbackSync = hour >= FEEDBACK_SYNC_HOUR && state.lastFeedbackSyncDate !== dateKey
 
   return {
     expiryScan,
@@ -117,6 +123,7 @@ export function dueJobs(state: CronState, now: Date, timezone: string): DueJobs 
     ivvySync,
     swiftPosStaffSync,
     docketPrune,
+    feedbackSync,
   }
 }
 
@@ -270,6 +277,27 @@ async function tick(state: CronState) {
     }
   }
 
+  if (due.feedbackSync) {
+    // Once per day; the persisted connector `nextAttemptAt` also prevents a
+    // restart from double-fetching the same source. Sequential, one request
+    // per connector per run; one connector failing never stops the rest.
+    state.lastFeedbackSyncDate = localParts(now, timezone).dateKey
+    try {
+      const { runFeedbackSyncAll } = await import('@/lib/feedback-sync.server')
+      const results = await runFeedbackSyncAll({ now })
+      const synced = results.filter((r) => r.status === 'SUCCESS')
+      const failed = results.filter((r) => r.status === 'ERROR')
+      const skipped = results.filter((r) => r.status === 'SKIPPED')
+      if (results.length > 0) {
+        console.log(
+          `[internal-cron] feedback sync: ${synced.length} synced, ${failed.length} failed, ${skipped.length} skipped`,
+        )
+      }
+    } catch (e) {
+      console.error('[internal-cron] feedback sync failed:', e)
+    }
+  }
+
   // Scheduled SwiftPOS sales pull (#123). Self-gated per venue from the DB
   // (venue-local pull time + the trading-day row), so every minute is safe and
   // restarts/second instances never double-pull. No network calls when no venue
@@ -325,11 +353,12 @@ export function startInternalCron() {
     lastIvvySyncDate: null,
     lastSwiftPosStaffSyncDate: null,
     lastDocketPruneDate: null,
+    lastFeedbackSyncDate: null,
   }
   globalThis.__hospoInternalCron = { started: true, state }
 
   console.log(
-    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, SwiftPOS staff sync 07:00, docket state prune 08:00, SwiftPOS sales pull per venue pull time, weather hourly, FTP claim pipeline every 5 minutes, scheduled backup per BackupSettings',
+    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, SwiftPOS staff sync 07:00, docket state prune 08:00, feedback sync 09:00, SwiftPOS sales pull per venue pull time, weather hourly, FTP claim pipeline every 5 minutes, scheduled backup per BackupSettings',
   )
   setInterval(() => {
     tick(state).catch((e) => console.error('[internal-cron] tick failed:', e))

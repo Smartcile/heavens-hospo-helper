@@ -21,6 +21,7 @@ import { FeedbackCaptureModal, type FeedbackVenueOption } from '@/components/adm
 import { FeedbackDetail } from '@/components/admin/FeedbackDetail'
 import { FeedbackImportModal } from '@/components/admin/FeedbackImportModal'
 import { FeedbackReportsPanel } from '@/components/admin/FeedbackReportsPanel'
+import { FeedbackConnectorsPanel } from '@/components/admin/FeedbackConnectorsPanel'
 
 interface InboxResponse {
   venueId: string | null
@@ -54,9 +55,11 @@ export function FeedbackClient({
   venues: FeedbackVenueOption[]
   today: string
   role: string
-  initialTab?: 'inbox' | 'reports'
+  initialTab?: 'inbox' | 'reports' | 'sources'
 }) {
-  const [tab, setTab] = useState<'INBOX' | 'REPORTS'>(initialTab === 'reports' ? 'REPORTS' : 'INBOX')
+  const [tab, setTab] = useState<'INBOX' | 'REPORTS' | 'SOURCES'>(
+    initialTab === 'reports' ? 'REPORTS' : initialTab === 'sources' ? 'SOURCES' : 'INBOX',
+  )
   const defaultVenueFilter = venueId || 'all'
   const [venueFilter, setVenueFilter] = useState(defaultVenueFilter)
   const [source, setSource] = useState('')
@@ -196,6 +199,10 @@ export function FeedbackClient({
       }),
     ),
   ]
+  // SOURCES reuses the IMPORT CSV grant server-side; hide both the tab and
+  // panel for view-only users so they never hit a 403 connectors panel.
+  const showingSources = tab === 'SOURCES' && permissions.canImport
+  const showingInbox = tab === 'INBOX' || (tab === 'SOURCES' && !permissions.canImport)
 
   return (
     <div className="space-y-4">
@@ -207,7 +214,7 @@ export function FeedbackClient({
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {role === 'ADMIN' && venues.length > 1 && (
+          {role === 'ADMIN' && venues.length > 1 && !showingSources && (
             <Select
               label="VENUE"
               aria-label="VENUE FILTER"
@@ -221,7 +228,7 @@ export function FeedbackClient({
           )}
           <Button
             size="sm"
-            variant={tab === 'INBOX' ? 'primary' : 'ghost'}
+            variant={showingInbox ? 'primary' : 'ghost'}
             onClick={() => {
               setSelectedId(null)
               setTab('INBOX')
@@ -232,10 +239,21 @@ export function FeedbackClient({
           <Button size="sm" variant={tab === 'REPORTS' ? 'primary' : 'ghost'} onClick={() => setTab('REPORTS')}>
             REPORTS
           </Button>
+          {permissions.canImport && (
+            <Button size="sm" variant={tab === 'SOURCES' ? 'primary' : 'ghost'} onClick={() => setTab('SOURCES')}>
+              SOURCES
+            </Button>
+          )}
         </div>
       </div>
 
-      {tab === 'REPORTS' ? (
+      {showingSources ? (
+        <FeedbackConnectorsPanel
+          venueId={role === 'ADMIN' ? (venueFilter === 'all' ? '' : venueFilter) : venueId}
+          venues={venues}
+          role={role}
+        />
+      ) : tab === 'REPORTS' ? (
         <FeedbackReportsPanel venueId={scopeVenue} />
       ) : selectedId ? (
         <FeedbackDetail

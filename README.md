@@ -1286,11 +1286,39 @@ copy-paste LLM prompt (with a tolerant answer parser, newest-first sample capped
 60 items, and its sample size/date range stated) is offered for deeper analysis
 without any backend model call.
 
+The **SOURCES** tab (inside Feedback, same `feedback.inbox.import` grant) configures
+scheduled, credential-free auto-import connectors per venue for **DishCult**,
+**Google** and **TripAdvisor** (all disabled by default — paste the public profile
+URL and ENABLE). A prominent notice warns that these public pages/endpoints are
+unofficial and may break or be blocked at any time; a block, bot/consent page or
+layout change is recorded as an explicit `BLOCKED`/`LAYOUT` error, never as a
+silent zero-review sync, and existing feedback is never deleted or overwritten.
+Each connector shows its profile URL, ENABLE/SAVE, manual **SYNC NOW**, last
+sync/error/next retry, result counts and recent sync runs. **ResDiary stays
+CSV-only** until API access and the `Answer1`–`Answer10` field mapping are
+confirmed. Sync is insert-only: new reviews are keyed exactly like CSV imports
+(external id, else a deterministic hash), existing keys (including soft-deleted
+rows) are skipped, triage/notes/history/links are never touched, customers are
+never auto-linked, and items without a recognised date or review text are skipped
+with a warning (no date is invented). Only HTTPS URLs on each source's host
+allowlist are fetched (redirects re-validated, credentials/ports/localhost/IPs
+rejected), one sequential GET per connector per run with a ~12s timeout, ~2 MB
+body cap, `Retry-After`/exponential failure backoff (1h/6h/24h/3d cap) and a
+single-flight connector claim. The internal cron runs the job daily at 09:00
+(`DEFAULT_TIMEZONE`, once per venue/source/day via `nextAttemptAt`); with
+`INTERNAL_CRON=false` call `GET /api/cron/feedback` with
+`Authorization: Bearer $CRON_SECRET` (optional `?force=1` bypasses the schedule
+and cooldown only; disabled connectors never run). Sync runs are logged as
+`SyncLog` rows (`direction: PULL`, `entity: FEEDBACK`, status `SUCCESS`/`ERROR`/
+`SKIPPED`, counts only — no raw HTML or review PII). No credentials/OAuth tokens
+are stored in Phase 1 (only public source URLs).
+
 Permissions: `feedback.inbox.view`, `feedback.inbox.triage`,
 `feedback.inbox.import`, `feedback.inbox.respond`. Restricted managers need the
 grant at their active venue; the server locks every manager to that venue and
 validates each linked target belongs to it. Deploy is additive: `prisma db push`
-creates the `FeedbackItem` table and enums; no backfill is required. The existing
+creates the `FeedbackItem` and `FeedbackConnector` tables, the feedback enums and
+the `SyncEntity.FEEDBACK` value; no backfill is required. The existing
 staff `FollowUp` system is unchanged.
 
 ---
@@ -1406,7 +1434,7 @@ for plain compose). Everything else is derived automatically.
 | `DB_DATA` | No | `postgres_data` | Where PostgreSQL stores its data. Default is a named Docker volume (auto-scoped per stack). Set to a host path (e.g. `/mnt/data/db`) for a bind mount |
 | `UPLOADS_DATA` | No | `uploads_data` | Where task photos / uploads are stored. Default is a named Docker volume (auto-scoped per stack). Set to a host path (e.g. `/mnt/data/uploads`) for a bind mount |
 | `WORKER_SESSION_EXPIRY_MINUTES` | No | `15` | Fallback worker idle timeout when a venue leaves its WORKER SESSION setting blank/0 |
-| `INTERNAL_CRON` | No | `true` | Built-in scheduler (daily expiry scan, SwiftPOS + parking health checks, daily iVvy sync at 06:00, daily SwiftPOS staff snapshot at 07:00, per-venue SwiftPOS sales pull at each venue's pull time, hourly weather sync for venues with a saved location). Set `false` to use an external scheduler instead (`/api/cron/weather`, `/api/cron/ivvy`, `/api/cron/swiftpos-staff` and `/api/cron/swiftpos-sales` cover weather, iVvy, the clerk snapshot and the sales pull) |
+| `INTERNAL_CRON` | No | `true` | Built-in scheduler (daily expiry scan, SwiftPOS + parking health checks, daily iVvy sync at 06:00, daily SwiftPOS staff snapshot at 07:00, daily feedback source sync at 09:00, per-venue SwiftPOS sales pull at each venue's pull time, hourly weather sync for venues with a saved location). Set `false` to use an external scheduler instead (`/api/cron/weather`, `/api/cron/ivvy`, `/api/cron/swiftpos-staff`, `/api/cron/feedback` and `/api/cron/swiftpos-sales` cover weather, iVvy, the clerk snapshot, feedback connectors and the sales pull) |
 | `CRON_SECRET` | No | — | Bearer token for the `/api/cron/*` endpoints — only needed for external schedulers or manual triggers |
 | `AUTOMATION_SECRET_BROKER` | No | `none` | `none` disables the supplier-document automation secret broker. `vaultwarden` resolves portal logins from the optional Vaultwarden stack (`docker-compose.vaultwarden.yml`). Fails closed |
 | `VAULTWARDEN_URL` | No | — | URL the app uses to reach the Vaultwarden vault (private TLS hostname or `http://<instance>-vaultwarden:80`). Must be http(s) |
