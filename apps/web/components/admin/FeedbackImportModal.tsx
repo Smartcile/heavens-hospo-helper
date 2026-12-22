@@ -319,6 +319,21 @@ export function FeedbackImportModal({
                         .filter(Boolean)
                         .join(' · ')}
                     </p>
+                    {row.values.subscores && Object.keys(row.values.subscores).length > 0 && (
+                      <div
+                        className="flex flex-wrap gap-1"
+                        data-testid={`feedback-import-subscores-${row.id}`}
+                      >
+                        {Object.entries(row.values.subscores).map(([name, score]) => (
+                          <span
+                            key={name}
+                            className="font-mono text-2xs uppercase border border-grey-mid px-1.5 py-0.5 text-grey-light"
+                          >
+                            {name}: {score}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {row.issues.length > 0 && (
                       <ul className="space-y-0.5">
                         {row.issues.map((issue, index) => (

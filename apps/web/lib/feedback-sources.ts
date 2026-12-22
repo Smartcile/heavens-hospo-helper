@@ -17,7 +17,7 @@ import {
   cleanFeedbackLine,
   cleanFeedbackText,
   parseFeedbackDay,
-  parseFeedbackRating,
+  parseFeedbackRatingsCell,
   type FeedbackSource,
 } from '@/lib/feedback'
 
@@ -135,19 +135,20 @@ export const FEEDBACK_CSV_PRESETS: FeedbackCsvPresetDef[] = [
     key: 'RESDIARY',
     label: 'RESDIARY',
     source: 'RESDIARY',
-    description: 'ResDiary review export: rating, review date, customer, and free text in Review or Answer1-Answer10.',
+    description:
+      'ResDiary review and feedback report exports: rating (including the composite Ratings cell), review date, visit date, customer, and free text in Review or Answer1-Answer10.',
     defaultScale: 5,
     columns: {
       author: [...COMMON_AUTHOR, 'customer', 'guest', 'bookername', 'booker'],
       email: ['email', 'customeremail', 'guestemail', 'bookeremail'],
       phone: ['phone', 'customerphone', 'guestphone', 'mobile'],
-      rating: [...COMMON_RATING, 'overall', 'reviewscore'],
-      date: [...COMMON_DATE, 'reviewdate', 'dateadded', 'date added'],
+      rating: [...COMMON_RATING, 'overall', 'reviewscore', 'ratings'],
+      date: [...COMMON_DATE, 'reviewdate', 'reviewdatetime', 'dateadded', 'date added'],
       body: [...COMMON_BODY, 'reviewcomments', 'dietarynotes'],
       title: ['title', 'heading', 'subject'],
       sourceUrl: [...COMMON_URL],
       externalId: [...COMMON_EXTERNAL, 'reviewid'],
-      serviceDate: [...COMMON_SERVICE_DATE, 'bookingdate'],
+      serviceDate: [...COMMON_SERVICE_DATE, 'bookingdate', 'visitdatetime'],
     },
     answerColumns: true,
   },
@@ -185,6 +186,8 @@ export interface FeedbackImportValues {
   authorPhone: string | null
   rating: number | null
   ratingScale: number | null
+  /** Optional per-dimension scores (ResDiary Ratings cell), cleaned labels. */
+  subscores: Record<string, number> | null
   /** YYYY-MM-DD venue-local received day. */
   receivedAt: string
   /** YYYY-MM-DD venue-local service/visit day. */
@@ -205,6 +208,7 @@ export function emptyFeedbackImportValues(): FeedbackImportValues {
     authorPhone: null,
     rating: null,
     ratingScale: 5,
+    subscores: null,
     receivedAt: '',
     serviceDate: null,
     sourceUrl: null,
@@ -360,12 +364,15 @@ export function parseFeedbackCsv(
     }
 
     // Rating: unknown values become a warning and a blank rating, never invented.
+    // A composite `Label: value, ...` cell (ResDiary feedback report) also
+    // yields subscores; the overall is the average of the five dimensions.
     const ratingRaw = cellAt(cellsInOrder, indexes.rating)
-    const ratingParsed = parseFeedbackRating(ratingRaw, def.defaultScale)
+    const ratingParsed = parseFeedbackRatingsCell(ratingRaw, def.defaultScale)
     values.rating = ratingParsed.rating
     values.ratingScale = ratingParsed.scale ?? def.defaultScale
-    if (ratingParsed.warning) {
-      row.issues.push(rowIssue(id, 'rating', ratingParsed.warning, 'WARNING', 'UNKNOWN_RATING'))
+    values.subscores = ratingParsed.subscores
+    for (const warning of ratingParsed.warnings) {
+      row.issues.push(rowIssue(id, 'rating', warning, 'WARNING', 'UNKNOWN_RATING'))
     }
 
     // Received date: unknown/missing skips the row with a warning (never today).
