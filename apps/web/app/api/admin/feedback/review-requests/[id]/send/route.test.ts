@@ -49,6 +49,7 @@ function makeRow(overrides: Record<string, unknown> = {}) {
     templateName: 'NEUTRAL DEFAULT',
     recipientName: 'Jane Doe',
     recipientEmail: 'jane@example.com',
+    recipientPhone: '021 555 1234',
     recipientKey: 'email:jane@example.com',
     subject: 'Thank you for visiting Harbour',
     body: 'Hi Jane Doe, thank you for visiting Harbour: https://g.page/r/harbour',
@@ -164,6 +165,29 @@ describe('POST /api/admin/feedback/review-requests/[id]/send', () => {
     expect(JSON.stringify(data)).not.toContain('smtp.example.com')
     const body = await res.json()
     expect(body.request).toMatchObject({ status: 'SENT' })
+  })
+
+  it('keeps the original sentAt and labels history as a resend when EMAIL is re-sent', async () => {
+    const originalSentAt = new Date('2026-12-02T00:00:00.000Z')
+    prisma.reviewRequest.findFirst.mockResolvedValue(
+      makeRow({
+        status: 'SENT',
+        sentAt: originalSentAt,
+        history: [{ at: '2026-12-02T00:00:00.000Z', type: 'SENT', note: 'EMAIL SENT TO jane@example.com' }],
+      }),
+    )
+    const res = await POST(req(SMTP), params)
+    expect(res.status).toBe(200)
+    expect(sendMail).toHaveBeenCalledTimes(1)
+    const data = prisma.reviewRequest.update.mock.calls[0][0].data
+    expect(data.status).toBe('SENT')
+    expect(data.sentAt).toBeUndefined()
+    expect(data.history[data.history.length - 1]).toMatchObject({
+      type: 'SENT',
+      note: 'EMAIL RESENT TO jane@example.com',
+    })
+    const body = await res.json()
+    expect(body.request.sentAt).toBe(originalSentAt.toISOString())
   })
 
   it('records EMAIL_FAILED history and stays REQUESTED when sending fails', async () => {

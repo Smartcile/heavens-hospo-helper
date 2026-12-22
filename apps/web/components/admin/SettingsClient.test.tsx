@@ -1086,6 +1086,43 @@ describe('SettingsClient - review request settings (#537)', () => {
     expect(await screen.findByText('SAVED')).toBeTruthy()
   })
 
+  it('treats a blank cooldown as the 30-day default and reflects the saved value', async () => {
+    const puts: Record<string, unknown>[] = []
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const res = (data: unknown) => ({ ok: true, json: async () => data }) as Response
+      if (url === '/api/admin/venues' && (init?.method ?? 'GET') === 'GET') return res([VENUE])
+      if (url === '/api/admin/venues/v1' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        puts.push(body)
+        return res({
+          ...VENUE,
+          ...body,
+          reviewRequestCooldownDays: body.reviewRequestCooldownDays == null ? 30 : body.reviewRequestCooldownDays,
+        })
+      }
+      return res([])
+    })
+
+    render(<SettingsClient {...props} />)
+    await waitFor(() => {
+      expect((screen.getByLabelText('Review request cooldown (days)') as HTMLInputElement).value).toBe(
+        '30',
+      )
+    })
+    fireEvent.change(screen.getByLabelText('Review request cooldown (days)'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE REVIEW REQUEST SETTINGS' }))
+
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(puts[0].reviewRequestCooldownDays).toBeNull()
+    await waitFor(() => {
+      expect((screen.getByLabelText('Review request cooldown (days)') as HTMLInputElement).value).toBe(
+        '30',
+      )
+    })
+  })
+
   it('shows the server 422 validation error inline', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {

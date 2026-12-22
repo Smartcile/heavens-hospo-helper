@@ -1368,7 +1368,15 @@ Compliance rules are enforced in code and tested:
   details and recency/transaction only (completed bookings, `COMPLETED` events,
   completed/fulfilled WooOrders; 30-day recency window constant) — never from a
   rating, sentiment or "positive feedback". Eligible sources never filter on a
-  `FeedbackItem.rating` (a 1-star item is just as eligible).
+  `FeedbackItem.rating` (a 1-star item is just as eligible). `POST
+  /api/admin/feedback/review-requests` enforces this server-side: a linked
+  record must be a qualifying completed record inside the 30-day window (else
+  422 `NOT_ELIGIBLE` / `OUT_OF_WINDOW`, or `VISIT_DATE_REQUIRED` when the record
+  has no real date); bare recipient-only requests with no linked record are
+  rejected (there is no manual bare-recipient composer — start a request from
+  the Customer drawer, BEO event builder or feedback detail). The rendered
+  `{{visit_date}}` always comes from the qualifying record (or an explicit
+  in-window `visitDate`), never a fabricated "today".
 - **Neutral copy:** `checkReviewRequestCopy()` hard-blocks (422) rating-gating
   and incentive-conditional wording on template save and on request create/send.
   The default template is a code constant (not seeded):
@@ -1385,15 +1393,17 @@ Compliance rules are enforced in code and tested:
   voucher is linked yet) and calls the existing premade-card issue flow. Status
   changes never issue, void or edit a card.
 - **Suppression:** one request per recipient per venue per cooldown (default
-  **30 days**, `Venue.reviewRequestCooldownDays`, clamped 1–365); 409
-  responses report `OPT_OUT` or `COOLDOWN`. `ReviewRequestOptOut` is keyed by
-  normalised email/phone per venue; a customer **DECLINED** response
-  auto-creates/revives an opt-out. Reminders stay stored at `0` (no reminder
-  automation in this slice).
+  **30 days**, `Venue.reviewRequestCooldownDays`, clamped 1–365; blank in
+  Settings resets to 30); 409 responses report `OPT_OUT` or `COOLDOWN`.
+  `ReviewRequestOptOut` is keyed by normalised email/phone per venue; a customer
+  **DECLINED** response auto-creates/revives an opt-out for every known key
+  (both email and phone when the request has them). Reminders stay stored at `0`
+  (no reminder automation in this slice).
 
 Channels: **EMAIL** (nodemailer, SMTP credentials supplied per request and never
 stored/logged; status becomes `SENT` + `sentAt` only after a successful send,
-failure appends `EMAIL_FAILED` history and stays `REQUESTED`), **PRINT** (print /
+failure appends `EMAIL_FAILED` history and stays `REQUESTED`; a resend updates
+history as `EMAIL RESENT` and keeps the original `sentAt`), **PRINT** (print /
 copy sheet) and **LINK** (plain copyable Google review URL + manual statuses —
 no tracked redirect). `OPENED` is a manual status.
 
@@ -1409,11 +1419,15 @@ Routes (all venue-scoped; MANAGER locked to active venue, ADMIN aggregate reads
 are read-only for writes): `GET/POST /api/admin/feedback/review-request-templates`,
 `GET/PUT/DELETE .../review-request-templates/[id]`,
 `GET/POST /api/admin/feedback/review-requests`, `GET/PATCH/DELETE
-.../review-requests/[id]`, `POST .../review-requests/[id]/send`,
+.../review-requests/[id]` (a conditional claim guards concurrent explicit
+voucher issuance), `POST .../review-requests/[id]/send`,
 `GET/POST/DELETE /api/admin/feedback/review-request-opt-outs`; `GET
 /api/admin/feedback` also returns `permissions.canViewRequests` /
-`canManageRequests`. Models: `ReviewRequestTemplate`, `ReviewRequest` (with
-`idempotencyKey` guard), `ReviewRequestOptOut`; venue fields `googleReviewUrl` +
+`canManageRequests` (the page computes these server-side too so a
+requests-only manager still sees the REQUESTS tab, with a clear
+`feedback.inbox.view` notice on the inbox). Models: `ReviewRequestTemplate`,
+`ReviewRequest` (with `idempotencyKey`, `recipientPhone` and `voucherClaimedAt`
+internal fields), `ReviewRequestOptOut`; venue fields `googleReviewUrl` +
 `reviewRequestCooldownDays`; `GiftCard` gains only a back-relation (no column
 changes). Deploy is additive (`prisma db push` only, no backfill/seed). Customer
 merge re-points `ReviewRequest.customerId` / `ReviewRequestOptOut.customerId`.

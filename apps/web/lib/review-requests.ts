@@ -275,16 +275,21 @@ export function clampReviewRequestCooldownDays(value: unknown): number {
   )
 }
 
-/** Validate + clamp a write-path cooldown input. Non-numeric is rejected. */
+/**
+ * Validate + clamp a write-path cooldown input. Blank / null resets to the
+ * 30-day default; finite numbers are clamped 1-365; non-numeric is rejected.
+ */
 export function parseReviewRequestCooldownDaysInput(
   value: unknown,
 ): { ok: true; value: number } | { ok: false; error: string } {
   if (
     value === null ||
     value === undefined ||
-    typeof value === 'boolean' ||
     (typeof value === 'string' && value.trim() === '')
   ) {
+    return { ok: true, value: REVIEW_REQUEST_COOLDOWN_DEFAULT_DAYS }
+  }
+  if (typeof value === 'boolean') {
     return { ok: false, error: 'COOLDOWN MUST BE A WHOLE NUMBER OF DAYS (1-365)' }
   }
   const n = Number(value)
@@ -621,6 +626,7 @@ export interface ReviewRequestView {
   templateName: string | null
   recipientName: string | null
   recipientEmail: string | null
+  recipientPhone: string | null
   recipientKey: string
   subject: string | null
   renderedSubject: string | null

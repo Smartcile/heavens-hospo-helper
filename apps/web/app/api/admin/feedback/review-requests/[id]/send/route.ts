@@ -134,15 +134,20 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       return NextResponse.json({ error: 'EMAIL SEND FAILED' }, { status: 502 })
     }
 
+    const alreadySent = Boolean(request.sentAt) || status === 'SENT'
     const history = [
       ...parseReviewRequestHistory(request.history),
-      reviewRequestHistoryEntry('SENT', actor, { note: `EMAIL SENT TO ${to}` }),
+      reviewRequestHistoryEntry('SENT', actor, {
+        note: alreadySent ? `EMAIL RESENT TO ${to}` : `EMAIL SENT TO ${to}`,
+      }),
     ]
+    // A resend keeps the original sentAt; only the first send stamps it.
+    const sentAt = request.sentAt ?? now
     await prisma.reviewRequest.update({
       where: { id: request.id },
       data: {
         status: 'SENT',
-        sentAt: now,
+        ...(request.sentAt ? {} : { sentAt: now }),
         history: history as unknown as Prisma.InputJsonValue,
       },
     })
@@ -150,7 +155,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       request: serialiseReviewRequest({
         ...request,
         status: 'SENT',
-        sentAt: now,
+        sentAt,
         history,
       }),
     })

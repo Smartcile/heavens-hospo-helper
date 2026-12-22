@@ -33,9 +33,14 @@ export const REVIEW_REQUEST_COMPLIANCE_RULES: readonly ComplianceRule[] = [
     pattern: /\b(?:[1-5]|one|two|three|four|five)[\s-]*stars?\b/gi,
   },
   {
-    // "5/5", "5 out of 5", "10/10"
+    // "5/5", "5 out of 5", "10/10", "10 out of 10"
     code: 'RATING_SCORE',
-    pattern: /\b[1-5](?:\.\d)?\s*(?:\/|out\s+of)\s*(?:5|10)\b/gi,
+    pattern: /\b\d{1,3}(?:\.\d+)?\s*(?:\/|out\s+of)\s*(?:5|10|100)\b/gi,
+  },
+  {
+    // "5* review", "5* rating", "5*"
+    code: 'RATING_SCORE',
+    pattern: /\b[1-5]\s*\*\s*(?:review|rating|stars?)\b/gi,
   },
   {
     // "positive review", "good rating", "glowing feedback"

@@ -11,6 +11,7 @@ import {
   isReviewRequestStatus,
   isReviewRequestVoucherMode,
   parseReviewRequestHistory,
+  reviewRecipientKeys,
   type ReviewRequestHistoryEntry,
   type ReviewRequestStatus,
 } from '@/lib/review-requests'
@@ -106,6 +107,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   const data: Prisma.ReviewRequestUncheckedUpdateInput = {}
   const entries: ReviewRequestHistoryEntry[] = []
   let linkedVoucher: ReviewRequestVoucherLink | null = null
+  let voucherClaimToken: Date | null = null
 
   // ── Status transition ─────────────────────────────────────────────────────
   if (hasValue(body, 'status')) {
@@ -130,30 +132,39 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       entries.push(reviewRequestHistoryEntry('STATUS', actor, { from: current, to: next }))
 
       if (next === 'DECLINED') {
-        // Customer declined → auto opt-out (unique key spans soft-deleted rows;
-        // re-declining revives the existing row). Never touches a voucher.
-        await prisma.reviewRequestOptOut.upsert({
-          where: {
-            venueId_recipientKey: {
-              venueId: request.venueId,
-              recipientKey: request.recipientKey,
-            },
-          },
-          create: {
-            venueId: request.venueId,
-            recipientKey: request.recipientKey,
-            customerId: request.customerId ?? null,
-            reason: 'CUSTOMER DECLINED REVIEW REQUEST',
-            createdById: actor.id,
-            deletedAt: null,
-          },
-          update: {
-            deletedAt: null,
-            reason: 'CUSTOMER DECLINED REVIEW REQUEST',
-            customerId: request.customerId ?? null,
-            createdById: actor.id,
-          },
+        // Customer declined → auto opt-out for EVERY known recipient key
+        // (normalised email + phone when present). The unique key spans
+        // soft-deleted rows; re-declining revives the existing row. Never
+        // touches a voucher.
+        const derivedKeys = reviewRecipientKeys({
+          email: request.recipientEmail,
+          phone: request.recipientPhone,
         })
+        const optOutKeys = derivedKeys.length > 0 ? derivedKeys : [request.recipientKey]
+        for (const recipientKey of optOutKeys) {
+          await prisma.reviewRequestOptOut.upsert({
+            where: {
+              venueId_recipientKey: {
+                venueId: request.venueId,
+                recipientKey,
+              },
+            },
+            create: {
+              venueId: request.venueId,
+              recipientKey,
+              customerId: request.customerId ?? null,
+              reason: 'CUSTOMER DECLINED REVIEW REQUEST',
+              createdById: actor.id,
+              deletedAt: null,
+            },
+            update: {
+              deletedAt: null,
+              reason: 'CUSTOMER DECLINED REVIEW REQUEST',
+              customerId: request.customerId ?? null,
+              createdById: actor.id,
+            },
+          })
+        }
         entries.push(
           reviewRequestHistoryEntry('OPT_OUT', actor, {
             note: 'CUSTOMER DECLINED - OPT-OUT RECORDED',
@@ -177,9 +188,9 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
         { status: 400 },
       )
     }
-    if (request.voucherGiftCardId) {
+    if (request.voucherGiftCardId || request.voucherClaimedAt) {
       return NextResponse.json(
-        { error: 'A VOUCHER IS ALREADY LINKED TO THIS REQUEST' },
+        { error: 'A VOUCHER IS ALREADY LINKED OR BEING ISSUED FOR THIS REQUEST' },
         { status: 409 },
       )
     }
@@ -210,6 +221,26 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       if (!Number.isFinite(amount) || amount <= 0) {
         return NextResponse.json({ error: 'VOUCHER AMOUNT IS REQUIRED' }, { status: 400 })
       }
+      // Atomic claim BEFORE issuing so two concurrent PATCHes cannot both call
+      // issuePremade for this request.
+      const claimAt = new Date()
+      const claimed = await prisma.reviewRequest.updateMany({
+        where: {
+          id: request.id,
+          venueId: request.venueId,
+          deletedAt: null,
+          voucherGiftCardId: null,
+          voucherClaimedAt: null,
+        },
+        data: { voucherClaimedAt: claimAt },
+      })
+      if (claimed.count !== 1) {
+        return NextResponse.json(
+          { error: 'A VOUCHER IS ALREADY LINKED OR BEING ISSUED FOR THIS REQUEST' },
+          { status: 409 },
+        )
+      }
+      voucherClaimToken = claimAt
       const issued = await issueVoucherForReviewRequest({
         venueId: request.venueId,
         amount: voucher.amount,
@@ -218,9 +249,17 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
         message:
           typeof voucher.message === 'string' ? cleanFeedbackText(voucher.message, 500) : null,
       })
-      if (!issued.ok) return NextResponse.json({ error: issued.error }, { status: issued.status })
+      if (!issued.ok) {
+        // Release the claim so the manager can retry.
+        await prisma.reviewRequest.updateMany({
+          where: { id: request.id, voucherClaimedAt: claimAt },
+          data: { voucherClaimedAt: null },
+        })
+        return NextResponse.json({ error: issued.error }, { status: issued.status })
+      }
       linkedVoucher = issued.card
       data.voucherGiftCardId = issued.card.id
+      data.voucherClaimedAt = null
       entries.push(
         reviewRequestHistoryEntry('VOUCHER_ISSUED', actor, {
           note: `VOUCHER #${issued.card.number} ISSUED - UNCONDITIONAL THANK-YOU`,
@@ -244,31 +283,54 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     return NextResponse.json({ request: serialiseReviewRequest(request) })
   }
 
-  data.history = [
-    ...parseReviewRequestHistory(request.history),
-    ...entries,
-  ] as unknown as Prisma.InputJsonValue
+  const nextHistory = [...parseReviewRequestHistory(request.history), ...entries]
+  data.history = nextHistory as unknown as Prisma.InputJsonValue
 
   try {
+    if (linkedVoucher) {
+      // Conditional claim: only one concurrent PATCH can link/issue a voucher.
+      const linked = await prisma.reviewRequest.updateMany({
+        where: {
+          id: request.id,
+          venueId: request.venueId,
+          deletedAt: null,
+          voucherGiftCardId: null,
+          voucherClaimedAt: voucherClaimToken ? voucherClaimToken : null,
+        },
+        data,
+      })
+      if (linked.count !== 1) {
+        return NextResponse.json(
+          { error: 'A VOUCHER IS ALREADY LINKED TO THIS REQUEST' },
+          { status: 409 },
+        )
+      }
+      const responseRow = {
+        ...request,
+        ...(typeof data.status === 'string' ? { status: data.status } : {}),
+        ...(data.sentAt instanceof Date ? { sentAt: data.sentAt } : {}),
+        ...(data.openedAt instanceof Date ? { openedAt: data.openedAt } : {}),
+        ...(data.reviewedAt instanceof Date ? { reviewedAt: data.reviewedAt } : {}),
+        ...(data.declinedAt instanceof Date ? { declinedAt: data.declinedAt } : {}),
+        history: nextHistory,
+        voucherGiftCardId: linkedVoucher.id,
+        voucherGiftCard: {
+          id: linkedVoucher.id,
+          number: linkedVoucher.number,
+          amount: linkedVoucher.amount,
+          status: linkedVoucher.status,
+          customerName: linkedVoucher.customerName,
+        },
+      }
+      return NextResponse.json({ request: serialiseReviewRequest(responseRow) })
+    }
+
     const updated = await prisma.reviewRequest.update({
       where: { id: request.id },
       data,
       include: REVIEW_REQUEST_INCLUDE,
     })
-    const responseRow =
-      linkedVoucher && !updated.voucherGiftCard
-        ? {
-            ...updated,
-            voucherGiftCard: {
-              id: linkedVoucher.id,
-              number: linkedVoucher.number,
-              amount: linkedVoucher.amount,
-              status: linkedVoucher.status,
-              customerName: linkedVoucher.customerName,
-            },
-          }
-        : updated
-    return NextResponse.json({ request: serialiseReviewRequest(responseRow) })
+    return NextResponse.json({ request: serialiseReviewRequest(updated) })
   } catch {
     return NextResponse.json({ error: 'COULD NOT UPDATE REVIEW REQUEST' }, { status: 500 })
   }

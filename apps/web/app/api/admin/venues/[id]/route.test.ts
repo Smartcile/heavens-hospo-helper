@@ -1964,7 +1964,7 @@ describe('PUT /api/admin/venues/[id] — review request settings (#537)', () => 
     expect(mocks.venueUpdate).not.toHaveBeenCalled()
   })
 
-  it('clamps the cooldown 1-365 and rejects non-numeric values', async () => {
+  it('clamps the cooldown 1-365, resets blank/null to 30 and rejects non-numeric values', async () => {
     expect((await PUT(request({ reviewRequestCooldownDays: 45 }), params)).status).toBe(200)
     expect(lastData()).toMatchObject({ reviewRequestCooldownDays: 45 })
 
@@ -1973,6 +1973,12 @@ describe('PUT /api/admin/venues/[id] — review request settings (#537)', () => 
 
     expect((await PUT(request({ reviewRequestCooldownDays: 0 }), params)).status).toBe(200)
     expect(lastData()).toMatchObject({ reviewRequestCooldownDays: 1 })
+
+    expect((await PUT(request({ reviewRequestCooldownDays: '' }), params)).status).toBe(200)
+    expect(lastData()).toMatchObject({ reviewRequestCooldownDays: 30 })
+
+    expect((await PUT(request({ reviewRequestCooldownDays: null }), params)).status).toBe(200)
+    expect(lastData()).toMatchObject({ reviewRequestCooldownDays: 30 })
 
     expect((await PUT(request({ reviewRequestCooldownDays: 'abc' }), params)).status).toBe(422)
   })

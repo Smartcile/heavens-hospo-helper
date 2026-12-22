@@ -216,6 +216,25 @@ describe('ReviewRequestModal', () => {
     )
   })
 
+  it('shows the server ineligibility reason (422) inline', async () => {
+    installFetch({
+      postStatus: 422,
+      postBody: {
+        error: 'THIS CUSTOMER\'S LAST COMPLETED VISIT IS OUTSIDE THE 30-DAY RECENCY WINDOW',
+        code: 'OUT_OF_WINDOW',
+      },
+    })
+    renderModal()
+    await waitFor(() =>
+      expect(screen.getByTestId('review-request-preview').textContent).toContain('Harbour'),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'CREATE REQUEST' }))
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent',
+      "THIS CUSTOMER'S LAST COMPLETED VISIT IS OUTSIDE THE 30-DAY RECENCY WINDOW",
+    )
+  })
+
   it('shows the LINK delivery step with plain Google URL + MARK SENT', async () => {
     const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)

@@ -127,7 +127,8 @@ describe('ReviewRequestsPanel', () => {
     expect(screen.getByTestId('review-request-opt-out-o1').textContent).toContain(
       'phone:0215551234',
     )
-    expect(screen.getByRole('button', { name: '+ NEW REQUEST' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '+ NEW REQUEST' })).toBeNull()
+    expect(screen.getByText(/START A REQUEST FROM A CUSTOMER, EVENT OR FEEDBACK RECORD/)).toBeTruthy()
   })
 
   it('marks a request DECLINED via PATCH (server auto-creates the opt-out)', async () => {
@@ -200,20 +201,11 @@ describe('ReviewRequestsPanel', () => {
     unmount()
   })
 
-  it('opens the composer modal from + NEW REQUEST for the single venue', async () => {
-    const calls = installFetch()
+  it('does not offer a manual bare-recipient composer (only qualifying records can be used)', async () => {
+    installFetch()
     render(<ReviewRequestsPanel venueId="v1" venues={[{ id: 'v1', name: 'Harbour' }]} />)
     await screen.findByTestId('review-request-row-r1')
-    fireEvent.click(screen.getByRole('button', { name: '+ NEW REQUEST' }))
-    expect(await screen.findByTestId('review-request-modal')).toBeTruthy()
-    await waitFor(() =>
-      expect(
-        calls.some(
-          (call) =>
-            call.method === 'GET' &&
-            call.url.includes('/api/admin/feedback/review-requests?venueId=v1&include=vouchers'),
-        ),
-      ).toBe(true),
-    )
+    expect(screen.queryByRole('button', { name: '+ NEW REQUEST' })).toBeNull()
+    expect(screen.queryByTestId('review-request-modal')).toBeNull()
   })
 })

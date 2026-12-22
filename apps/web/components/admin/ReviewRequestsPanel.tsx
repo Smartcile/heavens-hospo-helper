@@ -20,7 +20,6 @@ import {
   ReviewRequestTrendChart,
 } from '@/components/admin/ReviewRequestCharts'
 import { ReviewRequestTemplatesPanel } from '@/components/admin/ReviewRequestTemplatesPanel'
-import { ReviewRequestModal, type ReviewRequestSubject } from '@/components/admin/ReviewRequestModal'
 
 interface RequestsResponse {
   venueId: string | null
@@ -80,9 +79,6 @@ export function ReviewRequestsPanel({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [confirmOptOutId, setConfirmOptOutId] = useState<string | null>(null)
 
-  const [modalOpen, setModalOpen] = useState(false)
-  const [modalSubject, setModalSubject] = useState<ReviewRequestSubject | null>(null)
-
   const [optOutEmail, setOptOutEmail] = useState('')
   const [optOutPhone, setOptOutPhone] = useState('')
   const [optOutReason, setOptOutReason] = useState('')
@@ -126,12 +122,6 @@ export function ReviewRequestsPanel({
   useEffect(() => {
     void load()
   }, [load])
-
-  function openNewRequest() {
-    if (!singleVenue) return
-    setModalSubject({ venueId, venueName: venueName || null })
-    setModalOpen(true)
-  }
 
   async function transition(request: ReviewRequestView, next: ReviewRequestStatus) {
     setBusy(`status:${request.id}`)
@@ -256,18 +246,17 @@ export function ReviewRequestsPanel({
           <p className="font-mono text-2xs uppercase text-grey-light">
             NEUTRAL REQUESTS FOR RECENT GUESTS · NO REVIEW GATING · OPT-OUT AND COOLDOWN ENFORCED
           </p>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            START A REQUEST FROM A CUSTOMER, EVENT OR FEEDBACK RECORD - ONLY COMPLETED VISITS WITHIN
+            THE LAST 30 DAYS ARE ELIGIBLE (NO MANUAL BARE-RECIPIENT REQUESTS).
+          </p>
         </div>
-        {permissions.canManage && singleVenue && (
-          <Button size="sm" onClick={openNewRequest}>
-            + NEW REQUEST
-          </Button>
-        )}
       </div>
 
       {!singleVenue && (
         <p className="font-mono text-2xs uppercase border border-warning px-3 py-2 text-warning">
-          SELECT A SINGLE VENUE IN THE LEFT PANEL TO CREATE REQUESTS, MANAGE TEMPLATES OR EDIT
-          OPT-OUTS. AGGREGATE VIEW IS READ-ONLY.
+          SELECT A SINGLE VENUE IN THE LEFT PANEL TO MANAGE TEMPLATES OR EDIT OPT-OUTS. AGGREGATE
+          VIEW IS READ-ONLY.
         </p>
       )}
 
@@ -590,16 +579,6 @@ export function ReviewRequestsPanel({
       )}
 
       <ReviewRequestTemplatesPanel venueId={venueId} venueName={venueName || undefined} />
-
-      <ReviewRequestModal
-        isOpen={modalOpen}
-        onClose={() => {
-          setModalOpen(false)
-          void load()
-        }}
-        subject={modalSubject}
-        onCreated={() => void load()}
-      />
     </div>
   )
 }

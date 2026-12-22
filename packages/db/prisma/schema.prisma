@@ -7755,6 +7755,7 @@ model ReviewRequest {
   templateName      String?
   recipientName     String?
   recipientEmail    String?
+  recipientPhone    String?
   recipientKey      String
   subject           String?
   body              String?
@@ -7769,6 +7770,9 @@ model ReviewRequest {
   // Read-only link to an already-issued card (or one issued on explicit
   // confirm). Status changes never issue/void/edit the card.
   voucherGiftCardId String?
+  // Short-lived claim so two concurrent "issue new voucher" PATCHes cannot
+  // both call issuePremade for the same request.
+  voucherClaimedAt  DateTime?
   // Reminders stay stored at 0; no reminder automation in this slice.
   remindersSent     Int                  @default(0)
   createdById       String?

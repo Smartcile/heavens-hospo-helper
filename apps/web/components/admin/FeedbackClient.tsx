@@ -63,12 +63,17 @@ export function FeedbackClient({
   today,
   role,
   initialTab,
+  initialCanViewRequests = false,
+  initialCanManageRequests = false,
 }: {
   venueId: string
   venues: FeedbackVenueOption[]
   today: string
   role: string
   initialTab?: 'inbox' | 'reports' | 'sources' | 'requests'
+  /** Server-computed grants so a requests-only manager still sees the tab. */
+  initialCanViewRequests?: boolean
+  initialCanManageRequests?: boolean
 }) {
   const [tab, setTab] = useState<'INBOX' | 'REPORTS' | 'SOURCES' | 'REQUESTS'>(
     initialTab === 'reports'
@@ -94,7 +99,11 @@ export function FeedbackClient({
 
   const [items, setItems] = useState<FeedbackItemView[]>([])
   const [counts, setCounts] = useState<FeedbackCounts | null>(null)
-  const [permissions, setPermissions] = useState(EMPTY_PERMISSIONS)
+  const [permissions, setPermissions] = useState({
+    ...EMPTY_PERMISSIONS,
+    canViewRequests: Boolean(initialCanViewRequests),
+    canManageRequests: Boolean(initialCanManageRequests),
+  })
   const [total, setTotal] = useState(0)
   const [truncated, setTruncated] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -142,7 +151,11 @@ export function FeedbackClient({
       const data = (await res.json().catch(() => ({}))) as Partial<InboxResponse> & { error?: string }
       if (seq !== requestSeq.current) return
       if (!res.ok) {
-        setError(data.error ?? 'COULD NOT LOAD FEEDBACK')
+        setError(
+          res.status === 403 && data.error === 'Forbidden'
+            ? 'FEEDBACK INBOX REQUIRES THE feedback.inbox.view GRANT'
+            : data.error ?? 'COULD NOT LOAD FEEDBACK',
+        )
         return
       }
       setItems(Array.isArray(data.items) ? data.items : [])

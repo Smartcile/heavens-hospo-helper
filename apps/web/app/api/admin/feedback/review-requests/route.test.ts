@@ -78,6 +78,7 @@ function makeRequestRow(overrides: Record<string, unknown> = {}) {
     templateName: 'NEUTRAL DEFAULT',
     recipientName: 'Jane Doe',
     recipientEmail: 'jane@example.com',
+    recipientPhone: '021 555 1234',
     recipientKey: 'email:jane@example.com',
     subject: 'Thank you for visiting Harbour',
     body: 'Hi Jane Doe, thanks. https://g.page/r/harbour',
@@ -119,14 +120,29 @@ function postReq(body: unknown, cookie?: string) {
   })
 }
 
+const RECENT_DAY = new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 10)
+const OLD_DAY = new Date(Date.now() - 60 * 86_400_000).toISOString().slice(0, 10)
+const RECENT_DATE = new Date(`${RECENT_DAY}T00:00:00.000Z`)
+const OLD_DATE = new Date(`${OLD_DAY}T00:00:00.000Z`)
+
 const BASE_POST = {
   venueId: 'v1',
   channel: 'EMAIL',
   customerId: 'c1',
-  visitDate: '2026-12-05',
+  visitDate: RECENT_DAY,
   subject: 'Thank you for visiting {{venue_name}}',
   body: 'Hi {{customer_name}}, thank you for visiting {{venue_name}} on {{visit_date}}: {{review_url}}',
   idempotencyKey: 'req-key-1',
+}
+
+const QUALIFYING_BOOKING = {
+  id: 'b-recent',
+  status: 'COMPLETED',
+  date: RECENT_DATE,
+  contactName: 'Jane Doe',
+  contactEmail: 'jane@example.com',
+  contactPhone: '021 555 1234',
+  customerId: 'c1',
 }
 
 beforeEach(() => {
@@ -150,7 +166,12 @@ beforeEach(() => {
   prisma.venue.findFirst.mockResolvedValue(VENUE)
   prisma.customer.findFirst.mockResolvedValue(CUSTOMER)
   prisma.event.findFirst.mockResolvedValue(null)
-  prisma.booking.findFirst.mockResolvedValue(null)
+  // Default: the customer has a qualifying COMPLETED booking 3 days ago.
+  prisma.booking.findFirst.mockImplementation(async (args: { where?: Record<string, unknown> }) => {
+    const where = args?.where ?? {}
+    if (where.status === 'COMPLETED' && where.customerId === 'c1') return QUALIFYING_BOOKING
+    return null
+  })
   prisma.feedbackItem.findFirst.mockResolvedValue(null)
   prisma.wooOrder.findFirst.mockResolvedValue(null)
 })
@@ -320,6 +341,7 @@ describe('POST /api/admin/feedback/review-requests — creation + voucher compli
       customerId: 'c1',
       recipientName: 'Jane Doe',
       recipientEmail: 'jane@example.com',
+      recipientPhone: '021 555 1234',
       recipientKey: 'email:jane@example.com',
       suppressionKey: 'email:jane@example.com',
       channel: 'EMAIL',
@@ -329,7 +351,7 @@ describe('POST /api/admin/feedback/review-requests — creation + voucher compli
       createdById: 'u1',
       idempotencyKey: 'req-key-1',
       subject: 'Thank you for visiting Harbour',
-      body: 'Hi Jane Doe, thank you for visiting Harbour on 2026-12-05: https://g.page/r/harbour',
+      body: `Hi Jane Doe, thank you for visiting Harbour on ${RECENT_DAY}: https://g.page/r/harbour`,
     })
     expect(data.cooldownUntil).toBeInstanceOf(Date)
     const days = (data.cooldownUntil.getTime() - Date.now()) / 86_400_000
@@ -387,9 +409,10 @@ describe('POST /api/admin/feedback/review-requests — creation + voucher compli
       authorLabel: 'Jane Doe',
       authorEmail: 'jane@example.com',
       authorPhone: null,
-      serviceDate: new Date('2026-12-04T00:00:00.000Z'),
-      receivedAt: new Date('2026-12-05T00:00:00.000Z'),
       customerId: 'c1',
+      bookingId: null,
+      eventId: null,
+      wooOrderId: null,
       rating: 1,
     })
     const res = await POST(
@@ -572,5 +595,239 @@ describe('POST /api/admin/feedback/review-requests — suppression + idempotency
     expect(await res.json()).toMatchObject({ idempotent: true, request: { id: 'r1' } })
     expect(prisma.reviewRequest.create).not.toHaveBeenCalled()
     expect(issuePremade).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/admin/feedback/review-requests — eligibility enforcement', () => {
+  function plainBody(overrides: Record<string, unknown>) {
+    return {
+      venueId: 'v1',
+      channel: 'PRINT',
+      body: 'Thanks {{customer_name}} on {{visit_date}}: {{review_url}}',
+      ...overrides,
+    }
+  }
+
+  it('rejects a bare recipient with no completed record (422 NOT_ELIGIBLE)', async () => {
+    const res = await POST(
+      postReq({
+        venueId: 'v1',
+        channel: 'PRINT',
+        recipientName: 'Walk In',
+        recipientEmail: 'walkin@example.com',
+        body: 'Hi {{customer_name}}: {{review_url}}',
+      }),
+    )
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({
+      code: 'NOT_ELIGIBLE',
+      error: expect.stringContaining('COMPLETED BOOKING'),
+    })
+    expect(prisma.reviewRequest.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects a CANCELLED booking', async () => {
+    prisma.booking.findFirst.mockResolvedValue({
+      ...QUALIFYING_BOOKING,
+      id: 'b1',
+      status: 'CANCELLED',
+      customerId: null,
+    })
+    const res = await POST(postReq(plainBody({ bookingId: 'b1' })))
+    expect(res.status).toBe(422)
+    const body = await res.json()
+    expect(body.code).toBe('NOT_ELIGIBLE')
+    expect(body.error).toContain('CANCELLED')
+    expect(prisma.reviewRequest.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects a DRAFT event', async () => {
+    prisma.event.findFirst.mockResolvedValue({
+      id: 'e1',
+      name: 'Draft Party',
+      status: 'DRAFT',
+      contactName: 'Jane Doe',
+      contactEmail: 'jane@example.com',
+      contactPhone: null,
+      eventDate: RECENT_DATE,
+      customerId: null,
+    })
+    const res = await POST(postReq(plainBody({ eventId: 'e1' })))
+    expect(res.status).toBe(422)
+    const body = await res.json()
+    expect(body.code).toBe('NOT_ELIGIBLE')
+    expect(body.error).toContain('DRAFT')
+    expect(prisma.reviewRequest.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects a completed booking outside the 30-day recency window', async () => {
+    prisma.booking.findFirst.mockResolvedValue({
+      ...QUALIFYING_BOOKING,
+      id: 'b-old',
+      date: OLD_DATE,
+      customerId: null,
+    })
+    const res = await POST(postReq(plainBody({ bookingId: 'b-old' })))
+    expect(res.status).toBe(422)
+    const body = await res.json()
+    expect(body.code).toBe('OUT_OF_WINDOW')
+    expect(body.error).toContain('30-DAY RECENCY WINDOW')
+    expect(prisma.reviewRequest.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects an old customer whose last completed visit is outside the window', async () => {
+    prisma.booking.findFirst.mockResolvedValue({
+      id: 'b-old',
+      status: 'COMPLETED',
+      date: OLD_DATE,
+    })
+    const res = await POST(postReq(BASE_POST))
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ code: 'OUT_OF_WINDOW' })
+    expect(prisma.reviewRequest.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects a customer with no completed records', async () => {
+    prisma.booking.findFirst.mockResolvedValue(null)
+    prisma.event.findFirst.mockResolvedValue(null)
+    prisma.wooOrder.findFirst.mockResolvedValue(null)
+    const res = await POST(postReq(BASE_POST))
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ code: 'NOT_ELIGIBLE' })
+    expect(prisma.reviewRequest.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects a completed record with no visit date instead of fabricating today', async () => {
+    prisma.booking.findFirst.mockResolvedValue({
+      ...QUALIFYING_BOOKING,
+      id: 'b-no-date',
+      date: null,
+      customerId: null,
+    })
+    const res = await POST(postReq(plainBody({ bookingId: 'b-no-date' })))
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ code: 'VISIT_DATE_REQUIRED' })
+    expect(prisma.reviewRequest.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects an explicit visit date outside the recency window', async () => {
+    const res = await POST(postReq({ ...BASE_POST, visitDate: OLD_DAY }))
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({
+      code: 'OUT_OF_WINDOW',
+      error: expect.stringContaining('VISIT DATE IS OUTSIDE'),
+    })
+    expect(prisma.reviewRequest.create).not.toHaveBeenCalled()
+  })
+
+  it('accepts a recent COMPLETED booking and derives the visit date from it', async () => {
+    prisma.booking.findFirst.mockResolvedValue({ ...QUALIFYING_BOOKING, id: 'b1' })
+    const res = await POST(postReq(plainBody({ bookingId: 'b1' })))
+    expect(res.status).toBe(201)
+    const data = prisma.reviewRequest.create.mock.calls[0][0].data
+    expect(data).toMatchObject({
+      bookingId: 'b1',
+      customerId: 'c1',
+      recipientName: 'Jane Doe',
+      recipientEmail: 'jane@example.com',
+      recipientPhone: '021 555 1234',
+      body: `Thanks Jane Doe on ${RECENT_DAY}: https://g.page/r/harbour`,
+    })
+  })
+
+  it('accepts a recent COMPLETED event and derives the visit date from it', async () => {
+    prisma.event.findFirst.mockResolvedValue({
+      id: 'e1',
+      name: 'Wedding',
+      status: 'COMPLETED',
+      contactName: 'Event Guest',
+      contactEmail: 'event@example.com',
+      contactPhone: null,
+      eventDate: RECENT_DATE,
+      customerId: null,
+    })
+    const res = await POST(
+      postReq({
+        venueId: 'v1',
+        channel: 'EMAIL',
+        eventId: 'e1',
+        body: 'Thanks {{customer_name}} on {{visit_date}}: {{review_url}}',
+      }),
+    )
+    expect(res.status).toBe(201)
+    const data = prisma.reviewRequest.create.mock.calls[0][0].data
+    expect(data).toMatchObject({
+      eventId: 'e1',
+      recipientName: 'Event Guest',
+      recipientEmail: 'event@example.com',
+      subject: 'Thank you for visiting Harbour',
+      body: `Thanks Event Guest on ${RECENT_DAY}: https://g.page/r/harbour`,
+    })
+  })
+
+  it('accepts a feedback item linked to a recent FINALISED WooOrder', async () => {
+    prisma.feedbackItem.findFirst.mockResolvedValue({
+      id: 'f1',
+      authorLabel: 'Order Guest',
+      authorEmail: 'order@example.com',
+      authorPhone: null,
+      customerId: null,
+      bookingId: null,
+      eventId: null,
+      wooOrderId: 'o1',
+    })
+    prisma.wooOrder.findFirst.mockResolvedValue({
+      id: 'o1',
+      status: 'PROCESSING',
+      opStatus: 'FINALISED',
+      serviceDate: RECENT_DATE,
+      createdAt: RECENT_DATE,
+    })
+    const res = await POST(
+      postReq({
+        venueId: 'v1',
+        channel: 'PRINT',
+        feedbackItemId: 'f1',
+        body: 'Thanks {{customer_name}} on {{visit_date}}: {{review_url}}',
+      }),
+    )
+    expect(res.status).toBe(201)
+    const data = prisma.reviewRequest.create.mock.calls[0][0].data
+    expect(data).toMatchObject({
+      feedbackItemId: 'f1',
+      recipientName: 'Order Guest',
+      body: `Thanks Order Guest on ${RECENT_DAY}: https://g.page/r/harbour`,
+    })
+  })
+
+  it('rejects a feedback item linked to a PENDING WooOrder', async () => {
+    prisma.feedbackItem.findFirst.mockResolvedValue({
+      id: 'f1',
+      authorLabel: 'Order Guest',
+      authorEmail: 'order@example.com',
+      authorPhone: null,
+      customerId: null,
+      bookingId: null,
+      eventId: null,
+      wooOrderId: 'o1',
+    })
+    prisma.wooOrder.findFirst.mockResolvedValue({
+      id: 'o1',
+      status: 'PENDING',
+      opStatus: 'NEW',
+      serviceDate: RECENT_DATE,
+      createdAt: RECENT_DATE,
+    })
+    const res = await POST(
+      postReq({
+        venueId: 'v1',
+        channel: 'PRINT',
+        feedbackItemId: 'f1',
+        body: 'Thanks {{customer_name}} on {{visit_date}}: {{review_url}}',
+      }),
+    )
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ code: 'NOT_ELIGIBLE' })
+    expect(prisma.reviewRequest.create).not.toHaveBeenCalled()
   })
 })

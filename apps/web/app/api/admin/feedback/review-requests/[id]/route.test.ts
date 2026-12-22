@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 
 const { prisma, getServerSession, guardAccess, canAccess, issuePremade } = vi.hoisted(() => ({
   prisma: {
-    reviewRequest: { findFirst: vi.fn(), update: vi.fn() },
+    reviewRequest: { findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     reviewRequestOptOut: { upsert: vi.fn() },
     giftCard: { findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   },
@@ -50,6 +50,7 @@ function makeRow(overrides: Record<string, unknown> = {}) {
     templateName: 'NEUTRAL DEFAULT',
     recipientName: 'Jane Doe',
     recipientEmail: 'jane@example.com',
+    recipientPhone: '021 555 1234',
     recipientKey: 'email:jane@example.com',
     subject: 'Thank you for visiting Harbour',
     body: 'Hi Jane Doe, see https://g.page/r/harbour',
@@ -62,6 +63,7 @@ function makeRow(overrides: Record<string, unknown> = {}) {
     reviewedAt: null,
     declinedAt: null,
     voucherGiftCardId: null,
+    voucherClaimedAt: null,
     remindersSent: 0,
     createdById: 'u1',
     idempotencyKey: null,
@@ -89,6 +91,7 @@ beforeEach(() => {
   prisma.reviewRequest.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) =>
     makeRow(data),
   )
+  prisma.reviewRequest.updateMany.mockResolvedValue({ count: 1 })
   prisma.reviewRequestOptOut.upsert.mockResolvedValue({ id: 'o1' })
   prisma.giftCard.findFirst.mockResolvedValue({
     id: 'gc1',
@@ -179,14 +182,32 @@ describe('PATCH /api/admin/feedback/review-requests/[id]', () => {
     expect(issuePremade).not.toHaveBeenCalled()
   })
 
-  it('auto-creates a venue-scoped opt-out when a customer DECLINES (revives soft-deleted key)', async () => {
+  it('auto-creates venue-scoped opt-outs for BOTH email and phone keys when a customer DECLINES', async () => {
     const res = await PATCH(req('PATCH', { status: 'DECLINED' }), params)
     expect(res.status).toBe(200)
-    expect(prisma.reviewRequestOptOut.upsert).toHaveBeenCalledWith({
+    expect(prisma.reviewRequestOptOut.upsert).toHaveBeenCalledTimes(2)
+    expect(prisma.reviewRequestOptOut.upsert).toHaveBeenNthCalledWith(1, {
       where: { venueId_recipientKey: { venueId: 'v1', recipientKey: 'email:jane@example.com' } },
       create: {
         venueId: 'v1',
         recipientKey: 'email:jane@example.com',
+        customerId: 'c1',
+        reason: 'CUSTOMER DECLINED REVIEW REQUEST',
+        createdById: 'u1',
+        deletedAt: null,
+      },
+      update: {
+        deletedAt: null,
+        reason: 'CUSTOMER DECLINED REVIEW REQUEST',
+        customerId: 'c1',
+        createdById: 'u1',
+      },
+    })
+    expect(prisma.reviewRequestOptOut.upsert).toHaveBeenNthCalledWith(2, {
+      where: { venueId_recipientKey: { venueId: 'v1', recipientKey: 'phone:0215551234' } },
+      create: {
+        venueId: 'v1',
+        recipientKey: 'phone:0215551234',
         customerId: 'c1',
         reason: 'CUSTOMER DECLINED REVIEW REQUEST',
         createdById: 'u1',
@@ -222,15 +243,24 @@ describe('PATCH /api/admin/feedback/review-requests/[id]', () => {
     )
     expect(prisma.giftCard.update).not.toHaveBeenCalled()
     expect(prisma.giftCard.updateMany).not.toHaveBeenCalled()
-    const data = prisma.reviewRequest.update.mock.calls[0][0].data
-    expect(data.voucherGiftCardId).toBe('gc1')
-    expect(data.history).toEqual([
+    expect(prisma.reviewRequest.update).not.toHaveBeenCalled()
+    expect(prisma.reviewRequest.updateMany).toHaveBeenCalledTimes(1)
+    const linkCall = prisma.reviewRequest.updateMany.mock.calls[0][0]
+    expect(linkCall.where).toMatchObject({
+      id: 'r1',
+      venueId: 'v1',
+      deletedAt: null,
+      voucherGiftCardId: null,
+      voucherClaimedAt: null,
+    })
+    expect(linkCall.data.voucherGiftCardId).toBe('gc1')
+    expect(linkCall.data.history).toEqual([
       expect.objectContaining({ type: 'VOUCHER_LINKED', voucherGiftCardId: 'gc1' }),
     ])
     expect((await res.json()).request.voucher).toMatchObject({ id: 'gc1', number: '20260001' })
   })
 
-  it('refuses a later voucher link when one is already linked (no double issue)', async () => {
+  it('refuses a later voucher link when one is already linked or claimed (no double issue)', async () => {
     prisma.reviewRequest.findFirst.mockResolvedValue(makeRow({ voucherGiftCardId: 'gc1' }))
     const res = await PATCH(
       req('PATCH', { voucher: { mode: 'ISSUE_NEW', amount: 50, confirmIssue: true } }),
@@ -239,12 +269,21 @@ describe('PATCH /api/admin/feedback/review-requests/[id]', () => {
     expect(res.status).toBe(409)
     expect(issuePremade).not.toHaveBeenCalled()
     expect(prisma.reviewRequest.update).not.toHaveBeenCalled()
+    expect(prisma.reviewRequest.updateMany).not.toHaveBeenCalled()
 
     const res2 = await PATCH(
       req('PATCH', { voucher: { mode: 'EXISTING', giftCardId: 'gc2' } }),
       params,
     )
     expect(res2.status).toBe(409)
+
+    prisma.reviewRequest.findFirst.mockResolvedValue(makeRow({ voucherClaimedAt: new Date() }))
+    const claimed = await PATCH(
+      req('PATCH', { voucher: { mode: 'ISSUE_NEW', amount: 50, confirmIssue: true } }),
+      params,
+    )
+    expect(claimed.status).toBe(409)
+    expect(issuePremade).not.toHaveBeenCalled()
   })
 
   it('requires explicit confirmation + gift-card permission to issue a new voucher later', async () => {
@@ -282,9 +321,75 @@ describe('PATCH /api/admin/feedback/review-requests/[id]', () => {
       customerEmail: 'jane@example.com',
       message: 'Thanks',
     })
-    expect(prisma.reviewRequest.update.mock.calls[0][0].data).toMatchObject({
-      voucherGiftCardId: 'gc-new',
+    expect(prisma.reviewRequest.update).not.toHaveBeenCalled()
+    expect(prisma.reviewRequest.updateMany).toHaveBeenCalledTimes(2)
+    const claimCall = prisma.reviewRequest.updateMany.mock.calls[0][0]
+    expect(claimCall.where).toMatchObject({
+      id: 'r1',
+      venueId: 'v1',
+      deletedAt: null,
+      voucherGiftCardId: null,
+      voucherClaimedAt: null,
     })
+    expect(claimCall.data.voucherClaimedAt).toBeInstanceOf(Date)
+    const linkCall = prisma.reviewRequest.updateMany.mock.calls[1][0]
+    expect(linkCall.where).toMatchObject({
+      id: 'r1',
+      venueId: 'v1',
+      deletedAt: null,
+      voucherGiftCardId: null,
+      voucherClaimedAt: claimCall.data.voucherClaimedAt,
+    })
+    expect(linkCall.data).toMatchObject({
+      voucherGiftCardId: 'gc-new',
+      voucherClaimedAt: null,
+    })
+    expect(linkCall.data.history).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'VOUCHER_ISSUED' })]),
+    )
+  })
+
+  it('does not call issuePremade when the atomic claim is lost to a concurrent PATCH', async () => {
+    prisma.reviewRequest.updateMany.mockResolvedValueOnce({ count: 0 })
+    const res = await PATCH(
+      req('PATCH', { voucher: { mode: 'ISSUE_NEW', amount: 50, confirmIssue: true } }),
+      params,
+    )
+    expect(res.status).toBe(409)
+    expect(issuePremade).not.toHaveBeenCalled()
+    expect(prisma.reviewRequest.updateMany).toHaveBeenCalledTimes(1)
+    expect(prisma.reviewRequest.update).not.toHaveBeenCalled()
+  })
+
+  it('releases the claim and returns the error when explicit issuance fails', async () => {
+    issuePremade.mockRejectedValue(new Error('Amount is required'))
+    prisma.reviewRequest.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 1 })
+    const res = await PATCH(
+      req('PATCH', { voucher: { mode: 'ISSUE_NEW', amount: 50, confirmIssue: true } }),
+      params,
+    )
+    expect(res.status).toBe(400)
+    const claimCall = prisma.reviewRequest.updateMany.mock.calls[0][0]
+    const releaseCall = prisma.reviewRequest.updateMany.mock.calls[1][0]
+    expect(releaseCall.where).toEqual({ id: 'r1', voucherClaimedAt: claimCall.data.voucherClaimedAt })
+    expect(releaseCall.data).toEqual({ voucherClaimedAt: null })
+    expect(prisma.reviewRequest.update).not.toHaveBeenCalled()
+  })
+
+  it('returns 409 if the conditional link loses a race after issuing', async () => {
+    prisma.reviewRequest.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 })
+    const res = await PATCH(
+      req('PATCH', { voucher: { mode: 'ISSUE_NEW', amount: 50, confirmIssue: true } }),
+      params,
+    )
+    expect(res.status).toBe(409)
+    expect(issuePremade).toHaveBeenCalledTimes(1)
+    expect(prisma.reviewRequest.updateMany).toHaveBeenCalledTimes(2)
+    expect(prisma.reviewRequest.update).not.toHaveBeenCalled()
   })
 })
 

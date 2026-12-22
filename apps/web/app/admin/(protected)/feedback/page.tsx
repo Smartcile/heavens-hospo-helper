@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { canAccessAtVenue } from '@/lib/permissions'
 import { getTodayDate } from '@/lib/utils'
 import { FeedbackClient } from '@/components/admin/FeedbackClient'
 
@@ -42,6 +43,11 @@ export default async function FeedbackPage({
           ? 'requests'
           : 'inbox'
 
+  const [canViewRequests, canManageRequests] = await Promise.all([
+    canAccessAtVenue(session, pageVenueId, 'feedback.requests.view'),
+    canAccessAtVenue(session, pageVenueId, 'feedback.requests.manage'),
+  ])
+
   return (
     <div className="min-h-screen bg-black p-4 md:p-6 space-y-4">
       <FeedbackClient
@@ -50,6 +56,8 @@ export default async function FeedbackPage({
         today={today}
         role={session.user.role}
         initialTab={initialTab}
+        initialCanViewRequests={canViewRequests}
+        initialCanManageRequests={canManageRequests}
       />
     </div>
   )

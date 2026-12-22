@@ -25,6 +25,10 @@ vi.mock('@/lib/gift-cards', () => ({ issuePremade }))
 vi.mock('nodemailer', () => ({ default: { createTransport } }))
 
 import {
+  evaluateBookingReviewEligibility,
+  evaluateCustomerReviewEligibility,
+  evaluateEventReviewEligibility,
+  evaluateOrderReviewEligibility,
   loadReviewRequestVenueSettings,
   loadReviewRequestSuppression,
   loadVoucherForReviewRequest,
@@ -234,6 +238,108 @@ describe('SMTP send helper', () => {
       to: 'guest@example.com',
       subject: 'Thank you',
       text: 'Neutral body',
+    })
+  })
+})
+
+describe('eligibility evaluators (completed record + recency window)', () => {
+  const now = new Date('2026-12-20T00:00:00.000Z')
+  const recent = new Date('2026-12-10T00:00:00.000Z')
+  const old = new Date('2026-10-01T00:00:00.000Z')
+
+  it('validates bookings, events and orders by completed status + 30-day recency', () => {
+    expect(evaluateBookingReviewEligibility({ id: 'b1', status: 'COMPLETED', date: recent }, now)).toEqual({
+      eligible: true,
+      visitDay: '2026-12-10',
+      sourceKind: 'BOOKING',
+      sourceId: 'b1',
+    })
+    expect(evaluateBookingReviewEligibility({ id: 'b1', status: 'CANCELLED', date: recent }, now)).toEqual({
+      eligible: false,
+      code: 'NOT_ELIGIBLE',
+    })
+    expect(evaluateBookingReviewEligibility({ id: 'b1', status: 'COMPLETED', date: old }, now)).toEqual({
+      eligible: false,
+      code: 'OUT_OF_WINDOW',
+    })
+    expect(
+      evaluateBookingReviewEligibility(
+        { id: 'b1', status: 'COMPLETED', date: null as unknown as Date },
+        now,
+      ),
+    ).toEqual({ eligible: false, code: 'VISIT_DATE_REQUIRED' })
+
+    expect(evaluateEventReviewEligibility({ id: 'e1', status: 'COMPLETED', eventDate: recent }, now)).toMatchObject({
+      eligible: true,
+      sourceKind: 'EVENT',
+    })
+    expect(evaluateEventReviewEligibility({ id: 'e1', status: 'DRAFT', eventDate: recent }, now)).toEqual({
+      eligible: false,
+      code: 'NOT_ELIGIBLE',
+    })
+    expect(evaluateEventReviewEligibility({ id: 'e1', status: 'COMPLETED', eventDate: old }, now)).toEqual({
+      eligible: false,
+      code: 'OUT_OF_WINDOW',
+    })
+
+    expect(
+      evaluateOrderReviewEligibility(
+        { id: 'o1', status: 'PROCESSING', opStatus: 'FINALISED', serviceDate: recent, createdAt: recent },
+        now,
+      ),
+    ).toMatchObject({ eligible: true, sourceKind: 'WOO_ORDER', visitDay: '2026-12-10' })
+    expect(
+      evaluateOrderReviewEligibility(
+        { id: 'o1', status: 'COMPLETED', serviceDate: null, createdAt: recent },
+        now,
+      ),
+    ).toMatchObject({ eligible: true })
+    expect(
+      evaluateOrderReviewEligibility(
+        { id: 'o1', status: 'PENDING', opStatus: 'NEW', serviceDate: recent, createdAt: recent },
+        now,
+      ),
+    ).toEqual({ eligible: false, code: 'NOT_ELIGIBLE' })
+    expect(
+      evaluateOrderReviewEligibility(
+        { id: 'o1', status: 'COMPLETED', serviceDate: old, createdAt: old },
+        now,
+      ),
+    ).toEqual({ eligible: false, code: 'OUT_OF_WINDOW' })
+  })
+
+  it('finds the latest qualifying completed visit for a customer and distinguishes no record vs old', async () => {
+    prisma.booking.findFirst.mockResolvedValue({
+      id: 'b1',
+      status: 'COMPLETED',
+      date: new Date('2026-12-05T00:00:00.000Z'),
+    })
+    prisma.event.findFirst.mockResolvedValue(null)
+    prisma.wooOrder.findFirst.mockResolvedValue({
+      id: 'o1',
+      status: 'PROCESSING',
+      opStatus: 'FINALISED',
+      serviceDate: new Date('2026-12-15T00:00:00.000Z'),
+      createdAt: new Date('2026-12-14T00:00:00.000Z'),
+    })
+    expect(await evaluateCustomerReviewEligibility('v1', 'c1', now)).toEqual({
+      eligible: true,
+      visitDay: '2026-12-15',
+      sourceKind: 'WOO_ORDER',
+      sourceId: 'o1',
+    })
+
+    prisma.booking.findFirst.mockResolvedValue({ id: 'b-old', status: 'COMPLETED', date: old })
+    prisma.wooOrder.findFirst.mockResolvedValue(null)
+    expect(await evaluateCustomerReviewEligibility('v1', 'c1', now)).toEqual({
+      eligible: false,
+      code: 'OUT_OF_WINDOW',
+    })
+
+    prisma.booking.findFirst.mockResolvedValue(null)
+    expect(await evaluateCustomerReviewEligibility('v1', 'c1', now)).toEqual({
+      eligible: false,
+      code: 'NOT_ELIGIBLE',
     })
   })
 })

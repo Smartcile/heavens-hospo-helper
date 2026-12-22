@@ -10,7 +10,9 @@ import { cleanFeedbackLine, cleanFeedbackText, parseFeedbackDay } from '@/lib/fe
 import {
   DEFAULT_REVIEW_REQUEST_BODY,
   DEFAULT_REVIEW_REQUEST_SUBJECT,
+  REVIEW_REQUEST_RECENCY_WINDOW_DAYS,
   extractReviewRequestMergeFields,
+  isRecentReviewVisit,
   isReviewRequestChannel,
   isReviewRequestStatus,
   isReviewRequestVoucherMode,
@@ -24,8 +26,11 @@ import {
 import { buildReviewRequestReport } from '@/lib/review-requests-report'
 import {
   REVIEW_REQUEST_INCLUDE,
+  evaluateBookingReviewEligibility,
+  evaluateCustomerReviewEligibility,
+  evaluateEventReviewEligibility,
+  evaluateOrderReviewEligibility,
   issueVoucherForReviewRequest,
-  loadLatestVisitDayForCustomer,
   loadReviewRequestSuppression,
   loadReviewRequestVenueSettings,
   loadVoucherForReviewRequest,
@@ -35,6 +40,7 @@ import {
   serialiseReviewRequest,
   validateReviewRequestTemplateCopy,
   type ReviewRequestVoucherLink,
+  type ReviewVisitEligibility,
 } from '@/lib/review-requests.server'
 
 function hasValue(body: Record<string, unknown>, key: string): boolean {
@@ -176,8 +182,10 @@ export async function POST(req: NextRequest) {
   }
 
   // ── Resolve the linked records (all same-venue, live) ────────────────────
-  let customerId =
+  const now = new Date()
+  const explicitCustomerId =
     typeof body.customerId === 'string' && body.customerId.trim() ? body.customerId.trim() : null
+  let customerId = explicitCustomerId
   const eventId = typeof body.eventId === 'string' && body.eventId.trim() ? body.eventId.trim() : null
   const bookingId =
     typeof body.bookingId === 'string' && body.bookingId.trim() ? body.bookingId.trim() : null
@@ -198,6 +206,7 @@ export async function POST(req: NextRequest) {
   let event: {
     id: string
     name: string
+    status: string
     contactName: string | null
     contactEmail: string | null
     contactPhone: string | null
@@ -210,6 +219,7 @@ export async function POST(req: NextRequest) {
       select: {
         id: true,
         name: true,
+        status: true,
         contactName: true,
         contactEmail: true,
         contactPhone: true,
@@ -223,6 +233,7 @@ export async function POST(req: NextRequest) {
 
   let booking: {
     id: string
+    status: string
     date: Date
     contactName: string
     contactEmail: string | null
@@ -234,6 +245,7 @@ export async function POST(req: NextRequest) {
       where: { id: bookingId, venueId, deletedAt: null },
       select: {
         id: true,
+        status: true,
         date: true,
         contactName: true,
         contactEmail: true,
@@ -245,15 +257,17 @@ export async function POST(req: NextRequest) {
     if (!customerId && booking.customerId) customerId = booking.customerId
   }
 
-  // Feedback is used ONLY for contact + visit date — never rating/sentiment.
+  // Feedback is used ONLY for contact + linked-record eligibility — its rating
+  // and sentiment are never selected and never affect eligibility.
   let feedbackItem: {
     id: string
     authorLabel: string | null
     authorEmail: string | null
     authorPhone: string | null
-    serviceDate: Date | null
-    receivedAt: Date
     customerId: string | null
+    bookingId: string | null
+    eventId: string | null
+    wooOrderId: string | null
   } | null = null
   if (feedbackItemId) {
     feedbackItem = await prisma.feedbackItem.findFirst({
@@ -263,9 +277,10 @@ export async function POST(req: NextRequest) {
         authorLabel: true,
         authorEmail: true,
         authorPhone: true,
-        serviceDate: true,
-        receivedAt: true,
         customerId: true,
+        bookingId: true,
+        eventId: true,
+        wooOrderId: true,
       },
     })
     if (!feedbackItem) return NextResponse.json({ error: 'FEEDBACK ITEM NOT FOUND' }, { status: 404 })
@@ -279,6 +294,173 @@ export async function POST(req: NextRequest) {
       select: { id: true, name: true, email: true, phone: true },
     })
     if (!customer) customerId = null
+  }
+
+  // ── Eligibility (completed record + recency window; NEVER rating/sentiment) ─
+  const recencyWindow = REVIEW_REQUEST_RECENCY_WINDOW_DAYS
+  const eligibilityFailure = (
+    code: 'NOT_ELIGIBLE' | 'OUT_OF_WINDOW' | 'VISIT_DATE_REQUIRED',
+    message: string,
+  ) => NextResponse.json({ error: message, code }, { status: 422 })
+
+  let resolvedVisitDay: string | null = null
+  let explicitRecordValidated = false
+
+  if (eventId && event) {
+    const result = evaluateEventReviewEligibility(event, now, recencyWindow)
+    if (!result.eligible) {
+      if (result.code === 'OUT_OF_WINDOW') {
+        return eligibilityFailure(
+          result.code,
+          `THIS EVENT IS OUTSIDE THE ${recencyWindow}-DAY RECENCY WINDOW`,
+        )
+      }
+      if (result.code === 'VISIT_DATE_REQUIRED') {
+        return eligibilityFailure(
+          result.code,
+          'THIS EVENT HAS NO VISIT DATE - A REAL VISIT DATE IS REQUIRED',
+        )
+      }
+      return eligibilityFailure(
+        result.code,
+        `THIS EVENT IS ${event.status} - ONLY COMPLETED EVENTS ARE ELIGIBLE FOR A REVIEW REQUEST`,
+      )
+    }
+    resolvedVisitDay = result.visitDay
+    explicitRecordValidated = true
+  }
+
+  if (bookingId && booking) {
+    const result = evaluateBookingReviewEligibility(booking, now, recencyWindow)
+    if (!result.eligible) {
+      if (result.code === 'OUT_OF_WINDOW') {
+        return eligibilityFailure(
+          result.code,
+          `THIS BOOKING IS OUTSIDE THE ${recencyWindow}-DAY RECENCY WINDOW`,
+        )
+      }
+      if (result.code === 'VISIT_DATE_REQUIRED') {
+        return eligibilityFailure(
+          result.code,
+          'THIS BOOKING HAS NO VISIT DATE - A REAL VISIT DATE IS REQUIRED',
+        )
+      }
+      return eligibilityFailure(
+        result.code,
+        `THIS BOOKING IS ${booking.status} - ONLY COMPLETED BOOKINGS ARE ELIGIBLE FOR A REVIEW REQUEST`,
+      )
+    }
+    if (!resolvedVisitDay) resolvedVisitDay = result.visitDay
+    explicitRecordValidated = true
+  }
+
+  if (feedbackItemId && feedbackItem) {
+    // A feedback item is only contact context; eligibility comes from its
+    // linked completed booking / event / order / customer — never its rating.
+    let feedbackEligible: ReviewVisitEligibility | null = null
+    let feedbackSourceLabel = ''
+    if (feedbackItem.bookingId) {
+      const linkedBooking = await prisma.booking.findFirst({
+        where: { id: feedbackItem.bookingId, venueId, deletedAt: null },
+        select: { id: true, date: true, status: true },
+      })
+      if (linkedBooking) {
+        feedbackEligible = evaluateBookingReviewEligibility(linkedBooking, now, recencyWindow)
+        feedbackSourceLabel = 'LINKED BOOKING'
+      }
+    }
+    if (!feedbackEligible && feedbackItem.eventId) {
+      const linkedEvent = await prisma.event.findFirst({
+        where: { id: feedbackItem.eventId, venueId, deletedAt: null },
+        select: { id: true, eventDate: true, status: true },
+      })
+      if (linkedEvent) {
+        feedbackEligible = evaluateEventReviewEligibility(linkedEvent, now, recencyWindow)
+        feedbackSourceLabel = 'LINKED EVENT'
+      }
+    }
+    if (!feedbackEligible && feedbackItem.wooOrderId) {
+      const linkedOrder = await prisma.wooOrder.findFirst({
+        where: { id: feedbackItem.wooOrderId, venueId, deletedAt: null },
+        select: { id: true, status: true, opStatus: true, serviceDate: true, createdAt: true },
+      })
+      if (linkedOrder) {
+        feedbackEligible = evaluateOrderReviewEligibility(linkedOrder, now, recencyWindow)
+        feedbackSourceLabel = 'LINKED ORDER'
+      }
+    }
+    if (!feedbackEligible) {
+      const targetCustomer = feedbackItem.customerId || explicitCustomerId
+      if (targetCustomer) {
+        feedbackEligible = await evaluateCustomerReviewEligibility(
+          venueId,
+          targetCustomer,
+          now,
+          recencyWindow,
+        )
+        feedbackSourceLabel = 'CUSTOMER'
+      }
+    }
+    if (!feedbackEligible) {
+      return eligibilityFailure(
+        'NOT_ELIGIBLE',
+        `THIS FEEDBACK ITEM HAS NO COMPLETED BOOKING, COMPLETED EVENT OR COMPLETED/FULFILLED ORDER WITHIN THE LAST ${recencyWindow} DAYS`,
+      )
+    }
+    if (!feedbackEligible.eligible) {
+      if (feedbackEligible.code === 'OUT_OF_WINDOW') {
+        return eligibilityFailure(
+          feedbackEligible.code,
+          `THE ${feedbackSourceLabel || 'LINKED VISIT'} FOR THIS FEEDBACK ITEM IS OUTSIDE THE ${recencyWindow}-DAY RECENCY WINDOW`,
+        )
+      }
+      if (feedbackEligible.code === 'VISIT_DATE_REQUIRED') {
+        return eligibilityFailure(
+          feedbackEligible.code,
+          `THE ${feedbackSourceLabel || 'LINKED RECORD'} FOR THIS FEEDBACK ITEM HAS NO VISIT DATE - A REAL VISIT DATE IS REQUIRED`,
+        )
+      }
+      return eligibilityFailure(
+        feedbackEligible.code,
+        `THE ${feedbackSourceLabel || 'LINKED RECORD'} FOR THIS FEEDBACK ITEM IS NOT A COMPLETED VISIT`,
+      )
+    }
+    if (!resolvedVisitDay) resolvedVisitDay = feedbackEligible.visitDay
+    explicitRecordValidated = true
+  }
+
+  if (!explicitRecordValidated) {
+    if (!explicitCustomerId) {
+      return eligibilityFailure(
+        'NOT_ELIGIBLE',
+        `A COMPLETED BOOKING, COMPLETED EVENT OR COMPLETED/FULFILLED ORDER WITHIN THE LAST ${recencyWindow} DAYS IS REQUIRED FOR A REVIEW REQUEST`,
+      )
+    }
+    const customerEligible = await evaluateCustomerReviewEligibility(
+      venueId,
+      explicitCustomerId,
+      now,
+      recencyWindow,
+    )
+    if (!customerEligible.eligible) {
+      if (customerEligible.code === 'OUT_OF_WINDOW') {
+        return eligibilityFailure(
+          customerEligible.code,
+          `THIS CUSTOMER'S LAST COMPLETED VISIT IS OUTSIDE THE ${recencyWindow}-DAY RECENCY WINDOW`,
+        )
+      }
+      if (customerEligible.code === 'VISIT_DATE_REQUIRED') {
+        return eligibilityFailure(
+          customerEligible.code,
+          'A COMPLETED RECORD FOR THIS CUSTOMER HAS NO VISIT DATE - A REAL VISIT DATE IS REQUIRED',
+        )
+      }
+      return eligibilityFailure(
+        customerEligible.code,
+        'NO COMPLETED BOOKING, COMPLETED EVENT OR COMPLETED/FULFILLED ORDER WAS FOUND FOR THIS CUSTOMER',
+      )
+    }
+    resolvedVisitDay = customerEligible.visitDay
   }
 
   // ── Recipient contact (explicit overrides the linked record) ─────────────
@@ -398,7 +580,7 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  // ── Visit date (explicit > record date > latest completed visit > today) ──
+  // ── Visit date (explicit input > qualifying record date; never fabricated) ─
   let visitDay: string | null = null
   if (hasValue(body, 'visitDate') && body.visitDate != null && String(body.visitDate).trim() !== '') {
     visitDay = parseFeedbackDay(body.visitDate)
@@ -408,23 +590,20 @@ export async function POST(req: NextRequest) {
         { status: 422 },
       )
     }
+    if (!isRecentReviewVisit(visitDay, now, recencyWindow)) {
+      return eligibilityFailure(
+        'OUT_OF_WINDOW',
+        `VISIT DATE IS OUTSIDE THE ${recencyWindow}-DAY RECENCY WINDOW`,
+      )
+    }
   }
-  const dayKeyOf = (value: Date | string | null | undefined): string | null => {
-    if (!value) return null
-    const d = value instanceof Date ? value : new Date(value)
-    return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10)
-  }
+  if (!visitDay) visitDay = resolvedVisitDay
   if (!visitDay) {
-    visitDay =
-      dayKeyOf(event?.eventDate) ||
-      dayKeyOf(booking?.date) ||
-      dayKeyOf(feedbackItem?.serviceDate ?? feedbackItem?.receivedAt) ||
-      null
+    return eligibilityFailure(
+      'VISIT_DATE_REQUIRED',
+      'VISIT DATE IS REQUIRED - NO QUALIFYING VISIT DATE WAS FOUND',
+    )
   }
-  if (!visitDay && customerId) {
-    visitDay = await loadLatestVisitDayForCustomer(venueId, customerId)
-  }
-  if (!visitDay) visitDay = new Date().toISOString().slice(0, 10)
 
   const rendered = renderReviewRequestCopy(
     { subject: rawSubject, body: rawBody },
@@ -442,7 +621,6 @@ export async function POST(req: NextRequest) {
   }
 
   // ── Opt-out + cooldown suppression ────────────────────────────────────────
-  const now = new Date()
   const suppression = await loadReviewRequestSuppression({
     venueId,
     customerId,
@@ -527,6 +705,7 @@ export async function POST(req: NextRequest) {
         templateName: template?.name ?? 'NEUTRAL DEFAULT',
         recipientName,
         recipientEmail,
+        recipientPhone,
         recipientKey,
         subject: rendered.subject || null,
         body: rendered.body,

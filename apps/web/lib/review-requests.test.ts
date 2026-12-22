@@ -72,6 +72,9 @@ describe('review request merge compliance', () => {
     expect(checkReviewRequestCopy('Please leave us a 5-star review').ok).toBe(false)
     expect(checkReviewRequestCopy('Leave a five star rating if you loved it').ok).toBe(false)
     expect(checkReviewRequestCopy('Give us a 5/5 rating').ok).toBe(false)
+    expect(checkReviewRequestCopy('Please rate us 10/10').ok).toBe(false)
+    expect(checkReviewRequestCopy('A 10 out of 10 rating would be great').ok).toBe(false)
+    expect(checkReviewRequestCopy('Leave a 5* review').ok).toBe(false)
     expect(checkReviewRequestCopy('Leave a positive review').ok).toBe(false)
     expect(checkReviewRequestCopy('Leave a review only if you enjoyed your meal').ok).toBe(false)
     expect(checkReviewRequestCopy('Get a free voucher for a review').ok).toBe(false)
@@ -135,8 +138,12 @@ describe('review request recipients + suppression', () => {
     expect(parseReviewRequestCooldownDaysInput(45)).toEqual({ ok: true, value: 45 })
     expect(parseReviewRequestCooldownDaysInput(0)).toEqual({ ok: true, value: 1 })
     expect(parseReviewRequestCooldownDaysInput(1000)).toEqual({ ok: true, value: 365 })
+    // Blank / null resets to the 30-day default rather than clamping to 1.
+    expect(parseReviewRequestCooldownDaysInput('')).toEqual({ ok: true, value: 30 })
+    expect(parseReviewRequestCooldownDaysInput('   ')).toEqual({ ok: true, value: 30 })
+    expect(parseReviewRequestCooldownDaysInput(null)).toEqual({ ok: true, value: 30 })
     expect(parseReviewRequestCooldownDaysInput('abc').ok).toBe(false)
-    expect(parseReviewRequestCooldownDaysInput('').ok).toBe(false)
+    expect(parseReviewRequestCooldownDaysInput(true).ok).toBe(false)
   })
 
   it('computes cooldown windows per venue setting', () => {

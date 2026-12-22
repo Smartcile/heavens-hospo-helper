@@ -413,13 +413,18 @@ export function SettingsClient({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         googleReviewUrl,
-        reviewRequestCooldownDays: Number(reviewRequestCooldownDays),
+        reviewRequestCooldownDays:
+          reviewRequestCooldownDays.trim() === '' ? null : Number(reviewRequestCooldownDays),
       }),
     })
     setReviewSaving(false)
     if (r.ok) {
       const v = await r.json().catch(() => null)
-      if (v?.id) setVenues((prev) => prev.map((x) => (x.id === v.id ? { ...x, ...v } : x)))
+      if (v?.id) {
+        setVenues((prev) => prev.map((x) => (x.id === v.id ? { ...x, ...v } : x)))
+        setGoogleReviewUrl(v.googleReviewUrl ?? '')
+        setReviewRequestCooldownDays(String(v.reviewRequestCooldownDays ?? 30))
+      }
       setReviewMessage('SAVED')
     } else {
       const d = await r.json().catch(() => null)
@@ -909,7 +914,7 @@ export function SettingsClient({
           THE GOOGLE REVIEW URL IS USED FOR THE {'{{review_url}}'} MERGE FIELD, THE SHARE LINK
           CHANNEL AND PRINT SHEETS. ONLY HTTP:// OR HTTPS:// URLS ARE ACCEPTED; LEAVE BLANK TO
           CLEAR. THE COOLDOWN IS THE MINIMUM NUMBER OF DAYS BEFORE THE SAME CUSTOMER CAN BE SENT
-          ANOTHER REVIEW REQUEST AT THIS VENUE (DEFAULT 30, CLAMPED 1-365).
+          ANOTHER REVIEW REQUEST AT THIS VENUE (1-365; LEAVE BLANK FOR THE DEFAULT 30).
         </p>
         <div className="space-y-3">
           {!venueId && (
@@ -934,6 +939,9 @@ export function SettingsClient({
             onChange={(e) => setReviewRequestCooldownDays(e.target.value)}
             placeholder="30"
           />
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            LEAVE BLANK TO USE THE DEFAULT 30 DAYS. VALUES ARE CLAMPED TO 1-365.
+          </p>
           {reviewError && (
             <p role="alert" className="font-mono text-xs text-danger">
               {reviewError}

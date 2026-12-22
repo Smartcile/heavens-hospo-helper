@@ -10,8 +10,13 @@ import { normaliseEmail } from '@/lib/customer-match'
 import { cleanFeedbackLine, cleanFeedbackText } from '@/lib/feedback'
 import { checkReviewRequestCopy } from '@/lib/review-request-compliance'
 import {
+  REVIEW_REQUEST_RECENCY_WINDOW_DAYS,
   clampReviewRequestCooldownDays,
   checkReviewRequestSuppression,
+  isQualifyingBookingStatus,
+  isQualifyingEventStatus,
+  isQualifyingOrderStatus,
+  isRecentReviewVisit,
   isReviewRequestChannel,
   parseReviewRequestHistory,
   reviewRecipientKeys,
@@ -237,6 +242,7 @@ export interface ReviewRequestRowLike {
   templateName?: string | null
   recipientName?: string | null
   recipientEmail?: string | null
+  recipientPhone?: string | null
   recipientKey: string
   subject?: string | null
   body?: string | null
@@ -281,6 +287,7 @@ export function serialiseReviewRequest(row: ReviewRequestRowLike): ReviewRequest
     templateName: row.templateName ?? null,
     recipientName: row.recipientName ?? null,
     recipientEmail: row.recipientEmail ?? null,
+    recipientPhone: row.recipientPhone ?? null,
     recipientKey: row.recipientKey,
     subject: row.subject ?? null,
     renderedSubject: row.subject ?? null,
@@ -427,21 +434,98 @@ export async function loadReviewRequestSuppression(input: {
   })
 }
 
-/** Latest completed visit day for a customer (recency context only). */
-export async function loadLatestVisitDayForCustomer(
+// ─── Eligibility (completed record + recency window; NEVER rating/sentiment) ─
+
+function eligibilityDay(value: Date | string | null | undefined): string | null {
+  if (!value) return null
+  const parsed = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString().slice(0, 10)
+}
+
+export type ReviewVisitEligibility =
+  | {
+      eligible: true
+      visitDay: string
+      sourceKind: 'BOOKING' | 'EVENT' | 'WOO_ORDER'
+      sourceId: string
+    }
+  | { eligible: false; code: 'NOT_ELIGIBLE' | 'OUT_OF_WINDOW' | 'VISIT_DATE_REQUIRED' }
+
+/** A linked booking must be COMPLETED and inside the recency window. */
+export function evaluateBookingReviewEligibility(
+  booking: { id?: string; status: string; date: Date | string },
+  now: Date = new Date(),
+  windowDays: number = REVIEW_REQUEST_RECENCY_WINDOW_DAYS,
+): ReviewVisitEligibility {
+  if (!isQualifyingBookingStatus(booking.status)) return { eligible: false, code: 'NOT_ELIGIBLE' }
+  const visitDay = eligibilityDay(booking.date)
+  if (!visitDay) return { eligible: false, code: 'VISIT_DATE_REQUIRED' }
+  if (!isRecentReviewVisit(visitDay, now, windowDays)) {
+    return { eligible: false, code: 'OUT_OF_WINDOW' }
+  }
+  return { eligible: true, visitDay, sourceKind: 'BOOKING', sourceId: booking.id ?? '' }
+}
+
+/** A linked event must be COMPLETED and inside the recency window. */
+export function evaluateEventReviewEligibility(
+  event: { id?: string; status: string; eventDate: Date | string },
+  now: Date = new Date(),
+  windowDays: number = REVIEW_REQUEST_RECENCY_WINDOW_DAYS,
+): ReviewVisitEligibility {
+  if (!isQualifyingEventStatus(event.status)) return { eligible: false, code: 'NOT_ELIGIBLE' }
+  const visitDay = eligibilityDay(event.eventDate)
+  if (!visitDay) return { eligible: false, code: 'VISIT_DATE_REQUIRED' }
+  if (!isRecentReviewVisit(visitDay, now, windowDays)) {
+    return { eligible: false, code: 'OUT_OF_WINDOW' }
+  }
+  return { eligible: true, visitDay, sourceKind: 'EVENT', sourceId: event.id ?? '' }
+}
+
+/** A linked WooOrder must be COMPLETED or FINALISED and inside the window. */
+export function evaluateOrderReviewEligibility(
+  order: {
+    id?: string
+    status: string
+    opStatus?: string | null
+    serviceDate?: Date | string | null
+    createdAt: Date | string
+  },
+  now: Date = new Date(),
+  windowDays: number = REVIEW_REQUEST_RECENCY_WINDOW_DAYS,
+): ReviewVisitEligibility {
+  if (!isQualifyingOrderStatus(order.status, order.opStatus)) {
+    return { eligible: false, code: 'NOT_ELIGIBLE' }
+  }
+  const visitDay = eligibilityDay(order.serviceDate ?? order.createdAt)
+  if (!visitDay) return { eligible: false, code: 'VISIT_DATE_REQUIRED' }
+  if (!isRecentReviewVisit(visitDay, now, windowDays)) {
+    return { eligible: false, code: 'OUT_OF_WINDOW' }
+  }
+  return { eligible: true, visitDay, sourceKind: 'WOO_ORDER', sourceId: order.id ?? '' }
+}
+
+/**
+ * A customer-only request is eligible only when they have a qualifying
+ * completed booking / COMPLETED event / completed-or-finalised WooOrder inside
+ * the recency window. Returns the latest qualifying visit day (never today's
+ * date unless a real qualifying record is dated today).
+ */
+export async function evaluateCustomerReviewEligibility(
   venueId: string,
   customerId: string,
-): Promise<string | null> {
+  now: Date = new Date(),
+  windowDays: number = REVIEW_REQUEST_RECENCY_WINDOW_DAYS,
+): Promise<ReviewVisitEligibility> {
   const [booking, event, order] = await Promise.all([
     prisma.booking.findFirst({
       where: { venueId, customerId, deletedAt: null, status: 'COMPLETED' },
       orderBy: { date: 'desc' },
-      select: { date: true },
+      select: { id: true, date: true, status: true },
     }),
     prisma.event.findFirst({
       where: { venueId, customerId, deletedAt: null, status: 'COMPLETED' },
       orderBy: { eventDate: 'desc' },
-      select: { eventDate: true },
+      select: { id: true, eventDate: true, status: true },
     }),
     prisma.wooOrder.findFirst({
       where: {
@@ -451,17 +535,30 @@ export async function loadLatestVisitDayForCustomer(
         OR: [{ status: 'COMPLETED' }, { opStatus: 'FINALISED' }],
       },
       orderBy: [{ serviceDate: 'desc' }, { createdAt: 'desc' }],
-      select: { serviceDate: true, createdAt: true },
+      select: { id: true, serviceDate: true, createdAt: true, status: true, opStatus: true },
     }),
   ])
-  const days = [
-    dayOf(booking?.date),
-    dayOf(event?.eventDate),
-    dayOf(order?.serviceDate ?? order?.createdAt),
-  ].filter((day): day is string => Boolean(day))
-  if (days.length === 0) return null
-  days.sort()
-  return days[days.length - 1]
+
+  const evaluated = [
+    booking ? evaluateBookingReviewEligibility(booking, now, windowDays) : null,
+    event ? evaluateEventReviewEligibility(event, now, windowDays) : null,
+    order ? evaluateOrderReviewEligibility(order, now, windowDays) : null,
+  ].filter((result): result is ReviewVisitEligibility => result !== null)
+
+  const eligible = evaluated.filter(
+    (result): result is Extract<ReviewVisitEligibility, { eligible: true }> => result.eligible,
+  )
+  if (eligible.length > 0) {
+    eligible.sort((a, b) => b.visitDay.localeCompare(a.visitDay))
+    return eligible[0]
+  }
+  if (evaluated.some((result) => !result.eligible && result.code === 'OUT_OF_WINDOW')) {
+    return { eligible: false, code: 'OUT_OF_WINDOW' }
+  }
+  if (evaluated.some((result) => !result.eligible && result.code === 'VISIT_DATE_REQUIRED')) {
+    return { eligible: false, code: 'VISIT_DATE_REQUIRED' }
+  }
+  return { eligible: false, code: 'NOT_ELIGIBLE' }
 }
 
 // ─── Voucher selection / explicit issuance ──────────────────────────────────

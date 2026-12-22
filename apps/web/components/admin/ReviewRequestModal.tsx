@@ -223,7 +223,7 @@ export function ReviewRequestModal({
         {
           customerName: recipientName,
           venueName: venue?.name ?? subject?.venueName ?? '',
-          visitDate,
+          visitDate: visitDate || '(FROM QUALIFYING RECORD)',
           reviewUrl,
         },
       ),
@@ -616,6 +616,11 @@ export function ReviewRequestModal({
                 onChange={(e) => setVisitDate(e.target.value)}
               />
             </div>
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              LEAVE THE VISIT DATE BLANK TO USE THE QUALIFYING RECORD&apos;S DATE. ONLY A COMPLETED
+              BOOKING, COMPLETED EVENT OR COMPLETED/FULFILLED ORDER WITHIN THE LAST 30 DAYS IS
+              ELIGIBLE.
+            </p>
 
             {channel === 'EMAIL' && !recipientEmail.trim() && (
               <p className="font-mono text-2xs uppercase text-warning">

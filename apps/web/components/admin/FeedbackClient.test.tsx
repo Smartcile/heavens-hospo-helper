@@ -573,6 +573,52 @@ describe('FeedbackClient (inbox)', () => {
     ).toBe(true)
   })
 
+  it('shows the REQUESTS tab for a requests-only manager (no inbox grant) and a clear notice when the inbox is denied', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback/review-requests?')) {
+        return json({
+          venueId: 'v1',
+          venueIds: ['v1'],
+          venue: { id: 'v1', name: 'Demo', googleReviewUrl: 'https://g.page/r/x', cooldownDays: 30 },
+          requests: [],
+          report: buildReviewRequestReport([]),
+          permissions: { canManage: true, canViewGiftCards: true, canIssueGiftCards: true },
+        })
+      }
+      if (url.startsWith('/api/admin/feedback/review-request-opt-outs?')) {
+        return json({ venueId: 'v1', optOuts: [], permissions: { canManage: true } })
+      }
+      if (url.startsWith('/api/admin/feedback/review-request-templates?')) {
+        return json({ venueId: 'v1', templates: [], permissions: { canManage: true } })
+      }
+      if (url.startsWith('/api/admin/feedback?')) {
+        return json({ error: 'Forbidden' }, 403)
+      }
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="MANAGER"
+        initialTab="requests"
+        initialCanViewRequests
+        initialCanManageRequests
+      />,
+    )
+    expect(await screen.findByTestId('review-requests-panel')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'REQUESTS' })).toBeTruthy()
+    expect(screen.queryByText('FEEDBACK INBOX REQUIRES THE feedback.inbox.view GRANT')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'INBOX' }))
+    expect(
+      await screen.findByText('FEEDBACK INBOX REQUIRES THE feedback.inbox.view GRANT'),
+    ).toBeTruthy()
+  })
+
   it('hides the REQUESTS tab without the view grant and falls back to the inbox', async () => {
     vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
       const url = String(input)
