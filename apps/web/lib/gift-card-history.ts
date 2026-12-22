@@ -24,6 +24,8 @@ export type GiftCardEventType =
   | 'PDF_UPDATED'
   | 'REPLACED'
   | 'RESET'
+  | 'POS_LINK'
+  | 'POS_UNLINK'
 
 export interface GiftCardHistoryEvent {
   at: string
@@ -96,6 +98,8 @@ export const EVENT_LABELS: Record<string, string> = {
   PDF_UPDATED: 'PDF UPDATED',
   REPLACED: 'REPLACED (VOIDED)',
   RESET: 'RESET TO DRAFT',
+  POS_LINK: 'SWIFT POS LINK',
+  POS_UNLINK: 'SWIFT POS UNLINK',
 }
 
 export const ORDER_EVENT_LABELS: Record<string, string> = {

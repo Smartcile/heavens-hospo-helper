@@ -875,7 +875,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
       {/* A5 voucher print profiles + advert page builder (#538) */}
       <PrintProfilesPanel venueId={venueId} />
 
-      {/* Read-only SwiftPOS member link visibility (#540 Phase 1) */}
+      {/* SwiftPOS member link visibility + local manual link (#540 Phase 1, #579) */}
       <GiftCardPosLinkPanel venueId={venueId} />
 
       {/* Single / Bulk Create Modal */}

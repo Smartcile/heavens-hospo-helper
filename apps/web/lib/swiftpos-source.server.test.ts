@@ -181,6 +181,15 @@ describe('resolveSwiftPosVenue — shared source', () => {
     expect(JSON.stringify(state)).not.toContain('****5678')
   })
 
+  it('resolves the shared source when the receiver own outbound SWIFTPOS scope is off (#577)', async () => {
+    const result = await resolveSwiftPosVenue('v1', {
+      venue: { ...sharedConsumer(), sharingScopes: { swiftpos: false } },
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.context).toMatchObject({ shared: true, sourceVenueId: 'v2' })
+  })
+
   it('fetches the source through prisma when the nested relation was not loaded', async () => {
     prisma.venue.findFirst.mockResolvedValueOnce(SOURCE_BASE)
     const result = await resolveSwiftPosVenue('v1', {

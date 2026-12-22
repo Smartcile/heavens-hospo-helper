@@ -5780,6 +5780,10 @@ model GiftCard {
   // zero. Additive for #110 (gift-card lookup / balance / reuse on iPhone).
   redeemedAmount Float     @default(0)
   redeemedAt     DateTime?
+  // Persisted manual override linking this card to a SwiftPOS member whose
+  // number differs from the card number (#579). Null = automatic by card
+  // number. Local HHH matching only — never written to SwiftPOS.
+  swiftPosMemberNumber Int?
   pdfPath       String?
   notes         String?
   // Append-only lifecycle log: [{ at, type, note }] — created/issued/sent/

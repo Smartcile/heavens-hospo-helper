@@ -228,6 +228,9 @@ accident. When enabled:
   map, timeclock imports and the health snapshot stay local to each venue. The receiver's
   SwiftPOS settings show a **SHARED FROM &lt;venue&gt;** banner, and an edit saved from either
   venue writes the single shared source record so every shared venue sees it immediately.
+  The receiver only needs its master sharing gate on and the source link; its own
+  **SWIFTPOS** scope switch is outbound-only (it controls sharing this venue's own
+  connection out) and is not required to receive.
   A source that disables sharing, turns the SWIFTPOS scope off, is deactivated or is deleted
   fails closed (409 / clear error, never a silent fallback), while clearing the link is always
   allowed. Revoking from either side detaches the receiver and clears its cached health.
@@ -496,7 +499,9 @@ TEAM MEMBER, ROLE, WHEN IN/OUT, BREAKS, TIME WORKED and RATE. Sessions arrive as
 sessions count toward payroll. SHOW DELETED CLOCKS, VIEW EDITS (audit trail of every
 change), + ADD CLOCK for manual entries, and the same date navigation as Orders.
 Completed clocks can be **TRANSFERRED** to another linked venue with `team.clocks.transfer`
-(a live shared-SwiftPOS-family link or a live staff-sharing pair for that person; the
+(a live shared-SwiftPOS-family link or a live staff-sharing pair for that person; a
+SwiftPOS receiver only needs its master sharing gate on and the source link — its own
+SWIFTPOS switch is outbound-only and not required to receive; the
 manager needs access and the grant at both venues). The destination role is re-resolved
 from that venue's roster/rates, APPROVED/REJECTED sessions reset to PENDING for the
 destination manager to re-approve, inactive/deleted destinations, no staff access,
@@ -820,13 +825,17 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   (health, sales, covers, dockets, menu links, staff sync, clocks, live staff,
   scheduled sales pull, dashboard widgets) then uses the source connection and its
   shared trading-day / pull-time / refresh / docket-refresh settings. The receiver
+  only needs its master sharing gate on and the source link; its own **SWIFTPOS** scope
+  switch is outbound-only and not required to receive. The receiver
   never receives the source token or masked hint, and its local data (menu links,
   clerk links, runs, docket states, timeclocks, health snapshot) stays local. Saving
   shared settings from either venue updates the shared source record. A broken share
   (source scope off, source inactive/deleted, sharing disabled, self-link or chained
   source) fails closed with a clear error; clearing the link always works.
   **Location ownership** uses each venue's `swiftPosLocationIds` (Settings → SWIFT POS
-  → SALES → VENUE LOCATIONS) as the shared-family location → venue map: in a shared
+  → SALES → VENUE LOCATIONS) as the shared-family location → venue map: the shared
+  family is the live owner plus linked receivers whose master sharing gate is on (the
+  receiver's own SWIFTPOS scope is outbound-only and not required), and in a shared
   family a clock is imported only into the venue owning its SwiftPOS location (empty
   config claims nothing and warns), another venue's or an unmapped location is skipped
   and reported, two venues claiming one location conflict (save returns 409 naming

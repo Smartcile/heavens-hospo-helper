@@ -29,10 +29,29 @@ function sharesSwiftPos(row: VenueFamilyRow | null | undefined): boolean {
 }
 
 /**
+ * A live linked receiver mirrors `resolveSwiftPosVenue`'s consumer gate: live,
+ * master sharing gate on and linked to the family root. Its own outbound
+ * SWIFTPOS scope is NOT an acceptance gate — a receiver's switch only controls
+ * sharing its own connection out.
+ */
+function isLiveSwiftPosReceiver(row: VenueFamilyRow, rootId: string): boolean {
+  return (
+    row.id !== rootId &&
+    !row.deletedAt &&
+    row.isActive !== false &&
+    row.sharingEnabled === true &&
+    row.sharedSwiftPosVenueId === rootId
+  )
+}
+
+/**
  * The live shared SwiftPOS family ids that contain `venueId` (owner + live
- * receivers, single hop, both ends still sharing the SWIFT POS scope). Returns
- * [] when the venue is not part of a live shared family — an unshared venue is
- * not a family with anything else.
+ * receivers, single hop). The root must be live, master-sharing on and still
+ * share the SWIFT POS scope; a linked receiver only needs its master gate on
+ * and the `sharedSwiftPosVenueId` link — its own outbound SWIFTPOS scope is
+ * not required to receive (matches `resolveSwiftPosVenue`). Returns [] when
+ * the venue is not part of a live shared family — an unshared venue is not a
+ * family with anything else.
  */
 export async function liveSharedSwiftPosFamilyVenueIds(venueId: string): Promise<string[]> {
   const current = (await prisma.venue.findUnique({
@@ -47,7 +66,7 @@ export async function liveSharedSwiftPosFamilyVenueIds(venueId: string): Promise
       ? current.sharedSwiftPosVenueId
       : current.id
   if (current.id !== rootId) {
-    if (current.isActive === false || !sharesSwiftPos(current)) return []
+    if (!isLiveSwiftPosReceiver(current, rootId)) return []
   }
 
   const rows = (await prisma.venue.findMany({
@@ -65,9 +84,7 @@ export async function liveSharedSwiftPosFamilyVenueIds(venueId: string): Promise
   if (!root || root.deletedAt || root.sharedSwiftPosVenueId || !sharesSwiftPos(root)) return []
 
   const members = list.filter(
-    (row) =>
-      (row.id === rootId || row.sharedSwiftPosVenueId === rootId) &&
-      sharesSwiftPos(row),
+    (row) => (row.id === rootId && sharesSwiftPos(row)) || isLiveSwiftPosReceiver(row, rootId),
   )
   const ids = [...new Set(members.map((row) => row.id))]
   if (current.id !== rootId) {
