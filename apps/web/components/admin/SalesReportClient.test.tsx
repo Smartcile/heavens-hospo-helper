@@ -233,6 +233,8 @@ describe('SalesReportClient — report states, chart and explainer', () => {
   it('uses venue-aware presets, custom dates, groupBy and repeated location params in the request URL', async () => {
     const fetchMock = setupFetch((url) => ({
       body: view({
+        from: url.searchParams.get('from') ?? '2026-12-14',
+        to: url.searchParams.get('to') ?? '2026-12-15',
         groupBy: url.searchParams.get('groupBy') ?? 'day',
         appliedLocations: url.searchParams.getAll('location').map(Number),
       }),
@@ -240,25 +242,38 @@ describe('SalesReportClient — report states, chart and explainer', () => {
     render(<SalesReportClient venueId="v1" />)
     await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
 
-    // Presets use the venue trading-day key from the API (2026-12-15), not the browser clock.
+    // Presets use the venue trading-day key from the API (2026-12-15), not the browser clock,
+    // and each preset/picker change auto-runs the report (#578).
     const presets = screen.getByRole('group', { name: 'DATE PRESETS' })
     expect(
       within(presets).getByRole('button', { name: 'TODAY' }).getAttribute('aria-pressed'),
     ).toBe('true')
     fireEvent.click(within(presets).getByRole('button', { name: 'TODAY' }))
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(2))
     expect(
       within(presets).getByRole('button', { name: 'TODAY' }).getAttribute('aria-pressed'),
     ).toBe('true')
     expect(screen.getByTitle('SELECT DATE').textContent).toBe(formatDateLong('2026-12-15'))
+    const todayUrl = new URL(String(fetchMock.mock.calls[1][0]), 'http://localhost')
+    expect(todayUrl.searchParams.get('from')).toBe('2026-12-15')
+    expect(todayUrl.searchParams.get('to')).toBe('2026-12-15')
+
+    await waitFor(() => expect(screen.getByText('↻ RUN REPORT')).toBeTruthy())
     fireEvent.click(within(presets).getByRole('button', { name: 'THIS MONTH' }))
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(3))
     expect(
       within(presets).getByRole('button', { name: 'THIS MONTH' }).getAttribute('aria-pressed'),
     ).toBe('true')
     expect(screen.getByTitle('SELECT DATE').textContent).toBe(
       formatDateRange({ start: '2026-12-01', end: '2026-12-15' }),
     )
+    const monthUrl = new URL(String(fetchMock.mock.calls[2][0]), 'http://localhost')
+    expect(monthUrl.searchParams.get('from')).toBe('2026-12-01')
+    expect(monthUrl.searchParams.get('to')).toBe('2026-12-15')
 
+    await waitFor(() => expect(screen.getByText('↻ RUN REPORT')).toBeTruthy())
     fireEvent.click(within(presets).getByRole('button', { name: 'YESTERDAY' }))
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(4))
     expect(
       within(presets).getByRole('button', { name: 'YESTERDAY' }).getAttribute('aria-pressed'),
     ).toBe('true')
@@ -267,13 +282,14 @@ describe('SalesReportClient — report states, chart and explainer', () => {
     ).toBe('false')
     expect(screen.getByTitle('SELECT DATE').textContent).toBe(formatDateLong('2026-12-14'))
 
+    await waitFor(() => expect(screen.getByText('↻ RUN REPORT')).toBeTruthy())
     fireEvent.change(screen.getByLabelText('GROUP BY'), { target: { value: 'location' } })
     fireEvent.click(screen.getByRole('button', { name: 'MAIN BAR' }))
     fireEvent.click(screen.getByRole('button', { name: 'UPSTAIRS' }))
     fireEvent.click(screen.getByText('↻ RUN REPORT'))
 
-    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(2))
-    const runUrl = new URL(String(fetchMock.mock.calls[1][0]), 'http://localhost')
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(5))
+    const runUrl = new URL(String(fetchMock.mock.calls[4][0]), 'http://localhost')
     expect(runUrl.searchParams.get('venueId')).toBe('v1')
     expect(runUrl.searchParams.get('from')).toBe('2026-12-14')
     expect(runUrl.searchParams.get('to')).toBe('2026-12-14')
@@ -281,7 +297,8 @@ describe('SalesReportClient — report states, chart and explainer', () => {
     expect(runUrl.searchParams.getAll('location')).toEqual(['1', '2'])
     expect(runUrl.searchParams.has('refresh')).toBe(false)
 
-    // Custom range via the shared DateNav popover switches to custom and refreshes with refresh=1.
+    // Custom range via the shared DateNav popover switches to custom and auto-runs with refresh absent.
+    await waitFor(() => expect(screen.getByText('↻ RUN REPORT')).toBeTruthy())
     fireEvent.click(screen.getByText('SELECT'))
     fireEvent.click(screen.getByText('CUSTOM'))
     fireEvent.click(within(monthPanel(0)).getByText('10'))
@@ -295,10 +312,18 @@ describe('SalesReportClient — report states, chart and explainer', () => {
         .getAllByRole('button')
         .every((button) => button.getAttribute('aria-pressed') === 'false'),
     ).toBe(true)
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(6))
+    const customUrl = new URL(String(fetchMock.mock.calls[5][0]), 'http://localhost')
+    expect(customUrl.searchParams.get('from')).toBe('2026-12-10')
+    expect(customUrl.searchParams.get('to')).toBe('2026-12-11')
+    expect(customUrl.searchParams.getAll('location')).toEqual(['1', '2'])
+    expect(customUrl.searchParams.has('refresh')).toBe(false)
+
+    await waitFor(() => expect(screen.getByText('↻ REFRESH')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'MAIN BAR' }))
     fireEvent.click(screen.getByText('↻ REFRESH'))
-    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(3))
-    const refreshUrl = new URL(String(fetchMock.mock.calls[2][0]), 'http://localhost')
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(7))
+    const refreshUrl = new URL(String(fetchMock.mock.calls[6][0]), 'http://localhost')
     expect(refreshUrl.searchParams.get('from')).toBe('2026-12-10')
     expect(refreshUrl.searchParams.get('to')).toBe('2026-12-11')
     expect(refreshUrl.searchParams.getAll('location')).toEqual(['2'])
@@ -410,7 +435,7 @@ describe('SalesReportClient — report states, chart and explainer', () => {
     fireEvent.click(screen.getByText('SELECT'))
     fireEvent.click(within(monthPanel(0)).getByText('20'))
     fireEvent.click(screen.getByText('APPLY'))
-    fireEvent.click(screen.getByText('↻ RUN REPORT'))
+    // The date picker change auto-runs the report (#578) and the validation error renders.
     await waitFor(() => expect(screen.getByText('FROM MUST NOT BE AFTER TO')).toBeTruthy())
   })
 
@@ -656,5 +681,82 @@ describe('SalesReportClient — report states, chart and explainer', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows hidden out-of-range day-row metadata and warning while keeping vendor totals (#578)', async () => {
+    setupFetch({
+      body: view({
+        outsideRange: { count: 3, gross: 170 },
+        warnings: [
+          '3 DAY ROWS OUTSIDE 12-14..12-15 HIDDEN — DAY BUCKETS USE SOLD TIME, TOTALS USE RECEIPT TIME',
+        ],
+      }),
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    expect(screen.getByText(/3 DAY ROWS OUTSIDE 12-14\.\.12-15 HIDDEN/)).toBeTruthy()
+    const excluded = screen.getByText(/OUTSIDE RANGE HIDDEN:/)
+    expect(excluded.textContent).toContain('3 DAY ROWS')
+    expect(excluded.textContent).toContain('$170.00 GROSS')
+    expect(excluded.textContent).toContain('TOTALS INCLUDE THEM')
+    // Vendor totals still render unchanged.
+    expect(screen.getAllByText('$1000.00').length).toBeGreaterThan(0)
+  })
+
+  it('hides the outside-range note when the response has no excluded rows', async () => {
+    setupFetch({ body: view({ outsideRange: { count: 0, gross: 0 } }) })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+    expect(screen.queryByText(/OUTSIDE RANGE HIDDEN/)).toBeNull()
+  })
+
+  it('shows a stale-selection hint when groupBy or locations change without running (#578)', async () => {
+    const fetchMock = setupFetch({ body: view() })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+    expect(screen.queryByText(/SELECTION CHANGED SINCE THIS REPORT/)).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('GROUP BY'), { target: { value: 'product' } })
+    const hint = screen.getByText(/SELECTION CHANGED SINCE THIS REPORT/)
+    expect(hint.textContent).toContain('2026-12-14 → 2026-12-15')
+    expect(hint.textContent).toContain('PRESS RUN REPORT TO REFRESH')
+    expect(fetchMock.mock.calls).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'MAIN BAR' }))
+    expect(screen.getByText(/SELECTION CHANGED SINCE THIS REPORT/)).toBeTruthy()
+    expect(fetchMock.mock.calls).toHaveLength(1)
+
+    fireEvent.click(screen.getByText('↻ RUN REPORT'))
+    await waitFor(() => expect(fetchMock.mock.calls).toHaveLength(2))
+    await waitFor(() =>
+      expect(screen.queryByText(/SELECTION CHANGED SINCE THIS REPORT/)).toBeNull(),
+    )
+    const runUrl = new URL(String(fetchMock.mock.calls[1][0]), 'http://localhost')
+    expect(runUrl.searchParams.get('groupBy')).toBe('product')
+    expect(runUrl.searchParams.getAll('location')).toEqual(['1'])
+  })
+
+  it('auto-runs when a date preset is clicked without pressing RUN REPORT (#578)', async () => {
+    const fetchMock = setupFetch((url) => ({
+      body: view({
+        from: url.searchParams.get('from') ?? '2026-12-14',
+        to: url.searchParams.get('to') ?? '2026-12-15',
+      }),
+    }))
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    const presets = screen.getByRole('group', { name: 'DATE PRESETS' })
+    fireEvent.click(within(presets).getByRole('button', { name: 'LAST 30 DAYS' }))
+    await waitFor(() => expect(fetchMock.mock.calls).toHaveLength(2))
+    const runUrl = new URL(String(fetchMock.mock.calls[1][0]), 'http://localhost')
+    expect(runUrl.searchParams.get('from')).toBe('2026-11-16')
+    expect(runUrl.searchParams.get('to')).toBe('2026-12-15')
+    expect(runUrl.searchParams.get('groupBy')).toBe('day')
+    expect(runUrl.searchParams.has('refresh')).toBe(false)
+    await waitFor(() =>
+      expect(screen.queryByText(/SELECTION CHANGED SINCE THIS REPORT/)).toBeNull(),
+    )
   })
 })

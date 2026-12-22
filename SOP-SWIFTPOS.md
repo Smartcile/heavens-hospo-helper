@@ -575,6 +575,27 @@ automatically each morning.
   manual **RETRY** (`POST /api/admin/swiftpos/sales/runs`, guard
   `ops.inventory.view`, MANAGER venue-locked, actor recorded). Only a crashed
   `RUNNING` row is reclaimed (and after the attempt cap it is marked `FAILED`).
+- **Range backfill + run-log filter (#578, no schema).** The same `POST
+  /api/admin/swiftpos/sales/runs` accepts an optional `{ from, to }` pair of
+  trading-day date keys (both or neither; real `YYYY-MM-DD` dates, ordered,
+  **max 31 inclusive days** — 400 otherwise). The end date must be on or before
+  the venue's **last completed trading day** (resolved from the same
+  venue/shared-source trading-day start and timezone as the single-day path;
+  `to > lastCompleted` is a 400 `TO MUST NOT BE AFTER <date>`) so the in-progress
+  or a future trading day can never be stored COMPLETE and block the next morning
+  pull. It loops the days oldest→newest and
+  reuses `runVenueSalesPull({ trigger: 'MANUAL' })` for missing / `FAILED` /
+  `PARTIAL` days only; `COMPLETE` and soft-deleted rows are skipped without a
+  vendor call, a fresh `RUNNING` row returns `PULL IN PROGRESS`, and the response
+  adds a per-day `days[]` summary (`COMPLETE | PARTIAL | FAILED | SKIPPED`,
+  reason/error, run summary) plus counts, with the run list filtered to the same
+  range. Without `from`/`to` the POST is the existing single-day RETRY unchanged.
+  `GET /api/admin/swiftpos/sales/runs` accepts optional `from`/`to` (trading-day
+  range, ordered pair) and `limit` (whole number 1–100; default stays **latest
+  10**), so older days (e.g. 12-13..12-15) are no longer hidden by the latest-10
+  cap; `lastRun` remains the venue's overall newest attempt and only
+  `lastCompletedRun` carries a stored report. Ranges are ignored by the 7-day
+  cron catch-up and no-auto-retry rules.
 - **Scheduler.** `runScheduledSalesPulls({ now })` runs from the internal cron
   **every tick** (the backup pattern — self-gated per venue from the DB, so every
   venue's timezone/pull time works). Due once venue-local now ≥
@@ -587,9 +608,14 @@ automatically each morning.
   auto-retries a FAILED day). The 04:00 health job is unchanged.
 - **UI + dashboard.** The SALES tab shows a **TRADING DAY / SALES PULL TIME**
   editor, a **LAST PULL** strip (status, trading day, finished age, calls,
-  duration, warnings, error, **RETRY LAST TRADING DAY**) and renders the stored
-  morning report on open with an `AS PULLED <time>` badge.
-  `GET /api/admin/swiftpos/sales/runs?venueId=` feeds it. Dashboard ATTENTION
+  duration, warnings, error, **RETRY LAST TRADING DAY**), a **RUN HISTORY &
+  RANGE BACKFILL** panel (FROM/TO inputs, **BACKFILL RANGE** up to 31 days,
+  **FILTER RUNS** / **CLEAR FILTER** with `limit=100`, the run list, and the
+  per-day backfill summary) and renders the stored morning report on open with
+  an `AS PULLED <time>` badge labelled as the **last completed trading day
+  only**, linking to **`/admin/sales`** for the live date-range report.
+  `GET /api/admin/swiftpos/sales/runs?venueId=&from=&to=&limit=` feeds it.
+  Dashboard ATTENTION
   adds one DB-only line: red `SWIFT POS SALES — <error>` for `FAILED`, amber
   for `PARTIAL`/`TRUNCATED` or a missing expected day once the venue has run
   history (never on a never-run venue), suppressed while `SWIFT POS LINK`
@@ -1592,6 +1618,20 @@ reports area beside the dashboard widgets. It is read-only and backed by
   connection/settings and report `sharedFrom`, while configured locations and
   the master-group map stay consumer-scoped (never the source venue's map).
   Nothing is written to SwiftPOS or SwiftDOSnet; no schema change.
+- **Range clip + auto-run (#578).** Day buckets use line sold time while the
+  vendor range filter uses receipt time, so the vendor can return sparse
+  out-of-range `day` rows. The report route clips `groupBy=day` rows to the
+  requested `from..to` range after the per-location merge/restriction, keeps
+  vendor `totals`/`adjustments` untouched (they are the receipt-range truth) and
+  adds `outsideRange: { count, gross }` plus a warning line
+  (`N DAY ROWS OUTSIDE MM-DD..MM-DD HIDDEN — DAY BUCKETS USE SOLD TIME, TOTALS
+  USE RECEIPT TIME`). `week` / `month` / `hour` / `dow`, location/product and
+  other groups are untouched until their vendor key formats are confirmed; rows
+  with non-date keys are kept. The page shows the excluded count/gross above
+  the table, auto-runs the report when a date preset or the `DateNav` picker
+  changes, and shows a `SELECTION CHANGED SINCE THIS REPORT … PRESS RUN REPORT
+  TO REFRESH` hint when groupBy/locations change without a run. No schema
+  change.
 - **Discrepancy audit (20 Dec backups, read-only throwaway restore in #541).**
   SwiftDOSnet `/api/analytics/sales` under-counted money taken: 1–20 Dec
   receipt-header `Sale_Total` **$311,374.00** (5,142 receipts) vs analytics
@@ -1849,15 +1889,30 @@ On the HHH node and on the venue NUC:
   combinations → **422** and no request is sent.
 - **Trading day + scheduled pull (#123):** blank dates label the current
   trading day (`TRADING DAY <date> · 06:00–06:00`; 05:59 is the previous day);
-  the LAST PULL strip shows the stored morning report with `AS PULLED <time>`;
+  the LAST PULL strip shows the stored morning report with `AS PULLED <time>`
+  (labelled last completed trading day only, with a link to `/admin/sales`);
   a forced failed run alerts in dashboard ATTENTION and its **RETRY** re-runs
-  in place (a complete day returns **409 `ALREADY PULLED`**). Verify SwiftPOS's
-  06:00 day boundary against its own day-end report (vendor `from`/`to` are
-  date-only — see §6).
+  in place (a complete day returns **409 `ALREADY PULLED`**). **Range backfill
+  (#578):** set FROM/TO in **RUN HISTORY & RANGE BACKFILL** (e.g. `2026-11-30`
+  → `2026-12-15`) and press **BACKFILL RANGE** → per-day summary appears,
+  COMPLETE/deleted days are skipped, missing/FAILED/PARTIAL days pull oldest
+  first (max 31 days; a 32-day or reversed range is a 400), and a range ending
+  on the current or a future trading day is rejected 400 `TO MUST NOT BE AFTER
+  <last completed trading day>` in both the UI and the route; the run list
+  shows the range without the latest-10 cut-off; **FILTER RUNS** queries
+  `from`/`to` with `limit=100`. Verify SwiftPOS's 06:00 day boundary against its
+  own day-end report (vendor `from`/`to` are date-only — see §6).
 - **Sales reports area (#541):** Performance → **Sales** (`/admin/sales`) opens
   on the venue trading day; the shared `DateNav` calendar picker, date presets,
   groupBy selector and location chips all re-query
-  `GET /api/admin/swiftpos/sales/report`.
+  `GET /api/admin/swiftpos/sales/report`. A date preset or picker change
+  auto-runs immediately (#578); changing GROUP BY or locations without running
+  shows the `SELECTION CHANGED … PRESS RUN REPORT TO REFRESH` hint. A
+  `groupBy=day` response outside `from..to` is clipped server-side with
+  `outsideRange: { count, gross }` and a `N DAY ROWS OUTSIDE … HIDDEN` warning
+  while vendor totals stay unchanged (check `/admin/sales?from=2026-11-30&
+  to=2026-12-15&groupBy=day` shows only rows in range and the hidden
+  count/gross note above the table).
   Verify COMPLETE/PARTIAL/TRUNCATED + FETCHED, the share-% table + inline SVG
   chart, the HOW THESE NUMBERS WORK explainer, and **RECONCILE** (day /
   location / tender-media totals from the same endpoint). On a SwiftDOSnet
