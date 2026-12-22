@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
+import type { Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
@@ -17,6 +18,7 @@ import {
   normaliseFeedbackSourceUrl,
   parseFeedbackDay,
   parseFeedbackRating,
+  parseFeedbackSubscores,
 } from '@/lib/feedback'
 import { normaliseEmail } from '@/lib/customer-match'
 import { normaliseImportKey } from '@/lib/import/similarity'
@@ -201,6 +203,8 @@ export async function POST(req: NextRequest) {
           const ratingResult = parseImportRating(v.rating, v.ratingScale, def.defaultScale)
           if (ratingResult.warning) warn(`ROW ${index + 1}: ${ratingResult.warning}`)
 
+          const subscores = parseFeedbackSubscores(v.subscores)
+
           let serviceDay: string | null = null
           if (v.serviceDate != null && String(v.serviceDate).trim() !== '') {
             serviceDay = parseFeedbackDay(v.serviceDate)
@@ -258,6 +262,7 @@ export async function POST(req: NextRequest) {
               authorPhone,
               rating: ratingResult.rating,
               ratingScale: ratingResult.scale,
+              ...(subscores ? { subscores: subscores as Prisma.InputJsonValue } : {}),
               body: bodyText,
               receivedAt: dayKeyToDate(receivedDay),
               serviceDate: serviceDay ? dayKeyToDate(serviceDay) : null,

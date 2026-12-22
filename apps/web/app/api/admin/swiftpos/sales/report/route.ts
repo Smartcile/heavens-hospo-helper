@@ -18,6 +18,7 @@ import {
   tradingDayKey,
 } from '@/lib/swiftpos-trading-day'
 import {
+  clipSalesReportDayRows,
   parseSalesReportQuery,
   salesReportWarnings,
 } from '@/lib/swiftpos-sales-report'
@@ -402,6 +403,18 @@ export async function GET(req: NextRequest) {
     locationSubsetRestricted = true
   }
 
+  // Day buckets use line sold time while the vendor range filter uses receipt
+  // time, so the vendor can return sparse day rows outside from..to (#578).
+  // Clip them server-side (day only) and keep vendor totals untouched — they
+  // remain the receipt-range truth. The excluded rows are reported additively.
+  const clipped = clipSalesReportDayRows(rows, {
+    from: query.from,
+    to: query.to,
+    groupBy: query.groupBy,
+  })
+  rows = clipped.rows
+  const outsideRange = clipped.outsideRange
+
   const warnings = salesReportWarnings({
     from: query.from,
     to: query.to,
@@ -411,6 +424,7 @@ export async function GET(req: NextRequest) {
     hasUnscopedConfiguredLocations,
     locationSubsetRestricted,
     configuredScopeApplied: locationScope.source === 'CONFIGURED',
+    outsideRangeCount: outsideRange.count,
   })
   const masterGroupAttribution = buildMasterGroupAttributionStatus({
     map: masterGroupMap,
@@ -423,6 +437,7 @@ export async function GET(req: NextRequest) {
     locationScope: locationScopeInfo,
     masterGroupAttribution,
     filter: { locations: appliedLocations },
+    outsideRange,
     rows,
     totals,
     totalsSource,

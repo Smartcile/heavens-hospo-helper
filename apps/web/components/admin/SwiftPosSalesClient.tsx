@@ -14,6 +14,7 @@
 // never presented as complete.
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
@@ -28,7 +29,7 @@ import {
   clampSwiftPosRefreshMinutes,
   parseSwiftPosRefreshMinutes,
 } from '@/lib/dashboard-refresh'
-import { salesRangeWarning } from '@/lib/swiftpos'
+import { salesDateRangeError, salesRangeWarning } from '@/lib/swiftpos'
 import {
   masterGroupDisplayLabel,
   masterGroupLocationRows,
@@ -56,8 +57,13 @@ import {
 import {
   DEFAULT_SWIFTPOS_SALES_PULL_TIME,
   DEFAULT_SWIFTPOS_TRADING_DAY_START,
+  SWIFTPOS_SALES_BACKFILL_MAX_DAYS,
+  SWIFTPOS_SALES_RUNS_DEFAULT_LIMIT,
+  SWIFTPOS_SALES_RUNS_MAX_LIMIT,
   normaliseSwiftPosSalesPullTime,
   normaliseSwiftPosTradingDayStart,
+  salesBackfillClosedDayError,
+  salesBackfillRangeError,
 } from '@/lib/swiftpos-trading-day'
 import {
   EMPTY_LOOKUP_OPTIONS,
@@ -129,6 +135,22 @@ interface SalesRunsState {
   lastRun: SalesRun | null
   lastCompletedRun: SalesRun | null
   runs: SalesRun[]
+}
+
+interface SalesBackfillDay {
+  tradingDay: string
+  status: 'COMPLETE' | 'PARTIAL' | 'FAILED' | 'SKIPPED'
+  reason?: string
+  error?: string
+  run?: SalesRun | null
+}
+
+interface SalesBackfillSummary {
+  total: number
+  complete: number
+  partial: number
+  failed: number
+  skipped: number
 }
 
 interface HealthResponse {
@@ -266,7 +288,7 @@ function formatPulledAt(value: string | null | undefined): string {
   return `${formatDateDMY(localDayKey(date))} ${hh}:${mm}`
 }
 
-function salesRunTone(status: SalesRun['status']): string {
+function salesRunTone(status: SalesRun['status'] | SalesBackfillDay['status']): string {
   if (status === 'COMPLETE') return 'text-success'
   if (status === 'FAILED') return 'text-danger'
   return 'text-warning'
@@ -330,6 +352,14 @@ export function SwiftPosSalesClient({
   const [savingSchedule, setSavingSchedule] = useState(false)
   const [runsState, setRunsState] = useState<SalesRunsState | null>(null)
   const [retrying, setRetrying] = useState(false)
+  const [backfillFrom, setBackfillFrom] = useState('')
+  const [backfillTo, setBackfillTo] = useState('')
+  const [backfilling, setBackfilling] = useState(false)
+  const [loadingRuns, setLoadingRuns] = useState(false)
+  const [backfillDays, setBackfillDays] = useState<SalesBackfillDay[] | null>(null)
+  const [backfillSummary, setBackfillSummary] = useState<SalesBackfillSummary | null>(null)
+  const [backfillApplied, setBackfillApplied] = useState<{ from: string; to: string } | null>(null)
+  const [runsFilter, setRunsFilter] = useState<{ from: string; to: string } | null>(null)
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [running, setRunning] = useState(false)
@@ -382,6 +412,10 @@ export function SwiftPosSalesClient({
       setExcludedTableNumbers([])
       setExcludedTableInput('')
       setRunsState(null)
+      setBackfillDays(null)
+      setBackfillSummary(null)
+      setBackfillApplied(null)
+      setRunsFilter(null)
       setSharedFrom(null)
       setLoaded(true)
       return
@@ -480,9 +514,17 @@ export function SwiftPosSalesClient({
   useEffect(() => {
     if (noVenue) {
       setRunsState(null)
+      setRunsFilter(null)
+      setBackfillDays(null)
+      setBackfillSummary(null)
+      setBackfillApplied(null)
       return
     }
     let alive = true
+    setRunsFilter(null)
+    setBackfillDays(null)
+    setBackfillSummary(null)
+    setBackfillApplied(null)
     fetch(`/api/admin/swiftpos/sales/runs?venueId=${encodeURIComponent(venueId)}`)
       .then(async (r) => (r.ok ? ((await r.json().catch(() => null)) as SalesRunsState | null) : null))
       .then((payload) => {
@@ -976,6 +1018,7 @@ export function SwiftPosSalesClient({
       }
       if (body) {
         setRunsState(body)
+        setRunsFilter(null)
         const stored = body.lastCompletedRun?.report ?? null
         if (stored) {
           setReport(stored)
@@ -989,6 +1032,147 @@ export function SwiftPosSalesClient({
       setError('COULD NOT REACH THE SERVER')
     } finally {
       setRetrying(false)
+    }
+  }
+
+  /** Re-read the run log, optionally filtered to a trading-day range (#578). */
+  async function loadRuns(range: { from: string; to: string } | null) {
+    if (!venueId) return
+    setLoadingRuns(true)
+    setError('')
+    try {
+      const params = new URLSearchParams({ venueId })
+      if (range) {
+        params.set('from', range.from)
+        params.set('to', range.to)
+        params.set('limit', String(SWIFTPOS_SALES_RUNS_MAX_LIMIT))
+      }
+      const r = await fetch(`/api/admin/swiftpos/sales/runs?${params.toString()}`)
+      const body = (await r.json().catch(() => null)) as
+        | (SalesRunsState & { error?: string })
+        | null
+      if (!r.ok || !body) {
+        setError(String(body?.error ?? 'COULD NOT LOAD RUN HISTORY'))
+        return
+      }
+      setRunsState(body)
+      setRunsFilter(range)
+      const stored = body.lastCompletedRun?.report ?? null
+      if (stored) {
+        setReport((current) => current ?? stored)
+        setReportAsPulledAt(
+          (current) =>
+            current ??
+            (body.lastCompletedRun?.finishedAt ?? body.lastCompletedRun?.startedAt ?? null),
+        )
+      }
+    } catch {
+      setError('COULD NOT REACH THE SERVER')
+    } finally {
+      setLoadingRuns(false)
+    }
+  }
+
+  async function filterRuns() {
+    if (!venueId) return
+    if (!backfillFrom && !backfillTo) {
+      await loadRuns(null)
+      return
+    }
+    const rangeError = salesDateRangeError(backfillFrom, backfillTo)
+    if (rangeError) {
+      setError(rangeError)
+      return
+    }
+    await loadRuns({ from: backfillFrom, to: backfillTo })
+  }
+
+  async function clearRunsFilter() {
+    setBackfillFrom('')
+    setBackfillTo('')
+    setBackfillSummary(null)
+    setBackfillApplied(null)
+    setBackfillDays(null)
+    await loadRuns(null)
+  }
+
+  /** Manual capped range backfill (#578): POST { from, to } to the runs route. */
+  async function backfillRange() {
+    if (!venueId) {
+      pushToast('SELECT A VENUE IN THE LEFT PANEL', 'error')
+      return
+    }
+    const rangeError = salesBackfillRangeError(backfillFrom, backfillTo)
+    if (rangeError) {
+      setError(rangeError)
+      return
+    }
+    // Mirror the route's closed-day bound: never backfill the in-progress or a
+    // future trading day (it would store COMPLETE and block the morning pull).
+    const closedError = salesBackfillClosedDayError(
+      backfillTo,
+      runsState?.lastCompletedTradingDay ?? '',
+    )
+    if (closedError) {
+      setError(closedError)
+      return
+    }
+    setBackfilling(true)
+    setError('')
+    setBackfillDays(null)
+    setBackfillSummary(null)
+    setBackfillApplied(null)
+    try {
+      const r = await fetch(
+        `/api/admin/swiftpos/sales/runs?venueId=${encodeURIComponent(venueId)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ venueId, from: backfillFrom, to: backfillTo }),
+        },
+      )
+      const body = (await r.json().catch(() => null)) as
+        | (SalesRunsState & {
+            error?: string
+            from?: string
+            to?: string
+            days?: SalesBackfillDay[]
+            summary?: SalesBackfillSummary
+          })
+        | null
+      if (!r.ok) {
+        if (body && 'lastCompletedTradingDay' in body) setRunsState(body)
+        setError(String(body?.error ?? 'BACKFILL FAILED'))
+        return
+      }
+      if (body) {
+        if ('lastCompletedTradingDay' in body) setRunsState(body)
+        if (Array.isArray(body.days)) setBackfillDays(body.days)
+        if (body.summary) {
+          setBackfillSummary(body.summary)
+          setBackfillApplied({
+            from: typeof body.from === 'string' && body.from ? body.from : backfillFrom,
+            to: typeof body.to === 'string' && body.to ? body.to : backfillTo,
+          })
+        }
+        setRunsFilter({ from: backfillFrom, to: backfillTo })
+        const stored = body.lastCompletedRun?.report ?? null
+        if (stored) {
+          setReport(stored)
+          setReportAsPulledAt(
+            body.lastCompletedRun?.finishedAt ?? body.lastCompletedRun?.startedAt ?? null,
+          )
+        }
+        const failed = body.summary?.failed ?? 0
+        pushToast(
+          failed > 0 ? `BACKFILL FINISHED — ${failed} FAILED` : 'BACKFILL COMPLETE',
+          failed > 0 ? 'error' : 'success',
+        )
+      }
+    } catch {
+      setError('COULD NOT REACH THE SERVER')
+    } finally {
+      setBackfilling(false)
     }
   }
 
@@ -1548,6 +1732,122 @@ export function SwiftPosSalesClient({
         </div>
       )}
 
+      {/* Run history + manual range backfill (#578) */}
+      {!noVenue && (
+        <div className="border border-grey-mid p-3 space-y-2">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">
+              Run history &amp; range backfill
+            </h3>
+            <span className="font-mono text-2xs uppercase text-grey-light">
+              {runsFilter
+                ? `FILTERED ${runsFilter.from} → ${runsFilter.to}`
+                : `LATEST ${SWIFTPOS_SALES_RUNS_DEFAULT_LIMIT}`}
+            </span>
+          </div>
+          <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+            ONE RUN PER TRADING DAY — STORED IN SWIFT POS SALES RUNS. BACKFILL PULLS MISSING, FAILED
+            OR PARTIAL DAYS OLDEST FIRST (MAX {SWIFTPOS_SALES_BACKFILL_MAX_DAYS} DAYS, ENDING BY THE
+            LAST COMPLETED TRADING DAY{runsState?.lastCompletedTradingDay ? ` ${runsState.lastCompletedTradingDay}` : ''});
+            COMPLETE DAYS AND DELETED RUNS ARE SKIPPED. THE LIVE DATE-RANGE REPORT LIVES AT{' '}
+            <Link href="/admin/sales" className="underline text-white hover:text-grey-light">
+              SALES REPORTS (/ADMIN/SALES) →
+            </Link>
+            .
+          </p>
+          <div className="flex flex-wrap items-end gap-2">
+            <div>
+              <label className="font-mono text-xs uppercase text-grey-light block mb-1">From</label>
+              <DateInput
+                aria-label="BACKFILL FROM"
+                value={backfillFrom}
+                onChange={(e) => setBackfillFrom(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="font-mono text-xs uppercase text-grey-light block mb-1">To</label>
+              <DateInput
+                aria-label="BACKFILL TO"
+                value={backfillTo}
+                onChange={(e) => setBackfillTo(e.target.value)}
+              />
+            </div>
+            <Button size="sm" onClick={backfillRange} loading={backfilling} disabled={noVenue}>
+              BACKFILL RANGE
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => void filterRuns()}
+              loading={loadingRuns}
+              disabled={noVenue}
+            >
+              FILTER RUNS
+            </Button>
+            {runsFilter && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void clearRunsFilter()}
+                disabled={loadingRuns}
+              >
+                CLEAR FILTER
+              </Button>
+            )}
+          </div>
+          {backfillSummary && backfillApplied && (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              BACKFILL {backfillApplied.from} → {backfillApplied.to}: {backfillSummary.complete}{' '}
+              COMPLETE · {backfillSummary.partial} PARTIAL · {backfillSummary.failed} FAILED ·{' '}
+              {backfillSummary.skipped} SKIPPED
+            </p>
+          )}
+          {backfillDays && backfillDays.length > 0 && (
+            <div className="divide-y divide-grey-mid border border-grey-mid">
+              {backfillDays.map((day) => (
+                <div
+                  key={day.tradingDay}
+                  className="flex flex-wrap items-baseline justify-between gap-2 px-2 py-1 font-mono text-2xs uppercase"
+                >
+                  <span className="text-white">{day.tradingDay}</span>
+                  <span className={salesRunTone(day.status)}>
+                    {day.status}
+                    {day.reason ? ` — ${day.reason}` : ''}
+                    {day.error ? ` — ${day.error}` : ''}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="space-y-1">
+            <h4 className="font-mono text-2xs uppercase text-grey-light">
+              {runsFilter ? `RUNS IN RANGE (${runsState?.runs?.length ?? 0})` : `LATEST RUNS (${runsState?.runs?.length ?? 0})`}
+            </h4>
+            {!runsState ? (
+              <p className="font-mono text-2xs uppercase text-grey-light">NO RUN HISTORY YET.</p>
+            ) : runsState.runs.length === 0 ? (
+              <p className="font-mono text-2xs uppercase text-grey-light">NO RUNS FOR THIS RANGE.</p>
+            ) : (
+              <div className="divide-y divide-grey-mid border border-grey-mid">
+                {runsState.runs.map((run) => (
+                  <div
+                    key={run.id}
+                    className="flex flex-wrap items-baseline justify-between gap-2 px-2 py-1 font-mono text-2xs uppercase"
+                  >
+                    <span className="text-white">{run.tradingDay}</span>
+                    <span className={salesRunTone(run.status)}>{run.status}</span>
+                    <span className="text-grey-light">{run.triggeredBy}</span>
+                    <span className="text-grey-light">
+                      {describeSwiftPosAge(run.finishedAt ?? run.startedAt, new Date()) ?? '—'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Range + run */}
       <div className="border border-grey-mid p-3 space-y-2">
         <div className="flex flex-wrap items-end gap-3">
@@ -1921,6 +2221,14 @@ export function SwiftPosSalesClient({
         <>
           {/* Summary */}
           <div className="border border-grey-mid p-3">
+            <p className="font-mono text-2xs uppercase text-grey-light mb-2">
+              {reportAsPulledAt
+                ? 'STORED MORNING PULL — LAST COMPLETED TRADING DAY ONLY. '
+                : 'PRODUCT SALES + DRAWDOWN FOR THE SELECTED RANGE. '}
+              <Link href="/admin/sales" className="underline text-white hover:text-grey-light">
+                OPEN LIVE SALES REPORTS (/ADMIN/SALES) →
+              </Link>
+            </p>
             {reportAsPulledAt && (
               <p className="font-mono text-2xs uppercase text-grey-light mb-2">
                 AS PULLED <span className="text-white">{formatPulledAt(reportAsPulledAt)}</span>

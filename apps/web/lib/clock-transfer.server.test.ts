@@ -26,7 +26,7 @@ beforeEach(() => {
 })
 
 describe('liveSharedSwiftPosFamilyVenueIds (#542)', () => {
-  it('returns the live shared family root + receivers that share SWIFTPOS, excluding broken/other members', async () => {
+  it('returns the live shared family root + linked receivers, excluding inactive/gate-off/deleted/other members', async () => {
     const root = venue('v1')
     const receiver = venue('v2', { sharedSwiftPosVenueId: 'v1' })
     const scopeOff = venue('v3', {
@@ -34,10 +34,13 @@ describe('liveSharedSwiftPosFamilyVenueIds (#542)', () => {
       sharingScopes: { swiftpos: false },
     })
     const inactive = venue('v4', { sharedSwiftPosVenueId: 'v1', isActive: false })
+    const gateOff = venue('v6', { sharedSwiftPosVenueId: 'v1', sharingEnabled: false })
+    const deleted = venue('v7', { sharedSwiftPosVenueId: 'v1', deletedAt: new Date() })
+    const other = venue('v8')
     prisma.venue.findUnique.mockResolvedValue(root)
-    prisma.venue.findMany.mockResolvedValue([root, receiver, scopeOff, inactive])
+    prisma.venue.findMany.mockResolvedValue([root, receiver, scopeOff, inactive, gateOff, deleted, other])
 
-    await expect(liveSharedSwiftPosFamilyVenueIds('v1')).resolves.toEqual(['v1', 'v2'])
+    await expect(liveSharedSwiftPosFamilyVenueIds('v1')).resolves.toEqual(['v1', 'v2', 'v3'])
   })
 
   it('resolves a receiver source to the root family', async () => {
@@ -71,18 +74,19 @@ describe('liveSharedSwiftPosFamilyVenueIds (#542)', () => {
     await expect(liveSharedSwiftPosFamilyVenueIds('v1')).resolves.toEqual([])
   })
 
-  it('fails closed for an inactive or scope-off receiver or an unshared solo venue', async () => {
+  it('fails closed for an inactive or master-gate-off receiver or an unshared solo venue', async () => {
     const root = venue('v1')
     const inactiveReceiver = venue('v2', { sharedSwiftPosVenueId: 'v1', isActive: false })
     prisma.venue.findUnique.mockResolvedValue(inactiveReceiver)
     prisma.venue.findMany.mockResolvedValue([root, inactiveReceiver])
     await expect(liveSharedSwiftPosFamilyVenueIds('v2')).resolves.toEqual([])
 
-    const scopeOffReceiver = venue('v2', {
+    const gateOffReceiver = venue('v2', {
       sharedSwiftPosVenueId: 'v1',
-      sharingScopes: { swiftpos: false },
+      sharingEnabled: false,
     })
-    prisma.venue.findUnique.mockResolvedValue(scopeOffReceiver)
+    prisma.venue.findUnique.mockResolvedValue(gateOffReceiver)
+    prisma.venue.findMany.mockResolvedValue([root, gateOffReceiver])
     await expect(liveSharedSwiftPosFamilyVenueIds('v2')).resolves.toEqual([])
 
     const solo = venue('v9')
@@ -91,5 +95,20 @@ describe('liveSharedSwiftPosFamilyVenueIds (#542)', () => {
     const soloIds = await liveSharedSwiftPosFamilyVenueIds('v9')
     expect(soloIds).toEqual(['v9'])
     expect(soloIds).not.toContain('v1')
+  })
+
+  it('includes a linked receiver whose own SWIFTPOS scope is off in both directions (#577)', async () => {
+    const root = venue('v1', { sharingScopes: { swiftpos: true } })
+    const receiver = venue('v2', {
+      sharedSwiftPosVenueId: 'v1',
+      sharingScopes: { staff: true, rooms: true, swiftpos: false },
+    })
+    prisma.venue.findMany.mockResolvedValue([root, receiver])
+
+    prisma.venue.findUnique.mockResolvedValue(root)
+    await expect(liveSharedSwiftPosFamilyVenueIds('v1')).resolves.toEqual(['v1', 'v2'])
+
+    prisma.venue.findUnique.mockResolvedValue(receiver)
+    await expect(liveSharedSwiftPosFamilyVenueIds('v2')).resolves.toEqual(['v1', 'v2'])
   })
 })

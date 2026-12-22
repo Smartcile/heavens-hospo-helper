@@ -228,6 +228,9 @@ accident. When enabled:
   map, timeclock imports and the health snapshot stay local to each venue. The receiver's
   SwiftPOS settings show a **SHARED FROM &lt;venue&gt;** banner, and an edit saved from either
   venue writes the single shared source record so every shared venue sees it immediately.
+  The receiver only needs its master sharing gate on and the source link; its own
+  **SWIFTPOS** scope switch is outbound-only (it controls sharing this venue's own
+  connection out) and is not required to receive.
   A source that disables sharing, turns the SWIFTPOS scope off, is deactivated or is deleted
   fails closed (409 / clear error, never a silent fallback), while clearing the link is always
   allowed. Revoking from either side detaches the receiver and clears its cached health.
@@ -496,7 +499,9 @@ TEAM MEMBER, ROLE, WHEN IN/OUT, BREAKS, TIME WORKED and RATE. Sessions arrive as
 sessions count toward payroll. SHOW DELETED CLOCKS, VIEW EDITS (audit trail of every
 change), + ADD CLOCK for manual entries, and the same date navigation as Orders.
 Completed clocks can be **TRANSFERRED** to another linked venue with `team.clocks.transfer`
-(a live shared-SwiftPOS-family link or a live staff-sharing pair for that person; the
+(a live shared-SwiftPOS-family link or a live staff-sharing pair for that person; a
+SwiftPOS receiver only needs its master sharing gate on and the source link — its own
+SWIFTPOS switch is outbound-only and not required to receive; the
 manager needs access and the grant at both venues). The destination role is re-resolved
 from that venue's roster/rates, APPROVED/REJECTED sessions reset to PENDING for the
 destination manager to re-approve, inactive/deleted destinations, no staff access,
@@ -820,13 +825,17 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   (health, sales, covers, dockets, menu links, staff sync, clocks, live staff,
   scheduled sales pull, dashboard widgets) then uses the source connection and its
   shared trading-day / pull-time / refresh / docket-refresh settings. The receiver
+  only needs its master sharing gate on and the source link; its own **SWIFTPOS** scope
+  switch is outbound-only and not required to receive. The receiver
   never receives the source token or masked hint, and its local data (menu links,
   clerk links, runs, docket states, timeclocks, health snapshot) stays local. Saving
   shared settings from either venue updates the shared source record. A broken share
   (source scope off, source inactive/deleted, sharing disabled, self-link or chained
   source) fails closed with a clear error; clearing the link always works.
   **Location ownership** uses each venue's `swiftPosLocationIds` (Settings → SWIFT POS
-  → SALES → VENUE LOCATIONS) as the shared-family location → venue map: in a shared
+  → SALES → VENUE LOCATIONS) as the shared-family location → venue map: the shared
+  family is the live owner plus linked receivers whose master sharing gate is on (the
+  receiver's own SWIFTPOS scope is outbound-only and not required), and in a shared
   family a clock is imported only into the venue owning its SwiftPOS location (empty
   config claims nothing and warns), another venue's or an unmapped location is skipped
   and reported, two venues claiming one location conflict (save returns 409 naming
@@ -1091,11 +1100,16 @@ is read-only and shows the `SHARED FROM <venue> - MANAGE FREE THE PARKING IN
   it and can reveal it later), and for the hardest lock turn on iPad **Guided
   Access**. A guest taps their plate on the big keypad, sees the end time and a
   large QR code to view or extend, and the screen clears itself on a visible
-  timer. A plate that is already registered gets the matching choice: one
-  **EXTEND MY SESSION** card while the free session is still running, or
-  **PAY FOR TIME USED** / **EXTEND MY SESSION** once it has ended (both use
-  Scan2Pay&rsquo;s **EXTEND PREVIOUS**; **NEW SESSION** starts a fresh visit and
-  does not pay for time already used).
+  timer. A fresh registration keeps that single QR. A plate that is already
+  registered gets two QR panels side by side — **PAY FOR TIME USED** and
+  **EXTEND MY SESSION** — once the session has ended, or one **EXTEND MY
+  SESSION** QR panel while the free session is still running. Scan2Pay exposes
+  only one SelectTime link, so both panels use the same QR code with different
+  instruction copy (both use **EXTEND PREVIOUS**; **NEW SESSION** starts a fresh
+  visit and does not pay for time already used). On the worker **PARKING** page
+  the form shows those two links up front once a plate is entered, and each
+  row in **TODAY&rsquo;S REGISTRATIONS** has a **PAY / EXTEND ON SCAN2PAY**
+  action.
 - **Five credentials** — the kiosk code, a member's membership number, the
   per-type **kiosk event PIN**, the per-type **guest link PIN**, and the per-type
   **admin PIN**. Admins set and reveal every PIN/code except the admin PIN;
@@ -1254,8 +1268,11 @@ Set the venue's payroll defaults (minimum wage, ACC, tax code, overtime…) at
 
 **Admin → Performance → Feedback** (`/admin/feedback`) collects customer feedback in
 one venue-scoped place: manual/paste entry, email paste or `.eml` upload, and CSV
-preview/commit with Google, TripAdvisor, ResDiary and generic presets. CSV imports
-are idempotent (re-importing the same file skips existing rows, including
+preview/commit with Google, TripAdvisor, ResDiary and generic presets. The real
+ResDiary feedback report export is supported: its composite `Ratings` cell becomes
+an overall rating (the average of the five dimensions to 1 dp) with the other four
+dimensions stored as subscores, and the visit date is read from `Visit Date/Time`.
+CSV imports are idempotent (re-importing the same file skips existing rows, including
 soft-deleted ones — preview and commit derive the same normalised key); unknown
 ratings are left blank with a warning, and rows without a recognised date or review
 text are skipped rather than inventing values. Email capture shows the subject,

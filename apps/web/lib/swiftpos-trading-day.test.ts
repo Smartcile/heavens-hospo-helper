@@ -15,6 +15,8 @@ import {
   normaliseSwiftPosTradingDayStart,
   resolveSwiftPosSalesPullTime,
   resolveSwiftPosTradingDayStart,
+  salesBackfillClosedDayError,
+  salesBackfillRangeError,
   salesPullHealthWindow,
   swiftPosTimeToMinutes,
   swiftPosClosedTradingDayCaption,
@@ -22,6 +24,7 @@ import {
   swiftPosTradingDayCaption,
   tradingDayKey,
   tradingDayKeyToDate,
+  tradingDayRangeKeys,
   venueLocalClock,
 } from './swiftpos-trading-day'
 
@@ -266,5 +269,54 @@ describe('caption + missing-day planner', () => {
     // Seven days covered → nothing older than 7 days is caught up.
     expect(nextMissingTradingDay('2026-12-15', complete)).toBeNull()
     expect(nextMissingTradingDay('2026-12-15', complete, 8)).toBe('2026-12-08')
+  })
+})
+
+describe('backfill range helpers (#578)', () => {
+  it('lists inclusive trading-day keys oldest first', () => {
+    expect(tradingDayRangeKeys('2026-11-30', '2026-12-02')).toEqual([
+      '2026-11-30',
+      '2026-12-01',
+      '2026-12-02',
+    ])
+    expect(tradingDayRangeKeys('2026-12-15', '2026-12-15')).toEqual(['2026-12-15'])
+    expect(tradingDayRangeKeys('2026-12-02', '2026-11-30')).toEqual([])
+    expect(tradingDayRangeKeys('2026-13-01', '2026-12-02')).toEqual([])
+    expect(tradingDayRangeKeys('bad', '2026-12-02')).toEqual([])
+  })
+
+  it('validates the manual backfill range and 31-day cap', () => {
+    expect(salesBackfillRangeError('2026-11-30', '2026-11-30')).toBeNull()
+    // 1 Nov to 1 Dec inclusive = 31 days (the cap).
+    expect(salesBackfillRangeError('2026-11-01', '2026-12-01')).toBeNull()
+    expect(salesBackfillRangeError('2026-11-01', '2026-12-02')).toBe(
+      'DATE RANGE TOO WIDE — 32 DAYS (MAX 31)',
+    )
+    expect(salesBackfillRangeError('2026-13-01', '2026-12-02')).toBe(
+      'FROM MUST BE A YYYY-MM-DD DATE',
+    )
+    expect(salesBackfillRangeError('2026-12-02', '2026-02-30')).toBe(
+      'TO MUST BE A YYYY-MM-DD DATE',
+    )
+    expect(salesBackfillRangeError('2026-12-02', '2026-11-30')).toBe(
+      'FROM MUST NOT BE AFTER TO',
+    )
+  })
+
+  it('bounds the backfill end date to the last completed trading day (#578)', () => {
+    expect(salesBackfillClosedDayError('2026-12-15', '2026-12-15')).toBeNull()
+    expect(salesBackfillClosedDayError('2026-12-14', '2026-12-15')).toBeNull()
+    expect(salesBackfillClosedDayError('2026-12-16', '2026-12-15')).toBe(
+      'TO MUST NOT BE AFTER 2026-12-15',
+    )
+    expect(salesBackfillClosedDayError('2027-01-15', '2026-12-15')).toBe(
+      'TO MUST NOT BE AFTER 2026-12-15',
+    )
+    // Invalid/boundary-less inputs: malformed TO is still a date error; a
+    // missing closed-day key leaves the bound to the route's venue resolution.
+    expect(salesBackfillClosedDayError('2026-02-30', '2026-12-15')).toBe(
+      'TO MUST BE A YYYY-MM-DD DATE',
+    )
+    expect(salesBackfillClosedDayError('2026-12-15', '')).toBeNull()
   })
 })

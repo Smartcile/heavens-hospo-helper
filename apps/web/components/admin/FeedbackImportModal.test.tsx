@@ -98,6 +98,66 @@ describe('FeedbackImportModal', () => {
     })
   })
 
+  it('shows parsed ResDiary subscores in the preview and posts them on commit', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.startsWith('/api/admin/feedback/import?') && method === 'GET') {
+        return json({ venueId: 'v1', items: [], existing: [], presets: [] })
+      }
+      if (url === '/api/admin/feedback/import' && method === 'POST') {
+        return json({ created: 1, updated: 0, revived: 0, skipped: 0, warnings: [] }, 201)
+      }
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackImportModal
+        isOpen
+        onClose={() => {}}
+        venueId="v1"
+        venues={[{ id: 'v1', name: 'Demo' }]}
+        onImported={() => {}}
+      />,
+    )
+    await waitFor(() =>
+      expect(String(fetchMock.mock.calls[0][0])).toBe('/api/admin/feedback/import?venueId=v1'),
+    )
+
+    fireEvent.change(screen.getByLabelText('CSV PRESET'), { target: { value: 'RESDIARY' } })
+    const csv = [
+      'Venue Name,Visit Date/Time,Customer Name,Review Date/Time,Review Comments,Ratings,Display Name',
+      'Akarana Eatery,2026-01-03T12:00:00,Jane Doe,2026-01-03T09:26:22,Lovely meal,"Likely To Recommend Rating: 5, Food And Drink Rating: 5, Atmosphere Rating: 5, Service Rating: 5, Value For Money Rating: 4",Anonymous',
+    ].join('\n')
+    fireEvent.change(screen.getByLabelText('CSV TEXT'), { target: { value: csv } })
+    fireEvent.click(screen.getByRole('button', { name: 'PREVIEW' }))
+
+    expect(await screen.findByText('Jane Doe · 4.8/5')).toBeTruthy()
+    const chips = screen.getByTestId('feedback-import-subscores-feedback-1')
+    expect(chips.textContent).toContain('Food And Drink: 5')
+    expect(chips.textContent).toContain('Atmosphere: 5')
+    expect(chips.textContent).toContain('Service: 5')
+    expect(chips.textContent).toContain('Value For Money: 4')
+    expect(chips.textContent).not.toContain('Likely To Recommend')
+
+    fireEvent.click(screen.getByRole('button', { name: 'IMPORT SELECTED' }))
+    await screen.findByTestId('feedback-import-summary')
+    const postCall = fetchMock.mock.calls.find(
+      (call) => String(call[0]) === '/api/admin/feedback/import' && (call[1] as RequestInit).method === 'POST',
+    )
+    const requestBody = JSON.parse(String((postCall![1] as RequestInit).body)) as {
+      rows: { values: Record<string, unknown> }[]
+    }
+    expect(requestBody.rows[0].values).toMatchObject({
+      source: 'RESDIARY',
+      preset: 'RESDIARY',
+      authorLabel: 'Jane Doe',
+      rating: 4.8,
+      ratingScale: 5,
+      subscores: { 'Food And Drink': 5, Atmosphere: 5, Service: 5, 'Value For Money': 4 },
+    })
+  })
+
   it('blocks an empty or unreadable CSV before previewing', async () => {
     vi.spyOn(global, 'fetch').mockImplementation(async () => json({ venueId: 'v1', existing: [] }))
     render(

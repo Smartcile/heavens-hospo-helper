@@ -21,6 +21,8 @@ import {
 } from './swiftpos-source.server'
 import {
   SWIFTPOS_SALES_CATCHUP_DAYS,
+  SWIFTPOS_SALES_RUNS_DEFAULT_LIMIT,
+  SWIFTPOS_SALES_RUNS_MAX_LIMIT,
   SWIFTPOS_SALES_RUN_MAX_ATTEMPTS,
   SWIFTPOS_SALES_RUN_STALE_MINUTES,
   addTradingDays,
@@ -30,9 +32,11 @@ import {
   nextMissingTradingDay,
   resolveSwiftPosSalesPullTime,
   resolveSwiftPosTradingDayStart,
+  salesBackfillRangeError,
   salesPullHealthWindow,
   swiftPosTradingDayCaption,
   tradingDayKeyToDate,
+  tradingDayRangeKeys,
 } from './swiftpos-trading-day'
 
 export type SwiftPosSalesRunStatusValue = 'RUNNING' | 'COMPLETE' | 'PARTIAL' | 'FAILED'
@@ -580,10 +584,141 @@ interface VenueSalesConfigRow {
   swiftPosDocketRefreshSeconds?: number | null
 }
 
+export interface LoadSwiftPosSalesRunsOptions {
+  now?: Date
+  venue?: VenueSalesConfigRow | null
+  /** Optional run-list filter: trading days in [from, to] (inclusive). */
+  from?: string | null
+  to?: string | null
+  /** Max run rows returned (default 10, hard cap 100). */
+  limit?: number | null
+}
+
+function clampRunLimit(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return SWIFTPOS_SALES_RUNS_DEFAULT_LIMIT
+  }
+  return Math.min(SWIFTPOS_SALES_RUNS_MAX_LIMIT, Math.max(1, Math.floor(value)))
+}
+
+export interface SwiftPosSalesBackfillDay {
+  tradingDay: string
+  status: 'COMPLETE' | 'PARTIAL' | 'FAILED' | 'SKIPPED'
+  reason?: string
+  error?: string
+  run?: SwiftPosSalesRunView | null
+}
+
+export interface SwiftPosSalesBackfillSummary {
+  total: number
+  complete: number
+  partial: number
+  failed: number
+  skipped: number
+}
+
+export interface SwiftPosSalesBackfillResult {
+  venueId: string
+  from: string
+  to: string
+  days: SwiftPosSalesBackfillDay[]
+  summary: SwiftPosSalesBackfillSummary
+}
+
+/**
+ * Manual trading-day range backfill (#578). Loops trading days oldest→newest
+ * and reuses `runVenueSalesPull` (`trigger: 'MANUAL'`) for missing / FAILED /
+ * PARTIAL days. COMPLETE rows and soft-deleted rows are skipped without a
+ * vendor call; a fresh RUNNING row is refused by the run claim (`PULL IN
+ * PROGRESS`). The route validates the range (ordered, max 31 days); the
+ * scheduler's 7-day catch-up and no-auto-retry rules are unchanged.
+ */
+export async function backfillVenueSalesPull(options: {
+  venueId: string
+  from: string
+  to: string
+  actorId?: string | null
+  now?: Date
+  venue: SwiftPosSalesPullVenue
+}): Promise<SwiftPosSalesBackfillResult> {
+  const now = options.now ?? new Date()
+  const rangeError = salesBackfillRangeError(options.from, options.to)
+  if (rangeError) throw new Error(rangeError)
+  const keys = tradingDayRangeKeys(options.from, options.to)
+
+  const existingRows =
+    keys.length > 0
+      ? await prisma.swiftPosSalesRun.findMany({
+          where: {
+            venueId: options.venueId,
+            tradingDay: {
+              gte: tradingDayKeyToDate(keys[0]),
+              lte: tradingDayKeyToDate(keys[keys.length - 1]),
+            },
+          },
+          select: { tradingDay: true, status: true, deletedAt: true },
+        })
+      : []
+  const existing = new Map<string, { status: string; deletedAt: Date | null }>()
+  for (const row of existingRows) {
+    existing.set(dateToTradingDayKey(row.tradingDay), {
+      status: row.status,
+      deletedAt: row.deletedAt ?? null,
+    })
+  }
+
+  const days: SwiftPosSalesBackfillDay[] = []
+  const summary: SwiftPosSalesBackfillSummary = {
+    total: keys.length,
+    complete: 0,
+    partial: 0,
+    failed: 0,
+    skipped: 0,
+  }
+  for (const tradingDay of keys) {
+    const row = existing.get(tradingDay)
+    if (row?.deletedAt) {
+      days.push({
+        tradingDay,
+        status: 'SKIPPED',
+        reason: 'DELETED RUN — NOT BACKFILLED',
+        run: null,
+      })
+      summary.skipped += 1
+      continue
+    }
+    if (row?.status === 'COMPLETE') {
+      days.push({ tradingDay, status: 'SKIPPED', reason: 'ALREADY PULLED', run: null })
+      summary.skipped += 1
+      continue
+    }
+    const pull = await runVenueSalesPull({
+      venueId: options.venueId,
+      tradingDay,
+      trigger: 'MANUAL',
+      actorId: options.actorId ?? null,
+      now,
+      venue: options.venue,
+    })
+    if (pull.status === 'SKIPPED') {
+      days.push({ tradingDay, status: 'SKIPPED', reason: pull.reason, run: pull.run })
+      summary.skipped += 1
+    } else if (pull.status === 'FAILED') {
+      days.push({ tradingDay, status: 'FAILED', error: pull.error, run: pull.run })
+      summary.failed += 1
+    } else {
+      days.push({ tradingDay, status: pull.status, run: pull.run })
+      if (pull.status === 'COMPLETE') summary.complete += 1
+      else summary.partial += 1
+    }
+  }
+  return { venueId: options.venueId, from: options.from, to: options.to, days, summary }
+}
+
 /** Recent runs + the last-completed trading day's state/cached report (GET + POST payload). */
 export async function loadSwiftPosSalesRuns(
   venueId: string,
-  options: { now?: Date; venue?: VenueSalesConfigRow | null } = {},
+  options: LoadSwiftPosSalesRunsOptions = {},
 ): Promise<SwiftPosSalesRunHistory | null> {
   const now = options.now ?? new Date()
   const venue =
@@ -607,11 +742,23 @@ export async function loadSwiftPosSalesRuns(
     : resolveSwiftPosSalesPullTime(venue.swiftPosSalesPullTime)
   const lastCompletedTradingDay = lastCompletedTradingDayKey(now, timezone, tradingDayStart)
 
-  const [rows, lastCompletedRow] = await Promise.all([
+  const rangeFrom = options.from ? tradingDayKeyToDate(options.from) : null
+  const rangeTo = options.to ? tradingDayKeyToDate(options.to) : null
+  const hasRange = Boolean(options.from && options.to && rangeFrom && rangeTo)
+  const listWhere = hasRange
+    ? { venueId, deletedAt: null, tradingDay: { gte: rangeFrom!, lte: rangeTo! } }
+    : { venueId, deletedAt: null }
+
+  const [rows, lastRunRow, lastCompletedRow] = await Promise.all([
     prisma.swiftPosSalesRun.findMany({
+      where: listWhere,
+      orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
+      take: clampRunLimit(options.limit),
+      select: RUN_SELECT,
+    }),
+    prisma.swiftPosSalesRun.findFirst({
       where: { venueId, deletedAt: null },
       orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
-      take: 10,
       select: RUN_SELECT,
     }),
     prisma.swiftPosSalesRun.findUnique({
@@ -625,7 +772,6 @@ export async function loadSwiftPosSalesRuns(
     }),
   ])
 
-  const lastRunRow = rows[0] ?? null
   const liveLastCompleted =
     lastCompletedRow && !lastCompletedRow.deletedAt ? lastCompletedRow : null
 

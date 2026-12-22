@@ -559,6 +559,142 @@ export function parseFeedbackSubscores(value: unknown): Record<string, number> |
   return count > 0 ? out : null
 }
 
+/** The five dimensions in the real ResDiary feedback-report `Ratings` cell. */
+export const FEEDBACK_REPORT_RATING_DIMENSIONS = [
+  'Likely To Recommend',
+  'Food And Drink',
+  'Atmosphere',
+  'Service',
+  'Value For Money',
+] as const
+
+const FEEDBACK_RATING_LABEL_ALIASES: Record<string, string> = {
+  'likely to recommend': 'Likely To Recommend',
+  'food and drink': 'Food And Drink',
+  atmosphere: 'Atmosphere',
+  service: 'Service',
+  'value for money': 'Value For Money',
+}
+
+function cleanRatingDimensionLabel(raw: string): string {
+  const stripped = raw
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\s+rating$/i, '')
+    .trim()
+  return FEEDBACK_RATING_LABEL_ALIASES[stripped.toLowerCase()] ?? stripped
+}
+
+/** True only when the cell carries a recognised canonical dimension label. */
+function isCompositeRatingsCell(raw: string): boolean {
+  if (!raw.includes(':')) return false
+  const canonical = FEEDBACK_REPORT_RATING_DIMENSIONS as readonly string[]
+  return raw.split(',').some((rawSegment) => {
+    const colon = rawSegment.indexOf(':')
+    if (colon < 1) return false
+    const label = cleanRatingDimensionLabel(rawSegment.slice(0, colon))
+    return canonical.includes(label)
+  })
+}
+
+export interface FeedbackRatingsCellResult {
+  rating: number | null
+  scale: number | null
+  subscores: Record<string, number> | null
+  warnings: string[]
+}
+
+/**
+ * Parse a ratings cell. A plain rating ("4", "4/5") goes through
+ * `parseFeedbackRating` unchanged. A composite `Label: value, ...` cell (the
+ * real ResDiary feedback report `Ratings` column) parses each labelled
+ * dimension against the scale, strips a trailing " Rating" from labels, and
+ * averages the five canonical dimensions for the overall rating. All five must
+ * be valid — anything missing/invalid warns and leaves the overall null rather
+ * than guessing. The other four dimensions (plus any extra labelled dimensions)
+ * become subscores.
+ */
+export function parseFeedbackRatingsCell(
+  value: unknown,
+  scale: number | null | undefined,
+): FeedbackRatingsCellResult {
+  const raw = value == null ? '' : String(value).trim()
+  const resolvedScale =
+    scale != null && Number.isFinite(scale) && scale > 0 && scale <= 100 ? Math.round(scale) : null
+  if (!raw) return { rating: null, scale: resolvedScale, subscores: null, warnings: [] }
+  if (!isCompositeRatingsCell(raw)) {
+    const parsed = parseFeedbackRating(raw, resolvedScale)
+    return {
+      rating: parsed.rating,
+      scale: parsed.scale,
+      subscores: null,
+      warnings: parsed.warning ? [parsed.warning] : [],
+    }
+  }
+
+  const warnings: string[] = []
+  const dimensions = new Map<string, number>()
+  for (const rawSegment of raw.split(',')) {
+    const segment = rawSegment.trim()
+    if (!segment) continue
+    const colon = segment.indexOf(':')
+    if (colon < 1) {
+      warnings.push(`RATING SEGMENT "${segment.slice(0, 40)}" IS NOT "LABEL: VALUE" - IGNORED`)
+      continue
+    }
+    const label = cleanRatingDimensionLabel(segment.slice(0, colon))
+    const valueText = segment.slice(colon + 1).trim()
+    if (!label) {
+      warnings.push(`RATING SEGMENT "${segment.slice(0, 40)}" HAS NO DIMENSION LABEL - IGNORED`)
+      continue
+    }
+    if (!valueText) {
+      warnings.push(`RATING DIMENSION "${label}" HAS NO VALUE - OMITTED`)
+      continue
+    }
+    const parsed = parseFeedbackRating(valueText, resolvedScale)
+    if (parsed.rating == null) {
+      const reason = parsed.warning
+        ? parsed.warning.replace(/^RATING /, '').replace(/ - LEFT BLANK$/, '')
+        : 'IS NOT A VALID RATING'
+      warnings.push(`RATING DIMENSION "${label}" ${reason} - OMITTED`)
+      continue
+    }
+    if (dimensions.has(label)) {
+      warnings.push(`RATING DIMENSION "${label}" APPEARS MORE THAN ONCE - FIRST VALUE USED`)
+      continue
+    }
+    dimensions.set(label, parsed.rating)
+  }
+
+  if (dimensions.size === 0) {
+    return { rating: null, scale: resolvedScale, subscores: null, warnings }
+  }
+
+  const canonical = FEEDBACK_REPORT_RATING_DIMENSIONS as readonly string[]
+  const missing = canonical.filter((label) => !dimensions.has(label))
+  let rating: number | null = null
+  if (missing.length === 0) {
+    const sum = canonical.reduce((total, label) => total + (dimensions.get(label) as number), 0)
+    rating = Math.round((sum / canonical.length) * 10) / 10
+  } else {
+    warnings.push(`RATING DIMENSIONS MISSING (${missing.join(', ')}) - OVERALL RATING LEFT BLANK`)
+  }
+
+  const subscoreInput: Record<string, number> = {}
+  for (const [label, score] of dimensions) {
+    if (label === 'Likely To Recommend') continue
+    subscoreInput[label] = score
+  }
+
+  return {
+    rating,
+    scale: resolvedScale,
+    subscores: parseFeedbackSubscores(subscoreInput),
+    warnings,
+  }
+}
+
 export function formatRating(rating: number | null | undefined, scale: number | null | undefined): string {
   if (rating == null) return 'NO RATING'
   if (scale == null) return String(rating)

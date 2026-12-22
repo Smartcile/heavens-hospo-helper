@@ -2,9 +2,20 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Button } from '@/components/ui/Button'
-import type { ExistingSessionKind } from '@/lib/parking'
+import {
+  buildSelectTimeUrl,
+  isValidPlate,
+  normalisePlate,
+  SCAN2PAY_BASE_URL,
+  type ExistingSessionKind,
+} from '@/lib/parking'
 import { formatVendorExpiry } from '@/lib/parking-kiosk'
 import { WorkerStaffPlateCard } from '@/components/worker/WorkerStaffPlateCard'
+
+const EXTEND_PREVIOUS_WARNING =
+  'ON SCAN2PAY CHOOSE EXTEND PREVIOUS — NEW SESSION STARTS A NEW VISIT — IT DOES NOT PAY FOR TIME ALREADY USED.'
+const PAY_EXTEND_HOWTO =
+  'PAY FOR TIME USED — SET PAID UNTIL TO NOW. EXTEND MY SESSION — SET PAID UNTIL TO THE LEAVE TIME.'
 
 interface ParkingRegistration {
   id: string
@@ -50,6 +61,8 @@ interface Outcome {
   existingKind?: ExistingSessionKind | null
   /** The vendor's own expiry (raw Scan2Pay text); newer than our stored window. */
   existingExpiry?: string | null
+  /** The vendor reported a session for a plate we had no local row for; its stored window is only our computed one. */
+  alreadyActive?: boolean
 }
 
 function pad(value: number): string {
@@ -147,6 +160,7 @@ export function WorkerParkingClient() {
           extendUrl: body.extendUrl,
           existingKind: body.existingKind ?? null,
           existingExpiry: body.existingExpiry ?? null,
+          alreadyActive: body.alreadyActive === true,
         })
         await load()
         return
@@ -209,13 +223,25 @@ export function WorkerParkingClient() {
   const registrations = data.registrations ?? []
   const health = data.health
   const warning = health && !health.ok
+  const typedPlate = normalisePlate(plate)
+  const upFrontUrl =
+    !outcome && data.config?.carparkId && isValidPlate(typedPlate)
+      ? buildSelectTimeUrl({
+          baseUrl: SCAN2PAY_BASE_URL,
+          carparkId: data.config.carparkId,
+          carparkName: data.config.carparkName,
+          plate: typedPlate,
+        })
+      : null
   // The vendor's expiry is fresher than our stored window after an extension on
-  // Scan2Pay. Fall back to the registration's end time when it was not read.
+  // Scan2Pay. Fall back to the registration's end time when it was not read —
+  // except for a vendor-only ALREADY_ACTIVE row, whose stored window is just
+  // our computed one and must not be shown as the expiry.
   const duplicateUntil =
     outcome && outcome.kind === 'duplicate'
       ? outcome.existingExpiry
         ? formatVendorExpiry(outcome.existingExpiry)
-        : outcome.registration
+        : outcome.registration && !outcome.alreadyActive
           ? formatTime(outcome.registration.expiresAt, timezone)
           : ''
       : ''
@@ -317,6 +343,46 @@ export function WorkerParkingClient() {
         {message && !outcome && (
           <p className="font-mono text-xs text-danger">{message}</p>
         )}
+
+        {!outcome && (
+          <div className="space-y-2 border-t border-grey-mid pt-3">
+            <p className="font-mono text-xs uppercase tracking-wider text-grey-light">
+              ALREADY PARKED TODAY? PAY OR EXTEND ON SCAN2PAY
+            </p>
+            {upFrontUrl ? (
+              <>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <a
+                    href={upFrontUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex min-h-11 items-center border border-grey-mid px-3 py-2 font-mono text-xs uppercase text-white hover:border-white transition-colors"
+                  >
+                    PAY FOR TIME USED ↗
+                  </a>
+                  <a
+                    href={upFrontUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex min-h-11 items-center border border-grey-mid px-3 py-2 font-mono text-xs uppercase text-white hover:border-white transition-colors"
+                  >
+                    EXTEND MY SESSION ↗
+                  </a>
+                </div>
+                <p className="font-mono text-2xs uppercase leading-relaxed text-warning">
+                  {EXTEND_PREVIOUS_WARNING}
+                </p>
+                <p className="font-mono text-2xs uppercase leading-relaxed text-grey-light">
+                  {PAY_EXTEND_HOWTO}
+                </p>
+              </>
+            ) : (
+              <p className="font-mono text-2xs uppercase leading-relaxed text-grey-light">
+                ENTER A NUMBER PLATE ABOVE TO OPEN SCAN2PAY FOR A SESSION ALREADY STARTED TODAY.
+              </p>
+            )}
+          </div>
+        )}
       </form>
 
       {outcome && (
@@ -370,7 +436,7 @@ export function WorkerParkingClient() {
           {outcome.extendUrl && outcome.kind === 'duplicate' && outcome.existingKind !== 'LIVE' ? (
             <div className="space-y-2">
               <p className="font-mono text-xs uppercase leading-relaxed text-warning">
-                ON SCAN2PAY CHOOSE EXTEND PREVIOUS — NEW SESSION STARTS A NEW VISIT — IT DOES NOT PAY FOR TIME ALREADY USED.
+                {EXTEND_PREVIOUS_WARNING}
               </p>
               {duplicateUntil && (
                 <p className="font-mono text-xs uppercase text-grey-light">
@@ -396,8 +462,7 @@ export function WorkerParkingClient() {
                 </a>
               </div>
               <p className="font-mono text-2xs uppercase leading-relaxed text-grey-light">
-                PAY FOR TIME USED — SET PAID UNTIL TO NOW. EXTEND MY SESSION — SET PAID UNTIL TO
-                THE LEAVE TIME.
+                {PAY_EXTEND_HOWTO}
               </p>
             </div>
           ) : outcome.extendUrl ? (
@@ -421,31 +486,60 @@ export function WorkerParkingClient() {
       )}
 
       <div className="border border-grey-mid">
-        <div className="px-3 py-2 border-b border-grey-mid">
+        <div className="px-3 py-2 border-b border-grey-mid space-y-1">
           <h2 className="font-mono text-xs uppercase tracking-wider text-grey-light">
             TODAY&apos;S REGISTRATIONS ({registrations.length})
           </h2>
+          {registrations.length > 0 && (
+            <p className="font-mono text-2xs uppercase leading-relaxed text-warning">
+              {EXTEND_PREVIOUS_WARNING}
+            </p>
+          )}
         </div>
         {registrations.length === 0 ? (
           <p className="px-3 py-4 font-mono text-xs text-grey-light">NO REGISTRATIONS YET TODAY.</p>
         ) : (
           <div className="divide-y divide-grey-mid">
-            {registrations.map((registration) => (
-              <div key={registration.id} className="px-3 py-2 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="font-mono text-sm text-white tracking-wider">{registration.licensePlate}</p>
-                  <p className="font-mono text-2xs text-grey-light">
-                    UNTIL {formatTime(registration.expiresAt, timezone)}
-                    {registration.staff ? ` · ${registration.staff.firstName} ${registration.staff.lastName}` : ''}
-                  </p>
+            {registrations.map((registration) => {
+              const rowUrl = data.config?.carparkId
+                ? buildSelectTimeUrl({
+                    baseUrl: SCAN2PAY_BASE_URL,
+                    carparkId: data.config.carparkId,
+                    carparkName: data.config.carparkName,
+                    plate: registration.licensePlate,
+                  })
+                : null
+              return (
+                <div key={registration.id} className="px-3 py-2 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-mono text-sm text-white tracking-wider">{registration.licensePlate}</p>
+                    <p className="font-mono text-2xs text-grey-light">
+                      {registration.status === 'ALREADY_ACTIVE'
+                        ? 'EXISTING SESSION TODAY'
+                        : `UNTIL ${formatTime(registration.expiresAt, timezone)}`}
+                      {registration.staff ? ` · ${registration.staff.firstName} ${registration.staff.lastName}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <span
+                      className={`shrink-0 border px-2 py-1 font-mono text-2xs uppercase ${statusTone(registration.status)}`}
+                    >
+                      {registration.status.replace('_', ' ')}
+                    </span>
+                    {rowUrl && (
+                      <a
+                        href={rowUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="border border-grey-mid px-2 py-1 font-mono text-2xs uppercase text-white hover:border-white transition-colors"
+                      >
+                        PAY / EXTEND ON SCAN2PAY ↗
+                      </a>
+                    )}
+                  </div>
                 </div>
-                <span
-                  className={`shrink-0 border px-2 py-1 font-mono text-2xs uppercase ${statusTone(registration.status)}`}
-                >
-                  {registration.status.replace('_', ' ')}
-                </span>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>

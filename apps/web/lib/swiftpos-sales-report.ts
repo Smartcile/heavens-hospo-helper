@@ -223,12 +223,20 @@ export interface SalesReportWarningOptions {
    * notice.
    */
   configuredScopeApplied?: boolean
+  /** Out-of-range `day` rows hidden by the range clip (#578). Vendor totals are unchanged. */
+  outsideRangeCount?: number
 }
 
 export function salesReportWarnings(options: SalesReportWarningOptions): string[] {
   const warnings: string[] = []
   const wide = salesRangeWarning(options.from, options.to)
   if (wide) warnings.push(wide)
+  const outsideCount = options.outsideRangeCount ?? 0
+  if (outsideCount > 0) {
+    warnings.push(
+      `${outsideCount} DAY ROW${outsideCount === 1 ? '' : 'S'} OUTSIDE ${options.from.slice(5)}..${options.to.slice(5)} HIDDEN — DAY BUCKETS USE SOLD TIME, TOTALS USE RECEIPT TIME`,
+    )
+  }
   if (
     options.configuredLocationCount > 0 &&
     options.appliedLocations.length === 0 &&
@@ -263,6 +271,12 @@ export interface SalesReportTradingDay {
   defaulted: boolean
 }
 
+/** Out-of-range `day` rows hidden from the table (#578). Vendor totals still include them. */
+export interface SalesReportOutsideRange {
+  count: number
+  gross: number
+}
+
 export interface SalesReportView {
   venueId: string
   venueName: string
@@ -280,6 +294,8 @@ export interface SalesReportView {
   locationScope?: SwiftPosLocationScopeInfo
   /** Additive master-group attribution metadata (#552). */
   masterGroupAttribution?: MasterGroupAttributionStatus
+  /** Additive day-range clip metadata (#578). */
+  outsideRange?: SalesReportOutsideRange
   filter?: { locations: number[] }
   rows: SwiftPosGroupedSalesRow[]
   totals: SwiftPosGroupedSalesTotals
@@ -292,6 +308,60 @@ export interface SalesReportView {
   warnings: string[]
   fetchedAt: string
   cached: boolean
+}
+
+/**
+ * Tolerant client parse of the additive `outsideRange` metadata (#578).
+ * Returns null when absent or malformed.
+ */
+export function normaliseSalesReportOutsideRange(
+  raw: unknown,
+): SalesReportOutsideRange | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  const count = Number(o.count)
+  if (!Number.isFinite(count) || count < 0) return null
+  const gross = Number(o.gross)
+  return {
+    count: Math.floor(count),
+    gross: Number.isFinite(gross) ? round2(gross) : 0,
+  }
+}
+
+/**
+ * Clip `groupBy=day` rows to the requested `from..to` range (#578). The vendor
+ * filters by receipt time but buckets day rows by line sold time, so sparse
+ * out-of-range day buckets can leak into a response. Hidden rows are counted
+ * (with their gross) and returned as `outsideRange`; vendor totals are never
+ * touched — they remain the receipt-range truth. Other groupBy values and
+ * non-date keys are left untouched.
+ */
+export function clipSalesReportDayRows<T extends Pick<SwiftPosGroupedSalesRow, 'key' | 'gross'>>(
+  rows: readonly T[],
+  options: { from: string; to: string; groupBy: string },
+): { rows: T[]; outsideRange: SalesReportOutsideRange } {
+  const group = options.groupBy.trim().toLowerCase()
+  if (
+    group !== 'day' ||
+    !isSalesDateKey(options.from) ||
+    !isSalesDateKey(options.to) ||
+    options.from > options.to
+  ) {
+    return { rows: [...rows], outsideRange: { count: 0, gross: 0 } }
+  }
+  const kept: T[] = []
+  let count = 0
+  let gross = 0
+  for (const row of rows) {
+    const key = typeof row.key === 'string' ? row.key.trim() : ''
+    if (!isSalesDateKey(key) || (key >= options.from && key <= options.to)) {
+      kept.push(row)
+      continue
+    }
+    count += 1
+    gross += typeof row.gross === 'number' && Number.isFinite(row.gross) ? row.gross : 0
+  }
+  return { rows: kept, outsideRange: { count, gross: round2(gross) } }
 }
 
 // ── Formatting / display helpers ──────────────────────────────────────────────

@@ -53,6 +53,7 @@ const values = (overrides: Record<string, unknown> = {}) => ({
   authorPhone: null,
   rating: 5,
   ratingScale: 5,
+  subscores: null,
   receivedAt: '2026-12-01',
   serviceDate: null,
   sourceUrl: null,
@@ -322,6 +323,78 @@ describe('POST /api/admin/feedback/import', () => {
         sourceUrl: 'https://example.com/review/1',
       }),
     )
+  })
+
+  it('writes sanitised subscores on create and keeps them out of the idempotency key', async () => {
+    const stored: { id: string; idempotencyKey: string }[] = []
+    prisma.feedbackItem.findMany.mockImplementation(async () => stored.map((row) => ({ ...row })))
+    prisma.feedbackItem.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+      const created = { id: `f${stored.length + 1}`, idempotencyKey: String(data.idempotencyKey) }
+      stored.push(created)
+      return { ...data, ...created }
+    })
+
+    const row = (subscores: Record<string, unknown>) => ({
+      action: 'CREATE',
+      values: values({
+        source: 'RESDIARY',
+        preset: 'RESDIARY',
+        rating: 4.8,
+        subscores,
+      }),
+    })
+
+    const first = await POST(
+      postReq({
+        venueId: 'v1',
+        rows: [
+          row({
+            'Food And Drink': 5,
+            Atmosphere: 5,
+            Service: 5,
+            'Value For Money': 4,
+            Bad: 'nope',
+            Negative: -1,
+            TooBig: 101,
+          }),
+        ],
+      }),
+    )
+    expect(first.status).toBe(201)
+    expect((await first.json()).created).toBe(1)
+    expect(prisma.feedbackItem.create.mock.calls[0][0].data).toMatchObject({
+      source: 'RESDIARY',
+      rating: 4.8,
+      ratingScale: 5,
+      subscores: { 'Food And Drink': 5, Atmosphere: 5, Service: 5, 'Value For Money': 4 },
+    })
+
+    // Different subscores, same stable fields -> same key, skipped on re-import.
+    const second = await POST(postReq({ venueId: 'v1', rows: [row({ Atmosphere: 1 })] }))
+    const summary = await second.json()
+    expect(summary.created).toBe(0)
+    expect(summary.skipped).toBe(1)
+    expect(summary.warnings.some((w: string) => w.includes('ALREADY IMPORTED'))).toBe(true)
+    expect(prisma.feedbackItem.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('omits subscores when no entry is usable', async () => {
+    const res = await POST(
+      postReq({
+        venueId: 'v1',
+        rows: [
+          {
+            action: 'CREATE',
+            values: values({ subscores: { Bad: 'nope', Negative: -1, TooBig: 101 } }),
+          },
+        ],
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect((await res.json()).created).toBe(1)
+    const created = prisma.feedbackItem.create.mock.calls[0][0].data
+    expect(created.subscores).toBeUndefined()
+    expect('subscores' in created).toBe(false)
   })
 
   it('rolls the import back and returns 500 if the transaction fails', async () => {

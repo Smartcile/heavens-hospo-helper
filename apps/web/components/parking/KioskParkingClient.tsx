@@ -103,7 +103,6 @@ interface CredentialView {
 type GuestStage = 'entry' | 'submitting' | 'result'
 type FourStage = 'type' | 'credential' | 'member' | 'plate' | 'claiming' | 'result' | 'ask'
 type Tab = 'guest' | 'four'
-type GuestChoice = 'PAY' | 'EXTEND'
 
 const GUEST_RESULT_TIMEOUT_MS = 20_000
 const FOUR_RESULT_TIMEOUT_MS = 100_000
@@ -127,6 +126,35 @@ function liveSessionCopy(expiry: string | null | undefined): string {
   return until
     ? `YOUR FREE SESSION RUNS UNTIL ${until}. NOTHING TO PAY YET — IF YOU'RE LEAVING NOW, YOU DON'T NEED TO DO ANYTHING.`
     : `YOUR FREE SESSION IS STILL RUNNING. NOTHING TO PAY YET — IF YOU'RE LEAVING NOW, YOU DON'T NEED TO DO ANYTHING.`
+}
+
+function GuestQrPanel({
+  title,
+  copy,
+  alt,
+  qrDataUrl,
+}: {
+  title: string
+  copy: string
+  alt: string
+  qrDataUrl: string | null
+}) {
+  return (
+    <div className="flex w-full flex-col items-center gap-2 border border-grey-mid p-3">
+      <p className="text-center font-mono text-base font-bold uppercase tracking-widest text-white md:text-lg">
+        {title}
+      </p>
+      {qrDataUrl && (
+        <div className="rounded-sm bg-white p-2">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={qrDataUrl} alt={alt} className="h-36 w-36 md:h-44 md:w-44" />
+        </div>
+      )}
+      <p className="text-center font-mono text-xs uppercase leading-relaxed text-grey-light">
+        {copy}
+      </p>
+    </div>
+  )
 }
 
 function appendDigit(value: string, key: string, max = 8): string {
@@ -195,7 +223,6 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
   const [guestStage, setGuestStage] = useState<GuestStage>('entry')
   const [guestPlate, setGuestPlate] = useState('')
   const [guestResult, setGuestResult] = useState<KioskResult | null>(null)
-  const [guestChoice, setGuestChoice] = useState<GuestChoice | null>(null)
   const [guestError, setGuestError] = useState('')
   const [guestSeconds, setGuestSeconds] = useState(config.resetSeconds)
   const guestAbort = useRef<AbortController | null>(null)
@@ -240,7 +267,6 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
     guestAbort.current?.abort()
     setGuestPlate('')
     setGuestResult(null)
-    setGuestChoice(null)
     setGuestError('')
     setGuestSeconds(config.resetSeconds)
     setGuestStage('entry')
@@ -780,17 +806,10 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
         ? 'ALREADY REGISTERED'
         : 'COULD NOT REGISTER'
   const guestDuplicate = guestResult?.status === 'ALREADY_ACTIVE'
-  // A live session owes nothing yet, so it gets one extension card. Anything
-  // else (expired, or a vendor state we could not read) gets the two choices.
+  // A live session owes nothing yet, so it gets one extension QR panel. Anything
+  // else (expired, or a vendor state we could not read) gets two QR panels side
+  // by side — same Scan2Pay link, different instruction copy.
   const guestLive = guestDuplicate && guestResult?.existingKind === 'LIVE'
-  const guestQrInstruction =
-    guestChoice === 'PAY'
-      ? PAY_TIME_COPY
-      : guestChoice === 'EXTEND'
-        ? guestLive
-          ? EXTEND_LIVE_COPY
-          : EXTEND_EXPIRED_COPY
-        : 'SCAN ME WITH YOUR PHONE CAMERA TO VIEW OR EXTEND'
 
   const keypadScreen =
     (tab === 'guest' && guestStage !== 'result') ||
@@ -899,22 +918,21 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
                   {guestResult.plate}
                 </p>
 
-                {guestDuplicate && guestChoice === null ? (
+                {guestDuplicate ? (
                   guestLive ? (
-                    <div className="flex w-full max-w-xl flex-col gap-3">
+                    <div className="flex w-full max-w-sm flex-col items-center gap-3">
                       <p className="text-center font-mono text-lg uppercase leading-relaxed tracking-wider text-white">
                         {liveSessionCopy(guestResult.existingExpiry)}
                       </p>
-                      <button
-                        type="button"
-                        onClick={() => setGuestChoice('EXTEND')}
-                        className="min-h-16 w-full border border-white bg-white px-4 py-5 font-mono text-xl font-bold uppercase tracking-widest text-black"
-                      >
-                        EXTEND MY SESSION
-                      </button>
+                      <GuestQrPanel
+                        title="EXTEND MY SESSION"
+                        copy={EXTEND_LIVE_COPY}
+                        alt="QR code to extend your session on your phone"
+                        qrDataUrl={guestResult.qrDataUrl}
+                      />
                     </div>
                   ) : (
-                    <div className="flex w-full max-w-xl flex-col gap-2">
+                    <div className="flex w-full max-w-3xl flex-col items-center gap-3">
                       {guestResult.existingKind === 'EXPIRED' ? (
                         <p className="text-center font-mono text-lg uppercase tracking-wider text-white">
                           THIS PLATE HAS A SESSION TODAY THAT HAS ENDED
@@ -924,35 +942,25 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
                         </p>
                       ) : (
                         // The vendor state could not be read: do not claim the
-                        // session has ended, just offer both safe choices.
+                        // session has ended, just offer both safe panels.
                         <p className="text-center font-mono text-lg uppercase tracking-wider text-white">
                           THIS PLATE ALREADY HAS A SESSION TODAY
                         </p>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setGuestChoice('PAY')}
-                        className="min-h-16 w-full border-2 border-white px-4 py-4 text-left"
-                      >
-                        <span className="block font-mono text-xl font-bold uppercase tracking-widest text-white">
-                          PAY FOR TIME USED
-                        </span>
-                        <span className="mt-1 block font-mono text-xs uppercase leading-relaxed text-grey-light">
-                          {PAY_TIME_COPY}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setGuestChoice('EXTEND')}
-                        className="min-h-16 w-full border-2 border-white px-4 py-4 text-left"
-                      >
-                        <span className="block font-mono text-xl font-bold uppercase tracking-widest text-white">
-                          EXTEND MY SESSION
-                        </span>
-                        <span className="mt-1 block font-mono text-xs uppercase leading-relaxed text-grey-light">
-                          {EXTEND_EXPIRED_COPY}
-                        </span>
-                      </button>
+                      <div className="grid w-full grid-cols-2 gap-3">
+                        <GuestQrPanel
+                          title="PAY FOR TIME USED"
+                          copy={PAY_TIME_COPY}
+                          alt="QR code to pay for time used on your phone"
+                          qrDataUrl={guestResult.qrDataUrl}
+                        />
+                        <GuestQrPanel
+                          title="EXTEND MY SESSION"
+                          copy={EXTEND_EXPIRED_COPY}
+                          alt="QR code to extend your session on your phone"
+                          qrDataUrl={guestResult.qrDataUrl}
+                        />
+                      </div>
                       <p className="text-center font-mono text-xs uppercase leading-relaxed text-warning">
                         {NEW_SESSION_WARNING}
                       </p>
@@ -983,22 +991,8 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
                       </div>
                     )}
                     <p className="max-w-md text-center font-mono text-sm uppercase leading-relaxed text-grey-light">
-                      {guestQrInstruction}
+                      SCAN ME WITH YOUR PHONE CAMERA TO VIEW OR EXTEND
                     </p>
-                    {guestDuplicate && !guestLive && (
-                      <p className="max-w-md text-center font-mono text-xs uppercase leading-relaxed text-warning">
-                        {NEW_SESSION_WARNING}
-                      </p>
-                    )}
-                    {guestDuplicate && (
-                      <button
-                        type="button"
-                        onClick={() => setGuestChoice(null)}
-                        className="min-h-11 w-full max-w-md border border-grey-mid py-3 font-mono text-sm uppercase tracking-wider text-grey-light"
-                      >
-                        BACK
-                      </button>
-                    )}
                   </>
                 )}
 
