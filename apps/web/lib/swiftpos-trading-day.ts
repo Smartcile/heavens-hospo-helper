@@ -314,6 +314,24 @@ export function salesBackfillRangeError(from: string, to: string): string | null
 }
 
 /**
+ * Closed-day bound for manual backfill (#578): a range may not end after the
+ * last completed trading day. Pulling the in-progress/future day would store it
+ * COMPLETE and stop the next scheduled morning pull (or create zero-sales rows).
+ * Returns the 400 error message, else null.
+ */
+export function salesBackfillClosedDayError(
+  to: string,
+  lastCompletedTradingDay: string,
+): string | null {
+  if (!isTradingDayKey(to)) return 'TO MUST BE A YYYY-MM-DD DATE'
+  if (!isTradingDayKey(lastCompletedTradingDay)) return null
+  if (to > lastCompletedTradingDay) {
+    return `TO MUST NOT BE AFTER ${lastCompletedTradingDay}`
+  }
+  return null
+}
+
+/**
  * Newest missing trading day within the catch-up window (offsets 0..maxDays-1
  * back from `lastCompletedKey`), else null. Any existing row — COMPLETE, PARTIAL,
  * FAILED or RUNNING — counts as present; FAILED is never auto-retried.

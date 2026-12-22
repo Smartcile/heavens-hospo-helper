@@ -563,7 +563,12 @@ automatically each morning.
 - **Range backfill + run-log filter (#578, no schema).** The same `POST
   /api/admin/swiftpos/sales/runs` accepts an optional `{ from, to }` pair of
   trading-day date keys (both or neither; real `YYYY-MM-DD` dates, ordered,
-  **max 31 inclusive days** — 400 otherwise). It loops the days oldest→newest and
+  **max 31 inclusive days** — 400 otherwise). The end date must be on or before
+  the venue's **last completed trading day** (resolved from the same
+  venue/shared-source trading-day start and timezone as the single-day path;
+  `to > lastCompleted` is a 400 `TO MUST NOT BE AFTER <date>`) so the in-progress
+  or a future trading day can never be stored COMPLETE and block the next morning
+  pull. It loops the days oldest→newest and
   reuses `runVenueSalesPull({ trigger: 'MANUAL' })` for missing / `FAILED` /
   `PARTIAL` days only; `COMPLETE` and soft-deleted rows are skipped without a
   vendor call, a fresh `RUNNING` row returns `PULL IN PROGRESS`, and the response
@@ -1874,7 +1879,9 @@ On the HHH node and on the venue NUC:
   (#578):** set FROM/TO in **RUN HISTORY & RANGE BACKFILL** (e.g. `2026-11-30`
   → `2026-12-15`) and press **BACKFILL RANGE** → per-day summary appears,
   COMPLETE/deleted days are skipped, missing/FAILED/PARTIAL days pull oldest
-  first (max 31 days; a 32-day or reversed range is a 400), and the run list
+  first (max 31 days; a 32-day or reversed range is a 400), and a range ending
+  on the current or a future trading day is rejected 400 `TO MUST NOT BE AFTER
+  <last completed trading day>` in both the UI and the route; the run list
   shows the range without the latest-10 cut-off; **FILTER RUNS** queries
   `from`/`to` with `limit=100`. Verify SwiftPOS's 06:00 day boundary against its
   own day-end report (vendor `from`/`to` are date-only — see §6).

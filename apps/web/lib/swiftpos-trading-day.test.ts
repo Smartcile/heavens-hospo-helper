@@ -15,6 +15,7 @@ import {
   normaliseSwiftPosTradingDayStart,
   resolveSwiftPosSalesPullTime,
   resolveSwiftPosTradingDayStart,
+  salesBackfillClosedDayError,
   salesBackfillRangeError,
   salesPullHealthWindow,
   swiftPosTimeToMinutes,
@@ -300,5 +301,22 @@ describe('backfill range helpers (#578)', () => {
     expect(salesBackfillRangeError('2026-12-02', '2026-11-30')).toBe(
       'FROM MUST NOT BE AFTER TO',
     )
+  })
+
+  it('bounds the backfill end date to the last completed trading day (#578)', () => {
+    expect(salesBackfillClosedDayError('2026-12-15', '2026-12-15')).toBeNull()
+    expect(salesBackfillClosedDayError('2026-12-14', '2026-12-15')).toBeNull()
+    expect(salesBackfillClosedDayError('2026-12-16', '2026-12-15')).toBe(
+      'TO MUST NOT BE AFTER 2026-12-15',
+    )
+    expect(salesBackfillClosedDayError('2027-01-15', '2026-12-15')).toBe(
+      'TO MUST NOT BE AFTER 2026-12-15',
+    )
+    // Invalid/boundary-less inputs: malformed TO is still a date error; a
+    // missing closed-day key leaves the bound to the route's venue resolution.
+    expect(salesBackfillClosedDayError('2026-02-30', '2026-12-15')).toBe(
+      'TO MUST BE A YYYY-MM-DD DATE',
+    )
+    expect(salesBackfillClosedDayError('2026-12-15', '')).toBeNull()
   })
 })

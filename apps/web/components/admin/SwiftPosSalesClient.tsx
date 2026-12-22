@@ -62,6 +62,7 @@ import {
   SWIFTPOS_SALES_RUNS_MAX_LIMIT,
   normaliseSwiftPosSalesPullTime,
   normaliseSwiftPosTradingDayStart,
+  salesBackfillClosedDayError,
   salesBackfillRangeError,
 } from '@/lib/swiftpos-trading-day'
 import {
@@ -357,6 +358,7 @@ export function SwiftPosSalesClient({
   const [loadingRuns, setLoadingRuns] = useState(false)
   const [backfillDays, setBackfillDays] = useState<SalesBackfillDay[] | null>(null)
   const [backfillSummary, setBackfillSummary] = useState<SalesBackfillSummary | null>(null)
+  const [backfillApplied, setBackfillApplied] = useState<{ from: string; to: string } | null>(null)
   const [runsFilter, setRunsFilter] = useState<{ from: string; to: string } | null>(null)
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
@@ -412,6 +414,7 @@ export function SwiftPosSalesClient({
       setRunsState(null)
       setBackfillDays(null)
       setBackfillSummary(null)
+      setBackfillApplied(null)
       setRunsFilter(null)
       setSharedFrom(null)
       setLoaded(true)
@@ -514,12 +517,14 @@ export function SwiftPosSalesClient({
       setRunsFilter(null)
       setBackfillDays(null)
       setBackfillSummary(null)
+      setBackfillApplied(null)
       return
     }
     let alive = true
     setRunsFilter(null)
     setBackfillDays(null)
     setBackfillSummary(null)
+    setBackfillApplied(null)
     fetch(`/api/admin/swiftpos/sales/runs?venueId=${encodeURIComponent(venueId)}`)
       .then(async (r) => (r.ok ? ((await r.json().catch(() => null)) as SalesRunsState | null) : null))
       .then((payload) => {
@@ -1085,6 +1090,9 @@ export function SwiftPosSalesClient({
   async function clearRunsFilter() {
     setBackfillFrom('')
     setBackfillTo('')
+    setBackfillSummary(null)
+    setBackfillApplied(null)
+    setBackfillDays(null)
     await loadRuns(null)
   }
 
@@ -1099,10 +1107,21 @@ export function SwiftPosSalesClient({
       setError(rangeError)
       return
     }
+    // Mirror the route's closed-day bound: never backfill the in-progress or a
+    // future trading day (it would store COMPLETE and block the morning pull).
+    const closedError = salesBackfillClosedDayError(
+      backfillTo,
+      runsState?.lastCompletedTradingDay ?? '',
+    )
+    if (closedError) {
+      setError(closedError)
+      return
+    }
     setBackfilling(true)
     setError('')
     setBackfillDays(null)
     setBackfillSummary(null)
+    setBackfillApplied(null)
     try {
       const r = await fetch(
         `/api/admin/swiftpos/sales/runs?venueId=${encodeURIComponent(venueId)}`,
@@ -1115,6 +1134,8 @@ export function SwiftPosSalesClient({
       const body = (await r.json().catch(() => null)) as
         | (SalesRunsState & {
             error?: string
+            from?: string
+            to?: string
             days?: SalesBackfillDay[]
             summary?: SalesBackfillSummary
           })
@@ -1127,7 +1148,13 @@ export function SwiftPosSalesClient({
       if (body) {
         if ('lastCompletedTradingDay' in body) setRunsState(body)
         if (Array.isArray(body.days)) setBackfillDays(body.days)
-        if (body.summary) setBackfillSummary(body.summary)
+        if (body.summary) {
+          setBackfillSummary(body.summary)
+          setBackfillApplied({
+            from: typeof body.from === 'string' && body.from ? body.from : backfillFrom,
+            to: typeof body.to === 'string' && body.to ? body.to : backfillTo,
+          })
+        }
         setRunsFilter({ from: backfillFrom, to: backfillTo })
         const stored = body.lastCompletedRun?.report ?? null
         if (stored) {
@@ -1720,8 +1747,9 @@ export function SwiftPosSalesClient({
           </div>
           <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
             ONE RUN PER TRADING DAY — STORED IN SWIFT POS SALES RUNS. BACKFILL PULLS MISSING, FAILED
-            OR PARTIAL DAYS OLDEST FIRST (MAX {SWIFTPOS_SALES_BACKFILL_MAX_DAYS} DAYS); COMPLETE DAYS
-            AND DELETED RUNS ARE SKIPPED. THE LIVE DATE-RANGE REPORT LIVES AT{' '}
+            OR PARTIAL DAYS OLDEST FIRST (MAX {SWIFTPOS_SALES_BACKFILL_MAX_DAYS} DAYS, ENDING BY THE
+            LAST COMPLETED TRADING DAY{runsState?.lastCompletedTradingDay ? ` ${runsState.lastCompletedTradingDay}` : ''});
+            COMPLETE DAYS AND DELETED RUNS ARE SKIPPED. THE LIVE DATE-RANGE REPORT LIVES AT{' '}
             <Link href="/admin/sales" className="underline text-white hover:text-grey-light">
               SALES REPORTS (/ADMIN/SALES) →
             </Link>
@@ -1767,10 +1795,10 @@ export function SwiftPosSalesClient({
               </Button>
             )}
           </div>
-          {backfillSummary && (
+          {backfillSummary && backfillApplied && (
             <p className="font-mono text-2xs uppercase text-grey-light">
-              BACKFILL {backfillFrom} → {backfillTo}: {backfillSummary.complete} COMPLETE ·{' '}
-              {backfillSummary.partial} PARTIAL · {backfillSummary.failed} FAILED ·{' '}
+              BACKFILL {backfillApplied.from} → {backfillApplied.to}: {backfillSummary.complete}{' '}
+              COMPLETE · {backfillSummary.partial} PARTIAL · {backfillSummary.failed} FAILED ·{' '}
               {backfillSummary.skipped} SKIPPED
             </p>
           )}

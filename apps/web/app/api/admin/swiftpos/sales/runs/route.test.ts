@@ -366,6 +366,61 @@ describe('POST /api/admin/swiftpos/sales/runs', () => {
     expect(mocks.runVenueSalesPull).not.toHaveBeenCalled()
   })
 
+  it('refuses to backfill the in-progress trading day or a future date (#578)', async () => {
+    const cases: Array<[string, string]> = [
+      // 06:05 local on 16 Dec: current trading day is 2026-12-16, last completed is 2026-12-15.
+      ['2026-12-15', '2026-12-16'],
+      ['2026-12-16', '2026-12-16'],
+      ['2026-12-17', '2027-01-15'],
+    ]
+    for (const [from, to] of cases) {
+      const res = await POST(
+        request('/api/admin/swiftpos/sales/runs', {
+          method: 'POST',
+          body: { venueId: 'A', from, to },
+        }),
+      )
+      expect(res.status).toBe(400)
+      expect((await res.json()).error).toBe('TO MUST NOT BE AFTER 2026-12-15')
+    }
+    expect(mocks.prisma.venue.findUnique).toHaveBeenCalledTimes(cases.length)
+    expect(mocks.backfillVenueSalesPull).not.toHaveBeenCalled()
+    expect(mocks.runVenueSalesPull).not.toHaveBeenCalled()
+  })
+
+  it('bounds the backfill end date with the venue trading-day start, accepting the last completed day (#578)', async () => {
+    // 05:30 local on 16 Dec (NZDT) is still the 15 Dec trading day → last completed is 14 Dec.
+    vi.setSystemTime(new Date('2026-12-15T16:30:00Z'))
+
+    const rejected = await POST(
+      request('/api/admin/swiftpos/sales/runs', {
+        method: 'POST',
+        body: { venueId: 'A', from: '2026-12-13', to: '2026-12-15' },
+      }),
+    )
+    expect(rejected.status).toBe(400)
+    expect((await rejected.json()).error).toBe('TO MUST NOT BE AFTER 2026-12-14')
+    expect(mocks.backfillVenueSalesPull).not.toHaveBeenCalled()
+
+    mocks.backfillVenueSalesPull.mockResolvedValue({
+      venueId: 'A',
+      from: '2026-12-13',
+      to: '2026-12-14',
+      days: [],
+      summary: { total: 2, complete: 0, partial: 0, failed: 0, skipped: 2 },
+    })
+    const accepted = await POST(
+      request('/api/admin/swiftpos/sales/runs', {
+        method: 'POST',
+        body: { venueId: 'A', from: '2026-12-13', to: '2026-12-14' },
+      }),
+    )
+    expect(accepted.status).toBe(200)
+    expect(mocks.backfillVenueSalesPull).toHaveBeenCalledWith(
+      expect.objectContaining({ venueId: 'A', from: '2026-12-13', to: '2026-12-14' }),
+    )
+  })
+
   it('locks a MANAGER to their active venue for a range backfill', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
     mocks.prisma.venue.findUnique.mockResolvedValue({ ...VENUE, id: 'B' })

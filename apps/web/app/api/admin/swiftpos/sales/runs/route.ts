@@ -13,6 +13,7 @@ import {
   SWIFTPOS_SALES_RUNS_MAX_LIMIT,
   lastCompletedTradingDayKey,
   resolveSwiftPosTradingDayStart,
+  salesBackfillClosedDayError,
   salesBackfillRangeError,
 } from '@/lib/swiftpos-trading-day'
 import { salesDateRangeError } from '@/lib/swiftpos'
@@ -174,7 +175,22 @@ export async function POST(req: NextRequest) {
   }
 
   const now = new Date()
+  // A broken shared source falls through to runVenueSalesPull so the failure is
+  // recorded on the run row (visible in LAST PULL) instead of silently skipped.
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  const timezone = venue.timezone || 'Pacific/Auckland'
+  const tradingDayStart = resolved.ok
+    ? resolved.context.config.tradingDayStart
+    : resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
+  const lastCompletedTradingDay = lastCompletedTradingDayKey(now, timezone, tradingDayStart)
+
   if (backfillRange) {
+    // Backfill may only cover closed trading days: pulling today mid-day or a
+    // future day would store it COMPLETE and block the next morning pull (#578).
+    const closedError = salesBackfillClosedDayError(to, lastCompletedTradingDay)
+    if (closedError) return NextResponse.json({ error: closedError }, { status: 400 })
     const backfill = await backfillVenueSalesPull({
       venueId,
       from,
@@ -201,19 +217,7 @@ export async function POST(req: NextRequest) {
     })
   }
 
-  // A broken shared source falls through to runVenueSalesPull so the failure is
-  // recorded on the run row (visible in LAST PULL) instead of silently skipped.
-  const resolved = await resolveSwiftPosVenue(venueId, {
-    venue: venue as unknown as SwiftPosConsumerVenueRow,
-  })
-  const timezone = venue.timezone || 'Pacific/Auckland'
-  const tradingDay = lastCompletedTradingDayKey(
-    now,
-    timezone,
-    resolved.ok
-      ? resolved.context.config.tradingDayStart
-      : resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart),
-  )
+  const tradingDay = lastCompletedTradingDay
   const result = await runVenueSalesPull({
     venueId,
     tradingDay,

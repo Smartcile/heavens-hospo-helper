@@ -2117,7 +2117,7 @@ describe('SwiftPosSalesClient — run history + range backfill (#578)', () => {
         ...state,
         ok: true,
         from: '2026-11-30',
-        to: '2026-11-30',
+        to: '2026-12-01',
         days: [
           { tradingDay: '2026-11-30', status: 'COMPLETE' },
           {
@@ -2163,6 +2163,64 @@ describe('SwiftPosSalesClient — run history + range backfill (#578)', () => {
       to: '2026-12-01',
     })
     expect(pushToast).toHaveBeenCalledWith('BACKFILL COMPLETE', 'success')
+
+    // The summary header keeps the applied range while the inputs are edited.
+    fireEvent.change(screen.getByLabelText('BACKFILL FROM'), {
+      target: { value: '2026-12-05' },
+    })
+    fireEvent.change(screen.getByLabelText('BACKFILL TO'), {
+      target: { value: '2026-12-06' },
+    })
+    expect(screen.getByText(/BACKFILL 2026-11-30 → 2026-12-01: 1 COMPLETE/)).toBeTruthy()
+    expect(screen.queryByText(/BACKFILL\s+→/)).toBeNull()
+
+    // Resetting the filter clears the applied summary (never renders an empty range).
+    fireEvent.click(screen.getByRole('button', { name: 'CLEAR FILTER' }))
+    await waitFor(() => expect(screen.getByText('LATEST RUNS (1)')).toBeTruthy())
+    expect(screen.queryByText(/BACKFILL 2026-11-30/)).toBeNull()
+    expect(screen.queryByText(/BACKFILL\s+→/)).toBeNull()
+  })
+
+  it('rejects a backfill ending on the in-progress or a future trading day client-side (#578)', async () => {
+    // runsState.lastCompletedTradingDay is 2026-12-15.
+    const fetchMock = useFetch({
+      health: { snapshot: snapshot('OK') },
+      runs: historyState(),
+    })
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByText(/run history & range backfill/i)).toBeTruthy(),
+    )
+
+    fireEvent.change(screen.getByLabelText('BACKFILL FROM'), {
+      target: { value: '2026-12-16' },
+    })
+    fireEvent.change(screen.getByLabelText('BACKFILL TO'), {
+      target: { value: '2026-12-16' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'BACKFILL RANGE' }))
+    await waitFor(() =>
+      expect(screen.getByText('TO MUST NOT BE AFTER 2026-12-15')).toBeTruthy(),
+    )
+
+    fireEvent.change(screen.getByLabelText('BACKFILL FROM'), {
+      target: { value: '2026-12-17' },
+    })
+    fireEvent.change(screen.getByLabelText('BACKFILL TO'), {
+      target: { value: '2027-01-15' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'BACKFILL RANGE' }))
+    await waitFor(() =>
+      expect(screen.getByText('TO MUST NOT BE AFTER 2026-12-15')).toBeTruthy(),
+    )
+
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url).startsWith('/api/admin/swiftpos/sales/runs') &&
+          (init as RequestInit | undefined)?.method === 'POST',
+      ),
+    ).toBe(false)
   })
 
   it('validates the backfill range client-side before any POST', async () => {
