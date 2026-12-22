@@ -98,6 +98,29 @@ describe('WorkerParkingClient', () => {
     expect(body.arrivedAt).toBeTruthy()
   })
 
+  it('shows the pay and extend links up front once a plate is entered, without submitting', async () => {
+    fetchMock.mockImplementation(() => jsonResponse(BASE_DATA))
+
+    render(<WorkerParkingClient />)
+    const plate = await screen.findByLabelText(/NUMBER PLATE/i)
+    expect(screen.queryByRole('link', { name: /PAY FOR TIME USED/i })).toBeNull()
+    expect(screen.getByText(/ALREADY PARKED TODAY\? PAY OR EXTEND ON SCAN2PAY/i)).toBeInTheDocument()
+
+    fireEvent.change(plate, { target: { value: 'abc123' } })
+
+    const expected =
+      'https://scan2pay.nz/Parking/SelectTime?CarparkId=19&CarparkName=The+Landing+Carpark&LicensePlate=ABC123'
+    const pay = screen.getByRole('link', { name: /PAY FOR TIME USED/i })
+    const extend = screen.getByRole('link', { name: /EXTEND MY SESSION/i })
+    expect(pay).toHaveAttribute('href', expected)
+    expect(extend).toHaveAttribute('href', expected)
+    expect(screen.getByText(/ON SCAN2PAY CHOOSE EXTEND PREVIOUS/)).toBeInTheDocument()
+    expect(screen.getByText(/SET PAID UNTIL TO NOW/)).toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.some((call) => (call[1] as RequestInit | undefined)?.method === 'POST'),
+    ).toBe(false)
+  })
+
   it('shows both actions when the duplicate session has expired', async () => {
     fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
       if (init?.method === 'POST') {
@@ -195,6 +218,113 @@ describe('WorkerParkingClient', () => {
 
     expect(await screen.findByText('ALREADY REGISTERED TODAY')).toBeInTheDocument()
     expect(screen.getByText(/FREE UNTIL 00:17/)).toBeInTheDocument()
+  })
+
+  it('shows the two actions when the vendor reports ALREADY_ACTIVE for a kiosk-only plate', async () => {
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return jsonResponse(
+          {
+            error: 'THIS PLATE IS ALREADY REGISTERED TODAY',
+            alreadyActive: true,
+            registration: {
+              ...REGISTRATION,
+              status: 'ALREADY_ACTIVE',
+            },
+            extendUrl: 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=KIOSK1',
+            existingKind: 'EXPIRED',
+            existingExpiry: '13/12/2026 5:29:00 pm',
+            timezone: 'Pacific/Auckland',
+          },
+          409,
+        )
+      }
+      return jsonResponse(BASE_DATA)
+    })
+
+    render(<WorkerParkingClient />)
+    fireEvent.change(await screen.findByLabelText(/NUMBER PLATE/i), { target: { value: 'KIOSK1' } })
+    fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
+
+    expect(await screen.findByText('ALREADY REGISTERED TODAY')).toBeInTheDocument()
+    expect(screen.queryByText('PARKING REGISTERED')).toBeNull()
+    expect(screen.queryByText(/UNTIL 00:17/)).toBeNull()
+    expect(screen.getByText(/IT RAN UNTIL 13-12-2026 17:29/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /PAY FOR TIME USED/i })).toHaveAttribute(
+      'href',
+      'https://scan2pay.nz/Parking/SelectTime?LicensePlate=KIOSK1',
+    )
+    expect(screen.getByRole('link', { name: /EXTEND MY SESSION/i })).toHaveAttribute(
+      'href',
+      'https://scan2pay.nz/Parking/SelectTime?LicensePlate=KIOSK1',
+    )
+  })
+
+  it('does not print the computed window when a vendor-already live session has no vendor expiry', async () => {
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return jsonResponse(
+          {
+            error: 'THIS PLATE IS ALREADY REGISTERED TODAY',
+            alreadyActive: true,
+            registration: { ...REGISTRATION, status: 'ALREADY_ACTIVE' },
+            extendUrl: 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=KIOSK1',
+            existingKind: 'LIVE',
+            existingExpiry: null,
+            timezone: 'Pacific/Auckland',
+          },
+          409,
+        )
+      }
+      return jsonResponse(BASE_DATA)
+    })
+
+    render(<WorkerParkingClient />)
+    fireEvent.change(await screen.findByLabelText(/NUMBER PLATE/i), { target: { value: 'KIOSK1' } })
+    fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
+
+    expect(await screen.findByText('ALREADY REGISTERED TODAY')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /EXTEND ON SCAN2PAY/i })).toBeInTheDocument()
+    expect(screen.queryByText(/UNTIL 00:17/)).toBeNull()
+    expect(screen.queryByText(/FREE UNTIL/)).toBeNull()
+    expect(screen.queryByText(/PAY FOR TIME USED/i)).toBeNull()
+  })
+
+  it('gives every registration row a static pay/extend action with the EXTEND PREVIOUS warning', async () => {
+    fetchMock.mockImplementation(() =>
+      jsonResponse({ ...BASE_DATA, registrations: [REGISTRATION] }),
+    )
+
+    render(<WorkerParkingClient />)
+
+    const action = await screen.findByRole('link', { name: /PAY \/ EXTEND ON SCAN2PAY/i })
+    expect(action).toHaveAttribute(
+      'href',
+      'https://scan2pay.nz/Parking/SelectTime?CarparkId=19&CarparkName=The+Landing+Carpark&LicensePlate=QUZ69',
+    )
+    expect(screen.getByText(/ON SCAN2PAY CHOOSE EXTEND PREVIOUS/)).toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.some((call) => (call[1] as RequestInit | undefined)?.method === 'POST'),
+    ).toBe(false)
+  })
+
+  it('does not print a stored window for an ALREADY_ACTIVE registration row', async () => {
+    fetchMock.mockImplementation(() =>
+      jsonResponse({
+        ...BASE_DATA,
+        registrations: [{ ...REGISTRATION, status: 'ALREADY_ACTIVE' }],
+      }),
+    )
+
+    render(<WorkerParkingClient />)
+
+    expect(await screen.findByText('QUZ69')).toBeInTheDocument()
+    expect(screen.getByText(/EXISTING SESSION TODAY/)).toBeInTheDocument()
+    expect(screen.queryByText(/UNTIL 00:17/)).toBeNull()
+    expect(screen.getByRole('link', { name: /PAY \/ EXTEND ON SCAN2PAY/i })).toHaveAttribute(
+      'href',
+      'https://scan2pay.nz/Parking/SelectTime?CarparkId=19&CarparkName=The+Landing+Carpark&LicensePlate=QUZ69',
+    )
   })
 
   it('keeps a single extend link after a fresh registration', async () => {

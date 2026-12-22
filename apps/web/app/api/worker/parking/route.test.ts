@@ -234,6 +234,65 @@ describe('POST /api/worker/parking', () => {
     expect(body.existingKind).toBe('LIVE')
   })
 
+  it('returns the already-registered shape when the vendor reports ALREADY_ACTIVE (EXPIRED)', async () => {
+    registerParking.mockResolvedValue({
+      status: 'ALREADY_ACTIVE',
+      ok: true,
+      message: 'THIS PLATE ALREADY HAS A SESSION TODAY',
+      licensePlate: 'QUZ69',
+      window: WINDOW,
+      snippet: '',
+      httpStatus: 200,
+      existing: {
+        active: true,
+        existingKind: 'EXPIRED',
+        expiry: '2026-11-12T23:00:00',
+      },
+    })
+
+    const res = await POST(post({ licensePlate: 'QUZ69', arrivedAt: new Date().toISOString() }))
+    const body = await res.json()
+
+    expect(res.status).toBe(409)
+    expect(body.error).toBe('THIS PLATE IS ALREADY REGISTERED TODAY')
+    expect(body.alreadyActive).toBe(true)
+    expect(body.existingKind).toBe('EXPIRED')
+    expect(body.existingExpiry).toBe('2026-11-12T23:00:00')
+    expect(body.extendUrl).toContain('LicensePlate=QUZ69')
+    expect(body.registration.status).toBe('ALREADY_ACTIVE')
+    expect(body.result.status).toBe('ALREADY_ACTIVE')
+    expect(prisma.parkingRegistration.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ status: 'ALREADY_ACTIVE' }),
+    })
+  })
+
+  it('returns the already-registered shape when the vendor reports ALREADY_ACTIVE (LIVE)', async () => {
+    registerParking.mockResolvedValue({
+      status: 'ALREADY_ACTIVE',
+      ok: true,
+      message: 'THIS PLATE ALREADY HAS A SESSION TODAY',
+      licensePlate: 'KIOSK1',
+      window: WINDOW,
+      snippet: '',
+      httpStatus: 200,
+      existing: {
+        active: true,
+        existingKind: 'LIVE',
+        expiry: '2026-11-12T10:30:00',
+      },
+    })
+
+    const res = await POST(post({ licensePlate: 'KIOSK1', arrivedAt: new Date().toISOString() }))
+    const body = await res.json()
+
+    expect(res.status).toBe(409)
+    expect(body.alreadyActive).toBe(true)
+    expect(body.existingKind).toBe('LIVE')
+    expect(body.existingExpiry).toBe('2026-11-12T10:30:00')
+    expect(body.registration.licensePlate).toBe('KIOSK1')
+    expect(body.registration.status).toBe('ALREADY_ACTIVE')
+  })
+
   it('registers the plate, persists the result and returns the extend link', async () => {
     const arrivedAt = new Date().toISOString()
     const res = await POST(post({ licensePlate: 'quz 69', arrivedAt }))

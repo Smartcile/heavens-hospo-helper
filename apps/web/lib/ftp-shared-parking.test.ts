@@ -836,9 +836,12 @@ describe('shared 90-minute Scan2Pay registrations across two consumers (#424)', 
     )
     const body = await worker.json()
     // Vendor says ALREADY_ACTIVE: the worker route receives an existing session
-    // rather than creating a second one.
+    // rather than creating a second one, and returns the duplicate shape.
+    expect(worker.status).toBe(409)
+    expect(body.alreadyActive).toBe(true)
     expect(body.result.status).toBe('ALREADY_ACTIVE')
     expect(body.existingKind).toBe('LIVE')
+    expect(body.existingExpiry).toBe('16-12-2026 10:00')
     expect(sessions.size).toBe(1)
     expect(h.state.registrations.filter((r) => r.venueId === 'SRC')).toEqual([
       expect.objectContaining({ venueId: 'SRC', licensePlate: 'KIOSK1', status: 'ALREADY_ACTIVE' }),
