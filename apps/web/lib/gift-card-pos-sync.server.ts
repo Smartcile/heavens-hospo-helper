@@ -25,6 +25,7 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import {
   SwiftPosHttpError,
   fetchGiftCardActivity,
+  fetchProducts,
   isSwiftPosAuthFailure,
   type GiftCardActivityQuery,
 } from '@/lib/swiftpos.server'
@@ -42,6 +43,8 @@ import {
   type SwiftPosGiftCardConfig,
 } from '@/lib/swiftpos-gift-cards'
 import { appendHistoryEvent, type GiftCardHistoryEvent } from '@/lib/gift-card-history'
+import { syncGiftCardMembership } from '@/lib/customer-memberships.server'
+import { codeKey } from '@/lib/swiftpos-products'
 import {
   GIFT_CARD_ACTIVITY_PAGE_CAP,
   GIFT_CARD_ACTIVITY_PAGE_SIZE,
@@ -528,12 +531,27 @@ function streamFilter(
   config: SwiftPosGiftCardConfig,
   stream: 'PURCHASE' | 'REDEMPTION',
   locations: readonly number[],
+  productCodes: readonly string[] | null = null,
 ): Partial<GiftCardActivityQuery> {
   const filter: Partial<GiftCardActivityQuery> = {}
   if (locations.length === 1) filter.location = locations[0]
   if (stream === 'PURCHASE') {
+    // Contract §5.11 filters are receipt-level AND: a receipt only needs to
+    // contain each filtered value somewhere, so `product` and `masterGroup`
+    // must never be combined. When product codes are mapped we send the exact
+    // InventoryCode casing resolved from /api/products only if master groups
+    // are NOT also mapped; when both sides are mapped (or a code cannot be
+    // resolved) the narrow filter is omitted and the local classifier still
+    // applies the OR rules. A single numeric master group is the fallback
+    // filter only when no product codes are configured.
     if (config.purchaseProductCodes.length > 0) {
-      filter.product = config.purchaseProductCodes
+      if (
+        config.purchaseMasterGroups.length === 0 &&
+        productCodes !== null &&
+        productCodes.length > 0
+      ) {
+        filter.product = productCodes
+      }
     } else if (
       config.purchaseMasterGroups.length === 1 &&
       /^\d+$/.test(config.purchaseMasterGroups[0])
@@ -544,6 +562,71 @@ function streamFilter(
     filter.media = config.redemptionMediaIds
   }
   return filter
+}
+
+interface ResolvedPurchaseProductFilter {
+  /**
+   * Exact InventoryCode casing from `/api/products` when safe to send as the
+   * vendor `product` filter; null means omit that narrow filter.
+   */
+  productCodes: string[] | null
+  warning: string | null
+}
+
+/**
+ * Resolve the configured (uppercased by Phase 2 canonicalisation) purchase
+ * product codes against the cached SwiftPOS product master so the vendor
+ * `product` filter keeps the real InventoryCode casing (contract §5.11: the
+ * `postgres` source matches `product` case-sensitively). If any code cannot be
+ * resolved, or master groups are also mapped (receipt-level AND would exclude
+ * master-group-only receipts), the filter is omitted safely and the local
+ * classifier still filters. Read-only `GET /api/products`.
+ */
+async function resolvePurchaseProductCodes(
+  context: SyncContext,
+): Promise<ResolvedPurchaseProductFilter> {
+  const configured = context.config.purchaseProductCodes
+  if (configured.length === 0) return { productCodes: null, warning: null }
+  if (context.config.purchaseMasterGroups.length > 0) {
+    return {
+      productCodes: null,
+      warning:
+        'PRODUCT FILTER OMITTED — MASTER GROUPS ALSO MAPPED (RECEIPT-LEVEL FILTERS ARE AND); LOCAL CLASSIFIER STILL FILTERS',
+    }
+  }
+  try {
+    const fetched = await fetchProducts(context.connection)
+    const exactByKey = new Map<string, string>()
+    for (const row of fetched.rows) {
+      const raw = typeof row.inventoryCode === 'string' ? row.inventoryCode.trim() : ''
+      if (!raw) continue
+      const key = codeKey(raw)
+      if (!exactByKey.has(key)) exactByKey.set(key, raw)
+    }
+    const exact: string[] = []
+    const missing: string[] = []
+    for (const code of configured) {
+      const raw = exactByKey.get(codeKey(code))
+      if (raw) {
+        if (!exact.includes(raw)) exact.push(raw)
+      } else {
+        missing.push(code)
+      }
+    }
+    if (exact.length === 0 || missing.length > 0) {
+      return {
+        productCodes: null,
+        warning: `PRODUCT FILTER OMITTED — COULD NOT RESOLVE EXACT SWIFTPOS CODE CASING (${missing.join(', ') || configured.join(', ')})`,
+      }
+    }
+    return { productCodes: exact, warning: null }
+  } catch {
+    return {
+      productCodes: null,
+      warning:
+        'PRODUCT FILTER OMITTED — SWIFTPOS PRODUCT MASTER UNAVAILABLE; LOCAL CLASSIFIER STILL FILTERS',
+    }
+  }
 }
 
 interface StreamFetchResult {
@@ -598,7 +681,17 @@ async function pageThrough(
     pages += 1
     rows.push(...page.rows)
     const next = page.nextCursor
-    if (page.hasMore && next && next !== cursor && page.rows.length > 0) {
+    if (page.hasMore) {
+      if (!next || next === cursor || page.rows.length === 0) {
+        // A stuck cursor / no-progress page must stop instead of looping or
+        // looking like a clean completion (the stream is marked failed).
+        error = {
+          status: 502,
+          state: 'STUCK_CURSOR',
+          error: 'SWIFTDOSNET RETURNED A STUCK GIFT-CARD ACTIVITY CURSOR',
+        }
+        break
+      }
       cursor = next
       lastCursor = next
       if (pages >= args.maxPages) {
@@ -607,8 +700,8 @@ async function pageThrough(
       }
       continue
     }
+    // Only advance the cursor when the page succeeded and supplied nextCursor.
     if (next) lastCursor = next
-    else if (page.rows.length > 0) lastCursor = page.rows[page.rows.length - 1].transactionNumber
     break
   }
   return { rows, pages, calls, lastCursor, capped, error }
@@ -622,8 +715,14 @@ async function fetchActivityStream(args: {
   cursor: string | null
   window: GiftCardActivityWindow
   build?: string | null
+  productCodes?: readonly string[] | null
 }): Promise<StreamFetchResult> {
-  const baseFilter = streamFilter(args.config, args.stream, args.locations)
+  const baseFilter = streamFilter(
+    args.config,
+    args.stream,
+    args.locations,
+    args.productCodes ?? null,
+  )
   const forward = await pageThrough(args.connection, baseFilter, {
     startCursor: args.cursor,
     from: args.cursor ? null : args.window.initialFrom,
@@ -730,7 +829,7 @@ async function loadMemberBalances(
     if (isSwiftPosAuthFailure(error)) {
       return {
         balances: {},
-        warning: 'POS MEMBERS AUTH FAILED — BALANCE/DIRFT CHECK SKIPPED',
+        warning: 'POS MEMBERS AUTH FAILED - BALANCE/DRIFT CHECK SKIPPED',
       }
     }
     return {
@@ -1111,29 +1210,47 @@ async function buildPlanForContext(input: {
   plan: GiftCardPosPlan
   fetchedRows: number
   eventsCount: number
+  duplicates: number
   membersWarning: string | null
   cards: LoadedCardsResult
 }> {
   const { context, now, streams } = input
   const allRows = [...streams.purchase.rows, ...streams.redemption.rows]
-  const { events, fetchedRows } = classifyRows(
-    allRows,
-    context.config,
-    context.timezone,
-    context.locations,
-  )
+  const classified = classifyRows(allRows, context.config, context.timezone, context.locations)
+  const events = classified.events
+  const fetchedRows = classified.fetchedRows
+
+  // Resolve candidate externalKeys against the existing ledger BEFORE planning:
+  // replay/overlap events must not mutate the simulated card state (a replayed
+  // redemption/purchase followed by a new event would otherwise plan against
+  // the wrong expected state and conflict permanently). Already-recorded rows
+  // are counted as duplicates separately.
+  const existingKeys = new Set<string>()
+  if (events.length > 0) {
+    const existing = await prisma.giftCardPosEvent.findMany({
+      where: {
+        venueId: context.venueId,
+        externalKey: { in: events.map((event) => event.externalKey) },
+      },
+      select: { externalKey: true },
+    })
+    for (const row of existing) existingKeys.add(row.externalKey)
+  }
+  const newEvents = events.filter((event) => !existingKeys.has(event.externalKey))
+  const duplicates = events.length - newEvents.length
+
   const [{ balances, warning: membersWarning }, cards] = await Promise.all([
     loadMemberBalances(context),
     loadVenueCards(context.venueId),
   ])
-  const wooOrders = await loadWooOrdersIfNeeded(context.venueId, events)
-  const plan = planGiftCardPosEvents(events, cards.cards, {
+  const wooOrders = await loadWooOrdersIfNeeded(context.venueId, newEvents)
+  const plan = planGiftCardPosEvents(newEvents, cards.cards, {
     now,
     actor: input.actor,
     memberBalances: balances,
     wooOrders,
   })
-  return { plan, fetchedRows, eventsCount: events.length, membersWarning, cards }
+  return { plan, fetchedRows, eventsCount: newEvents.length, duplicates, membersWarning, cards }
 }
 
 function streamFailureOutcome(args: {
@@ -1192,6 +1309,7 @@ export async function previewGiftCardPosSync(input: {
     syncStartDate: context.config.syncStartDate,
     lastSuccessAt: prior?.lastSuccessAt ?? null,
   })
+  const purchaseFilter = await resolvePurchaseProductCodes(context)
   const [purchase, redemption] = await Promise.all([
     fetchActivityStream({
       connection: context.connection,
@@ -1201,6 +1319,7 @@ export async function previewGiftCardPosSync(input: {
       cursor: prior?.purchaseCursor ?? null,
       window,
       build: context.build,
+      productCodes: purchaseFilter.productCodes,
     }),
     fetchActivityStream({
       connection: context.connection,
@@ -1225,6 +1344,7 @@ export async function previewGiftCardPosSync(input: {
   })
   const meta = runMeta({ purchase, redemption })
   const warnings = [
+    ...(purchaseFilter.warning ? [purchaseFilter.warning] : []),
     ...(built.membersWarning ? [built.membersWarning] : []),
     ...built.plan.warnings,
   ]
@@ -1238,6 +1358,7 @@ export async function previewGiftCardPosSync(input: {
     fetch: {
       fetchedRows: built.fetchedRows,
       eventsTotal: built.eventsCount,
+      duplicates: built.duplicates,
       applied: built.plan.counts.applied,
       skipped: built.plan.counts.skipped,
       conflicts: built.plan.counts.conflicts,
@@ -1344,6 +1465,7 @@ export async function applyGiftCardPosSync(
       syncStartDate: context.config.syncStartDate,
       lastSuccessAt: stateBefore?.lastSuccessAt ?? null,
     })
+    const purchaseFilter = await resolvePurchaseProductCodes(context)
     const [purchase, redemption] = await Promise.all([
       fetchActivityStream({
         connection: context.connection,
@@ -1353,6 +1475,7 @@ export async function applyGiftCardPosSync(
         cursor: purchaseCursorBefore,
         window,
         build: context.build,
+        productCodes: purchaseFilter.productCodes,
       }),
       fetchActivityStream({
         connection: context.connection,
@@ -1435,8 +1558,11 @@ export async function applyGiftCardPosSync(
     let applied = 0
     let skipped = 0
     let conflicts = 0
-    let duplicates = 0
+    // Pre-existing ledger keys excluded before planning, plus any P2002 race
+    // during apply (both are duplicates — never planned/mutated twice).
+    let duplicates = built.duplicates
     const eventWarnings: string[] = []
+    const createdCardIds: string[] = []
 
     for (const planEvent of plan.events) {
       try {
@@ -1448,8 +1574,12 @@ export async function applyGiftCardPosSync(
           pendingIds,
           historyById,
         })
-        if (outcome.outcome === 'APPLIED') applied += 1
-        else if (outcome.outcome === 'SKIPPED') skipped += 1
+        if (outcome.outcome === 'APPLIED') {
+          applied += 1
+          if (planEvent.cardAction?.type === 'CREATE' && outcome.giftCardId) {
+            createdCardIds.push(outcome.giftCardId)
+          }
+        } else if (outcome.outcome === 'SKIPPED') skipped += 1
         else if (outcome.outcome === 'CONFLICT') {
           conflicts += 1
           if (outcome.reason) {
@@ -1469,6 +1599,16 @@ export async function applyGiftCardPosSync(
       }
     }
 
+    // Mirror Phase 4 missing-card creation: newly created sync cards get the
+    // venue's GIFT CARDS membership best-effort after the run (never fatal).
+    for (const cardId of createdCardIds) {
+      try {
+        await syncGiftCardMembership(cardId)
+      } catch (error) {
+        console.error('gift card membership sync failed (non-blocking):', error)
+      }
+    }
+
     const failedStream = purchase.error ?? redemption.error
     const status: GiftCardPosSyncRunStatus =
       failedStream !== null || meta.pageCapReached || applied < plan.counts.applied
@@ -1476,6 +1616,7 @@ export async function applyGiftCardPosSync(
         : 'COMPLETE'
     const error = failedStream ? truncateError(failedStream.error) : null
     const allWarnings = [
+      ...(purchaseFilter.warning ? [purchaseFilter.warning] : []),
       ...(built.membersWarning ? [built.membersWarning] : []),
       ...plan.warnings,
       ...eventWarnings,
@@ -1767,12 +1908,12 @@ export async function loadGiftCardPosSyncStatus(
   if (!resolved.ok) {
     stateValue = 'ERROR'
     stateMessage = resolved.error
-  } else if (!connected) {
-    stateValue = 'NOT_CONNECTED'
-    stateMessage = 'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS'
   } else if (!readiness.ready) {
     stateValue = readiness.state
     stateMessage = readiness.reason
+  } else if (!connected) {
+    stateValue = 'NOT_CONNECTED'
+    stateMessage = 'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS'
   } else if (running) {
     stateValue = 'RUNNING'
     stateMessage = 'GIFT-CARD ACTIVITY SYNC IS RUNNING'

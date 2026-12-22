@@ -620,6 +620,140 @@ describe('planGiftCardPosEvents — redemptions & reversals', () => {
   })
 })
 
+describe('planGiftCardPosEvents — multi-event POS balance reconciliation', () => {
+  const now = new Date('2026-12-22T00:00:00.000Z')
+  const buy = (txn: string, time: string, member = 200, amt = 50) =>
+    classifyGiftCardActivityRow(
+      row({
+        transactionNumber: txn,
+        receiptDateTime: time,
+        memberNumber: member,
+        lines: [purchaseLine({ transactionNumber: txn, salesInc: amt })],
+      }),
+      config,
+      { timezone: TZ },
+    )[0]
+  const redeem = (txn: string, time: string, member = 200, amt = 20) =>
+    classifyGiftCardActivityRow(
+      row({
+        transactionNumber: txn,
+        receiptDateTime: time,
+        memberNumber: member,
+        tenders: [redemptionTender({ id: '9001', transactionNumber: txn, amount: amt })],
+      }),
+      config,
+      { timezone: TZ },
+    )[0]
+
+  it('applies an existing card purchase then redemption chronologically and emits no false drift', () => {
+    const result = planGiftCardPosEvents(
+      [
+        buy('100', '2026-11-30T10:00:00'),
+        redeem('101', '2026-11-30T11:00:00', 200, 20),
+      ],
+      [card({ amount: 50 })],
+      { now, memberBalances: { '200': 80 } },
+    )
+    expect(result.counts).toMatchObject({ applied: 2, skipped: 0, conflicts: 0 })
+    expect(result.warnings.filter((w) => w.includes('RECONCILED'))).toEqual([])
+    expect(result.drift).toEqual([])
+    expect(result.events[0].warning).toBeNull()
+    expect(result.events[1].warning).toBeNull()
+    // purchase adds 50 (local 100), redemption deducts 20 → final 80 = POS.
+    expect(result.events[1].cardAction?.type).toBe('UPDATE')
+    if (result.events[1].cardAction?.type === 'UPDATE') {
+      expect(result.events[1].cardAction.data.redeemedAmount).toBe(20)
+      expect(result.events[1].cardAction.data.amount).toBeUndefined()
+    }
+    expect(result.events[1].expected).toEqual({
+      status: 'ISSUED',
+      amount: 100,
+      redeemedAmount: 0,
+    })
+  })
+
+  it('applies an existing card redemption then purchase chronologically and reaches the POS balance', () => {
+    const result = planGiftCardPosEvents(
+      [redeem('100', '2026-11-30T10:00:00', 200, 20), buy('101', '2026-11-30T11:00:00', 200, 30)],
+      [card({ amount: 50 })],
+      { now, memberBalances: { '200': 60 } },
+    )
+    expect(result.counts.applied).toBe(2)
+    expect(result.warnings.filter((w) => w.includes('RECONCILED'))).toEqual([])
+    expect(result.drift).toEqual([])
+    if (result.events[1].cardAction?.type === 'UPDATE') {
+      expect(result.events[1].cardAction.data.amount).toBe(80)
+    }
+    expect(result.events[1].expected).toEqual({
+      status: 'ISSUED',
+      amount: 50,
+      redeemedAmount: 20,
+    })
+  })
+
+  it('builds a missing or DRAFT card through multiple events locally and only reconciles the final balance', () => {
+    const missing = planGiftCardPosEvents(
+      [buy('100', '2026-11-30T10:00:00'), redeem('101', '2026-11-30T11:00:00', 200, 20)],
+      [],
+      { now, memberBalances: { '200': 30 } },
+    )
+    expect(missing.warnings.filter((w) => w.includes('RECONCILED'))).toEqual([])
+    expect(missing.drift).toEqual([])
+    expect(missing.events[0].cardAction?.type).toBe('CREATE')
+    if (missing.events[0].cardAction?.type === 'CREATE') {
+      expect(missing.events[0].cardAction.data).toMatchObject({
+        number: '200',
+        amount: 50,
+        redeemedAmount: 0,
+        status: 'ISSUED',
+      })
+    }
+    expect(missing.events[1].expected).toEqual({
+      status: 'ISSUED',
+      amount: 50,
+      redeemedAmount: 0,
+    })
+    if (missing.events[1].cardAction?.type === 'UPDATE') {
+      expect(missing.events[1].cardAction.data.redeemedAmount).toBe(20)
+    }
+
+    const draft = planGiftCardPosEvents(
+      [buy('100', '2026-11-30T10:00:00'), redeem('101', '2026-11-30T11:00:00', 200, 20)],
+      [card({ status: 'DRAFT', amount: 0 })],
+      { now, memberBalances: { '200': 30 } },
+    )
+    expect(draft.warnings.filter((w) => w.includes('RECONCILED'))).toEqual([])
+    expect(draft.drift).toEqual([])
+    if (draft.events[0].cardAction?.type === 'UPDATE') {
+      expect(draft.events[0].cardAction.data).toMatchObject({
+        status: 'ISSUED',
+        amount: 50,
+      })
+    }
+    if (draft.events[1].cardAction?.type === 'UPDATE') {
+      expect(draft.events[1].cardAction.data.redeemedAmount).toBe(20)
+    }
+  })
+
+  it('reconciles the final balance once when events leave a residual difference', () => {
+    // Local chronology: 50 + purchase 50 - redemption 30 = 70; POS says 60.
+    const result = planGiftCardPosEvents(
+      [buy('100', '2026-11-30T10:00:00'), redeem('101', '2026-11-30T11:00:00', 200, 30)],
+      [card({ amount: 50 })],
+      { now, memberBalances: { '200': 60 } },
+    )
+    expect(result.warnings.filter((w) => w.includes('RECONCILED'))).toHaveLength(1)
+    expect(result.warnings.join(' ')).toContain('LOCAL WAS $70.00')
+    expect(result.events[1].warning).toContain('RECONCILED TO SWIFT POS BALANCE $60.00')
+    // Patched into the last APPLIED event: amount = 60 + redeemed 30 = 90.
+    if (result.events[1].cardAction?.type === 'UPDATE') {
+      expect(result.events[1].cardAction.data.amount).toBe(90)
+      expect(result.events[1].cardAction.data.redeemedAmount).toBe(30)
+    }
+    expect(result.drift).toEqual([])
+  })
+})
+
 describe('planGiftCardPosEvents — funding, drift & ordering', () => {
   const now = new Date('2026-12-22T00:00:00.000Z')
 
@@ -693,8 +827,8 @@ describe('planGiftCardPosEvents — funding, drift & ordering', () => {
     )
     const result = planGiftCardPosEvents(
       unmappedEvents,
-      [card({ amount: 50, redeemedAmount: 0 })],
-      { now, memberBalances: { '200': 25 } },
+      [card({ amount: 50, redeemedAmount: 0 }), card({ id: 'card-2', number: '201', amount: 10 })],
+      { now, memberBalances: { '200': 25, '201': 5 } },
     )
     expect(result.counts.unmapped).toBe(1)
     expect(result.unmapped).toEqual([
@@ -706,15 +840,26 @@ describe('planGiftCardPosEvents — funding, drift & ordering', () => {
         sampleTransactions: ['1'],
       },
     ])
-    // Local remaining 35 vs POS balance 25 → drift row.
-    expect(result.drift).toHaveLength(1)
-    expect(result.drift[0]).toMatchObject({
-      cardId: 'card-1',
-      number: '200',
-      localBalance: 35,
-      posBalance: 25,
-      delta: 10,
-    })
+    // Card #200 is reconciled once against the FINAL POS balance (local 35 →
+    // POS 25) and surfaces a warning instead of a permanent drift row; the
+    // untouched card #201 still reports local vs POS drift.
+    expect(result.events[0].warning).toContain('RECONCILED TO SWIFT POS BALANCE $25.00')
+    expect(result.events[0].warning).toContain('LOCAL WAS $35.00')
+    if (result.events[0].cardAction?.type === 'UPDATE') {
+      expect(result.events[0].cardAction.data.amount).toBe(40)
+      expect(result.events[0].cardAction.data.redeemedAmount).toBe(15)
+    }
+    expect(result.drift).toEqual([
+      {
+        cardId: 'card-2',
+        number: '201',
+        memberNumber: 201,
+        localBalance: 10,
+        posBalance: 5,
+        delta: 5,
+        negativeBalance: false,
+      },
+    ])
   })
 
   it('orders events by occurredAt then numeric transaction id and rounds money to cents', () => {

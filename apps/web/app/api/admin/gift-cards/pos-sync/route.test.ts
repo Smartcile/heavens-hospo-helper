@@ -83,6 +83,7 @@ const PREVIEW = {
   fetch: {
     fetchedRows: 1,
     eventsTotal: 1,
+    duplicates: 0,
     applied: 1,
     skipped: 0,
     conflicts: 0,

@@ -106,9 +106,10 @@ const PREVIEW = {
   windowTo: '2026-12-22T00:00:00.000Z',
   fetch: {
     fetchedRows: 2,
-    eventsTotal: 2,
+    eventsTotal: 1,
+    duplicates: 1,
     applied: 1,
-    skipped: 1,
+    skipped: 0,
     conflicts: 0,
     unmapped: 1,
     pages: 1,
@@ -206,7 +207,8 @@ describe('GiftCardPosSyncPanel', () => {
 
     expect(await screen.findByText('PREVIEW — READ ONLY, NOTHING WRITTEN')).toBeTruthy()
     expect(screen.getByText('TO APPLY: 1')).toBeTruthy()
-    expect(screen.getByText('EVENTS: 2')).toBeTruthy()
+    expect(screen.getByText('EVENTS: 1')).toBeTruthy()
+    expect(screen.getByText('DUPLICATES: 1')).toBeTruthy()
     expect(screen.getByText(/PURCHASE #200 \$50\.00/)).toBeTruthy()
     const post = fetchMock.mock.calls.find(([, init]) => (init?.method ?? 'GET') === 'POST')
     expect(post).toBeTruthy()

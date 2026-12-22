@@ -1053,7 +1053,32 @@ export function planGiftCardPosEvents(
     return { ...match, label }
   }
 
-  for (const event of sortGiftCardPosEvents(inputEvents)) {
+  const sortedEvents = sortGiftCardPosEvents(inputEvents)
+  // Pre-compute the card group each event will touch (initial card match or a
+  // missing-card number) so the planner knows how many new events hit the same
+  // card. A single purchase keeps the POS confirm/create shortcut; a
+  // multi-event card is simulated chronologically on local state and its
+  // FINAL balance is reconciled once against the POS snapshot.
+  const groupKeyByEvent = new Map<ClassifiedGiftCardPosEvent, string>()
+  const eventCountByGroup = new Map<string, number>()
+  for (const event of sortedEvents) {
+    const anchor = event.memberNumber
+    let key: string
+    if (anchor !== null && anchor > 0) {
+      const initial = resolveCard(anchor)
+      if (initial.ambiguous) key = `ambiguous:${anchor}`
+      else if (initial.card) key = `card:${initial.card.id}`
+      else key = `new:${anchor}`
+    } else {
+      key = `unknown:${event.externalKey}`
+    }
+    groupKeyByEvent.set(event, key)
+    eventCountByGroup.set(key, (eventCountByGroup.get(key) ?? 0) + 1)
+  }
+
+  for (const event of sortedEvents) {
+    const groupKey = groupKeyByEvent.get(event) ?? `unknown:${event.externalKey}`
+    const soleEvent = (eventCountByGroup.get(groupKey) ?? 1) === 1
     const plan = basePlan(event)
     const memberNumber = event.memberNumber
     const amount = roundMoney(Math.abs(event.amount))
@@ -1083,11 +1108,17 @@ export function planGiftCardPosEvents(
     if (event.kind === 'PURCHASE') {
       if (!card) {
         const cardNumber = String(memberNumber)
-        const startAmount = memberBalance !== null ? roundMoney(memberBalance) : amount
-        const note =
-          memberBalance !== null
-            ? `SWIFT POS PURCHASE ${money(amount)} — RECEIPT ${receiptRef(event)} — CREATED ISSUED AT SWIFT POS BALANCE ${money(startAmount)}`
-            : `SWIFT POS PURCHASE ${money(amount)} — RECEIPT ${receiptRef(event)} — CREATED ISSUED FROM SWIFT POS (NO BALANCE SNAPSHOT)`
+        // A sole missing-card purchase may seed the card at the Phase 4 POS
+        // balance snapshot (no same-run events exist to double-count); with
+        // multiple events the card starts at the purchase amount and the
+        // FINAL balance is reconciled once after all events.
+        const usePosSeed = soleEvent && memberBalance !== null
+        const startAmount = usePosSeed ? roundMoney(memberBalance) : amount
+        const note = usePosSeed
+          ? `SWIFT POS PURCHASE ${money(amount)} — RECEIPT ${receiptRef(event)} — CREATED ISSUED AT SWIFT POS BALANCE ${money(startAmount)}`
+          : `SWIFT POS PURCHASE ${money(amount)} — RECEIPT ${receiptRef(event)} — CREATED ISSUED FROM SWIFT POS${
+              memberBalance === null ? ' (NO BALANCE SNAPSHOT)' : ''
+            }`
         const pendingId = `pending:${cardNumber}`
         const sim: SimCard = {
           id: pendingId,
@@ -1152,8 +1183,10 @@ export function planGiftCardPosEvents(
       const currentRemaining = roundMoney(card.amount - card.redeemedAmount)
 
       if (card.status === 'DRAFT') {
-        const target =
-          memberBalance !== null ? roundMoney(memberBalance) : roundMoney(card.amount + amount)
+        const usePosBalance = soleEvent && memberBalance !== null
+        const target = usePosBalance
+          ? roundMoney(memberBalance)
+          : roundMoney(card.amount + amount)
         const nextRemaining = roundMoney(target - card.redeemedAmount)
         if (card.amount !== target) data.amount = target
         data.status = 'ISSUED'
@@ -1162,7 +1195,7 @@ export function planGiftCardPosEvents(
             nextRemaining <= GIFT_CARD_ACTIVITY_BALANCE_TOLERANCE ? event.occurredAt : null
         }
         const drift =
-          memberBalance !== null &&
+          usePosBalance &&
           Math.abs(roundMoney(card.amount + amount - card.redeemedAmount) - memberBalance) >
             GIFT_CARD_ACTIVITY_BALANCE_TOLERANCE
         if (drift) {
@@ -1173,7 +1206,7 @@ export function planGiftCardPosEvents(
         }
         snapshotData(data, memberBalance)
         const note = `SWIFT POS PURCHASE ${money(amount)} — RECEIPT ${receiptRef(event)} — ACTIVATED DRAFT AS ISSUED${
-          memberBalance !== null ? ` AT SWIFT POS BALANCE ${money(target)}` : ''
+          usePosBalance ? ` AT SWIFT POS BALANCE ${money(target)}` : ''
         }`
         plan.status = 'APPLIED'
         plan.cardAction = { type: 'UPDATE', data }
@@ -1188,8 +1221,9 @@ export function planGiftCardPosEvents(
         continue
       }
 
-      // Existing activated card: confirm/reconcile against POS balance.
-      if (memberBalance !== null) {
+      // Existing activated card with a sole purchase event: confirm/reconcile
+      // against the POS balance snapshot (no other same-run events).
+      if (soleEvent && memberBalance !== null) {
         const expectedAfter = roundMoney(currentRemaining + amount)
         const matchesNow =
           Math.abs(currentRemaining - memberBalance) <= GIFT_CARD_ACTIVITY_BALANCE_TOLERANCE
@@ -1293,7 +1327,9 @@ export function planGiftCardPosEvents(
         continue
       }
 
-      // No POS balance snapshot — apply additively and flag the missing check.
+      // Chronological local purchase (multi-event run or no POS snapshot):
+      // apply the purchase additively; a multi-event card is reconciled once
+      // against the FINAL POS balance after every event has been simulated.
       const nextAmount = roundMoney(card.amount + amount)
       const nextRemaining = roundMoney(nextAmount - card.redeemedAmount)
       data.amount = nextAmount
@@ -1301,16 +1337,21 @@ export function planGiftCardPosEvents(
         data.status = 'ISSUED'
         data.redeemedAt = null
       }
+      snapshotData(data, memberBalance)
       plan.status = 'APPLIED'
-      plan.warning = 'POS BALANCE UNAVAILABLE — PURCHASE ADDED WITHOUT CONFIRMATION'
-      pushWarning(plan.warning)
+      if (soleEvent && memberBalance === null) {
+        plan.warning = 'POS BALANCE UNAVAILABLE — PURCHASE ADDED WITHOUT CONFIRMATION'
+        pushWarning(plan.warning)
+      }
       plan.cardAction = { type: 'UPDATE', data }
       plan.expected = expected
       plan.history = {
         type: 'POS_PURCHASE',
-        note: `SWIFT POS PURCHASE ${money(amount)} — RECEIPT ${receiptRef(event)} — ADDED TO BALANCE (POS BALANCE UNAVAILABLE)`,
+        note: `SWIFT POS PURCHASE ${money(amount)} — RECEIPT ${receiptRef(event)} — ADDED TO BALANCE${
+          soleEvent && memberBalance === null ? ' (POS BALANCE UNAVAILABLE)' : ''
+        }`,
       }
-      plan.detail = { added: true, purchaseAmount: amount, posBalance: null }
+      plan.detail = { added: true, purchaseAmount: amount, posBalance: memberBalance }
       card.amount = nextAmount
       if (data.status) card.status = data.status
       if (data.redeemedAt !== undefined) card.redeemedAt = data.redeemedAt
@@ -1423,13 +1464,6 @@ export function planGiftCardPosEvents(
         const negativeWarning = `CARD #${card.number} OVER-REDEEMED — BALANCE ${money(remaining)} (MIRRORS SWIFT POS)`
         plan.warning = negativeWarning
         pushWarning(negativeWarning)
-      } else if (
-        memberBalance !== null &&
-        Math.abs(remaining - memberBalance) > GIFT_CARD_ACTIVITY_BALANCE_TOLERANCE
-      ) {
-        plan.drift = true
-        plan.warning = `CARD #${card.number} BALANCE ${money(remaining)} DIFFERS FROM SWIFT POS ${money(memberBalance)}`
-        pushWarning(plan.warning)
       }
       plan.cardAction = { type: 'UPDATE', data }
       plan.expected = expected
@@ -1564,6 +1598,100 @@ export function planGiftCardPosEvents(
     plans.push(plan)
   }
 
+  // Reconcile each touched card's FINAL local balance once against the POS
+  // snapshot. Events are simulated chronologically above without consulting
+  // the final POS balance, so a same-run purchase + redemption (or DRAFT /
+  // missing-card sequence) reaches the right state and only genuine residual
+  // differences produce a reconcile warning. The adjustment is folded into
+  // the last APPLIED event for that card so ledger/card/history stay atomic.
+  for (const [groupKey] of eventCountByGroup) {
+    let sim: SimCard | null = null
+    let lastApplied: PlannedGiftCardPosEvent | null = null
+    for (const candidate of plans) {
+      if (groupKeyByEvent.get(candidate.event) !== groupKey) continue
+      if (candidate.status !== 'APPLIED' || !candidate.cardAction) continue
+      const candidateCard = candidate.cardId ? simById.get(candidate.cardId) ?? null : null
+      if (candidateCard) sim = candidateCard
+      lastApplied = candidate
+    }
+    if (!sim || !lastApplied || !lastApplied.cardAction) continue
+    const memberNumber =
+      sim.swiftPosMemberNumber ??
+      (/^\d+$/.test(sim.number) && Number.isSafeInteger(Number(sim.number))
+        ? Number(sim.number)
+        : null)
+    const posBalance = balanceFor(memberNumber)
+    if (posBalance === null) continue
+    const localBalance = roundMoney(sim.amount - sim.redeemedAmount)
+    if (Math.abs(localBalance - posBalance) <= GIFT_CARD_ACTIVITY_BALANCE_TOLERANCE) continue
+
+    let nextAmount = sim.amount
+    let nextRedeemed = sim.redeemedAmount
+    if (posBalance >= 0) {
+      nextAmount = roundMoney(posBalance + sim.redeemedAmount)
+    } else {
+      nextRedeemed = roundMoney(sim.amount - posBalance)
+    }
+    let nextStatus = sim.status
+    let nextRedeemedAt = sim.redeemedAt
+    if (
+      posBalance <= GIFT_CARD_ACTIVITY_BALANCE_TOLERANCE &&
+      sim.status !== 'REDEEMED'
+    ) {
+      nextStatus = 'REDEEMED'
+      nextRedeemedAt = sim.redeemedAt ?? lastApplied.event.occurredAt
+    } else if (
+      posBalance > GIFT_CARD_ACTIVITY_BALANCE_TOLERANCE &&
+      sim.status === 'REDEEMED'
+    ) {
+      nextStatus = 'ISSUED'
+      nextRedeemedAt = null
+    }
+
+    const action = lastApplied.cardAction
+    if (action.type === 'CREATE') {
+      action.data.amount = nextAmount
+      action.data.redeemedAmount = nextRedeemed
+      action.data.status = nextStatus
+      action.data.redeemedAt = nextRedeemedAt
+      action.data.swiftPosPointsBalance = posBalance
+      action.data.swiftPosBalanceSyncedAt = now
+    } else {
+      if (nextAmount !== sim.amount) action.data.amount = nextAmount
+      if (nextRedeemed !== sim.redeemedAmount) action.data.redeemedAmount = nextRedeemed
+      if (nextStatus !== sim.status) action.data.status = nextStatus
+      if ((nextRedeemedAt?.getTime() ?? null) !== (sim.redeemedAt?.getTime() ?? null)) {
+        action.data.redeemedAt = nextRedeemedAt
+      }
+      snapshotData(action.data, posBalance)
+    }
+
+    const reconcileWarning = `CARD #${sim.number} RECONCILED TO SWIFT POS BALANCE ${money(posBalance)} (LOCAL WAS ${money(localBalance)})`
+    lastApplied.drift = true
+    lastApplied.reason = lastApplied.reason ?? 'BALANCE_DRIFT'
+    lastApplied.warning = lastApplied.warning
+      ? `${lastApplied.warning} — ${reconcileWarning}`
+      : reconcileWarning
+    pushWarning(reconcileWarning)
+    lastApplied.detail = {
+      ...lastApplied.detail,
+      reconciled: true,
+      previousLocalBalance: localBalance,
+      posBalance,
+      drift: true,
+    }
+    if (lastApplied.history) {
+      lastApplied.history = {
+        ...lastApplied.history,
+        note: `${lastApplied.history.note} — RECONCILED TO SWIFT POS BALANCE ${money(posBalance)} (LOCAL WAS ${money(localBalance)})`,
+      }
+    }
+    sim.amount = nextAmount
+    sim.redeemedAmount = nextRedeemed
+    sim.status = nextStatus
+    sim.redeemedAt = nextRedeemedAt
+  }
+
   const unmapped = buildUnmapped(plans)
 
   // Drift rows: every known card with a POS balance snapshot that differs from
@@ -1693,6 +1821,7 @@ export interface GiftCardPosPreview {
   fetch: {
     fetchedRows: number
     eventsTotal: number
+    duplicates: number
     applied: number
     skipped: number
     conflicts: number

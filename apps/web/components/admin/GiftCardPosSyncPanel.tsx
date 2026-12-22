@@ -141,6 +141,7 @@ function PreviewBlock({ preview }: { preview: GiftCardPosPreview }) {
         <SummaryChip label="CONFLICT" value={preview.fetch.conflicts} />
         <SummaryChip label="UNMAPPED" value={preview.fetch.unmapped} />
         <SummaryChip label="EVENTS" value={preview.fetch.eventsTotal} />
+        <SummaryChip label="DUPLICATES" value={preview.fetch.duplicates} />
         <SummaryChip label="ROWS" value={preview.fetch.fetchedRows} />
       </div>
       <p className="font-mono text-2xs uppercase text-grey-light">
