@@ -160,8 +160,10 @@ called.
 > history event. Nothing is written to SwiftPOS; a disconnected venue can still
 > apply manually ($0 snapshots). Apply is idempotent and race-safe (per-card
 > conditional update; non-DRAFT cards are reported skipped), and reconciled
-> cards are read-only in HHH — redeem, reset, replace, status/edit PUT and
-> delete are blocked (`REDEEM IN SWIFT POS`) until #568 Phase 3. They show a
+> cards are read-only in HHH for manual actions — redeem, reset, replace,
+> status/edit PUT and delete are blocked (`REDEEM IN SWIFT POS`); the Phase 3
+> POS activity sync applies SwiftPOS purchases/redemptions/reversals to them
+> (SwiftPOS stays authoritative for manual HHH changes). They show a
 > `USED IN SWIFT POS` badge in admin/worker lists and the worker detail hides
 > redeem/reset. Because reconciled cards are `ISSUED`, the next-card/issue
 > flows skip them automatically; pre-created future-year DRAFTs wait, so when
@@ -1603,8 +1605,9 @@ JSON column (never copied to a shared SwiftPOS source). It holds the enabled
 flag, sync start date (`YYYY-MM-DD`), gift-card purchase product codes and
 master-group keys, redemption finaliser/media ids, and media → funding-source
 entries (`ON_SITE`, `WOOCOMMERCE`, `COMPLIMENTARY`, `INTERNAL_ACCOUNT`,
-`OTHER` + readable label). Phase 3 POS activity sync is **not active** — this
-phase only saves and validates the mapping. Nothing is written to SwiftPOS.
+`OTHER` + readable label). Phase 3 POS activity sync reads this mapping (see
+below); this editor only saves and validates the mapping, and nothing is
+written to SwiftPOS.
 
 - **Strict save:** `PUT /api/admin/venues/[id]` accepts `swiftPosGiftCardConfig`
   and validates it with `parseSwiftPosGiftCardConfigInput`
@@ -1648,6 +1651,122 @@ phase only saves and validates the mapping. Nothing is written to SwiftPOS.
   server 422 message inline. Under **ALL VENUES** the tab is read-only with a
   visible notice and no controls/requests. A saved mapping missing from the
   live list stays editable and removable on a partial/offline lookup.
+
+### Gift-card activity sync — SwiftDOSnet `GET /api/gift-card-activity` (#568 Phase 3, #595)
+
+SwiftDOSnet#98 (PR #100, commit `7d5dc16`) serves the read-only
+`GET /api/gift-card-activity` feed (contract §5.11). HHH syncs it into the
+gift-card ledger via `lib/gift-card-pos-activity.ts` (pure classifier/planner)
+and `lib/gift-card-pos-sync.server.ts` (server engine). **Nothing is ever
+written to SwiftPOS or WooCommerce — every vendor call is a GET.**
+
+- **Vendor call:** `fetchGiftCardActivity` (`lib/swiftpos.server.ts`) sends
+  `GET /api/gift-card-activity` with Bearer auth, `limit=500`, unqualified
+  venue-local `from`/`to` (`YYYY-MM-DDTHH:mm:ss`, contract §9), `cursor`
+  (exclusive `Transaction_Number`) and only narrow receipt-level filters:
+  purchases send `product=<exact codes>` (or a single numeric `masterGroup`
+  when no product codes are mapped); redemptions send `media=<finaliser ids>`.
+  Empty lists are never sent (vendor 400). Status is checked before parsing:
+  404 = build lacks #98, 403 = token scope, 401 = auth, 500 = store failure
+  (check `/api/health`) — none are treated as an empty result. Response bodies
+  are never logged; member names and raw tender card fields are stripped on
+  parse.
+- **Classifier/planner:** consumes the Settings → SWIFT POS → GIFT CARDS
+  mapping. Purchase lines match `purchaseProductCodes` (case-insensitive) or
+  `purchaseMasterGroups` (numeric id or name key), one event per
+  `(transactionNumber, lineCounter)`, ignoring zero-qty/zero-value lines.
+  Redemption tenders match `redemptionMediaIds`, one event per
+  `(transactionNumber, tender id)` — split tenders each get their own event
+  (no double counting). Funding comes from the media mapping; unmapped
+  redemption media are recorded with `fundingSource: UNMAPPED` and surfaced as
+  unmapped finalisers. Negative lines/tenders become `REVERSAL` events. The
+  card anchor is the receipt header `memberNumber` (manual
+  `swiftPosMemberNumber` link first, else card number); raw tender
+  `accountNumber`/`cardPrefix`/`externalId` are supporting evidence only and
+  never stored, logged or used to guess a card.
+- **Apply rules (owner-approved 2026-12-22):** a purchase for a missing or
+  DRAFT card creates/activates `ISSUED` (Phase 4 defaults: amount = POS
+  balance when known, else purchase amount; `swiftPosReconciledAt/Source
+  POS_ACTIVITY/By`, no PDF, `POS_PURCHASE` history); an existing card is
+  confirmed against authoritative SwiftPOS `Member_Points` (1 point = $1) or
+  reconciled to it and flagged with drift/warnings (`POS_CONFIRMED` /
+  `POS_PURCHASE`). A redemption deducts the finaliser amount with the existing
+  status rules (partial keeps `ISSUED`/`SENT`, zero → `REDEEMED`, history
+  `POS_REDEMPTION`); over-redemption and unknown cards are allowed to go
+  negative to mirror SwiftPOS (event applied, warning + drift surfaced — never
+  skipped/flagged only). Negative lines/tenders auto-apply as `REVERSAL`
+  events (purchase refund reduces amount; redemption refund restores balance;
+  history `POS_REVERSAL`). WooCommerce-funded tenders link an existing
+  `WooOrder` best-effort: the card's already-linked order first, else exactly
+  one order matching total ±$0.005 within ±48 h; ambiguous/no match stays
+  label-only. #581 reconciled cards receive POS activity; manual HHH
+  redeem/reset/replace stay blocked. New history types: `POS_PURCHASE`,
+  `POS_REDEMPTION`, `POS_CONFIRMED`, `POS_REVERSAL`.
+- **Idempotency + concurrency:** `GiftCardPosEvent` ledger
+  (`@@unique([venueId, externalKey])`; `externalKey` =
+  `purchase:<txn>:<lineCounter>` or `redemption:<txn>:<tenderId>`; vendor ids
+  stored as strings because `Transaction_Number` is 64-bit). Each event is
+  applied in a transaction: insert ledger row first (P2002 = replay duplicate,
+  skip), then a conditional optimistic card update on
+  `status`/`amount`/`redeemedAmount` + history append. A racing manual
+  redemption or second instance loses the condition → ledger `CONFLICT`
+  (`CARD_CHANGED_CONCURRENTLY`), card untouched. Fail-soft per event (one bad
+  row never aborts the run).
+- **Cursors + overlap:** initial backfill covers the last 90 days
+  (`syncStartDate` can narrow it). Two streams (purchase / redemption) page
+  forward from persisted cursors in `GiftCardPosSyncState` (limit 500, cap
+  200 pages; on cap the cursor is persisted and the run is `PARTIAL` so the
+  next run continues). After a success, a second pass re-fetches a 48 h
+  overlap `from` window to catch backdated inserts; duplicates dedupe on the
+  unique ledger key. A mid-stream failure keeps that stream's last good cursor
+  and marks `PARTIAL` (one stream) / `FAILED` (both). Member balances come
+  from one cached `GET /api/members` read per run; a balance read failure
+  still applies events and skips/flag drift (never fails the run).
+- **Lock + runs:** `GiftCardPosSyncState` also holds the per-venue claim
+  (`runningSince`/`runningToken`/`runningTrigger`; conditional `updateMany`,
+  30-minute stale reclaim, released in `finally`). `GiftCardPosSyncRun`
+  records trigger (`MANUAL`/`CRON`), status
+  (`RUNNING`/`COMPLETE`/`PARTIAL`/`FAILED`), counts (`fetchedRows`,
+  `eventsTotal`, `applied`, `skipped`, `conflicts`, `unmapped`), pages/calls,
+  window, cursors and a sanitised `summary` (unmapped finalisers, drift rows,
+  warnings, duplicates, stream errors). Additive nullable
+  `GiftCard.swiftPosPointsBalance` / `swiftPosBalanceSyncedAt` hold the last
+  POS balance snapshot.
+- **Preview / apply routes:** `GET /api/admin/gift-cards/pos-sync` (guard
+  `performance.giftcards.view`, no-store, DB-only status) and
+  `POST /api/admin/gift-cards/pos-sync` (`{ mode: 'PREVIEW' | 'APPLY' }`;
+  preview `.view`, apply `performance.giftcards.redeem`; managers venue-locked;
+  409 when busy / disabled / incomplete mapping / not connected; a SwiftDOSnet
+  404 returns a friendly 404 naming the running build). PREVIEW performs the
+  vendor GETs + pure plan and writes nothing (no ledger/card/state/run).
+- **Schedule:** the internal cron checks every tick and self-gates once per
+  venue-local day after the venue's `swiftPosSalesPullTime` (persisted state,
+  restart-safe); external fallback `GET/POST /api/cron/swiftpos-gift-cards`
+  (`Authorization: Bearer $CRON_SECRET`, `?force=1` bypasses the daily/time
+  gate but never the lock).
+- **Panel:** `/admin/gift-cards` → **SWIFT POS GIFT-CARD ACTIVITY** shows LAST
+  SYNC, APPLIED / SKIPPED / CONFLICT / UNMAPPED counts, unmapped finalisers
+  (with pointer to Settings → SWIFT POS → GIFT CARDS), drift rows (local vs
+  POS points balance), warnings, last error, PREVIEW and SYNC NOW.
+- **Live-readiness smoke (run before the first apply / after a SwiftDOSnet
+  update):**
+  1. `GET <base>/api/version` — unauthenticated; confirm `service:
+     "SwiftDOSNet"`, `apiVersion: "1"` and build ≥ #98 (`7d5dc16`, e.g.
+     `main+…`/semver).
+  2. Operator smoke (optional): `GET <base>/api/auth?path=/api/gift-card-activity`
+     with the read token → `Pass`.
+  3. `GET <base>/api/gift-card-activity?limit=1` with the venue read token →
+     expect `200` `{ source, limit, hasMore, nextCursor, rows }`. `404` = old
+     build without #98, `403` = token scope/allowlist, `401` = token, plain
+     `500` = store failure (check `/api/health` freshness).
+  4. Paged/window smoke: `?from=<yesterday>&to=<today>&product=<mapped code>&limit=5`
+     (and `&media=<redemption finaliser>`) → `200` with `rows`.
+  The PREVIEW route mirrors this and surfaces `NOT_AVAILABLE` (404) or
+  `STORE_FAILED` (502) honestly.
+- **Deploy:** additive `prisma db push` (enums `GiftCardPosEventKind` /
+  `GiftCardPosEventStatus`, models `GiftCardPosEvent`, `GiftCardPosSyncState`,
+  `GiftCardPosSyncRun`, nullable `GiftCard.swiftPosPointsBalance` /
+  `swiftPosBalanceSyncedAt`), no backfill, no SwiftPOS writes.
 
 ### Date-range sales reports + analytics under-count audit (#541)
 

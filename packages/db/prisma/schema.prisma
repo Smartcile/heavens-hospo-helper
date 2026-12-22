@@ -584,6 +584,12 @@ model Venue {
   // media → funding-source mapping. Null = unconfigured. Never written to a
   // shared SwiftPOS source; read-only vendor calls only.
   swiftPosGiftCardConfig Json?
+  // SwiftPOS gift-card activity sync (#568 Phase 3, #595): the
+  // GET /api/gift-card-activity feed is read-only; nothing here writes to
+  // SwiftPOS.
+  giftCardPosEvents    GiftCardPosEvent[]
+  giftCardPosSyncState GiftCardPosSyncState?
+  giftCardPosSyncRuns  GiftCardPosSyncRun[]
   externalRefreshMinutes Int       @default(0) // 0 = manual refresh only
   lastExternalSyncAt     DateTime? // last successful calendar import
   // Roster availability cut-off: staff cannot add/edit availability on dates
@@ -5835,6 +5841,11 @@ model GiftCard {
   swiftPosReconciledAt     DateTime?
   swiftPosReconciledSource String?
   swiftPosReconciledBy     String?
+  // SwiftPOS gift-card activity sync (#568 Phase 3, #595): the last POS
+  // `Member_Points` snapshot for drift display (1 point = $1). Additive,
+  // nullable — never authoritative for local balances, only compared/recorded.
+  swiftPosPointsBalance    Float?
+  swiftPosBalanceSyncedAt  DateTime?
   pdfPath       String?
   notes         String?
   // Append-only lifecycle log: [{ at, type, note }] — created/issued/sent/
@@ -5856,6 +5867,131 @@ model GiftCard {
   @@index([venueId])
   @@unique([venueId, number])
   @@index([status])
+}
+
+// ── SWIFTPOS GIFT-CARD ACTIVITY SYNC (#568 Phase 3, #595) ─────────────────
+// Append-only ledger of classified activity from SwiftDOSnet's read-only
+// `GET /api/gift-card-activity` (#98). One row per purchase line, redemption
+// tender (split tenders each get a row) or reversal — unique per venue +
+// external key. Vendor ids are stored as strings (Transaction_Number is
+// 64-bit). `amount` is the signed vendor amount (negative = reversal);
+// `detail` holds only sanitised metadata (never member names or raw tender
+// card fields). No FK to GiftCard: `giftCardId` is a plain id and the card
+// may predate the sync.
+enum GiftCardPosEventKind {
+  PURCHASE
+  REDEMPTION
+  REVERSAL
+}
+
+enum GiftCardPosEventStatus {
+  APPLIED
+  SKIPPED
+  CONFLICT
+}
+
+model GiftCardPosEvent {
+  id                 String                 @id @default(uuid())
+  venueId            String
+  runId              String?
+  externalKey        String
+  kind               GiftCardPosEventKind
+  status             GiftCardPosEventStatus @default(SKIPPED)
+  reason             String?
+  occurredAt         DateTime
+  occurredAtLocal    String
+  transactionNumber  String
+  receiptNumber      String?
+  lineCounter        Int?
+  tenderId           String?
+  locationNumber     Int?
+  memberNumber       Int?
+  cardNumber         String?
+  giftCardId         String?
+  amount             Float
+  productCode        String?
+  productDescription String?
+  masterGroup        String?
+  mediaType          String?
+  mediaDescription   String?
+  fundingSource      String? // ON_SITE | WOOCOMMERCE | COMPLIMENTARY | INTERNAL_ACCOUNT | OTHER | UNMAPPED
+  fundingLabel       String?
+  wooOrderId         String? // best-effort WooOrder link (plain id, never guessed)
+  detail             Json?
+  appliedAt          DateTime?
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+  deletedAt          DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, externalKey])
+  @@index([venueId, occurredAt])
+  @@index([venueId, status])
+  @@index([venueId, giftCardId])
+  @@index([venueId, kind])
+}
+
+// One row per venue: the persisted forward cursors + cross-instance run claim
+// (mirrors SwiftPosSalesRun's claim pattern). `runningSince` older than 30 min
+// is stale and reclaimable; the claim is a conditional updateMany and the lock
+// is released in `finally`.
+model GiftCardPosSyncState {
+  id                String    @id @default(uuid())
+  venueId           String    @unique
+  purchaseCursor    String?
+  redemptionCursor  String?
+  cursorUpdatedAt   DateTime?
+  lastAttemptAt     DateTime?
+  lastSuccessAt     DateTime?
+  lastStatus        String?
+  lastError         String?
+  runningSince      DateTime?
+  runningToken      String?
+  runningTrigger    String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  venue Venue @relation(fields: [venueId], references: [id])
+}
+
+// Append-only audit row for one manual or scheduled sync attempt. Counts are
+// denormalised for the admin panel; `summary` holds sanitised unmapped
+// finaliser rows, drift snapshots and warnings (never PII or raw card fields).
+model GiftCardPosSyncRun {
+  id                     String    @id @default(uuid())
+  venueId                String
+  trigger                String // MANUAL | CRON
+  status                 String // RUNNING | COMPLETE | PARTIAL | FAILED | SKIPPED
+  fetchedRows            Int       @default(0)
+  eventsTotal            Int       @default(0)
+  applied                Int       @default(0)
+  skipped                Int       @default(0)
+  conflicts              Int       @default(0)
+  unmapped               Int       @default(0)
+  pages                  Int       @default(0)
+  calls                  Int       @default(0)
+  windowFrom             DateTime?
+  windowTo               DateTime?
+  purchaseCursorBefore   String?
+  purchaseCursorAfter    String?
+  redemptionCursorBefore String?
+  redemptionCursorAfter  String?
+  error                  String?
+  triggeredById          String?
+  triggeredByName        String?
+  summary                Json?
+  durationMs             Int?
+  startedAt              DateTime  @default(now())
+  finishedAt             DateTime?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+  deletedAt              DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([venueId, startedAt])
+  @@index([venueId, status])
 }
 
 // Uploaded fillable PDF template used to print gift cards. `fieldMapping`

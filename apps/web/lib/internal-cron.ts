@@ -17,6 +17,9 @@
 //   FEEDBACK SYNC   — daily at 09:00 (enabled feedback source connectors, #539)
 //   SWIFTPOS SALES  — every tick, self-gated per venue from the DB (#123; at
 //                     the venue's swiftPosSalesPullTime, just-closed trading day)
+//   SWIFTPOS GIFT   — every tick, self-gated per venue-local day after the
+//                     venue's sales pull time (#595, #568 Phase 3; reads the
+//                     read-only gift-card activity feed, never writes POS)
 //   BACKUP          — daily at the admin-set time (02:00 default), global
 //                     schedule persisted in BackupSettings (#296 Phase 2)
 //
@@ -316,6 +319,27 @@ async function tick(state: CronState) {
     console.error('[internal-cron] swiftpos sales pull failed:', e)
   }
 
+  // Scheduled SwiftPOS gift-card activity sync (#568 Phase 3, #595).
+  // Self-gated per venue-local day (after the venue's sales pull time) from
+  // the DB, so every minute is safe and restarts/second instances never
+  // double-apply. No network calls when no venue has an enabled mapping; one
+  // venue failing never stops the rest. Never writes to SwiftPOS.
+  try {
+    const { runScheduledGiftCardActivitySync } = await import(
+      '@/lib/gift-card-pos-sync.server'
+    )
+    const results = await runScheduledGiftCardActivitySync({ now })
+    const synced = results.filter((r) => r.status === 'COMPLETE' || r.status === 'PARTIAL')
+    const failed = results.filter((r) => r.status === 'FAILED' || r.status === 'ERROR')
+    if (synced.length > 0 || failed.length > 0) {
+      console.log(
+        `[internal-cron] swiftpos gift-card activity: ${synced.length} synced, ${failed.length} failed, ${results.length - synced.length - failed.length} skipped`,
+      )
+    }
+  } catch (e) {
+    console.error('[internal-cron] swiftpos gift-card activity sync failed:', e)
+  }
+
   // Scheduled backups (#296 Phase 2). The due check reads the persisted
   // `BackupSettings.lastRunAt`, so every minute is safe and a restart never
   // repeats the day. A run already in progress is reported as BUSY, not thrown.
@@ -358,7 +382,7 @@ export function startInternalCron() {
   globalThis.__hospoInternalCron = { started: true, state }
 
   console.log(
-    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, SwiftPOS staff sync 07:00, docket state prune 08:00, feedback sync 09:00, SwiftPOS sales pull per venue pull time, weather hourly, FTP claim pipeline every 5 minutes, scheduled backup per BackupSettings',
+    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, SwiftPOS staff sync 07:00, docket state prune 08:00, feedback sync 09:00, SwiftPOS sales pull + gift-card activity per venue pull time, weather hourly, FTP claim pipeline every 5 minutes, scheduled backup per BackupSettings',
   )
   setInterval(() => {
     tick(state).catch((e) => console.error('[internal-cron] tick failed:', e))

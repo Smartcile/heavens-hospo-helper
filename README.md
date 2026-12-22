@@ -1485,10 +1485,11 @@ or `$0`, `issuedAt` null, no PDF, `POS_RECONCILED` history and additive
 `swiftPosReconciledAt` / `swiftPosReconciledSource` / `swiftPosReconciledBy`
 columns. Nothing is written to SwiftPOS; a disconnected venue still supports
 manual selection ($0 snapshots). Apply is idempotent and race-safe. Reconciled
-cards show `USED IN SWIFT POS`, are read-only in HHH (redeem/reset/replace/
-status edits blocked — redeem in SwiftPOS until #568 Phase 3) and are skipped
-by every next-number/issue path; pre-created future-year DRAFTs wait, so when
-the current series is exhausted the issue flow premakes the next current-year
+cards show `USED IN SWIFT POS`; manual redeem/reset/replace/status edits stay
+blocked (redeem in SwiftPOS), while the Phase 3 POS activity sync below applies
+SwiftPOS purchases/redemptions to them, and they are skipped by every
+next-number/issue path; pre-created future-year DRAFTs wait, so when the
+current series is exhausted the issue flow premakes the next current-year
 number (e.g. `20260201`) rather than moving to 2027. Deploy: additive
 `prisma db push` (three nullable `GiftCard` columns), no backfill.
 
@@ -1496,8 +1497,8 @@ number (e.g. `20260201`) rather than moving to 2027. Deploy: additive
 
 ## GIFT CARDS - GUIDES, SWIFT POS MAPPING & MISSING CARDS (#568 PHASES 1, 2, 4)
 
-Phase 3 POS activity sync is **not active** — it waits for the paired
-SwiftDOSnet#98 endpoint. Nothing added here writes to SwiftPOS.
+The Phase 3 POS activity sync below consumes this mapping (and still never
+writes to SwiftPOS). Nothing here writes to SwiftPOS.
 
 ### Guide attachment (#568 Phase 1)
 
@@ -1539,9 +1540,9 @@ counts plus `UNMAPPED LIVE FINALISERS`, has **IMPORT FINALISER NAMES**
 (`refresh=1` refresh + saved `mediaName` update) and saves through
 `PUT /api/admin/venues/[id]` (strict 422 validation in
 `lib/swiftpos-gift-cards.ts`; `null`/empty clears to NULL). Under ALL VENUES the
-tab is read-only with writes disabled. Phase 3 activity sync is not built yet;
-this stores/validates the mapping only. Deploy: additive `prisma db push` (one
-nullable `Venue` column), no backfill.
+tab is read-only with writes disabled. The Phase 3 activity sync below reads
+this mapping; this section stores/validates it only. Deploy: additive
+`prisma db push` (one nullable `Venue` column), no backfill.
 
 ### Discover + create missing SwiftPOS gift cards (#568 Phase 4)
 
@@ -1569,6 +1570,69 @@ helpers; `createGiftCardsFromSwiftPos` lives in `lib/gift-cards.ts`. The card
 sort helper now orders non-`YYYY####` numeric member numbers numerically
 (year-series and legacy `0001` ordering unchanged). Deploy: additive only (no
 new columns — reuses the #581 provenance columns), no backfill.
+
+### SwiftPOS gift-card activity sync (#568 Phase 3, #595)
+
+`/admin/gift-cards` has a **SWIFT POS GIFT-CARD ACTIVITY** panel below the
+missing-cards panel. It syncs SwiftPOS gift-card purchases, redemptions and
+reversals from SwiftDOSnet's read-only `GET /api/gift-card-activity` (contract
+§5.11) into the HHH ledger; nothing is ever written to SwiftPOS.
+
+- **Mapping + card anchor:** consumes the Settings → SWIFT POS → GIFT CARDS
+  mapping (purchase product codes / master groups, redemption finaliser media
+  and media → funding source). Purchase lines match by product code
+  (case-insensitive) or master group key; redemption tenders match by media id
+  (split tenders each get one event — no double counting); unmapped redemption
+  media stay `UNMAPPED` and are listed for mapping. The card anchor is the
+  receipt-header `memberNumber` (manual link `swiftPosMemberNumber` first,
+  else card number); raw tender card fields are evidence-only booleans and are
+  never stored or logged.
+- **Apply rules:** missing/DRAFT purchases create/activate `ISSUED` (Phase 4
+  defaults with `POS_ACTIVITY` provenance); an existing card is confirmed
+  against the authoritative SwiftPOS `Member_Points` balance (1 point = $1) or
+  reconciled to it and flagged with drift/warnings. Redemptions deduct with the
+  existing status rules (partial keeps `ISSUED`/`SENT`, zero → `REDEEMED`);
+  over-redemption and unknown cards are allowed to go negative to mirror
+  SwiftPOS (warning + drift surfaced, never skipped). Negative lines/tenders
+  auto-apply as `REVERSAL` events (purchase refund reduces amount; redemption
+  refund restores balance). WooCommerce-funded tenders link an existing
+  `WooOrder` only when unambiguous (card link first, else one matching
+  amount ±48 h); otherwise label-only. History gains `POS_PURCHASE`,
+  `POS_REDEMPTION`, `POS_CONFIRMED`, `POS_REVERSAL`; #581 reconciled cards
+  receive POS activity while manual HHH redeem/reset/replace stay blocked.
+- **Idempotency + concurrency:** `GiftCardPosEvent` is an append-only ledger
+  with `@@unique([venueId, externalKey])` (`purchase:<txn>:<lineCounter>` /
+  `redemption:<txn>:<tenderId>`; 64-bit ids stored as strings). Each apply is a
+  transaction that inserts the ledger row first, then applies a conditional
+  optimistic card update (`status`/`amount`/`redeemedAmount`) + history — a
+  replay is a P2002 duplicate, and a racing manual redeem loses as a `CONFLICT`
+  instead of double-applying. A per-venue `GiftCardPosSyncState` row holds the
+  stream cursors and the 30-minute stale-reclaimable run lock; `GiftCardPosSyncRun`
+  records counts, pages, window, cursors and a sanitised summary (unmapped
+  finalisers, drift rows, warnings). Additive nullable
+  `GiftCard.swiftPosPointsBalance` / `swiftPosBalanceSyncedAt` hold the last
+  POS balance snapshot for drift display.
+- **Cursors + windows:** initial backfill covers the last 90 days
+  (`syncStartDate` can narrow it) in two separate receipt-filtered streams
+  (purchase `product` / single numeric `masterGroup`; redemption `media`).
+  Forward cursor pages (limit 500, page cap 200, cursor persisted on page cap
+  for PARTIAL) are followed by a 48 h overlapping `from` window to catch
+  backdated inserts; duplicates dedupe by the unique key. One stream failing
+  keeps its last good cursor and marks PARTIAL; both failing marks FAILED.
+  Member balances come from the cached `/api/members` read once per run; a
+  balance read failure still applies events and flags drift as unavailable.
+- **Routes + schedule:** `GET /api/admin/gift-cards/pos-sync` (guard
+  `performance.giftcards.view`, DB-only status) and
+  `POST /api/admin/gift-cards/pos-sync` (`{ mode: 'PREVIEW' | 'APPLY' }`;
+  preview `.view`, apply `.redeem`; managers venue-locked; 409 when locked /
+  disabled / not connected / incomplete mapping; a SwiftDOSnet 404 returns a
+  friendly 404 naming the build). `GET/POST /api/cron/swiftpos-gift-cards`
+  (`CRON_SECRET`, `?force=1`) is the external fallback; the internal cron
+  self-gates once per venue-local day after the venue's sales pull time. The
+  panel shows LAST SYNC, APPLIED / SKIPPED / CONFLICT / UNMAPPED counts,
+  unmapped finalisers, drift rows, last error, PREVIEW and SYNC NOW. Deploy:
+  additive `prisma db push` (two enums + three tables + two nullable `GiftCard`
+  columns), no backfill.
 
 ---
 
@@ -1712,7 +1776,7 @@ for plain compose). Everything else is derived automatically.
 | `DB_DATA` | No | `postgres_data` | Where PostgreSQL stores its data. Default is a named Docker volume (auto-scoped per stack). Set to a host path (e.g. `/mnt/data/db`) for a bind mount |
 | `UPLOADS_DATA` | No | `uploads_data` | Where task photos / uploads are stored. Default is a named Docker volume (auto-scoped per stack). Set to a host path (e.g. `/mnt/data/uploads`) for a bind mount |
 | `WORKER_SESSION_EXPIRY_MINUTES` | No | `15` | Fallback worker idle timeout when a venue leaves its WORKER SESSION setting blank/0 |
-| `INTERNAL_CRON` | No | `true` | Built-in scheduler (daily expiry scan, SwiftPOS + parking health checks, daily iVvy sync at 06:00, daily SwiftPOS staff snapshot at 07:00, daily feedback source sync at 09:00, per-venue SwiftPOS sales pull at each venue's pull time, hourly weather sync for venues with a saved location). Set `false` to use an external scheduler instead (`/api/cron/weather`, `/api/cron/ivvy`, `/api/cron/swiftpos-staff`, `/api/cron/feedback` and `/api/cron/swiftpos-sales` cover weather, iVvy, the clerk snapshot, feedback connectors and the sales pull) |
+| `INTERNAL_CRON` | No | `true` | Built-in scheduler (daily expiry scan, SwiftPOS + parking health checks, daily iVvy sync at 06:00, daily SwiftPOS staff snapshot at 07:00, daily feedback source sync at 09:00, per-venue SwiftPOS sales pull and gift-card activity sync at each venue's pull time, hourly weather sync for venues with a saved location). Set `false` to use an external scheduler instead (`/api/cron/weather`, `/api/cron/ivvy`, `/api/cron/swiftpos-staff`, `/api/cron/feedback`, `/api/cron/swiftpos-sales` and `/api/cron/swiftpos-gift-cards` cover weather, iVvy, the clerk snapshot, feedback connectors, the sales pull and the gift-card activity sync) |
 | `CRON_SECRET` | No | — | Bearer token for the `/api/cron/*` endpoints — only needed for external schedulers or manual triggers |
 | `AUTOMATION_SECRET_BROKER` | No | `none` | `none` disables the supplier-document automation secret broker. `vaultwarden` resolves portal logins from the optional Vaultwarden stack (`docker-compose.vaultwarden.yml`). Fails closed |
 | `VAULTWARDEN_URL` | No | — | URL the app uses to reach the Vaultwarden vault (private TLS hostname or `http://<instance>-vaultwarden:80`). Must be http(s) |
