@@ -6,6 +6,7 @@ const { prisma, getServerSession, guardAccess, canAccess, previewGuideRetrain } 
     guide: { findUnique: vi.fn(), update: vi.fn() },
     guideStep: { findMany: vi.fn(async () => [{ id: 's1' }]) },
     guideTableRow: { findMany: vi.fn(async () => []) },
+    guideAreaLink: { deleteMany: vi.fn(async () => ({ count: 1 })) },
     supplier: { updateMany: vi.fn(), count: vi.fn() },
     $transaction: vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
   },
@@ -208,6 +209,9 @@ describe('DELETE /api/admin/guides/[id]', () => {
     expect(prisma.supplier.updateMany).toHaveBeenCalledWith({
       where: { dropOffGuideId: 'g1' },
       data: { dropOffGuideId: null },
+    })
+    expect(prisma.guideAreaLink.deleteMany).toHaveBeenCalledWith({
+      where: { guideId: 'g1' },
     })
     expect(prisma.guide.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ deletedAt: expect.any(Date) }) }),

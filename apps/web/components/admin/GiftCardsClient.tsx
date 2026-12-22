@@ -8,6 +8,8 @@ import { GiftCardModal } from '@/components/admin/GiftCardModal'
 import { IssueGiftCardModal } from '@/components/admin/IssueGiftCardModal'
 import { GiftCardPosLinkPanel } from '@/components/admin/GiftCardPosLinkPanel'
 import { GiftCardPosReconcilePanel } from '@/components/admin/GiftCardPosReconcilePanel'
+import { GiftCardPosMissingPanel } from '@/components/admin/GiftCardPosMissingPanel'
+import { GiftCardGuidesPanel } from '@/components/admin/GiftCardGuidesPanel'
 import { PrintProfilesPanel } from '@/components/admin/PrintProfilesPanel'
 import { PdfDocumentView } from '@/components/ui/PdfDocumentView'
 import { giftCardCreateYears } from '@/lib/gift-card-numbers'
@@ -892,11 +894,17 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
       {/* A5 voucher print profiles + advert page builder (#538) */}
       <PrintProfilesPanel venueId={venueId} />
 
+      {/* Venue playbook guides attached to the Gift Cards area (#568 Phase 1) */}
+      <GiftCardGuidesPanel venueId={venueId} />
+
       {/* SwiftPOS member link visibility + local manual link (#540 Phase 1, #579) */}
       <GiftCardPosLinkPanel venueId={venueId} />
 
       {/* SwiftPOS used-numbers reconcile preview → apply (#581) */}
       <GiftCardPosReconcilePanel venueId={venueId} onReconciled={refreshAll} />
+
+      {/* SwiftPOS missing cards discover → create (#568 Phase 4) */}
+      <GiftCardPosMissingPanel venueId={venueId} onCreated={refreshAll} />
 
       {/* Single / Bulk Create Modal */}
       {createMode && (

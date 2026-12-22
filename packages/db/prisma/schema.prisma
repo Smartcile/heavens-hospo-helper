@@ -574,6 +574,12 @@ model Venue {
   // Consumer-scoped like swiftPosLocationIds (never written to a shared
   // SwiftPOS source). Additive.
   swiftPosExcludedTableNumbers String[] @default([])
+  // Per-venue SwiftPOS gift-card mapping (#568 Phase 2): consumer-scoped JSON
+  // validated by lib/swiftpos-gift-cards.ts — enabled flag, sync start date,
+  // gift-card purchase products/master groups, redemption finalisers/media and
+  // media → funding-source mapping. Null = unconfigured. Never written to a
+  // shared SwiftPOS source; read-only vendor calls only.
+  swiftPosGiftCardConfig Json?
   externalRefreshMinutes Int       @default(0) // 0 = manual refresh only
   lastExternalSyncAt     DateTime? // last successful calendar import
   // Roster availability cut-off: staff cannot add/edit availability on dates
@@ -650,6 +656,7 @@ model Venue {
   trainingModules     TrainingModule[]
   guides              Guide[]
   guideFolders        GuideFolder[]
+  guideAreaLinks      GuideAreaLink[]
   guideRetrainRequests GuideRetrainRequest[]
   taskTemplates       TaskTemplate[]
   shiftNotes          ShiftNote[]
@@ -3746,10 +3753,35 @@ model Guide {
   staffBreaches StaffBreach[]
   // Suppliers that use this guide as their drop-off / delivery instructions.
   supplierDropOffFor Supplier[] @relation("SupplierDropOffGuide")
+  // Admin areas this guide is attached to (e.g. Gift Cards, #568 Phase 1).
+  areaLinks GuideAreaLink[]
 
   @@index([venueId])
   @@index([venueId, status])
   @@index([folderId])
+}
+
+// Admin areas a playbook guide can be attached to (#568 Phase 1).
+enum GuideArea {
+  GIFT_CARDS
+}
+
+// Attaches a venue playbook guide to an admin area (#568 Phase 1). Additive
+// venue-scoped join; multiple guides may be attached to one area. The guide
+// delete route removes its links in the same transaction as the soft delete.
+model GuideAreaLink {
+  id        String    @id @default(uuid())
+  venueId   String
+  guideId   String
+  area      GuideArea
+  createdAt DateTime  @default(now())
+
+  venue Venue @relation(fields: [venueId], references: [id])
+  guide Guide @relation(fields: [guideId], references: [id], onDelete: Cascade)
+
+  @@unique([venueId, guideId, area])
+  @@index([venueId, area])
+  @@index([guideId])
 }
 
 // A playbook folder — a named, ordered bucket for guides. Flat (no nesting yet).

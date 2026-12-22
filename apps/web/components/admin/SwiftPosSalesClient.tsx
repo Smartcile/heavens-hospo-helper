@@ -79,6 +79,7 @@ import { SwiftPosStaffSync } from '@/components/admin/SwiftPosStaffSync'
 import { SwiftPosMenuLinks } from '@/components/admin/SwiftPosMenuLinks'
 import { SwiftPosMembersPanel } from '@/components/admin/SwiftPosMembersPanel'
 import { SwiftPosCoversPanel } from '@/components/admin/SwiftPosCoversPanel'
+import { SwiftPosGiftCardsPanel } from '@/components/admin/SwiftPosGiftCardsPanel'
 
 interface VenueRow {
   id: string
@@ -366,7 +367,9 @@ export function SwiftPosSalesClient({
   const [report, setReport] = useState<Report | null>(null)
   const [reportAsPulledAt, setReportAsPulledAt] = useState<string | null>(null)
   const [error, setError] = useState('')
-  const [section, setSection] = useState<'sales' | 'covers' | 'staff' | 'menu' | 'members'>('sales')
+  const [section, setSection] = useState<
+    'sales' | 'covers' | 'staff' | 'menu' | 'members' | 'giftcards'
+  >('sales')
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [healthAccess, setHealthAccess] = useState<HealthAccess>('OK')
   const [sharedFrom, setSharedFrom] = useState<string | null>(null)
@@ -1592,6 +1595,7 @@ export function SwiftPosSalesClient({
         <Button size="sm" variant={section === 'staff' ? 'primary' : 'ghost'} onClick={() => setSection('staff')}>STAFF SYNC</Button>
         <Button size="sm" variant={section === 'menu' ? 'primary' : 'ghost'} onClick={() => setSection('menu')}>MENU LINKS</Button>
         <Button size="sm" variant={section === 'members' ? 'primary' : 'ghost'} onClick={() => setSection('members')}>MEMBERS</Button>
+        <Button size="sm" variant={section === 'giftcards' ? 'primary' : 'ghost'} onClick={() => setSection('giftcards')}>GIFT CARDS</Button>
       </div>
 
       {section === 'sales' && (
@@ -2379,6 +2383,7 @@ export function SwiftPosSalesClient({
       {!noVenue && section === 'staff' && <SwiftPosStaffSync venueId={venueId} />}
       {!noVenue && section === 'menu' && <SwiftPosMenuLinks venueId={venueId} />}
       {!noVenue && section === 'members' && <SwiftPosMembersPanel venueId={venueId} />}
+      {section === 'giftcards' && <SwiftPosGiftCardsPanel venueId={venueId} />}
     </div>
   )
 }

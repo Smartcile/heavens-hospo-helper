@@ -1400,6 +1400,84 @@ number (e.g. `20260201`) rather than moving to 2027. Deploy: additive
 
 ---
 
+## GIFT CARDS - GUIDES, SWIFT POS MAPPING & MISSING CARDS (#568 PHASES 1, 2, 4)
+
+Phase 3 POS activity sync is **not active** — it waits for the paired
+SwiftDOSnet#98 endpoint. Nothing added here writes to SwiftPOS.
+
+### Guide attachment (#568 Phase 1)
+
+`/admin/gift-cards` has a **GIFT CARD GUIDES** panel listing the venue playbook
+guides attached to the Gift Cards area. Multiple guides may be attached
+(additive `GuideAreaLink` join, enum `GuideArea.GIFT_CARDS`, venue-scoped
+unique `(venueId, guideId, area)`). The panel lists linked guides with
+DRAFT/PUBLISHED status, opens one in the existing `GuidePopup` (`/api/admin/guides/[id]`),
+offers **DETACH** and a `+ ATTACH GUIDE` picker of live same-venue guides, and
+links **MANAGE GUIDES** to `/admin/training?tab=playbook`. Routes:
+`GET/POST /api/admin/gift-cards/guides` (guards `training.playbook.view` for
+list/open, `training.playbook.edit` for attach; response `{ venueId, canEdit,
+guides, availableGuides }`), `DELETE /api/admin/gift-cards/guides/[id]`
+(`training.playbook.edit`; `[id]` is the link id, venue-scoped). Managers are
+venue-locked; a guide from another venue is never linked; the guide DELETE
+route removes its `GuideAreaLink` rows in the same transaction as the soft
+delete (same pattern as `Supplier.dropOffGuideId`). Without
+`training.playbook.view` the GET 403s and the panel renders nothing — attaching
+a link never exposes guides to staff without training permission.
+`lib/gift-card-guides.ts` holds the shared types/constants. Deploy: additive
+`prisma db push` (one enum + one table), no backfill.
+
+### Per-venue SwiftPOS mapping + lookups (#568 Phase 2)
+
+Settings → SWIFT POS → **GIFT CARDS** edits the additive, consumer-scoped
+`Venue.swiftPosGiftCardConfig` JSON (never copied to a shared SwiftPOS source):
+`{ version: 1, enabled, syncStartDate, purchaseProductCodes,
+purchaseMasterGroups, redemptionMediaIds, media: [{ mediaId, mediaName,
+fundingSource, label }] }`. Funding sources are fixed
+(`ON_SITE`, `WOOCOMMERCE`, `COMPLIMENTARY`, `INTERNAL_ACCOUNT`, `OTHER` +
+readable label); `UNMAPPED` is display-only and rejected on write — no source
+is ever invented. The editor loads read-only cached lookups from
+`GET /api/admin/swiftpos/gift-cards/lookups?venueId=&refresh=1` (guard
+`performance.giftcards.view`; `/api/lookups` medias, `/api/products` product
+master + master groups, `/api/members/types`; ~5 min cache; `OK | PARTIAL |
+NOT_CONNECTED | AUTH_FAILED | NOT_AVAILABLE | UNAVAILABLE | ERROR`), merges
+saved-but-missing options (`SAVED (NOT IN SWIFTPOS LIST)`, removable), shows
+counts plus `UNMAPPED LIVE FINALISERS`, has **IMPORT FINALISER NAMES**
+(`refresh=1` refresh + saved `mediaName` update) and saves through
+`PUT /api/admin/venues/[id]` (strict 422 validation in
+`lib/swiftpos-gift-cards.ts`; `null`/empty clears to NULL). Under ALL VENUES the
+tab is read-only with writes disabled. Phase 3 activity sync is not built yet;
+this stores/validates the mapping only. Deploy: additive `prisma db push` (one
+nullable `Venue` column), no backfill.
+
+### Discover + create missing SwiftPOS gift cards (#568 Phase 4)
+
+`/admin/gift-cards` has a **SWIFT POS MISSING CARDS** panel backed by the cached
+read-only `/api/members` link report (`posGiftCardsNotInHhh`, mapped GIFT CARDS
+membership types from the group mapping — not hardcoded). `GET
+/api/admin/gift-cards/missing-pos?venueId=&refresh=1` (guard
+`performance.giftcards.view`) returns `{ venueId, venueName, state, error,
+fetchedAt, cached, summary, rows }` where each row carries the member number,
+type/status, POS points balance (1 point = $1), balance signal/amount and any
+number collision (ALL HHH rows for the venue including soft-deleted rows —
+which still occupy the unique key — and live VOIDED/EXPIRED cards); collisions
+are `creatable: false`. `POST /api/admin/gift-cards/missing-pos` (guard
+`performance.giftcards.issue`, body `{ memberNumbers }`, cap 500) re-reads the
+cached report; a not-OK POS state returns 409. Each verified, still-missing
+number is created `ISSUED` with `amount` = positive POS points snapshot or
+`$0`, `redeemedAmount` 0, `issuedAt` null, no PDF, `POS_RECONCILED` history
+(`CREATED FROM SWIFT POS — $… — CARD #…`) and the #581 provenance columns
+(`swiftPosReconciledAt`, `swiftPosReconciledSource` `POS_BALANCE`/`POS_MISSING`,
+`swiftPosReconciledBy`), then the mirrored GIFT CARDS membership is synced
+best-effort. Duplicates, soft-deleted collisions and unique-constraint races
+are skipped and reported; nothing is auto-created and nothing is written to
+SwiftPOS. `lib/gift-card-pos-missing.ts` holds the pure preview/validation
+helpers; `createGiftCardsFromSwiftPos` lives in `lib/gift-cards.ts`. The card
+sort helper now orders non-`YYYY####` numeric member numbers numerically
+(year-series and legacy `0001` ordering unchanged). Deploy: additive only (no
+new columns — reuses the #581 provenance columns), no backfill.
+
+---
+
 ## CELEBRATION CARDS
 
 Printable celebration cards render on demand through

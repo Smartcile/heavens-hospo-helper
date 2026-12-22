@@ -2290,3 +2290,36 @@ describe('SwiftPosSalesClient — run history + range backfill (#578)', () => {
     expect((screen.getByLabelText('BACKFILL FROM') as HTMLInputElement).value).toBe('')
   })
 })
+
+describe('SwiftPosSalesClient — gift-card mapping tab (#568 Phase 2)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('opens the GIFT CARDS mapping tab for a venue', async () => {
+    useFetch({})
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+
+    fireEvent.click(screen.getByText('GIFT CARDS'))
+    expect(await screen.findByText('SWIFT POS GIFT CARD MAPPING')).toBeTruthy()
+    expect(screen.getByText('SAVE MAPPING')).toBeTruthy()
+  })
+
+  it('shows the read-only notice under ALL VENUES', async () => {
+    useFetch({})
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="" />)
+    await waitFor(() => expect(screen.getByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy())
+
+    fireEvent.click(screen.getByText('GIFT CARDS'))
+    expect(
+      await screen.findByText(
+        'SELECT A VENUE IN THE LEFT PANEL TO EDIT THE GIFT-CARD MAPPING — ALL VENUES IS READ-ONLY AND WRITES ARE DISABLED.',
+      ),
+    ).toBeTruthy()
+    expect(screen.queryByText('SAVE MAPPING')).toBeNull()
+  })
+})

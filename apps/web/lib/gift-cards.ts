@@ -17,6 +17,7 @@ import { getTodayDate } from '@/lib/utils'
 import { syncGiftCardMembership } from './customer-memberships.server'
 import { roundMoney } from './gift-card-redemption'
 import { GIFT_CARD_POS_RECONCILE_MAX } from './gift-card-pos-reconcile'
+import { normaliseGiftCardPosMissingMemberNumbers } from './gift-card-pos-missing'
 
 async function syncGiftCardMemberBestEffort(cardId: string): Promise<void> {
   try {
@@ -723,4 +724,155 @@ export async function reconcileGiftCardsWithSwiftPos(
   }
 
   return { reconciled: reconciledIds.length, reconciledIds, skipped }
+}
+
+// ── SwiftPOS missing cards: create from the POS member list (#568 Phase 4) ─
+// Discover mapped gift-card-type POS members with no HHH card (read-only
+// report) and create the selected ones as ISSUED. Local only: nothing is
+// written to SwiftPOS, no PDF is generated, issuedAt stays null, amount =
+// POS points balance snapshot (1 point = $1; $0 when zero/unknown), history is
+// POS_RECONCILED and the #581 provenance columns make the card read-only in HHH.
+// Idempotent: numbers already in HHH (including soft-deleted rows) are skipped
+// and a create race (unique constraint) is reported as skipped, never retried.
+
+export interface CreateGiftCardsFromSwiftPosInput {
+  venueId: string
+  memberNumbers: unknown
+  /**
+   * POS points balance per verified missing member number (string key). Key
+   * presence means the number is in the current POS missing list; a null value
+   * is a known member with no points balance (created with $0).
+   */
+  posBalances?: Record<string, number | null> | null
+  posState?: string | null
+  posFetchedAt?: string | null
+  actor?: string | null
+  now?: Date
+}
+
+export interface CreatedGiftCardFromSwiftPos {
+  id: string
+  memberNumber: number
+  number: string
+  amount: number
+}
+
+export interface SkippedGiftCardFromSwiftPos {
+  memberNumber: number
+  number: string
+  reason: string
+}
+
+export interface CreateGiftCardsFromSwiftPosResult {
+  created: number
+  createdCards: CreatedGiftCardFromSwiftPos[]
+  skipped: SkippedGiftCardFromSwiftPos[]
+}
+
+export async function createGiftCardsFromSwiftPos(
+  input: CreateGiftCardsFromSwiftPosInput,
+): Promise<CreateGiftCardsFromSwiftPosResult> {
+  const numbers = normaliseGiftCardPosMissingMemberNumbers(input.memberNumbers)
+  const now = input.now ?? new Date()
+  const actor = input.actor?.trim() || null
+  const posState = input.posState?.trim().toUpperCase() || null
+  const posFetchedAt = input.posFetchedAt?.trim() || null
+  const posBalances = input.posBalances ?? {}
+
+  const existing = await prisma.giftCard.findMany({
+    where: {
+      venueId: input.venueId,
+      number: { in: numbers.map((value) => String(value)) },
+    },
+    select: { id: true, number: true, status: true, deletedAt: true },
+  })
+  const existingByNumber = new Map(existing.map((card) => [card.number, card]))
+
+  const createdCards: CreatedGiftCardFromSwiftPos[] = []
+  const skipped: SkippedGiftCardFromSwiftPos[] = []
+  const by = actor ? ` — BY ${actor}` : ''
+
+  for (const memberNumber of numbers) {
+    const key = String(memberNumber)
+    if (!Object.prototype.hasOwnProperty.call(posBalances, key)) {
+      skipped.push({
+        memberNumber,
+        number: key,
+        reason: 'NOT IN THE CURRENT SWIFT POS MISSING LIST',
+      })
+      continue
+    }
+    const collision = existingByNumber.get(key)
+    if (collision) {
+      skipped.push({
+        memberNumber,
+        number: key,
+        reason: collision.deletedAt
+          ? `NUMBER ALREADY USED BY A DELETED HHH CARD (${collision.status})`
+          : `NUMBER ALREADY EXISTS IN HHH (${collision.status})`,
+      })
+      continue
+    }
+
+    const rawPoints = posBalances[key]
+    const hasPoints = typeof rawPoints === 'number' && Number.isFinite(rawPoints)
+    const amount = hasPoints && rawPoints > 0 ? roundMoney(rawPoints) : 0
+    const source = amount > 0 ? 'POS_BALANCE' : 'POS_MISSING'
+    const sourceLabel =
+      amount > 0
+        ? 'POS POINTS BALANCE (1 POINT = $1)'
+        : hasPoints
+          ? 'POS POINTS BALANCE $0.00'
+          : 'POS POINTS BALANCE NOT PROVIDED'
+    const posNote =
+      posState && posState !== 'OK'
+        ? ` — POS ${posState}`
+        : posFetchedAt
+          ? ` — POS READ ${posFetchedAt}`
+          : ''
+    const note = `CREATED FROM SWIFT POS — $${amount.toFixed(2)} — ${sourceLabel} — CARD #${key}${posNote}${by}`
+    const history = appendHistoryEvent([], 'POS_RECONCILED', note, now)
+
+    try {
+      const card = await prisma.giftCard.create({
+        data: {
+          venueId: input.venueId,
+          number: key,
+          status: 'ISSUED',
+          amount,
+          redeemedAmount: 0,
+          redeemedAt: null,
+          issuedAt: null,
+          pdfPath: null,
+          swiftPosReconciledAt: now,
+          swiftPosReconciledSource: source,
+          swiftPosReconciledBy: actor,
+          history: JSON.parse(JSON.stringify(history)),
+        },
+        select: { id: true, number: true },
+      })
+      createdCards.push({
+        id: card.id,
+        memberNumber,
+        number: card.number ?? key,
+        amount,
+      })
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === 'P2002') {
+        skipped.push({
+          memberNumber,
+          number: key,
+          reason: 'NUMBER WAS CREATED BY ANOTHER REQUEST',
+        })
+        continue
+      }
+      throw error
+    }
+  }
+
+  for (const card of createdCards) {
+    await syncGiftCardMemberBestEffort(card.id)
+  }
+
+  return { created: createdCards.length, createdCards, skipped }
 }

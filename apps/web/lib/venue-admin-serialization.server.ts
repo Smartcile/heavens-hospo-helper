@@ -44,6 +44,7 @@ export interface AdminVenueSerializable {
   swiftPosDocketRefreshSeconds?: number | null
   swiftPosMasterGroupLocationMap?: unknown
   swiftPosExcludedTableNumbers?: unknown
+  swiftPosGiftCardConfig?: unknown
 }
 
 export async function serializeVenueForAdmin<T extends AdminVenueSerializable>(

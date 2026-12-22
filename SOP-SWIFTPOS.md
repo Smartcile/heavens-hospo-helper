@@ -118,7 +118,8 @@ called.
 > Gift-card-type POS counters use the GIFT CARDS group's mapped types (`POS
 > MEMBERS (ALL TYPES)`, `POS GIFT CARDS`, `POS GIFT CARDS MATCHED`, `POS GIFT
 > CARDS NOT IN HHH`, `OTHER POS MEMBERS`); the mapped gift-card-type POS
-> members not in HHH are listed read-only (creating them is #568 Phase 4).
+> members not in HHH are listed read-only and can be created from **SWIFT POS
+> MISSING CARDS** below (#568 Phase 4).
 > DRAFT cards are expected to carry the active codes (matching the #553 CSV
 > export), so a DRAFT member with `4/1` is not flagged; a real type/status code
 > difference (e.g. `4/0` on a DRAFT) is flagged inline. A manager with
@@ -167,6 +168,31 @@ called.
 > every 2026 DRAFT is used/reconciled the issue flow premakes the next
 > current-year number (e.g. `20260201`) rather than jumping to 2027. Deploy:
 > additive `prisma db push` (three nullable `GiftCard` columns), no backfill.
+>
+> **Gift cards → SWIFT POS MISSING CARDS (#568 Phase 4):** below SWIFT POS
+> RECONCILE, **SWIFT POS MISSING CARDS** lists the mapped gift-card-type POS
+> members that have no HHH card (`posGiftCardsNotInHhh` from the same cached
+> read-only `/api/members` report) with type, status, POS points balance (1
+> point = $1) and any number collision. `GET
+> /api/admin/gift-cards/missing-pos?venueId=&refresh=1` (guard
+> `performance.giftcards.view`) reuses `loadGiftCardPosLinkReport` and checks
+> ALL HHH card numbers for the venue — including soft-deleted rows, which still
+> occupy the unique key, and any live VOIDED/EXPIRED collision — flagging those
+> rows not creatable. `POST /api/admin/gift-cards/missing-pos`
+> (`{ memberNumbers }`, cap 500, guard `performance.giftcards.issue`) is the
+> explicit confirmed create: selected numbers must still be in the cached POS
+> missing list and not exist in HHH (duplicates and unique-constraint races are
+> skipped, never retried), and each card is created `ISSUED` with `amount` =
+> POS points snapshot (1 point = $1; `$0` when zero/unknown), `redeemedAmount`
+> 0, `issuedAt` null, no PDF, a `POS_RECONCILED` history event (`CREATED FROM
+> SWIFT POS …`) and the #581 provenance columns (`swiftPosReconciledAt`;
+> `swiftPosReconciledSource` = `POS_BALANCE` or `POS_MISSING`;
+> `swiftPosReconciledBy`). It also syncs the mirrored GIFT CARDS membership
+> best-effort. Nothing is auto-created and nothing is written to SwiftPOS; a
+> disconnected/not-OK POS read reports honestly and POST refuses (409) until
+> the cached read is OK. `giftCardSortValue` now orders non-`YYYY####` plain
+> numeric member numbers numerically (legacy `0001` rows and year-series order
+> unchanged).
 
 ### Identity outcomes (one brain: `parseSwiftPosVersion`)
 
@@ -1568,6 +1594,60 @@ filtering, and a saved code missing from the live list is appended as
   `normaliseSwiftPosMapping`, the PUT validation (0–999 integer) and the
   exported CSV format are unchanged. Saved mappings are never auto-corrected
   or rewritten.
+
+### Gift-card mapping editor + lookups — Settings → SWIFT POS → GIFT CARDS (#568 Phase 2)
+
+Settings → SWIFT POS → **GIFT CARDS** (`SwiftPosGiftCardsPanel`) stores a
+per-venue, consumer-scoped mapping on the additive `Venue.swiftPosGiftCardConfig`
+JSON column (never copied to a shared SwiftPOS source). It holds the enabled
+flag, sync start date (`YYYY-MM-DD`), gift-card purchase product codes and
+master-group keys, redemption finaliser/media ids, and media → funding-source
+entries (`ON_SITE`, `WOOCOMMERCE`, `COMPLIMENTARY`, `INTERNAL_ACCOUNT`,
+`OTHER` + readable label). Phase 3 POS activity sync is **not active** — this
+phase only saves and validates the mapping. Nothing is written to SwiftPOS.
+
+- **Strict save:** `PUT /api/admin/venues/[id]` accepts `swiftPosGiftCardConfig`
+  and validates it with `parseSwiftPosGiftCardConfigInput`
+  (`lib/swiftpos-gift-cards.ts`): canonicalises/dedupes/sorts lists, rejects an
+  unknown funding source (including the display-only `UNMAPPED`), a duplicate
+  media id, a missing `OTHER` label, a malformed/ impossible date or a
+  non-list with 422 and writes nothing. `null` or an empty mapping clears the
+  column to NULL. Consumer-scoped writes always land on the consuming venue
+  even when SwiftPOS is shared.
+- **Lookups route:** new read-only
+  `GET /api/admin/swiftpos/gift-cards/lookups?venueId=&refresh=1` (guard
+  `performance.giftcards.view` at the resolved venue, shared SwiftPOS source
+  via `resolveSwiftPosVenue`, identity check before the cache, ~5 min
+  fingerprint-keyed cache in `swiftPosGiftCardLookupsCache`, `?refresh=1`
+  bypass). Reads `/api/lookups` medias, `/api/products` (product master +
+  master groups via `buildMasterGroupOptions`) and `/api/members/types` in
+  parallel. Response: `{ state, venueId, venueName, medias, products,
+  masterGroups, memberTypes, cached, error, mediasError?, productsError?,
+  memberTypesError?, truncated? }` with `state` = `OK | PARTIAL |
+  NOT_CONNECTED | AUTH_FAILED | NOT_AVAILABLE | UNAVAILABLE | ERROR`. A single
+  failed source returns `PARTIAL` with the other lists intact and a per-source
+  error (the editor keeps saved mappings editable); all sources failing maps
+  to `AUTH_FAILED`/`NOT_AVAILABLE`/`UNAVAILABLE`; a broken shared source is
+  409 `ERROR`; tokens and raw vendor bodies are never echoed.
+- **Pure brain:** `lib/swiftpos-gift-cards.ts` — tolerant
+  `normaliseSwiftPosGiftCardConfig`, strict `parseSwiftPosGiftCardConfigInput`,
+  `serialiseSwiftPosGiftCardConfig`, `isSwiftPosGiftCardConfigEmpty`,
+  `giftCardFundingSourceLabel` (never invents a source), tolerant
+  `parseSwiftPosMediaLookups` + `buildGiftCardProductLookups` /
+  `normaliseGiftCardProductLookups`, saved-not-in-live option mergers for
+  media/products/master groups (saved entries render `SAVED (NOT IN SWIFTPOS
+  LIST)` and stay removable) and `summariseSwiftPosGiftCardConfig` (counts,
+  `UNMAPPED LIVE FINALISERS` list, saved-missing count).
+- **Editor:** loads the venue config from `/api/admin/venues` and the lookups
+  route; **ENABLED** + **SYNC START DATE**; per-finaliser **REDEMPTION**
+  checkbox, funding-source select (`UNMAPPED` = no mapping saved) and readable
+  label input; purchase master-group and product pickers (filter + selected
+  first, saved codes kept visible); summary chips and an explicit unmapped-live
+  warning; **IMPORT FINALISER NAMES** re-fetches with `refresh=1` and refreshes
+  saved `mediaName`s from SwiftPOS; **SAVE MAPPING** PUTs the venue and shows a
+  server 422 message inline. Under **ALL VENUES** the tab is read-only with a
+  visible notice and no controls/requests. A saved mapping missing from the
+  live list stays editable and removable on a partial/offline lookup.
 
 ### Date-range sales reports + analytics under-count audit (#541)
 

@@ -108,6 +108,16 @@ describe('content pack', () => {
     expect(article?.bodyHtml).toContain('ADMIN')
   })
 
+  it('documents gift-card guides and SwiftPOS mapping/discovery (#568)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'gift-cards-admin')
+    expect(article?.audience).toBe('ADMIN')
+    expect(article?.bodyHtml).toContain('GIFT CARD GUIDES')
+    expect(article?.bodyHtml).toContain('IMPORT FINALISER NAMES')
+    expect(article?.bodyHtml).toContain('SAVED (NOT IN SWIFTPOS LIST)')
+    expect(article?.bodyHtml).toContain('SWIFT POS MISSING CARDS')
+    expect(article?.bodyHtml).toContain('SELECT ALL CREATABLE')
+  })
+
   it('documents the current Team & pay tab set', () => {
     const article = HELP_ARTICLES.find((a) => a.slug === 'team-roster-availability')
     expect(article?.bodyHtml).toContain('eight tabs')

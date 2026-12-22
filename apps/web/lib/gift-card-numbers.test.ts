@@ -57,6 +57,15 @@ describe('giftCardSortValue', () => {
   it('sorts legacy pool rows below the year series', () => {
     expect(giftCardSortValue('0005') < giftCardSortValue('20260001')).toBe(true)
   })
+
+  it('sorts non-year plain-numeric SwiftPOS member numbers numerically', () => {
+    expect(giftCardSortValue('2') < giftCardSortValue('10')).toBe(true)
+    expect(giftCardSortValue('999') < giftCardSortValue('1000')).toBe(true)
+    expect(giftCardSortValue('123456') < giftCardSortValue('654321')).toBe(true)
+    expect(giftCardSortValue('123456789') > giftCardSortValue('20269999')).toBe(true)
+    expect(giftCardSortValue('ABC')).toBe(0)
+    expect(giftCardSortValue('')).toBe(0)
+  })
 })
 
 it('the max sequence is 9999', () => {
