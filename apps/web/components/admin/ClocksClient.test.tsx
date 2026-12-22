@@ -1297,12 +1297,134 @@ describe('ClocksClient', () => {
     expect(screen.queryByText('TRANSFER')).toBeNull()
   })
 
+  it('role column shows the clock\'s own role and falls back to the staff role (#580)', async () => {
+    mockFetch(
+      routes([
+        {
+          ...row,
+          positionId: 'p9',
+          position: { id: 'p9', name: 'BARTENDER' },
+        },
+      ]),
+    )
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText('LIAM HEAVEN')
+    fireEvent.click(screen.getByText('GROUP'))
+    await waitFor(() => {
+      expect(screen.getByText('BARTENDER')).toBeDefined()
+      expect(screen.queryByText('BARISTA')).toBeNull()
+    })
+  })
+
+  it('opens the edit modal with role + SwiftPOS location pickers and sends changed values (#580)', async () => {
+    const swiftRow = {
+      ...row,
+      venueId: 'v1',
+      positionId: 'p1',
+      position: { id: 'p1', name: 'BARISTA' },
+      source: 'SWIFTPOS',
+      swiftPosClockId: 'guid-1',
+      swiftPosLocationId: '1',
+      swiftPosLocationName: 'MAIN BAR',
+    }
+    const fetchSpy = mockFetch({
+      ...routes([swiftRow]),
+      '/api/admin/timeclock/options': {
+        positions: [
+          { id: 'p1', name: 'BARISTA', rate: 26, held: true },
+          { id: 'p2', name: 'BARTENDER', rate: 25, held: false },
+        ],
+        baseRate: 25,
+        current: { positionId: 'p1', positionName: 'BARISTA', rate: 26, held: true },
+        swiftPosLocations: [
+          { id: '1', name: 'MAIN BAR' },
+          { id: '2', name: 'UPSTAIRS' },
+        ],
+      },
+      '/api/admin/timeclock/tc1': swiftRow,
+    })
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText('LIAM HEAVEN')
+    fireEvent.click(screen.getByText('EDIT'))
+
+    expect(await screen.findByText('EDIT CLOCK')).toBeDefined()
+    await waitFor(() => {
+      const optionCall = fetchSpy.mock.calls
+        .map(([url]) => String(url))
+        .find((url) => url.includes('/api/admin/timeclock/options?'))
+      expect(optionCall).toBeDefined()
+      const parsed = new URL(`http://localhost${optionCall}`)
+      expect(parsed.searchParams.get('venueId')).toBe('v1')
+      expect(parsed.searchParams.get('staffId')).toBe('s1')
+      expect(parsed.searchParams.get('positionId')).toBe('p1')
+    })
+
+    const roleSelect = await screen.findByRole('combobox', { name: 'Role' })
+    expect((roleSelect as HTMLSelectElement).value).toBe('p1')
+    const locationSelect = screen.getByRole('combobox', { name: 'SwiftPOS Location' })
+    expect((locationSelect as HTMLSelectElement).value).toBe('1')
+    expect(screen.getByText(/SWIFT POS LOCATION SNAPSHOT — NOT WRITTEN TO SWIFT POS/)).toBeDefined()
+
+    fireEvent.change(roleSelect, { target: { value: 'p2' } })
+    expect(
+      await screen.findByText(/PAYS BASE RATE — THIS STAFF MEMBER DOES NOT HOLD BARTENDER/),
+    ).toBeDefined()
+    fireEvent.change(locationSelect, { target: { value: '2' } })
+    fireEvent.click(screen.getByText('SAVE'))
+
+    await waitFor(() => {
+      expect(screen.queryByText('EDIT CLOCK')).toBeNull()
+      const putCall = fetchSpy.mock.calls.find(([url, init]) => {
+        const u = String(url)
+        return u.includes('/api/admin/timeclock/tc1') && (init as RequestInit)?.method === 'PUT'
+      })
+      expect(putCall).toBeDefined()
+      expect(JSON.parse(String((putCall?.[1] as RequestInit).body))).toMatchObject({
+        positionId: 'p2',
+        swiftPosLocationId: '2',
+      })
+    })
+  })
+
+  it('edit modal submits no role/location when unchanged and hides location on non-SwiftPOS clocks (#580)', async () => {
+    const fetchSpy = mockFetch({
+      ...routes([row]),
+      '/api/admin/timeclock/options': {
+        positions: [{ id: 'p1', name: 'BARISTA', rate: 26, held: true }],
+        baseRate: 25,
+        current: { positionId: 'p1', positionName: 'BARISTA', rate: 26, held: true },
+        swiftPosLocations: [{ id: '1', name: 'MAIN BAR' }],
+      },
+      '/api/admin/timeclock/tc1': row,
+    })
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText('LIAM HEAVEN')
+    fireEvent.click(screen.getByText('EDIT'))
+    await screen.findByText('EDIT CLOCK')
+    await screen.findByRole('combobox', { name: 'Role' })
+    expect(screen.queryByRole('combobox', { name: 'SwiftPOS Location' })).toBeNull()
+    fireEvent.click(screen.getByText('SAVE'))
+
+    await waitFor(() => {
+      const putCall = fetchSpy.mock.calls.find(([url, init]) => {
+        const u = String(url)
+        return u.includes('/api/admin/timeclock/tc1') && (init as RequestInit)?.method === 'PUT'
+      })
+      expect(putCall).toBeDefined()
+      const body = JSON.parse(String((putCall?.[1] as RequestInit).body))
+      expect(body).not.toHaveProperty('positionId')
+      expect(body).not.toHaveProperty('swiftPosLocationId')
+    })
+  })
+
   it('opens the transfer modal with linked destinations, role/rate preview, approval-reset warning and submits (#542)', async () => {
     const approved = { ...row, approvalStatus: 'APPROVED' as const }
     const fetchSpy = mockFetch({
       ...routes([approved]),
       '/api/admin/timeclock/transfer-targets': {
-        current: { positionId: 'p1', positionName: 'BARISTA', rate: 26 },
+        current: { positionId: 'p1', positionName: 'BARISTA', rate: 26, held: true },
         targets: [
           {
             id: 'v2',
@@ -1310,6 +1432,12 @@ describe('ClocksClient', () => {
             positionId: 'p2',
             positionName: 'BARTENDER',
             rate: 30,
+            held: false,
+            positions: [
+              { id: 'p2', name: 'BARTENDER', rate: 30, held: false },
+              { id: 'p3', name: 'BARISTA', rate: 26, held: true },
+            ],
+            baseRate: 25,
           },
         ],
       },
@@ -1334,12 +1462,17 @@ describe('ClocksClient', () => {
     expect(parsedTarget.searchParams.get('venueId')).toBe('v1')
     expect(parsedTarget.searchParams.get('clockId')).toBe('tc1')
 
-    const select = await screen.findByRole('combobox')
-    fireEvent.change(select, { target: { value: 'v2' } })
-    expect(await screen.findByText('BARTENDER')).toBeDefined()
+    const venueSelect = await screen.findByRole('combobox', { name: 'Destination Venue' })
+    fireEvent.change(venueSelect, { target: { value: 'v2' } })
+    const roleSelect = await screen.findByRole('combobox', { name: 'Role' })
+    expect((roleSelect as HTMLSelectElement).value).toBe('p2')
+    expect(await screen.findAllByText('BARTENDER')).not.toHaveLength(0)
     expect(screen.getByText('$30.00')).toBeDefined()
     expect(screen.getByText('$26.00')).toBeDefined()
-    expect(screen.getByText(/THE DESTINATION ROLE IS RE-RESOLVED/)).toBeDefined()
+    expect(screen.getByText(/DEFAULTS TO THE DESTINATION ROSTER ROLE/)).toBeDefined()
+    expect(
+      screen.getByText(/PAYS BASE RATE — THIS STAFF MEMBER DOES NOT HOLD BARTENDER/),
+    ).toBeDefined()
 
     fireEvent.change(screen.getByPlaceholderText('e.g. CLOCKED AT WRONG VENUE'), {
       target: { value: 'WRONG VENUE' },
@@ -1353,6 +1486,7 @@ describe('ClocksClient', () => {
         return u.includes('/api/admin/timeclock/tc1/transfer') && (init as RequestInit)?.method === 'POST'
       })
       expect(postCall).toBeDefined()
+      // The default roster role was untouched → omit positionId (server resolves it).
       expect(JSON.parse(String((postCall?.[1] as RequestInit).body))).toEqual({
         toVenueId: 'v2',
         reason: 'WRONG VENUE',
@@ -1362,6 +1496,146 @@ describe('ClocksClient', () => {
       )
       expect(localCalls.length).toBeGreaterThanOrEqual(2)
     })
+  })
+
+  it('transfer role select resets on venue change and sends the chosen role or no role (#580)', async () => {
+    const targets = {
+      current: { positionId: 'p1', positionName: 'BARISTA', rate: 26, held: true },
+      targets: [
+        {
+          id: 'v2',
+          name: 'EVENTS',
+          positionId: 'p2',
+          positionName: 'BARTENDER',
+          rate: 25,
+          held: false,
+          positions: [
+            { id: 'p2', name: 'BARTENDER', rate: 25, held: false },
+            { id: 'p3', name: 'HOST', rate: 26, held: true },
+          ],
+          baseRate: 25,
+        },
+        {
+          id: 'v3',
+          name: 'KITCHEN',
+          positionId: 'p3',
+          positionName: 'HOST',
+          rate: 26,
+          held: true,
+          positions: [{ id: 'p3', name: 'HOST', rate: 26, held: true }],
+          baseRate: 25,
+        },
+      ],
+    }
+    const fetchSpy = mockFetch({
+      ...routes([row]),
+      '/api/admin/timeclock/transfer-targets': targets,
+      '/api/admin/timeclock/tc1/transfer': { ...row, venueId: 'v2' },
+    })
+
+    const first = render(
+      <ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" canTransfer />,
+    )
+    await screen.findByText('LIAM HEAVEN')
+    fireEvent.click(screen.getByText('TRANSFER'))
+    await screen.findByText('TRANSFER CLOCK')
+    const venueSelect = await screen.findByRole('combobox', { name: 'Destination Venue' })
+    fireEvent.change(venueSelect, { target: { value: 'v2' } })
+    const roleSelect = await screen.findByRole('combobox', { name: 'Role' })
+    expect((roleSelect as HTMLSelectElement).value).toBe('p2')
+    fireEvent.change(venueSelect, { target: { value: 'v3' } })
+    expect((roleSelect as HTMLSelectElement).value).toBe('p3')
+    fireEvent.change(venueSelect, { target: { value: 'v2' } })
+    expect((roleSelect as HTMLSelectElement).value).toBe('p2')
+
+    fireEvent.change(roleSelect, { target: { value: 'p3' } })
+    await waitFor(() => {
+      expect(
+        screen.queryByText(/PAYS BASE RATE — THIS STAFF MEMBER DOES NOT HOLD/),
+      ).toBeNull()
+    })
+    fireEvent.click(screen.getByText('CONFIRM TRANSFER'))
+    await waitFor(() => {
+      const postCall = fetchSpy.mock.calls.find(([url, init]) => {
+        const u = String(url)
+        return u.includes('/api/admin/timeclock/tc1/transfer') && (init as RequestInit)?.method === 'POST'
+      })
+      expect(postCall).toBeDefined()
+      expect(JSON.parse(String((postCall?.[1] as RequestInit).body))).toEqual({
+        toVenueId: 'v2',
+        positionId: 'p3',
+        reason: null,
+      })
+    })
+    first.unmount()
+
+    // Choosing NO ROLE posts an explicit null.
+    vi.restoreAllMocks()
+    const secondSpy = mockFetch({
+      ...routes([row]),
+      '/api/admin/timeclock/transfer-targets': targets,
+      '/api/admin/timeclock/tc1/transfer': { ...row, venueId: 'v2' },
+    })
+    render(
+      <ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" canTransfer />,
+    )
+    await screen.findByText('LIAM HEAVEN')
+    fireEvent.click(screen.getByText('TRANSFER'))
+    await screen.findByText('TRANSFER CLOCK')
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Destination Venue' }), {
+      target: { value: 'v2' },
+    })
+    const roleSelect2 = await screen.findByRole('combobox', { name: 'Role' })
+    fireEvent.change(roleSelect2, { target: { value: '' } })
+    fireEvent.click(screen.getByText('CONFIRM TRANSFER'))
+    await waitFor(() => {
+      const postCall = secondSpy.mock.calls.find(([url, init]) => {
+        const u = String(url)
+        return u.includes('/api/admin/timeclock/tc1/transfer') && (init as RequestInit)?.method === 'POST'
+      })
+      expect(postCall).toBeDefined()
+      expect(JSON.parse(String((postCall?.[1] as RequestInit).body))).toEqual({
+        toVenueId: 'v2',
+        positionId: null,
+        reason: null,
+      })
+    })
+  })
+
+  it('transfer modal shows hidden rates as — and still warns about the base rate (#580)', async () => {
+    mockFetch({
+      ...routes([row]),
+      '/api/admin/timeclock/transfer-targets': {
+        current: { positionId: 'p1', positionName: 'BARISTA', rate: 26, held: true },
+        targets: [
+          {
+            id: 'v2',
+            name: 'EVENTS',
+            positionId: 'p2',
+            positionName: 'BARTENDER',
+            rate: null,
+            held: false,
+            positions: [{ id: 'p2', name: 'BARTENDER', rate: null, held: false }],
+            baseRate: null,
+          },
+        ],
+      },
+      '/api/admin/timeclock/tc1/transfer': { ...row, venueId: 'v2' },
+    })
+    render(
+      <ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" canTransfer />,
+    )
+    await screen.findByText('LIAM HEAVEN')
+    fireEvent.click(screen.getByText('TRANSFER'))
+    await screen.findByText('TRANSFER CLOCK')
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Destination Venue' }), {
+      target: { value: 'v2' },
+    })
+    await screen.findByRole('combobox', { name: 'Role' })
+    expect(document.body.textContent).toMatch(/RATE:\s*\$26\.00\s*→\s*—/)
+    expect(
+      screen.getByText(/PAYS BASE RATE — THIS STAFF MEMBER DOES NOT HOLD BARTENDER/),
+    ).toBeDefined()
   })
 
   it('shows the server transfer error and keeps the modal open (#542)', async () => {
@@ -1383,7 +1657,7 @@ describe('ClocksClient', () => {
     await screen.findByText('LIAM HEAVEN')
     fireEvent.click(screen.getByText('TRANSFER'))
     await screen.findByText('TRANSFER CLOCK')
-    const select = await screen.findByRole('combobox')
+    const select = await screen.findByRole('combobox', { name: 'Destination Venue' })
     fireEvent.change(select, { target: { value: 'v2' } })
     fireEvent.click(screen.getByText('CONFIRM TRANSFER'))
 

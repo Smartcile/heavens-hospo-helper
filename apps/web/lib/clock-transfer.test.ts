@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildClockPositionEdit,
   buildClockTransferWrites,
   CLOCK_TRANSFER_REASON_MAX_LENGTH,
   clockSessionDateKey,
   evaluateClockTransfer,
+  isClockPositionAvailableAtVenue,
   isLiveStaffSharePair,
   shouldResetApproval,
   staffShareLinkedVenueIds,
@@ -346,6 +348,66 @@ describe('clock transfer writes + audit builder', () => {
     ]) {
       expect(writes.update).not.toHaveProperty(forbidden)
     }
+  })
+})
+
+describe('clock edit helpers (#580)', () => {
+  it('only accepts active, non-deleted positions owned by the venue', () => {
+    expect(
+      isClockPositionAvailableAtVenue(
+        { venueId: 'v2', isActive: true, deletedAt: null },
+        'v2',
+      ),
+    ).toBe(true)
+    expect(
+      isClockPositionAvailableAtVenue(
+        { venueId: 'v2', isActive: true, deletedAt: null },
+        'v1',
+      ),
+    ).toBe(false)
+    expect(
+      isClockPositionAvailableAtVenue(
+        { venueId: 'v2', isActive: false, deletedAt: null },
+        'v2',
+      ),
+    ).toBe(false)
+    expect(
+      isClockPositionAvailableAtVenue(
+        { venueId: 'v2', isActive: true, deletedAt: new Date() },
+        'v2',
+      ),
+    ).toBe(false)
+    expect(isClockPositionAvailableAtVenue(null, 'v2')).toBe(false)
+  })
+
+  it('builds the audit row for a changed role and nothing for a no-op', () => {
+    expect(
+      buildClockPositionEdit({ currentPositionId: 'p1', nextPositionId: 'p2' }),
+    ).toEqual({
+      positionId: 'p2',
+      changed: true,
+      audit: { field: 'positionId', oldValue: 'p1', newValue: 'p2' },
+    })
+    expect(
+      buildClockPositionEdit({ currentPositionId: 'p1', nextPositionId: null }),
+    ).toEqual({
+      positionId: null,
+      changed: true,
+      audit: { field: 'positionId', oldValue: 'p1', newValue: '' },
+    })
+    expect(
+      buildClockPositionEdit({ currentPositionId: null, nextPositionId: 'p2' }),
+    ).toEqual({
+      positionId: 'p2',
+      changed: true,
+      audit: { field: 'positionId', oldValue: '', newValue: 'p2' },
+    })
+    expect(
+      buildClockPositionEdit({ currentPositionId: 'p1', nextPositionId: 'p1' }),
+    ).toEqual({ positionId: 'p1', changed: false, audit: null })
+    expect(
+      buildClockPositionEdit({ currentPositionId: null, nextPositionId: null }),
+    ).toEqual({ positionId: null, changed: false, audit: null })
   })
 })
 

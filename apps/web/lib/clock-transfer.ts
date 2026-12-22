@@ -288,3 +288,57 @@ export function clockSessionDateKey(
   if (Number.isNaN(at.getTime())) return ''
   return localTimeParts(at, timezone?.trim() || 'Pacific/Auckland').dateKey
 }
+
+// ── Clock edit helpers (#580) ──────────────────────────────────────────
+
+export interface ClockPositionAvailability {
+  venueId?: string | null
+  isActive?: boolean | null
+  deletedAt?: Date | string | null
+}
+
+/**
+ * A position is selectable for a clock at `venueId` when it exists, is not
+ * soft-deleted, is active and belongs to that venue. Never trust the client.
+ */
+export function isClockPositionAvailableAtVenue(
+  position: ClockPositionAvailability | null | undefined,
+  venueId: string | null | undefined,
+): boolean {
+  if (!position || !venueId) return false
+  return (
+    position.venueId === venueId &&
+    position.deletedAt == null &&
+    position.isActive !== false
+  )
+}
+
+export interface ClockEditAuditRow {
+  field: string
+  oldValue: string
+  newValue: string
+}
+
+export interface ClockPositionEdit {
+  positionId: string | null
+  changed: boolean
+  audit: ClockEditAuditRow | null
+}
+
+/**
+ * Build the position update + `TimeClockEdit` audit row for an edited clock.
+ * Unchanged selections write nothing and emit no audit row.
+ */
+export function buildClockPositionEdit(args: {
+  currentPositionId: string | null
+  nextPositionId: string | null
+}): ClockPositionEdit {
+  const current = args.currentPositionId ?? null
+  const next = args.nextPositionId ?? null
+  if (current === next) return { positionId: current, changed: false, audit: null }
+  return {
+    positionId: next,
+    changed: true,
+    audit: { field: 'positionId', oldValue: current ?? '', newValue: next ?? '' },
+  }
+}

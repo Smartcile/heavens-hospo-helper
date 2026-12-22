@@ -93,10 +93,18 @@ export async function GET(req: NextRequest) {
 
   const sessions = await prisma.timeClock.findMany({
     where,
-    include: { staff: staffSelect },
+    include: {
+      staff: staffSelect,
+      // The clock's own paid role (#580) — the ROLE column must not infer it
+      // from the staff member's first position once per-clock roles exist.
+      position: { select: { id: true, name: true } },
+    },
     orderBy: { clockIn: 'desc' },
     take: Math.min(limit, 2000),
   })
+
+  // Role selection on manual create (+ ADD CLOCK) stays roster-resolved (#580:
+  // no role picker) — `resolveClockPosition` above remains the only source.
 
   // Advisory roster warning (#542) — only for the Clocks list (not the
   // active-only calendar lookup or the deleted-history view). Enrichment is

@@ -12,6 +12,7 @@ import {
   buildClockTransferWrites,
   clockSessionDateKey,
   evaluateClockTransfer,
+  isClockPositionAvailableAtVenue,
   isLiveStaffSharePair,
 } from '@/lib/clock-transfer'
 
@@ -31,9 +32,12 @@ function isUniqueConstraintError(error: unknown): boolean {
   )
 }
 
-// POST { toVenueId, reason? } — move a completed clock session to a linked
-// venue in place (#542). Zero schema change: the move and its audit rows are
-// written in one transaction as existing `TimeClockEdit` rows.
+// POST { toVenueId, positionId?, reason? } — move a completed clock session to
+// a linked venue in place (#542). Zero schema change: the move and its audit
+// rows are written in one transaction as existing `TimeClockEdit` rows. An
+// optional `positionId` (string | null) overrides the destination roster role
+// (#580); omitted means keep auto-resolving it. SwiftPOS vendor identity and
+// the SwiftPOS location snapshot are never touched.
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -43,12 +47,32 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const body = (await req.json().catch(() => null)) as {
     toVenueId?: unknown
     reason?: unknown
+    positionId?: unknown
   } | null
   const toVenueId = typeof body?.toVenueId === 'string' ? body.toVenueId.trim() : ''
   if (!toVenueId) {
     return NextResponse.json({ error: 'TRANSFER VENUE IS REQUIRED' }, { status: 400 })
   }
   const reason = typeof body?.reason === 'string' ? body.reason.trim() || null : null
+  const hasPositionSelection = Boolean(
+    body &&
+      typeof body === 'object' &&
+      Object.prototype.hasOwnProperty.call(body, 'positionId') &&
+      body.positionId !== undefined,
+  )
+  let explicitPositionId: string | null | undefined
+  if (hasPositionSelection) {
+    if (body?.positionId === null) {
+      explicitPositionId = null
+    } else if (typeof body?.positionId === 'string') {
+      explicitPositionId = body.positionId.trim() || null
+    } else {
+      return NextResponse.json(
+        { error: 'INVALID ROLE SELECTION', code: 'INVALID_POSITION' },
+        { status: 400 },
+      )
+    }
+  }
 
   const existing = await prisma.timeClock.findUnique({
     where: { id: params.id },
@@ -168,13 +192,37 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     return NextResponse.json({ error: blocker.message, code: blocker.code }, { status: 409 })
   }
 
-  // Re-resolve the destination role from the destination venue's roster; no
+  // An explicit role choice must be an active, non-deleted position owned by
+  // the destination venue (never trust the client). Without one, keep
+  // re-resolving the destination role from the destination venue's roster — no
   // shift for that day falls back to no position (base rate).
-  const nextPositionId = await resolveClockPosition(
-    existing.staffId,
-    toVenueId,
-    existing.clockIn,
-  )
+  let nextPositionId: string | null
+  if (hasPositionSelection) {
+    if (explicitPositionId) {
+      const position = await prisma.position.findUnique({
+        where: { id: explicitPositionId },
+        select: { id: true, venueId: true, isActive: true, deletedAt: true },
+      })
+      if (!isClockPositionAvailableAtVenue(position, toVenueId)) {
+        return NextResponse.json(
+          {
+            error: 'SELECTED ROLE IS NOT AVAILABLE AT THE DESTINATION VENUE',
+            code: 'POSITION_NOT_AVAILABLE_AT_VENUE',
+          },
+          { status: 400 },
+        )
+      }
+      nextPositionId = explicitPositionId
+    } else {
+      nextPositionId = null
+    }
+  } else {
+    nextPositionId = await resolveClockPosition(
+      existing.staffId,
+      toVenueId,
+      existing.clockIn,
+    )
+  }
   const writes = buildClockTransferWrites({
     clock: {
       venueId: existing.venueId,

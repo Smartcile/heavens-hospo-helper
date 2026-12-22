@@ -9,6 +9,7 @@ import {
   resolveClockLocation,
   resolveScopedClockLocation,
   SWIFTPOS_NO_LOCATIONS_CONFIGURED_WARNING,
+  swiftPosLocationOptionsForScope,
   swiftPosLocationWarnings,
 } from '@/lib/swiftpos-venue-locations'
 
@@ -241,5 +242,57 @@ describe('payload normalisers (#483)', () => {
     })
     expect(summary.groups[0].samples[1].source).toBe('live')
     expect(summary.groups[1].verdict).toBe('UNMAPPED')
+  })
+})
+
+describe('swiftPosLocationOptionsForScope (#580)', () => {
+  it('lists lookup locations in numeric order in SINGLE mode when unconfigured', () => {
+    const options = swiftPosLocationOptionsForScope({
+      mode: 'SINGLE',
+      lookupLocations: [
+        { id: '10', name: 'TERRACE' },
+        { id: '2', name: 'UPSTAIRS' },
+        { id: '1', name: 'MAIN BAR' },
+      ],
+    })
+    expect(options).toEqual([
+      { id: '1', name: 'MAIN BAR' },
+      { id: '2', name: 'UPSTAIRS' },
+      { id: '10', name: 'TERRACE' },
+    ])
+  })
+
+  it('restricts SINGLE mode to configured locations when configured', () => {
+    const options = swiftPosLocationOptionsForScope({
+      mode: 'SINGLE',
+      lookupLocations: [
+        { id: '1', name: 'MAIN BAR' },
+        { id: '2', name: 'UPSTAIRS' },
+      ],
+      ownLocations: [{ id: '2', name: '' }],
+    })
+    expect(options).toEqual([{ id: '2', name: 'UPSTAIRS' }])
+  })
+
+  it('lists only uniquely-owned family locations in SHARED mode (never conflicts or unclaimed)', () => {
+    const ownership = buildSwiftPosLocationOwnership([
+      { id: 'venue-a', name: 'EATERY', swiftPosLocationIds: ['1', '3'] },
+      { id: 'venue-b', name: 'EVENTS', swiftPosLocationIds: ['2', '3'] },
+    ])
+    const options = swiftPosLocationOptionsForScope({
+      mode: 'SHARED',
+      lookupLocations: [
+        { id: '1', name: 'MAIN BAR' },
+        { id: '2', name: 'EVENTS BAR' },
+        { id: '3', name: 'SHARED BAR' },
+        { id: '4', name: 'UNCLAIMED' },
+      ],
+      ownership,
+      ownLocations: [{ id: '1', name: 'MAIN BAR' }],
+    })
+    expect(options).toEqual([
+      { id: '1', name: 'MAIN BAR' },
+      { id: '2', name: 'EVENTS BAR' },
+    ])
   })
 })

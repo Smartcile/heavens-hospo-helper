@@ -51,8 +51,11 @@ const VENUES = [
 ]
 
 const POSITIONS = [
-  { id: 'p1', name: 'Barista', hourlyRate: 24 },
-  { id: 'p2', name: 'Bartender', hourlyRate: 30 },
+  { id: 'p1', name: 'Barista', hourlyRate: 24, venueId: 'v1', isActive: true, deletedAt: null },
+  { id: 'p2', name: 'Bartender', hourlyRate: 30, venueId: 'v2', isActive: true, deletedAt: null },
+  { id: 'p3', name: 'Host', hourlyRate: 22, venueId: 'v2', isActive: true, deletedAt: null },
+  { id: 'p4', name: 'Inactive', hourlyRate: 99, venueId: 'v2', isActive: false, deletedAt: null },
+  { id: 'p5', name: 'Deleted', hourlyRate: 98, venueId: 'v2', isActive: true, deletedAt: new Date() },
 ]
 
 function clockRow(over: Record<string, unknown> = {}) {
@@ -112,9 +115,23 @@ beforeEach(() => {
     },
   )
   prisma.position.findMany.mockImplementation(
-    async (args: { where?: { id?: { in?: string[] } } }) => {
-      const ids = args.where?.id?.in ?? []
-      return POSITIONS.filter((position) => ids.includes(position.id))
+    async (args: {
+      where?: {
+        id?: { in?: string[] }
+        venueId?: { in?: string[] }
+        deletedAt?: null
+        isActive?: boolean
+      }
+    }) => {
+      const ids = args.where?.id?.in
+      const venueIds = args.where?.venueId?.in
+      return POSITIONS.filter((position) => {
+        if (ids && !ids.includes(position.id)) return false
+        if (venueIds && !venueIds.includes(position.venueId)) return false
+        if (args.where?.deletedAt === null && position.deletedAt !== null) return false
+        if (args.where?.isActive === true && position.isActive === false) return false
+        return true
+      })
     },
   )
 })
@@ -158,18 +175,92 @@ describe('GET /api/admin/timeclock/transfer-targets', () => {
       select: { id: true, name: true },
     })
     expect(await res.json()).toEqual({
-      current: { positionId: 'p1', positionName: 'Barista', rate: 26 },
+      current: { positionId: 'p1', positionName: 'Barista', rate: 26, held: true },
       targets: [
         // p2 has no StaffPosition row for this person → payroll pays the base
         // rate (25), not the Position default (30).
-        { id: 'v2', name: 'Events', positionId: 'p2', positionName: 'Bartender', rate: 25 },
-        { id: 'v3', name: 'Kitchen', positionId: null, positionName: null, rate: 25 },
+        {
+          id: 'v2',
+          name: 'Events',
+          positionId: 'p2',
+          positionName: 'Bartender',
+          rate: 25,
+          held: false,
+          positions: [
+            { id: 'p2', name: 'Bartender', rate: 25, held: false },
+            { id: 'p3', name: 'Host', rate: 25, held: false },
+          ],
+          baseRate: 25,
+        },
+        {
+          id: 'v3',
+          name: 'Kitchen',
+          positionId: null,
+          positionName: null,
+          rate: 25,
+          held: false,
+          positions: [],
+          baseRate: 25,
+        },
       ],
     })
     expect(resolveClockPosition).toHaveBeenCalledWith('s1', 'v2', clockRow().clockIn)
     expect(resolveClockPosition).toHaveBeenCalledWith('s1', 'v3', clockRow().clockIn)
+    // Only active, non-deleted destination-venue positions are selectable.
     expect(prisma.position.findMany).toHaveBeenCalledWith({
-      where: { id: { in: ['p2'] } },
+      where: { venueId: { in: ['v2', 'v3'] }, deletedAt: null, isActive: true },
+      select: { id: true, name: true, hourlyRate: true, venueId: true },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+    })
+  })
+
+  it('previews selectable role rates with payroll precedence (override → role default → base)', async () => {
+    const mixed = clockRow({
+      staff: {
+        ...clockRow().staff,
+        positions: [
+          { positionId: 'p1', hourlyRate: 26 },
+          { positionId: 'p2', hourlyRate: 35 },
+          { positionId: 'p3', hourlyRate: null },
+        ],
+      },
+    })
+    prisma.timeClock.findUnique.mockResolvedValue(mixed)
+    const res = await GET(get('venueId=v1&clockId=tc1'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    const target = body.targets.find((row: { id: string }) => row.id === 'v2')
+    expect(target).toMatchObject({
+      positionId: 'p2',
+      positionName: 'Bartender',
+      rate: 35,
+      held: true,
+      baseRate: 25,
+    })
+    expect(target.positions).toEqual([
+      { id: 'p2', name: 'Bartender', rate: 35, held: true },
+      // Held with no per-person override → role default (22).
+      { id: 'p3', name: 'Host', rate: 22, held: true },
+    ])
+  })
+
+  it('loads an inactive default roster role for its name/rate preview without listing it as selectable', async () => {
+    resolveClockPosition.mockImplementation(async (_staffId: string, venueId: string) =>
+      venueId === 'v2' ? 'p4' : null,
+    )
+    const res = await GET(get('venueId=v1&clockId=tc1'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    const target = body.targets.find((row: { id: string }) => row.id === 'v2')
+    expect(target).toMatchObject({
+      positionId: 'p4',
+      positionName: 'Inactive',
+      rate: 25,
+      held: false,
+    })
+    expect(target.positions.map((row: { id: string }) => row.id)).toEqual(['p2', 'p3'])
+    expect(prisma.position.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['p4'] } },
       select: { id: true, name: true, hourlyRate: true },
     })
   })
@@ -194,12 +285,34 @@ describe('GET /api/admin/timeclock/transfer-targets', () => {
     expect(res.status).toBe(200)
     expect(canViewHiddenPay).toHaveBeenCalledWith(MANAGER, 'v1')
     expect(await res.json()).toEqual({
-      current: { positionId: 'p1', positionName: 'Barista', rate: 24 },
+      current: { positionId: 'p1', positionName: 'Barista', rate: 24, held: true },
       targets: [
         // StaffPosition override 35 is stripped → the visible role default (30).
-        { id: 'v2', name: 'Events', positionId: 'p2', positionName: 'Bartender', rate: 30 },
+        {
+          id: 'v2',
+          name: 'Events',
+          positionId: 'p2',
+          positionName: 'Bartender',
+          rate: 30,
+          held: true,
+          positions: [
+            { id: 'p2', name: 'Bartender', rate: 30, held: true },
+            // No StaffPosition row + base rate stripped → no visible rate.
+            { id: 'p3', name: 'Host', rate: null, held: false },
+          ],
+          baseRate: null,
+        },
         // No StaffPosition row and the base rate is stripped → no rate.
-        { id: 'v3', name: 'Kitchen', positionId: null, positionName: null, rate: null },
+        {
+          id: 'v3',
+          name: 'Kitchen',
+          positionId: null,
+          positionName: null,
+          rate: null,
+          held: false,
+          positions: [],
+          baseRate: null,
+        },
       ],
     })
   })
@@ -224,10 +337,31 @@ describe('GET /api/admin/timeclock/transfer-targets', () => {
     expect(res.status).toBe(200)
     expect(canViewHiddenPay).toHaveBeenCalledWith(MANAGER, 'v1')
     expect(await res.json()).toEqual({
-      current: { positionId: 'p1', positionName: 'Barista', rate: 26 },
+      current: { positionId: 'p1', positionName: 'Barista', rate: 26, held: true },
       targets: [
-        { id: 'v2', name: 'Events', positionId: 'p2', positionName: 'Bartender', rate: 35 },
-        { id: 'v3', name: 'Kitchen', positionId: null, positionName: null, rate: 25 },
+        {
+          id: 'v2',
+          name: 'Events',
+          positionId: 'p2',
+          positionName: 'Bartender',
+          rate: 35,
+          held: true,
+          positions: [
+            { id: 'p2', name: 'Bartender', rate: 35, held: true },
+            { id: 'p3', name: 'Host', rate: 25, held: false },
+          ],
+          baseRate: 25,
+        },
+        {
+          id: 'v3',
+          name: 'Kitchen',
+          positionId: null,
+          positionName: null,
+          rate: 25,
+          held: false,
+          positions: [],
+          baseRate: 25,
+        },
       ],
     })
   })
@@ -285,7 +419,18 @@ describe('GET /api/admin/timeclock/transfer-targets', () => {
     expect(liveSharedVenueIdsForStaff).not.toHaveBeenCalled()
     expect(await res.json()).toEqual({
       current: null,
-      targets: [{ id: 'v2', name: 'Events', positionId: null, positionName: null, rate: null }],
+      targets: [
+        {
+          id: 'v2',
+          name: 'Events',
+          positionId: null,
+          positionName: null,
+          rate: null,
+          held: false,
+          positions: [],
+          baseRate: null,
+        },
+      ],
     })
   })
 
