@@ -78,6 +78,37 @@ describe('GET /api/admin/timeclock', () => {
     )
   })
 
+  it('selects and returns each clock\'s own position so the ROLE column is per clock (#580)', async () => {
+    const row = {
+      id: 'tc1',
+      venueId: 'v1',
+      staffId: 's1',
+      positionId: 'p9',
+      position: { id: 'p9', name: 'BARTENDER' },
+      source: 'WORKER',
+      deletedAt: null,
+      clockIn: new Date('2026-12-15T19:00:00.000Z'),
+      clockOut: new Date('2026-12-16T03:00:00.000Z'),
+      isActive: false,
+      approvalStatus: 'PENDING',
+      breaksMinutes: 0,
+      staff: { firstName: 'JANE', lastName: 'DOE', workProfile: 'OPERATIONAL', department: null, positions: [] },
+    }
+    prisma.timeClock.findMany.mockResolvedValue([row])
+    const res = await GET(get('/api/admin/timeclock?venueId=v1&active=1'))
+    expect(res.status).toBe(200)
+    expect(prisma.timeClock.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: expect.objectContaining({
+          position: { select: { id: true, name: true } },
+        }),
+      }),
+    )
+    const body = await res.json()
+    expect(body[0].position).toEqual({ id: 'p9', name: 'BARTENDER' })
+    expect(body[0].positionId).toBe('p9')
+  })
+
   it('refuses an admin venue they cannot access', async () => {
     const res = await GET(get('/api/admin/timeclock?venueId=v9'))
     expect(res.status).toBe(403)
@@ -271,6 +302,8 @@ describe('POST /api/admin/timeclock', () => {
     expect(prisma.timeClock.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ venueId: 'v2' }) }),
     )
+    // + ADD CLOCK stays roster-resolved — no role picker (#580).
+    expect(resolveClockPosition).toHaveBeenCalledWith('s2', 'v2', new Date('2026-12-14T09:00:00Z'))
   })
 
   it('rejects a manual clock for an ADMIN_ONLY profile with a 400 (#421)', async () => {

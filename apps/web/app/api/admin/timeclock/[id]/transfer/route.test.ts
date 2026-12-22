@@ -14,6 +14,7 @@ const {
     timeClock: { findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
     timeClockEdit: { create: vi.fn() },
     venue: { findUnique: vi.fn() },
+    position: { findUnique: vi.fn() },
     payPeriod: { findFirst: vi.fn() },
     $transaction: vi.fn(),
   },
@@ -132,6 +133,23 @@ beforeEach(() => {
   prisma.timeClockEdit.create.mockResolvedValue({})
   prisma.venue.findUnique.mockImplementation(
     async ({ where: { id } }: { where: { id: string } }) => VENUES[id] ?? null,
+  )
+  prisma.position.findUnique.mockImplementation(
+    async ({ where: { id } }: { where: { id: string } }) => {
+      if (id === 'p3') {
+        return { id: 'p3', venueId: 'v2', isActive: true, deletedAt: null }
+      }
+      if (id === 'p-deleted') {
+        return { id, venueId: 'v2', isActive: true, deletedAt: new Date() }
+      }
+      if (id === 'p-inactive') {
+        return { id, venueId: 'v2', isActive: false, deletedAt: null }
+      }
+      if (id === 'p-other-venue') {
+        return { id, venueId: 'v1', isActive: true, deletedAt: null }
+      }
+      return null
+    },
   )
   prisma.payPeriod.findFirst.mockResolvedValue(null)
   prisma.$transaction.mockImplementation(
@@ -351,6 +369,76 @@ describe('POST /api/admin/timeclock/[id]/transfer', () => {
       swiftPosLocationId: '9',
       swiftPosLocationName: 'MAIN BAR',
     })
+  })
+
+  it('accepts an explicit destination positionId instead of the roster role, audits it and keeps the SwiftPOS snapshot (#580)', async () => {
+    clockRow = existing({
+      source: 'SWIFTPOS',
+      swiftPosClockId: 'guid-1',
+      swiftPosLocationId: '9',
+      swiftPosLocationName: 'MAIN BAR',
+    })
+    const res = await POST(post({ toVenueId: 'v2', positionId: 'p3' }), params)
+    expect(res.status).toBe(200)
+    expect(resolveClockPosition).not.toHaveBeenCalled()
+    expect(prisma.position.findUnique).toHaveBeenCalledWith({
+      where: { id: 'p3' },
+      select: { id: true, venueId: true, isActive: true, deletedAt: true },
+    })
+    expect(prisma.timeClock.updateMany).toHaveBeenCalledWith({
+      where: { id: 'tc1', venueId: 'v1', deletedAt: null },
+      data: { venueId: 'v2', positionId: 'p3' },
+    })
+    expect(editCalls()).toEqual([
+      { timeClockId: 'tc1', editedById: 'a1', field: 'venueId', oldValue: 'v1', newValue: 'v2' },
+      { timeClockId: 'tc1', editedById: 'a1', field: 'positionId', oldValue: 'p1', newValue: 'p3' },
+    ])
+    const body = await res.json()
+    expect(body).toMatchObject({
+      venueId: 'v2',
+      positionId: 'p3',
+      source: 'SWIFTPOS',
+      swiftPosClockId: 'guid-1',
+      swiftPosLocationId: '9',
+      swiftPosLocationName: 'MAIN BAR',
+    })
+  })
+
+  it('accepts an explicit null positionId to transfer with no role (base rate) (#580)', async () => {
+    const res = await POST(post({ toVenueId: 'v2', positionId: null }), params)
+    expect(res.status).toBe(200)
+    expect(resolveClockPosition).not.toHaveBeenCalled()
+    expect(prisma.timeClock.updateMany).toHaveBeenCalledWith({
+      where: { id: 'tc1', venueId: 'v1', deletedAt: null },
+      data: { venueId: 'v2', positionId: null },
+    })
+    expect(editCalls()).toEqual([
+      { timeClockId: 'tc1', editedById: 'a1', field: 'venueId', oldValue: 'v1', newValue: 'v2' },
+      { timeClockId: 'tc1', editedById: 'a1', field: 'positionId', oldValue: 'p1', newValue: '' },
+    ])
+  })
+
+  it('400s an explicit position that is missing, deleted, inactive or at another venue (#580)', async () => {
+    for (const positionId of ['missing', 'p-deleted', 'p-inactive', 'p-other-venue']) {
+      const res = await POST(post({ toVenueId: 'v2', positionId }), params)
+      expect(res.status).toBe(400)
+      expect(await res.json()).toEqual({
+        error: 'SELECTED ROLE IS NOT AVAILABLE AT THE DESTINATION VENUE',
+        code: 'POSITION_NOT_AVAILABLE_AT_VENUE',
+      })
+    }
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+    expect(resolveClockPosition).not.toHaveBeenCalled()
+  })
+
+  it('400s a non-string positionId selection (#580)', async () => {
+    const res = await POST(post({ toVenueId: 'v2', positionId: 42 }), params)
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({
+      error: 'INVALID ROLE SELECTION',
+      code: 'INVALID_POSITION',
+    })
+    expect(prisma.position.findUnique).not.toHaveBeenCalled()
   })
 
   it('blocks an active or open clock session', async () => {

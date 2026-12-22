@@ -47,18 +47,82 @@ interface RosterWarning {
   scheduled: RosterScheduledShift[]
 }
 
+interface ClockRoleOption {
+  id: string
+  name: string
+  rate: number | null
+  held: boolean
+}
+
 interface TransferTarget {
   id: string
   name: string
   positionId: string | null
   positionName: string | null
   rate: number | null
+  held: boolean
+  positions: ClockRoleOption[]
+  baseRate: number | null
 }
 
 interface TransferPreview {
   positionId: string | null
   positionName: string | null
   rate: number | null
+  held: boolean
+}
+
+interface SwiftPosLocationOption {
+  id: string
+  name: string
+}
+
+interface EditOptions {
+  positions: ClockRoleOption[]
+  baseRate: number | null
+  current: TransferPreview | null
+  swiftPosLocations: SwiftPosLocationOption[]
+}
+
+function normalisePreview(raw: unknown, defaultHeld = true): TransferPreview | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  return {
+    positionId: typeof row.positionId === 'string' ? row.positionId : null,
+    positionName: typeof row.positionName === 'string' ? row.positionName : null,
+    rate: typeof row.rate === 'number' && Number.isFinite(row.rate) ? row.rate : null,
+    held: typeof row.held === 'boolean' ? row.held : defaultHeld,
+  }
+}
+
+function normaliseRoleOptions(raw: unknown): ClockRoleOption[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
+    const row = entry as Record<string, unknown>
+    const id = typeof row.id === 'string' ? row.id : ''
+    const name = typeof row.name === 'string' ? row.name : ''
+    if (!id || !name) return []
+    return [
+      {
+        id,
+        name,
+        rate: typeof row.rate === 'number' && Number.isFinite(row.rate) ? row.rate : null,
+        held: typeof row.held === 'boolean' ? row.held : true,
+      },
+    ]
+  })
+}
+
+function normaliseSwiftPosLocations(raw: unknown): SwiftPosLocationOption[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
+    const row = entry as Record<string, unknown>
+    const id = typeof row.id === 'string' ? row.id : ''
+    if (!id) return []
+    return [{ id, name: typeof row.name === 'string' ? row.name : '' }]
+  })
 }
 
 interface ClockRow {
@@ -66,6 +130,8 @@ interface ClockRow {
   staffId: string
   venueId?: string
   positionId?: string | null
+  /** The clock's own paid role (#580); null/absent on legacy payloads. */
+  position?: { id: string; name: string } | null
   clockIn: string
   clockOut: string | null
   isActive: boolean
@@ -117,6 +183,8 @@ const FIELD_LABELS: Record<string, string> = {
   venueTransferReason: 'TRANSFER REASON',
   positionId: 'POSITION',
   approvalStatus: 'APPROVAL STATUS',
+  swiftPosLocationId: 'SWIFT POS LOCATION',
+  swiftPosLocationName: 'SWIFT POS LOCATION NAME',
 }
 
 function editValue(raw: string | null, label?: string | null): string {
@@ -375,8 +443,24 @@ export function ClocksClient({
   // Create / edit
   const [showCreate, setShowCreate] = useState(false)
   const [editing, setEditing] = useState<ClockRow | null>(null)
-  const [form, setForm] = useState({ staffId: '', clockIn: '', clockOut: '', note: '', breaks: '0' })
+  const [form, setForm] = useState({
+    staffId: '',
+    clockIn: '',
+    clockOut: '',
+    note: '',
+    breaks: '0',
+    positionId: '',
+    swiftPosLocationId: '',
+  })
   const [saving, setSaving] = useState(false)
+  const [editOptions, setEditOptions] = useState<EditOptions>({
+    positions: [],
+    baseRate: null,
+    current: null,
+    swiftPosLocations: [],
+  })
+  const [editOptionsLoading, setEditOptionsLoading] = useState(false)
+  const [editOptionsError, setEditOptionsError] = useState('')
 
   // View edits modal
   const [showEdits, setShowEdits] = useState(false)
@@ -388,6 +472,7 @@ export function ClocksClient({
   const [transferTargets, setTransferTargets] = useState<TransferTarget[]>([])
   const [transferCurrent, setTransferCurrent] = useState<TransferPreview | null>(null)
   const [transferToVenueId, setTransferToVenueId] = useState('')
+  const [transferPositionId, setTransferPositionId] = useState('')
   const [transferReason, setTransferReason] = useState('')
   const [transferLoading, setTransferLoading] = useState(false)
   const [transferSaving, setTransferSaving] = useState(false)
@@ -595,7 +680,7 @@ export function ClocksClient({
   }
 
   function roleOf(s: ClockRow): string {
-    return s.staff.positions[0]?.position.name ?? s.staff.department?.name ?? '—'
+    return s.position?.name ?? s.staff.positions[0]?.position.name ?? s.staff.department?.name ?? '—'
   }
 
   function fmtTime(iso: string | null) {
@@ -625,9 +710,50 @@ export function ClocksClient({
 
   function openCreate() {
     setEditing(null)
-    setForm({ staffId: '', clockIn: '', clockOut: '', note: '', breaks: '0' })
+    setForm({
+      staffId: '',
+      clockIn: '',
+      clockOut: '',
+      note: '',
+      breaks: '0',
+      positionId: '',
+      swiftPosLocationId: '',
+    })
+    setEditOptions({ positions: [], baseRate: null, current: null, swiftPosLocations: [] })
+    setEditOptionsError('')
+    setEditOptionsLoading(false)
     setShowCreate(true)
     setError('')
+  }
+
+  async function loadEditOptions(s: ClockRow) {
+    setEditOptions({ positions: [], baseRate: null, current: null, swiftPosLocations: [] })
+    setEditOptionsError('')
+    setEditOptionsLoading(true)
+    try {
+      const sourceVenueId = s.venueId || venueId
+      const params = new URLSearchParams({ venueId: sourceVenueId, staffId: s.staffId })
+      if (s.positionId) params.set('positionId', s.positionId)
+      const r = await fetch(`/api/admin/timeclock/options?${params}`)
+      const data = await r.json().catch(() => null)
+      if (!r.ok) {
+        setEditOptionsError(data?.error ?? 'COULD NOT LOAD ROLES')
+        return
+      }
+      setEditOptions({
+        positions: normaliseRoleOptions(data?.positions),
+        baseRate:
+          typeof data?.baseRate === 'number' && Number.isFinite(data.baseRate)
+            ? data.baseRate
+            : null,
+        current: normalisePreview(data?.current),
+        swiftPosLocations: normaliseSwiftPosLocations(data?.swiftPosLocations),
+      })
+    } catch {
+      setEditOptionsError('COULD NOT LOAD ROLES')
+    } finally {
+      setEditOptionsLoading(false)
+    }
   }
 
   function openEdit(s: ClockRow) {
@@ -638,9 +764,12 @@ export function ClocksClient({
       clockOut: s.clockOut ? new Date(s.clockOut).toISOString().slice(0, 16) : '',
       note: s.note ?? '',
       breaks: String(s.breaksMinutes ?? 0),
+      positionId: s.positionId ?? '',
+      swiftPosLocationId: s.swiftPosLocationId ?? '',
     })
     setShowCreate(false)
     setError('')
+    void loadEditOptions(s)
   }
 
   async function handleSave() {
@@ -648,6 +777,13 @@ export function ClocksClient({
     setSaving(true); setError('')
     const url = editing ? `/api/admin/timeclock/${editing.id}` : '/api/admin/timeclock'
     const method = editing ? 'PUT' : 'POST'
+    const currentPositionId = editing?.positionId ?? null
+    const nextPositionId = form.positionId || null
+    const positionChanged = Boolean(editing) && nextPositionId !== currentPositionId
+    const currentLocationId = editing?.swiftPosLocationId ?? null
+    const nextLocationId = editing?.source === 'SWIFTPOS' ? form.swiftPosLocationId || null : null
+    const locationChanged =
+      Boolean(editing) && editing?.source === 'SWIFTPOS' && nextLocationId !== currentLocationId
     const r = await fetch(url, {
       method,
       headers: { 'Content-Type': 'application/json' },
@@ -657,6 +793,8 @@ export function ClocksClient({
         clockOut: form.clockOut ? new Date(form.clockOut).toISOString() : null,
         note: form.note || null,
         breaksMinutes: Number(form.breaks) || 0,
+        ...(positionChanged ? { positionId: nextPositionId } : {}),
+        ...(locationChanged ? { swiftPosLocationId: nextLocationId } : {}),
       }),
     })
     setSaving(false)
@@ -701,6 +839,7 @@ export function ClocksClient({
     setTransferTargets([])
     setTransferCurrent(null)
     setTransferToVenueId('')
+    setTransferPositionId('')
     setTransferReason('')
     setTransferError('')
     setTransferLoading(true)
@@ -732,26 +871,18 @@ export function ClocksClient({
             positionName: typeof row.positionName === 'string' ? row.positionName : null,
             rate:
               typeof row.rate === 'number' && Number.isFinite(row.rate) ? row.rate : null,
+            held: typeof row.held === 'boolean' ? row.held : true,
+            positions: normaliseRoleOptions(row.positions),
+            baseRate:
+              typeof row.baseRate === 'number' && Number.isFinite(row.baseRate)
+                ? row.baseRate
+                : null,
           },
         ]
       })
-      const currentRaw =
-        data && !Array.isArray(data) && data.current && typeof data.current === 'object'
-          ? (data.current as Record<string, unknown>)
-          : null
       setTransferTargets(targets)
       setTransferCurrent(
-        currentRaw
-          ? {
-              positionId: typeof currentRaw.positionId === 'string' ? currentRaw.positionId : null,
-              positionName:
-                typeof currentRaw.positionName === 'string' ? currentRaw.positionName : null,
-              rate:
-                typeof currentRaw.rate === 'number' && Number.isFinite(currentRaw.rate)
-                  ? currentRaw.rate
-                  : null,
-            }
-          : null,
+        data && !Array.isArray(data) ? normalisePreview(data.current) : null,
       )
     } catch {
       setTransferError('COULD NOT LOAD LINKED VENUES')
@@ -765,10 +896,17 @@ export function ClocksClient({
     setTransferTargets([])
     setTransferCurrent(null)
     setTransferToVenueId('')
+    setTransferPositionId('')
     setTransferReason('')
     setTransferError('')
     setTransferLoading(false)
     setTransferSaving(false)
+  }
+
+  function onTransferVenueChange(nextVenueId: string) {
+    setTransferToVenueId(nextVenueId)
+    const target = transferTargets.find((entry) => entry.id === nextVenueId) ?? null
+    setTransferPositionId(target?.positionId ?? '')
   }
 
   async function handleTransfer() {
@@ -779,11 +917,16 @@ export function ClocksClient({
     setTransferSaving(true)
     setTransferError('')
     try {
+      const selectedTarget = transferTargets.find((entry) => entry.id === transferToVenueId) ?? null
+      const defaultPositionId = selectedTarget?.positionId ?? null
+      const chosenPositionId = transferPositionId || null
+      const positionChanged = chosenPositionId !== defaultPositionId
       const r = await fetch(`/api/admin/timeclock/${transferRow.id}/transfer`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           toVenueId: transferToVenueId,
+          ...(positionChanged ? { positionId: chosenPositionId } : {}),
           reason: transferReason.trim() || null,
         }),
       })
@@ -809,6 +952,127 @@ export function ClocksClient({
   const totalWorkedMinutes = visibleSessions.reduce((s, x) => s + workedMinutes(x), 0)
   const selectedTransferTarget =
     transferTargets.find((target) => target.id === transferToVenueId) ?? null
+  const transferRoleOptions = useMemo(() => {
+    if (!selectedTransferTarget) return []
+    const options = [
+      { value: '', label: 'NO ROLE (BASE RATE)' },
+      ...selectedTransferTarget.positions.map((position) => ({
+        value: position.id,
+        label: position.name,
+      })),
+    ]
+    const defaultId = selectedTransferTarget.positionId
+    if (
+      defaultId &&
+      !selectedTransferTarget.positions.some((position) => position.id === defaultId)
+    ) {
+      options.push({
+        value: defaultId,
+        label: selectedTransferTarget.positionName ?? `ROLE ${defaultId}`,
+      })
+    }
+    return options
+  }, [selectedTransferTarget])
+  const transferPreview: TransferPreview | null = (() => {
+    if (!selectedTransferTarget) return null
+    if (!transferPositionId) {
+      return {
+        positionId: null,
+        positionName: null,
+        rate: selectedTransferTarget.baseRate,
+        held: false,
+      }
+    }
+    const option = selectedTransferTarget.positions.find(
+      (position) => position.id === transferPositionId,
+    )
+    if (option) {
+      return {
+        positionId: option.id,
+        positionName: option.name,
+        rate: option.rate,
+        held: option.held,
+      }
+    }
+    if (transferPositionId === selectedTransferTarget.positionId) {
+      return {
+        positionId: selectedTransferTarget.positionId,
+        positionName: selectedTransferTarget.positionName,
+        rate: selectedTransferTarget.rate,
+        held: selectedTransferTarget.held,
+      }
+    }
+    return { positionId: transferPositionId, positionName: null, rate: null, held: true }
+  })()
+  const editRoleOptions = useMemo(() => {
+    const options = [
+      { value: '', label: 'NO ROLE (BASE RATE)' },
+      ...editOptions.positions.map((position) => ({
+        value: position.id,
+        label: position.name,
+      })),
+    ]
+    if (
+      editing &&
+      form.positionId &&
+      !editOptions.positions.some((position) => position.id === form.positionId)
+    ) {
+      options.push({
+        value: form.positionId,
+        label: editing.position?.name ?? `ROLE ${form.positionId}`,
+      })
+    }
+    return options
+  }, [editOptions.positions, editing, form.positionId])
+  const editLocationOptions = useMemo(() => {
+    const options = [
+      { value: '', label: 'NO SWIFT POS LOCATION' },
+      ...editOptions.swiftPosLocations.map((location) => ({
+        value: location.id,
+        label: location.name || `LOCATION ${location.id}`,
+      })),
+    ]
+    if (
+      editing &&
+      form.swiftPosLocationId &&
+      !editOptions.swiftPosLocations.some(
+        (location) => location.id === form.swiftPosLocationId,
+      )
+    ) {
+      options.push({
+        value: form.swiftPosLocationId,
+        label: editing.swiftPosLocationName || `LOCATION ${editing.swiftPosLocationId}`,
+      })
+    }
+    return options
+  }, [editOptions.swiftPosLocations, editing, form.swiftPosLocationId])
+  const editRolePreview: TransferPreview | null = (() => {
+    if (!editing) return null
+    if (!form.positionId) {
+      return { positionId: null, positionName: null, rate: editOptions.baseRate, held: false }
+    }
+    const option = editOptions.positions.find((position) => position.id === form.positionId)
+    if (option) {
+      return {
+        positionId: option.id,
+        positionName: option.name,
+        rate: option.rate,
+        held: option.held,
+      }
+    }
+    if (editOptions.current && editOptions.current.positionId === form.positionId) {
+      return editOptions.current
+    }
+    if (form.positionId === (editing.positionId ?? '') && editing.position) {
+      return {
+        positionId: form.positionId,
+        positionName: editing.position.name,
+        rate: null,
+        held: true,
+      }
+    }
+    return null
+  })()
 
   function renderSessionRow(s: ClockRow) {
     const badge = rosterBadge(s.rosterWarning)
@@ -1425,6 +1689,47 @@ export function ClocksClient({
                 onChange={(e) => setForm({ ...form, staffId: e.target.value })}
                 options={[{ value: '', label: 'SELECT STAFF' }, ...staff.map(s => ({ value: s.id, label: `${s.firstName} ${s.lastName}` }))]} />
             )}
+            {editing && (
+              <div className="border border-grey-mid p-2 space-y-2">
+                <Select
+                  label="Role"
+                  aria-label="Role"
+                  value={form.positionId}
+                  onChange={(e) => setForm({ ...form, positionId: e.target.value })}
+                  options={editRoleOptions}
+                />
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  ROLE: <span className="text-white">{editRolePreview?.positionName ?? 'NO ROLE'}</span> · RATE: <span className="text-white">{money(editRolePreview?.rate ?? null)}</span>
+                </p>
+                {editRolePreview && editRolePreview.positionId && editRolePreview.held === false && (
+                  <p className="font-mono text-2xs uppercase text-warning">
+                    PAYS BASE RATE — THIS STAFF MEMBER DOES NOT HOLD {editRolePreview.positionName ?? 'THIS ROLE'}.
+                  </p>
+                )}
+                {editOptionsLoading && (
+                  <p className="font-mono text-2xs uppercase text-grey-light loading-cursor">
+                    LOADING ROLE OPTIONS
+                  </p>
+                )}
+                {!editOptionsLoading && editOptionsError && (
+                  <p className="font-mono text-2xs uppercase text-warning">{editOptionsError}</p>
+                )}
+                {editing.source === 'SWIFTPOS' && (
+                  <>
+                    <Select
+                      label="SwiftPOS Location"
+                      aria-label="SwiftPOS Location"
+                      value={form.swiftPosLocationId}
+                      onChange={(e) => setForm({ ...form, swiftPosLocationId: e.target.value })}
+                      options={editLocationOptions}
+                    />
+                    <p className="font-mono text-2xs uppercase text-grey-light">
+                      SWIFT POS LOCATION SNAPSHOT — NOT WRITTEN TO SWIFT POS; CHANGING IT DOES NOT MOVE THE PAID VENUE.
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <Input label="Clock In" type="datetime-local" value={form.clockIn} onChange={(e) => setForm({ ...form, clockIn: e.target.value })} />
               <Input label="Clock Out (optional)" type="datetime-local" value={form.clockOut} onChange={(e) => setForm({ ...form, clockOut: e.target.value })} />
@@ -1432,9 +1737,16 @@ export function ClocksClient({
             <div className="grid grid-cols-2 gap-3">
               <Input label="Breaks (minutes)" type="number" min="0" value={form.breaks} onChange={(e) => setForm({ ...form, breaks: e.target.value })} />
               <div className="flex items-end pb-1">
-                <p className="font-mono text-xs text-grey-light">RATE: {money(staff.find(s => s.id === form.staffId)?.hourlyRate ?? null)}</p>
+                <p className="font-mono text-xs text-grey-light">
+                  RATE: {editing ? money(editRolePreview?.rate ?? null) : money(staff.find(s => s.id === form.staffId)?.hourlyRate ?? null)}
+                </p>
               </div>
             </div>
+            {editing && (
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                CLOSED OR PAID PAY PERIODS CANNOT BE EDITED.
+              </p>
+            )}
             <Input label="Note (optional)" value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder="e.g. LATE START" />
             {error && <p className="font-mono text-xs text-danger">{error}</p>}
             <div className="flex gap-2 pt-2">
@@ -1497,15 +1809,27 @@ export function ClocksClient({
             {transferLoading ? (
               <p className="font-mono text-xs uppercase text-grey-light loading-cursor">LOADING LINKED VENUES</p>
             ) : (
-              <Select
-                label="Destination Venue"
-                value={transferToVenueId}
-                onChange={(e) => setTransferToVenueId(e.target.value)}
-                options={[
-                  { value: '', label: 'SELECT LINKED VENUE' },
-                  ...transferTargets.map((target) => ({ value: target.id, label: target.name })),
-                ]}
-              />
+              <>
+                <Select
+                  label="Destination Venue"
+                  aria-label="Destination Venue"
+                  value={transferToVenueId}
+                  onChange={(e) => onTransferVenueChange(e.target.value)}
+                  options={[
+                    { value: '', label: 'SELECT LINKED VENUE' },
+                    ...transferTargets.map((target) => ({ value: target.id, label: target.name })),
+                  ]}
+                />
+                {selectedTransferTarget && (
+                  <Select
+                    label="Role"
+                    aria-label="Role"
+                    value={transferPositionId}
+                    onChange={(e) => setTransferPositionId(e.target.value)}
+                    options={transferRoleOptions}
+                  />
+                )}
+              </>
             )}
             {!transferLoading && !transferError && transferTargets.length === 0 && (
               <p className="font-mono text-xs uppercase text-grey-light">
@@ -1515,13 +1839,18 @@ export function ClocksClient({
             {selectedTransferTarget && (
               <div className="border border-grey-mid p-2 space-y-1 font-mono text-xs uppercase">
                 <p className="text-grey-light">
-                  ROLE: <span className="text-white">{transferCurrent?.positionName ?? 'NO ROLE'}</span> → <span className="text-white">{selectedTransferTarget.positionName ?? 'NO ROLE'}</span>
+                  ROLE: <span className="text-white">{transferCurrent?.positionName ?? 'NO ROLE'}</span> → <span className="text-white">{transferPreview?.positionName ?? 'NO ROLE'}</span>
                 </p>
                 <p className="text-grey-light">
-                  RATE: <span className="text-white">{money(transferCurrent?.rate ?? null)}</span> → <span className="text-white">{money(selectedTransferTarget.rate)}</span>
+                  RATE: <span className="text-white">{money(transferCurrent?.rate ?? null)}</span> → <span className="text-white">{money(transferPreview?.rate ?? null)}</span>
                 </p>
+                {transferPreview && transferPreview.positionId && transferPreview.held === false && (
+                  <p className="font-mono text-2xs uppercase text-warning">
+                    PAYS BASE RATE — THIS STAFF MEMBER DOES NOT HOLD {transferPreview.positionName ?? 'THIS ROLE'}.
+                  </p>
+                )}
                 <p className="font-mono text-2xs uppercase text-grey-light">
-                  THE DESTINATION ROLE IS RE-RESOLVED FROM THE DESTINATION ROSTER.
+                  DEFAULTS TO THE DESTINATION ROSTER ROLE — CHANGE THE ROLE TO ADJUST PAY BEFORE PAYROLL. SWIFT POS LOCATION STAYS THE SOURCE SNAPSHOT; EDIT IT ON THE CLOCK AFTER TRANSFER.
                 </p>
               </div>
             )}

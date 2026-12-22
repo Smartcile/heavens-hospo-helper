@@ -321,6 +321,79 @@ export function formatSwiftPosLocationConflictError(
   return `SWIFT POS LOCATION CONFLICT — ${parts.join('; ')}`
 }
 
+// ── Clock SwiftPOS location options (#580) ─────────────────────────────
+
+export interface SwiftPosLocationOption {
+  id: string
+  name: string
+}
+
+/**
+ * SwiftPOS locations a clock at this venue can be stamped with, in numeric id
+ * order. SHARED mode lists live-family locations claimed by exactly one venue
+ * (conflicts and unclaimed locations are never offered); SINGLE mode honours
+ * configured locations, or every cached lookup when unconfigured (legacy).
+ */
+export function swiftPosLocationOptionsForScope(args: {
+  mode: SwiftPosLocationMode
+  lookupLocations?: readonly SwiftPosLocationLabel[]
+  ownership?: SwiftPosLocationOwnership
+  ownLocations?: readonly SwiftPosLocationLabel[]
+}): SwiftPosLocationOption[] {
+  const options = new Map<string, SwiftPosLocationOption>()
+  const add = (rawId: unknown, rawName: unknown) => {
+    const key = numericLocationKey(rawId)
+    if (!key) return
+    const name = typeof rawName === 'string' ? rawName.trim() : ''
+    const existing = options.get(key)
+    if (!existing) {
+      options.set(key, { id: key, name })
+      return
+    }
+    if (!existing.name && name) existing.name = name
+  }
+
+  const ownership = args.ownership
+  const conflicts = new Set((ownership?.conflicts ?? []).map((conflict) => conflict.locationKey))
+  const configuredKeys =
+    args.mode === 'SINGLE'
+      ? new Set(
+          (args.ownLocations ?? [])
+            .map((option) => numericLocationKey(option.id))
+            .filter(Boolean),
+        )
+      : null
+  const allowed = (key: string): boolean => {
+    if (args.mode === 'SHARED') {
+      if (conflicts.has(key)) return false
+      return Boolean(ownership?.byLocation.has(key))
+    }
+    if (configuredKeys && configuredKeys.size > 0) return configuredKeys.has(key)
+    return true
+  }
+
+  for (const label of args.lookupLocations ?? []) {
+    const key = numericLocationKey(label?.id)
+    if (!key || !allowed(key)) continue
+    add(key, label.name)
+  }
+  for (const label of args.ownLocations ?? []) {
+    const key = numericLocationKey(label?.id)
+    if (!key || !allowed(key)) continue
+    add(key, label.name)
+  }
+  if (ownership) {
+    for (const key of ownership.byLocation.keys()) {
+      if (!allowed(key) || options.has(key)) continue
+      options.set(key, { id: key, name: '' })
+    }
+  }
+  return [...options.values()].sort((a, b) => {
+    if (/^\d+$/.test(a.id) && /^\d+$/.test(b.id)) return Number(a.id) - Number(b.id)
+    return a.id.localeCompare(b.id)
+  })
+}
+
 // ── Client-safe payload normalisers (older/cached payloads tolerated) ──────
 
 function isRecord(value: unknown): value is Record<string, unknown> {

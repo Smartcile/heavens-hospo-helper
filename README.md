@@ -502,14 +502,28 @@ Completed clocks can be **TRANSFERRED** to another linked venue with `team.clock
 (a live shared-SwiftPOS-family link or a live staff-sharing pair for that person; a
 SwiftPOS receiver only needs its master sharing gate on and the source link — its own
 SWIFTPOS switch is outbound-only and not required to receive; the
-manager needs access and the grant at both venues). The destination role is re-resolved
-from that venue's roster/rates, APPROVED/REJECTED sessions reset to PENDING for the
-destination manager to re-approve, inactive/deleted destinations, no staff access,
-duplicate SwiftPOS keys, closed/paid pay periods, ADMIN_ONLY/deleted staff and
-cross-family SwiftPOS moves are blocked with clear 409s, and the move is audited in VIEW
-EDITS as VENUE / POSITION / APPROVAL STATUS / TRANSFER REASON rows (SwiftPOS location
-snapshot and staff, times, breaks, notes and vendor id stay unchanged; transfer back is
-a second audited transfer). Each row also shows an advisory roster comparison against
+manager needs access and the grant at both venues). The Role select defaults to the
+destination role re-resolved from that venue's roster/rates and can be overridden with
+any active destination role (old and new role/rates are previewed with hidden pay
+stripped, and a role the person does not hold warns **PAYS BASE RATE**),
+APPROVED/REJECTED sessions reset to PENDING for the destination manager to re-approve,
+inactive/deleted destinations, no staff access, duplicate SwiftPOS keys, closed/paid pay
+periods, ADMIN_ONLY/deleted staff and cross-family SwiftPOS moves are blocked with clear
+409s, and the move is audited in VIEW EDITS as VENUE / POSITION / APPROVAL STATUS /
+TRANSFER REASON rows (SwiftPOS location snapshot and staff, times, breaks, notes and
+vendor id stay unchanged; transfer back is a second audited transfer).
+
+Before payroll, **EDIT CLOCK** (`team.clocks.manual`) can also change a clock's **ROLE**
+(any active position at the clock's venue, same rate preview and **PAYS BASE RATE**
+warning, approval status kept, audited as a POSITION row) and, on SwiftPOS clocks, its
+**SwiftPOS location snapshot** (audited SWIFT POS LOCATION / SWIFT POS LOCATION NAME
+rows; it never changes the paid venue, source or SwiftPOS clock id and is never written
+to SwiftPOS — another shared-family venue's location is refused 409 if that venue
+already has the same SwiftPOS clock key, and the audited edit makes re-import skip the
+clock). Closed/paid pay periods block every clock edit — times, breaks, note, role and
+SwiftPOS location — with 409 PAY PERIOD CLOSED; **+ ADD CLOCK** stays roster-resolved.
+The ROLE column shows the clock's own role (falling back to the staff member's first
+role). Each row also shows an advisory roster comparison against
 PUBLISHED shifts at this venue and its linked venues (never blocking clock-in, approval
 or edits, ADMIN_ONLY suppressed, ±30-minute grace): **NOT ROSTERED**,
 **SCHEDULED AT <VENUE>** or **OUTSIDE ROSTERED HOURS** badge, a `ROSTERED: ...` line of

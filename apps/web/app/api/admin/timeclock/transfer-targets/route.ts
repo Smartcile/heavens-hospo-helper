@@ -9,46 +9,39 @@ import { resolveClockPosition } from '@/lib/clock-position.server'
 import { liveSharedVenueIdsForStaff } from '@/lib/staff-venues.server'
 import { liveSharedSwiftPosFamilyVenueIds } from '@/lib/clock-transfer.server'
 import { staffShareLinkedVenueIds } from '@/lib/clock-transfer'
-import { resolveStaffRate } from '@/lib/staff-rate'
+import {
+  previewBaseRate,
+  previewClockRole,
+  roleOptionsForPositions,
+  type ClockRoleOption,
+  type ClockRolePreview,
+  type StaffPositionRateRow,
+} from '@/lib/clock-rate'
 import { isPayHiddenFromViewer, stripStaffPayFields } from '@/lib/pay-visibility'
 import { canViewHiddenPay } from '@/lib/pay-visibility.server'
 
-interface StaffPositionRow {
-  positionId: string
-  hourlyRate: number | null
-}
-
-function previewForPosition(args: {
+interface TransferTargetResponse {
+  id: string
+  name: string
   positionId: string | null
   positionName: string | null
-  positionRate: number | null
-  staffPositions: readonly StaffPositionRow[]
-  staffRate: number | null
-}) {
-  // Mirror payroll's `rateForPosition`: only a position the staff member holds
-  // as a StaffPosition row resolves a role rate (override → role default →
-  // base). Without that row payroll pays the session at the base rate — even
-  // when the Position itself has a default hourlyRate.
-  const staffPosition = args.positionId
-    ? args.staffPositions.find((row) => row.positionId === args.positionId)
-    : undefined
-  const rate = staffPosition
-    ? resolveStaffRate({
-        staffPositionRate: staffPosition.hourlyRate,
-        positionRate: args.positionRate,
-        staffRate: args.staffRate,
-      })
-    : resolveStaffRate({ staffRate: args.staffRate })
-  return {
-    positionId: args.positionId ?? null,
-    positionName: args.positionName ?? null,
-    rate,
-  }
+  rate: number | null
+  held: boolean
+  positions: ClockRoleOption[]
+  baseRate: number | null
+}
+
+const EMPTY_PREVIEW: ClockRolePreview = {
+  positionId: null,
+  positionName: null,
+  rate: null,
+  held: false,
 }
 
 // GET ?venueId=&clockId= — live linked destination venues a clock session can
-// transfer to, plus the destination roster role/rate preview for the modal
-// (#542). Guarded by team.clocks.view; venue-scoped like the Clocks list, but
+// transfer to, plus the destination roster role/rate preview and the active
+// destination roles the modal can pick from (#542/#580). Guarded by
+// team.clocks.view; venue-scoped like the Clocks list, but
 // no targets/previews are returned without the source team.clocks.transfer
 // grant (the POST requires it at both venues). With no clockId the
 // staff-dependent staff-sharing link cannot be evaluated, so only
@@ -136,14 +129,8 @@ export async function GET(req: NextRequest) {
   )
   const allowedVenues = grantChecks.filter((entry) => entry.allowed).map((entry) => entry.venue)
 
-  let current: ReturnType<typeof previewForPosition> | null = null
-  const targets: Array<{
-    id: string
-    name: string
-    positionId: string | null
-    positionName: string | null
-    rate: number | null
-  }> = []
+  let current: ClockRolePreview | null = null
+  const targets: TransferTargetResponse[] = []
 
   if (clock && staff) {
     const canSeeHiddenPay = await canViewHiddenPay(session, venueId)
@@ -151,15 +138,16 @@ export async function GET(req: NextRequest) {
       staff,
       isPayHiddenFromViewer(staff.payHidden === true, canSeeHiddenPay),
     )
-    const staffPositions: StaffPositionRow[] = Array.isArray(visibleStaff.positions)
+    const staffPositions: StaffPositionRateRow[] = Array.isArray(visibleStaff.positions)
       ? visibleStaff.positions
       : []
-    current = previewForPosition({
+    const staffRate = visibleStaff.hourlyRate ?? null
+    current = previewClockRole({
       positionId: clock.positionId ?? null,
       positionName: clock.position?.name ?? null,
       positionRate: clock.position?.hourlyRate ?? null,
       staffPositions,
-      staffRate: visibleStaff.hourlyRate ?? null,
+      staffRate,
     })
 
     const resolved = await Promise.all(
@@ -168,35 +156,74 @@ export async function GET(req: NextRequest) {
         positionId: await resolveClockPosition(staff.id, venue.id, clock.clockIn),
       })),
     )
-    const positionIds = [
+
+    // Selectable roles: every active, non-deleted position at each destination
+    // venue (#580). The auto-resolved roster role stays the default; its
+    // Position row is loaded too so the default preview has a name/rate even
+    // when it is no longer active.
+    const venueIds = allowedVenues.map((venue) => venue.id)
+    const activePositions =
+      venueIds.length > 0
+        ? await prisma.position.findMany({
+            where: { venueId: { in: venueIds }, deletedAt: null, isActive: true },
+            select: { id: true, name: true, hourlyRate: true, venueId: true },
+            orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+          })
+        : []
+    const activeList = (Array.isArray(activePositions) ? activePositions : []) as Array<{
+      id: string
+      name: string
+      hourlyRate: number | null
+      venueId: string
+    }>
+    const activeById = new Map(activeList.map((position) => [position.id, position]))
+    const missingDefaultIds = [
       ...new Set(
         resolved
           .map((entry) => entry.positionId)
-          .filter((id): id is string => typeof id === 'string' && id !== ''),
+          .filter(
+            (id): id is string => typeof id === 'string' && id !== '' && !activeById.has(id),
+          ),
       ),
     ]
-    const positions =
-      positionIds.length > 0
+    const defaultPositions =
+      missingDefaultIds.length > 0
         ? await prisma.position.findMany({
-            where: { id: { in: positionIds } },
+            where: { id: { in: missingDefaultIds } },
             select: { id: true, name: true, hourlyRate: true },
           })
         : []
     const positionById = new Map(
-      (Array.isArray(positions) ? positions : []).map((position) => [position.id, position]),
+      [
+        ...activeList,
+        ...(Array.isArray(defaultPositions) ? defaultPositions : []),
+      ].map((position) => [position.id, position]),
     )
+    const rolesByVenue = new Map<string, typeof activeList>()
+    for (const position of activeList) {
+      const list = rolesByVenue.get(position.venueId) ?? []
+      list.push(position)
+      rolesByVenue.set(position.venueId, list)
+    }
+    const baseRate = previewBaseRate({ staffPositions, staffRate })
     for (const entry of resolved) {
       const position = entry.positionId ? positionById.get(entry.positionId) ?? null : null
       targets.push({
         id: entry.venue.id,
         name: entry.venue.name,
-        ...previewForPosition({
+        ...previewClockRole({
           positionId: entry.positionId,
           positionName: position?.name ?? null,
           positionRate: position?.hourlyRate ?? null,
           staffPositions,
-          staffRate: visibleStaff.hourlyRate ?? null,
+          staffRate,
         }),
+        positions: roleOptionsForPositions({
+          positions: rolesByVenue.get(entry.venue.id) ?? [],
+          staffPositions,
+          staffRate,
+        }),
+        baseRate,
       })
     }
   } else {
@@ -204,9 +231,9 @@ export async function GET(req: NextRequest) {
       targets.push({
         id: venue.id,
         name: venue.name,
-        positionId: null,
-        positionName: null,
-        rate: null,
+        ...EMPTY_PREVIEW,
+        positions: [],
+        baseRate: null,
       })
     }
   }
