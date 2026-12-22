@@ -1,5 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest'
 import {
+  createGiftCardsFromSwiftPos,
   deleteGiftCards,
   giftCardNumberForYear,
   issuePremade,
@@ -10,6 +11,7 @@ import {
   reconcileGiftCardsWithSwiftPos,
   replaceGiftCard,
 } from './gift-cards'
+import { syncGiftCardMembership } from './customer-memberships.server'
 
 vi.mock('./gift-card-issue', () => ({
   issueGiftCardPdf: vi.fn(async ({ number }: { number: string }) => `/tmp/Gift Card - ${number}.pdf`),
@@ -24,6 +26,7 @@ const mocks = vi.hoisted(() => ({
     giftCard: {
       findFirst: vi.fn(),
       findMany: vi.fn(),
+      create: vi.fn(),
       createMany: vi.fn(),
       updateMany: vi.fn(),
     },
@@ -41,6 +44,10 @@ beforeEach(() => {
   mocks.prisma.venue.findUnique.mockResolvedValue({ timezone: 'UTC' })
   mocks.prisma.giftCard.findFirst.mockResolvedValue(null)
   mocks.prisma.giftCard.findMany.mockResolvedValue([])
+  mocks.prisma.giftCard.create.mockImplementation(async ({ data }: { data: { number: string } }) => ({
+    id: `id-${data.number}`,
+    number: data.number,
+  }))
   mocks.prisma.giftCard.createMany.mockResolvedValue({ count: 1 })
   mocks.prisma.giftCard.updateMany.mockResolvedValue({ count: 1 })
   mocks.prisma.customerMembership.updateMany.mockResolvedValue({ count: 0 })
@@ -545,5 +552,178 @@ describe('reconcileGiftCardsWithSwiftPos', () => {
       deletedAt: null,
     })
     expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('createGiftCardsFromSwiftPos (#568 Phase 4)', () => {
+  const now = new Date('2026-12-22T00:00:00.000Z')
+
+  it('creates selected missing cards ISSUED with POS balance snapshot, provenance and POS_RECONCILED history', async () => {
+    mocks.prisma.giftCard.findMany.mockResolvedValue([])
+
+    const result = await createGiftCardsFromSwiftPos({
+      venueId: 'v1',
+      memberNumbers: [20260010, 1002],
+      posBalances: { '20260010': 50, '1002': null },
+      posState: 'OK',
+      posFetchedAt: '2026-12-22T00:00:00.000Z',
+      actor: 'BEA',
+      now,
+    })
+
+    expect(result).toEqual({
+      created: 2,
+      createdCards: [
+        { id: 'id-20260010', memberNumber: 20260010, number: '20260010', amount: 50 },
+        { id: 'id-1002', memberNumber: 1002, number: '1002', amount: 0 },
+      ],
+      skipped: [],
+    })
+    expect(mocks.prisma.giftCard.findMany).toHaveBeenCalledWith({
+      where: { venueId: 'v1', number: { in: ['20260010', '1002'] } },
+      select: { id: true, number: true, status: true, deletedAt: true },
+    })
+
+    const first = mocks.prisma.giftCard.create.mock.calls[0][0]
+    expect(first.select).toEqual({ id: true, number: true })
+    expect(first.data).toMatchObject({
+      venueId: 'v1',
+      number: '20260010',
+      status: 'ISSUED',
+      amount: 50,
+      redeemedAmount: 0,
+      redeemedAt: null,
+      issuedAt: null,
+      pdfPath: null,
+      swiftPosReconciledAt: now,
+      swiftPosReconciledSource: 'POS_BALANCE',
+      swiftPosReconciledBy: 'BEA',
+    })
+    expect(first.data.history).toHaveLength(1)
+    expect(first.data.history[0]).toMatchObject({ type: 'POS_RECONCILED' })
+    expect(first.data.history[0].note).toContain('CREATED FROM SWIFT POS')
+    expect(first.data.history[0].note).toContain('$50.00')
+    expect(first.data.history[0].note).toContain('POS POINTS BALANCE (1 POINT = $1)')
+    expect(first.data.history[0].note).toContain('POS READ 2026-12-22T00:00:00.000Z')
+    expect(first.data.history[0].note).toContain('CARD #20260010')
+    expect(first.data.history[0].note).toContain('BY BEA')
+
+    const second = mocks.prisma.giftCard.create.mock.calls[1][0]
+    expect(second.data).toMatchObject({
+      venueId: 'v1',
+      number: '1002',
+      status: 'ISSUED',
+      amount: 0,
+      redeemedAmount: 0,
+      issuedAt: null,
+      pdfPath: null,
+      swiftPosReconciledSource: 'POS_MISSING',
+      swiftPosReconciledBy: 'BEA',
+    })
+    expect(second.data.history[0].note).toContain('CREATED FROM SWIFT POS')
+    expect(second.data.history[0].note).toContain('$0.00')
+    expect(second.data.history[0].note).toContain('POS POINTS BALANCE NOT PROVIDED')
+    expect(syncGiftCardMembership).toHaveBeenCalledTimes(2)
+  })
+
+  it('is idempotent: skips numbers already in HHH (including soft-deleted rows) and creates only new ones', async () => {
+    mocks.prisma.giftCard.findMany.mockResolvedValue([
+      { id: 'old', number: '1001', status: 'ISSUED', deletedAt: new Date() },
+      { id: 'live', number: '1002', status: 'VOIDED', deletedAt: null },
+    ])
+
+    const result = await createGiftCardsFromSwiftPos({
+      venueId: 'v1',
+      memberNumbers: [1001, 1002, 1003],
+      posBalances: { '1001': 10, '1002': 5, '1003': 20 },
+      now,
+    })
+
+    expect(result.created).toBe(1)
+    expect(result.createdCards).toEqual([
+      { id: 'id-1003', memberNumber: 1003, number: '1003', amount: 20 },
+    ])
+    expect(result.skipped).toEqual([
+      {
+        memberNumber: 1001,
+        number: '1001',
+        reason: 'NUMBER ALREADY USED BY A DELETED HHH CARD (ISSUED)',
+      },
+      {
+        memberNumber: 1002,
+        number: '1002',
+        reason: 'NUMBER ALREADY EXISTS IN HHH (VOIDED)',
+      },
+    ])
+    expect(mocks.prisma.giftCard.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips numbers not in the current SwiftPOS missing list', async () => {
+    const result = await createGiftCardsFromSwiftPos({
+      venueId: 'v1',
+      memberNumbers: [1004],
+      posBalances: {},
+      now,
+    })
+    expect(result).toEqual({
+      created: 0,
+      createdCards: [],
+      skipped: [
+        {
+          memberNumber: 1004,
+          number: '1004',
+          reason: 'NOT IN THE CURRENT SWIFT POS MISSING LIST',
+        },
+      ],
+    })
+    expect(mocks.prisma.giftCard.create).not.toHaveBeenCalled()
+  })
+
+  it('reports a unique-constraint race as skipped and rethrows other errors', async () => {
+    const race = Object.assign(new Error('unique'), { code: 'P2002' })
+    mocks.prisma.giftCard.create.mockRejectedValueOnce(race)
+
+    const result = await createGiftCardsFromSwiftPos({
+      venueId: 'v1',
+      memberNumbers: [1005],
+      posBalances: { '1005': 30 },
+      now,
+    })
+    expect(result).toEqual({
+      created: 0,
+      createdCards: [],
+      skipped: [
+        {
+          memberNumber: 1005,
+          number: '1005',
+          reason: 'NUMBER WAS CREATED BY ANOTHER REQUEST',
+        },
+      ],
+    })
+
+    mocks.prisma.giftCard.create.mockRejectedValueOnce(new Error('db down'))
+    await expect(
+      createGiftCardsFromSwiftPos({
+        venueId: 'v1',
+        memberNumbers: [1006],
+        posBalances: { '1006': 30 },
+        now,
+      }),
+    ).rejects.toThrow('db down')
+  })
+
+  it('rejects empty, invalid and over-cap selections without touching the DB', async () => {
+    await expect(
+      createGiftCardsFromSwiftPos({ venueId: 'v1', memberNumbers: [] }),
+    ).rejects.toThrow('Select at least one gift card')
+    await expect(
+      createGiftCardsFromSwiftPos({ venueId: 'v1', memberNumbers: ['abc'] }),
+    ).rejects.toThrow('INVALID SWIFT POS MEMBER NUMBER')
+    const tooMany = Array.from({ length: 501 }, (_, i) => i + 1)
+    await expect(
+      createGiftCardsFromSwiftPos({ venueId: 'v1', memberNumbers: tooMany }),
+    ).rejects.toThrow('Too many cards — max 500')
+    expect(mocks.prisma.giftCard.findMany).not.toHaveBeenCalled()
+    expect(mocks.prisma.giftCard.create).not.toHaveBeenCalled()
   })
 })

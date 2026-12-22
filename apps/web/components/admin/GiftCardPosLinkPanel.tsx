@@ -177,7 +177,7 @@ function ReportView({
             {`POS GIFT CARDS NOT IN HHH (${notInHhh.length})`}
           </summary>
           <p className="mt-1 font-mono text-2xs uppercase text-grey-light">
-            READ-ONLY — CREATING MISSING HHH CARDS IS PLANNED IN #568 PHASE 4.
+            READ-ONLY — CREATE MISSING CARDS WITH SWIFT POS MISSING CARDS BELOW.
           </p>
           <div className="mt-1 space-y-0.5 max-h-[200px] overflow-y-auto">
             {notInHhh.map((member) => (

@@ -243,10 +243,14 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
 
   // A supplier must never point at a deleted guide. Clear the links in the same
   // transaction as the soft delete so no supplier is left with a dead page.
+  // Area attachments (e.g. Gift Cards, #568 Phase 1) are cleaned the same way.
   await prisma.$transaction([
     prisma.supplier.updateMany({
       where: { dropOffGuideId: params.id },
       data: { dropOffGuideId: null },
+    }),
+    prisma.guideAreaLink.deleteMany({
+      where: { guideId: params.id },
     }),
     prisma.guide.update({
       where: { id: params.id },

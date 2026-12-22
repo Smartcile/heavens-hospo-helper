@@ -1783,3 +1783,159 @@ describe('PUT /api/admin/venues/[id] — print branding (#538)', () => {
     expect(mocks.venueUpdate).not.toHaveBeenCalled()
   })
 })
+
+describe('PUT /api/admin/venues/[id] — SwiftPOS gift-card mapping (#568 Phase 2)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('saves the strictly validated consumer-scoped config on the venue', async () => {
+    const res = await PUT(
+      request({
+        swiftPosGiftCardConfig: {
+          enabled: true,
+          syncStartDate: '2026-12-01',
+          purchaseProductCodes: ['gc-1'],
+          purchaseMasterGroups: ['12'],
+          redemptionMediaIds: ['3'],
+          media: [
+            { mediaId: '1', mediaName: 'EFTPOS', fundingSource: 'ON_SITE' },
+            {
+              mediaId: '2',
+              mediaName: 'Board Room Charge',
+              fundingSource: 'OTHER',
+              label: 'Board Room',
+            },
+          ],
+        },
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({
+      swiftPosGiftCardConfig: {
+        version: 1,
+        enabled: true,
+        syncStartDate: '2026-12-01',
+        purchaseProductCodes: ['GC-1'],
+        purchaseMasterGroups: ['12'],
+        redemptionMediaIds: ['3'],
+        media: [
+          { mediaId: '1', mediaName: 'EFTPOS', fundingSource: 'ON_SITE', label: null },
+          {
+            mediaId: '2',
+            mediaName: 'Board Room Charge',
+            fundingSource: 'OTHER',
+            label: 'Board Room',
+          },
+        ],
+      },
+    })
+  })
+
+  it('clears the mapping to NULL for null or an empty config', async () => {
+    const cleared = await PUT(request({ swiftPosGiftCardConfig: null }), params)
+    expect(cleared.status).toBe(200)
+    expect(lastData()).toEqual({ swiftPosGiftCardConfig: 'DbNull' })
+
+    await PUT(
+      request({
+        swiftPosGiftCardConfig: {
+          enabled: false,
+          syncStartDate: null,
+          purchaseProductCodes: [],
+          purchaseMasterGroups: [],
+          redemptionMediaIds: [],
+          media: [],
+        },
+      }),
+      params,
+    )
+    expect(lastData()).toEqual({ swiftPosGiftCardConfig: 'DbNull' })
+  })
+
+  it.each([
+    [{ media: [{ mediaId: '1', fundingSource: 'UNMAPPED' }] }, 'FUNDING SOURCE MUST BE ONE OF'],
+    [{ media: [{ mediaId: '1', fundingSource: 'OTHER' }] }, 'NEEDS A READABLE LABEL FOR OTHER'],
+    [{ syncStartDate: '2026-02-30' }, 'SYNC START DATE MUST BE YYYY-MM-DD'],
+    [{ purchaseProductCodes: 'GC-1' }, 'PURCHASE PRODUCTS MUST BE A LIST'],
+    [
+      {
+        media: [
+          { mediaId: '1', fundingSource: 'ON_SITE' },
+          { mediaId: '1', fundingSource: 'WOOCOMMERCE' },
+        ],
+      },
+      'MAPPED MORE THAN ONCE',
+    ],
+  ])('rejects an invalid mapping with 422 and writes nothing', async (payload, message) => {
+    const res = await PUT(request({ swiftPosGiftCardConfig: payload }), params)
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toContain(message)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('keeps the mapping local when the venue receives a shared SwiftPOS connection', async () => {
+    const SOURCE_SWIFT = {
+      id: 'venue-2',
+      name: 'SOURCE VENUE',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: null,
+      swiftPosBaseUrl: 'http://source:5080',
+      swiftPosAuthMode: 'NONE',
+      swiftPosAuthToken: null,
+      swiftPosTokenUpdatedAt: null,
+      swiftPosTradingDayStart: '06:00',
+      swiftPosSalesPullTime: '06:05',
+      swiftPosSalesRefreshMinutes: 5,
+      swiftPosDocketRefreshSeconds: 5,
+    }
+    mocks.venueFindUnique.mockResolvedValue({
+      id: 'venue-1',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      latitude: null,
+      longitude: null,
+      locationLabel: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedWooVenueId: null,
+      sharedIvvyVenueId: null,
+      sharedSwiftPosVenueId: 'venue-2',
+      sharedSwiftPosVenue: SOURCE_SWIFT,
+      sharedLocationVenueId: null,
+      sharedLocationVenue: null,
+      swiftPosBaseUrl: null,
+      swiftPosAuthMode: 'NONE',
+      swiftPosAuthToken: null,
+      swiftPosTokenUpdatedAt: null,
+      swiftPosTradingDayStart: '06:00',
+      swiftPosSalesPullTime: '06:05',
+      swiftPosSalesRefreshMinutes: 5,
+      swiftPosDocketRefreshSeconds: 5,
+    })
+
+    const res = await PUT(
+      request({ swiftPosGiftCardConfig: { enabled: true, purchaseProductCodes: ['GC-1'] } }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    const localCall = mocks.venueUpdate.mock.calls.find(
+      (call) => call[0].where.id === 'venue-1',
+    )
+    expect(localCall![0].data).toEqual({
+      swiftPosGiftCardConfig: expect.objectContaining({
+        enabled: true,
+        purchaseProductCodes: ['GC-1'],
+      }),
+    })
+    const sourceCall = mocks.venueUpdate.mock.calls.find(
+      (call) => call[0].where.id === 'venue-2',
+    )
+    expect(sourceCall).toBeUndefined()
+  })
+})

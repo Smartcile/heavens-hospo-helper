@@ -59,7 +59,7 @@ function canonicalLocationId(raw: unknown): CanonicalLocation | null {
 }
 
 /** Canonical key: numeric id string (>= 1) or UPPERCASED name. Null = blank. */
-function canonicalMasterGroupKey(raw: unknown): string | null {
+export function canonicalMasterGroupKey(raw: unknown): string | null {
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw) || !Number.isInteger(raw) || raw < 1) return null
     return String(raw)

@@ -32,6 +32,10 @@ import { parseVenueLocationIdsInput } from '@/lib/swiftpos-location-filter'
 import { formatSwiftPosLocationConflictError } from '@/lib/swiftpos-venue-locations'
 import { findSwiftPosLocationSaveConflict } from '@/lib/swiftpos-venue-locations.server'
 import { parseMasterGroupLocationMapInput } from '@/lib/swiftpos-master-groups'
+import {
+  isSwiftPosGiftCardConfigEmpty,
+  parseSwiftPosGiftCardConfigInput,
+} from '@/lib/swiftpos-gift-cards'
 import { parseVenueExcludedTableNumbersInput } from '@/lib/swiftpos-pending-sales'
 import { parseTemperaturePickerSetting } from '@/lib/food-safety-temperature'
 import { normaliseImageFileRef } from '@/lib/print-blocks'
@@ -100,6 +104,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     swiftPosLocationIds,
     swiftPosMasterGroupLocationMap,
     swiftPosExcludedTableNumbers,
+    swiftPosGiftCardConfig,
     externalRefreshMinutes,
     availabilityLockDays,
     availabilityCutoff,
@@ -539,6 +544,17 @@ export async function PUT(req: NextRequest, { params }: Params) {
     const parsed = parseVenueExcludedTableNumbersInput(swiftPosExcludedTableNumbers)
     if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
     data.swiftPosExcludedTableNumbers = parsed.tableNumbers
+  }
+  // Per-venue SwiftPOS gift-card mapping (#568 Phase 2) — CONSUMER-scoped like
+  // the location config above (never written to a shared SwiftPOS source).
+  // Strict validation: an unknown funding source / malformed entry is a 422,
+  // never silently dropped or invented. Null / an empty mapping clears to NULL.
+  if (swiftPosGiftCardConfig !== undefined) {
+    const parsed = parseSwiftPosGiftCardConfigInput(swiftPosGiftCardConfig)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
+    data.swiftPosGiftCardConfig = isSwiftPosGiftCardConfigEmpty(parsed.config)
+      ? Prisma.DbNull
+      : (parsed.config as unknown as Prisma.InputJsonValue)
   }
   if (swiftPosInvalidateCheck) {
     swiftPosData.swiftPosLastCheckAt = null

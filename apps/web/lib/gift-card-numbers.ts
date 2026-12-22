@@ -45,12 +45,22 @@ export function parseGiftCardNumber(number: string): { year: number; sequence: n
   return { year, sequence }
 }
 
-/** Numeric ordering for lists: year-series sort as their integer value. */
+/**
+ * Numeric ordering for lists: year-series sort as their integer value. Legacy
+ * pool rows (`0001`..`0100`) and any other plain-numeric SwiftPOS member number
+ * (e.g. non-`YYYY####` card numbers created from SwiftPOS discovery) sort by
+ * their numeric value; non-numeric rows sort as 0. Existing year-series order
+ * is unchanged.
+ */
 export function giftCardSortValue(number: string): number {
-  const parsed = parseGiftCardNumber(number)
+  const text = String(number ?? '').trim()
+  const parsed = parseGiftCardNumber(text)
   if (parsed) return parsed.year * 10000 + parsed.sequence
-  // Legacy rows from the retired pool scheme ('0001'..'0100') still exist in
-  // some databases — keep them sortable (below the year series) until purged.
-  const legacy = number.match(/^(\d{4})$/)
-  return legacy ? parseInt(legacy[1], 10) : 0
+  // Legacy rows from the retired pool scheme ('0001'..'0100') and plain-numeric
+  // SwiftPOS member numbers (e.g. '123456') stay sortable.
+  if (/^\d+$/.test(text)) {
+    const value = Number(text)
+    return Number.isFinite(value) ? value : 0
+  }
+  return 0
 }

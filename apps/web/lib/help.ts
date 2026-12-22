@@ -110,6 +110,7 @@ export const HELP_REQUIRED_SLUGS = [
   'tasks-groups',
   'worker-app',
   'gift-cards',
+  'gift-cards-admin',
   'settings',
   'compliance',
   'staff-events',
