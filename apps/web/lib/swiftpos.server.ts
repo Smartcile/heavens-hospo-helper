@@ -42,6 +42,12 @@ import {
   type SwiftPosMemberLookups,
 } from '@/lib/swiftpos-member-lookups'
 import {
+  GIFT_CARD_ACTIVITY_DEFAULT_LIMIT,
+  GIFT_CARD_ACTIVITY_LIMIT_MAX,
+  parseGiftCardActivityPage,
+  type GiftCardActivityPage,
+} from '@/lib/gift-card-pos-activity'
+import {
   SWIFTPOS_AUTH_FAILED_MESSAGE,
   asSwiftPosConnection,
   parseSwiftPosAuthError,
@@ -537,7 +543,7 @@ export async function fetchMembers(
 }
 
 /**
- * Read-only SwiftPOS member type/status lookup labels (#550, paired
+ * SwiftPOS member type/status lookup labels (#550, paired
  * Smartcile/SwiftDOSnet#90): `GET /api/members/types`. Follows the shared
  * connection/auth/timeout/getJson stack; the parser is tolerant and bounds
  * labels. Throws `SwiftPosHttpError` so a 404 (older build) stays
@@ -549,4 +555,86 @@ export async function fetchMemberTypes(
 ): Promise<SwiftPosMemberLookups> {
   const raw = await getJson(value, '/api/members/types')
   return parseSwiftPosMemberLookups(raw)
+}
+
+export interface GiftCardActivityQuery {
+  /** Local wall-clock unqualified `YYYY-MM-DDTHH:mm:ss` (contract §9). */
+  from?: string | null
+  to?: string | null
+  location?: number | null
+  member?: number | null
+  memberType?: number | null
+  /** Exact InventoryCode list; never send an empty list (vendor 400). */
+  product?: readonly string[] | null
+  /** Single numeric master-group id (receipt-level AND with other filters). */
+  masterGroup?: number | string | null
+  /** MediaType list; never send an empty list (vendor 400). */
+  media?: readonly (string | number)[] | null
+  cursor?: string | null
+  limit?: number | null
+}
+
+/**
+ * Read-only SwiftPOS gift-card activity (#568 Phase 3, #595):
+ * `GET /api/gift-card-activity` (contract §5.11). Sends only GETs — nothing is
+ * ever written to SwiftDOSnet. `from`/`to` are unqualified venue-local
+ * wall-clock values; `product`/`media` are omitted when empty (the vendor
+ * rejects an empty entry with 400). The HTTP status is checked before parse;
+ * 404 means an older build without the endpoint, 403 token scope, 401 auth and
+ * 500 store failure all throw `SwiftPosHttpError`. Response bodies are never
+ * logged or echoed.
+ */
+export async function fetchGiftCardActivity(
+  value: SwiftPosConnection | string,
+  query: GiftCardActivityQuery = {},
+): Promise<GiftCardActivityPage> {
+  const connection = asSwiftPosConnection(value)
+  const params = new URLSearchParams()
+  const from = typeof query.from === 'string' ? query.from.trim() : ''
+  const to = typeof query.to === 'string' ? query.to.trim() : ''
+  if (from) params.set('from', from)
+  if (to) params.set('to', to)
+  if (query.location !== undefined && query.location !== null && Number.isInteger(query.location)) {
+    params.set('location', String(query.location))
+  }
+  if (query.member !== undefined && query.member !== null && Number.isInteger(query.member)) {
+    params.set('member', String(query.member))
+  }
+  if (
+    query.memberType !== undefined &&
+    query.memberType !== null &&
+    Number.isInteger(query.memberType)
+  ) {
+    params.set('memberType', String(query.memberType))
+  }
+  const product = (query.product ?? [])
+    .map((code) => String(code ?? '').trim())
+    .filter(Boolean)
+  if (product.length > 0) params.set('product', product.join(','))
+  const masterGroup =
+    typeof query.masterGroup === 'number'
+      ? Number.isInteger(query.masterGroup)
+        ? String(query.masterGroup)
+        : ''
+      : typeof query.masterGroup === 'string'
+        ? query.masterGroup.trim()
+        : ''
+  if (masterGroup && /^\d+$/.test(masterGroup)) params.set('masterGroup', masterGroup)
+  const media = (query.media ?? [])
+    .map((entry) => String(entry ?? '').trim())
+    .filter(Boolean)
+  if (media.length > 0) params.set('media', media.join(','))
+  const cursor = typeof query.cursor === 'string' ? query.cursor.trim() : ''
+  if (cursor) params.set('cursor', cursor)
+  const rawLimit =
+    typeof query.limit === 'number' && Number.isFinite(query.limit)
+      ? Math.floor(query.limit)
+      : GIFT_CARD_ACTIVITY_DEFAULT_LIMIT
+  const limit = Math.min(
+    GIFT_CARD_ACTIVITY_LIMIT_MAX,
+    Math.max(1, rawLimit > 0 ? rawLimit : GIFT_CARD_ACTIVITY_DEFAULT_LIMIT),
+  )
+  params.set('limit', String(limit))
+  const raw = await getJson(connection, `/api/gift-card-activity?${params.toString()}`)
+  return parseGiftCardActivityPage(raw)
 }

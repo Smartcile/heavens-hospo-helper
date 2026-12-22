@@ -27,6 +27,10 @@ export type GiftCardEventType =
   | 'POS_LINK'
   | 'POS_UNLINK'
   | 'POS_RECONCILED'
+  | 'POS_PURCHASE'
+  | 'POS_REDEMPTION'
+  | 'POS_CONFIRMED'
+  | 'POS_REVERSAL'
 
 export interface GiftCardHistoryEvent {
   at: string
@@ -102,6 +106,10 @@ export const EVENT_LABELS: Record<string, string> = {
   POS_LINK: 'SWIFT POS LINK',
   POS_UNLINK: 'SWIFT POS UNLINK',
   POS_RECONCILED: 'USED IN SWIFT POS',
+  POS_PURCHASE: 'SWIFT POS PURCHASE',
+  POS_REDEMPTION: 'SWIFT POS REDEMPTION',
+  POS_CONFIRMED: 'SWIFT POS CONFIRMED',
+  POS_REVERSAL: 'SWIFT POS REVERSAL',
 }
 
 export const ORDER_EVENT_LABELS: Record<string, string> = {

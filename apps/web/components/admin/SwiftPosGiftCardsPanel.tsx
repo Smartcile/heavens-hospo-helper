@@ -366,8 +366,12 @@ function SwiftPosGiftCardsEditor({ venueId }: { venueId: string }) {
           STAY UNMAPPED — NO FUNDING SOURCE IS GUESSED.
         </p>
         <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
-          PHASE 3 POS ACTIVITY SYNC IS NOT ACTIVE YET (WAITING FOR THE PAIRED SWIFTDOSNET ENDPOINT);
-          THIS SAVES THE MAPPING ONLY.
+          POS ACTIVITY SYNC USES THIS MAPPING — PREVIEW AND RUN IT FROM THE SWIFT POS GIFT-CARD
+          ACTIVITY PANEL ON{' '}
+          <a href="/admin/gift-cards" className="text-info underline">
+            GIFT CARDS
+          </a>
+          . NOTHING IS WRITTEN TO SWIFT POS.
         </p>
       </div>
 

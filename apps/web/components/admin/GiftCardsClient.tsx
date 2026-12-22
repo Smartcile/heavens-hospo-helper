@@ -9,6 +9,7 @@ import { IssueGiftCardModal } from '@/components/admin/IssueGiftCardModal'
 import { GiftCardPosLinkPanel } from '@/components/admin/GiftCardPosLinkPanel'
 import { GiftCardPosReconcilePanel } from '@/components/admin/GiftCardPosReconcilePanel'
 import { GiftCardPosMissingPanel } from '@/components/admin/GiftCardPosMissingPanel'
+import { GiftCardPosSyncPanel } from '@/components/admin/GiftCardPosSyncPanel'
 import { GiftCardGuidesPanel } from '@/components/admin/GiftCardGuidesPanel'
 import { PrintProfilesPanel } from '@/components/admin/PrintProfilesPanel'
 import { PdfDocumentView } from '@/components/ui/PdfDocumentView'
@@ -905,6 +906,9 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
 
       {/* SwiftPOS missing cards discover → create (#568 Phase 4) */}
       <GiftCardPosMissingPanel venueId={venueId} onCreated={refreshAll} />
+
+      {/* SwiftPOS gift-card activity sync (#568 Phase 3, #595) */}
+      <GiftCardPosSyncPanel venueId={venueId} onSynced={refreshAll} />
 
       {/* Single / Bulk Create Modal */}
       {createMode && (
