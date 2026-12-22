@@ -25,7 +25,7 @@ vi.mock('@/lib/gift-card-history', () => ({
 }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 
-import { DELETE } from './route'
+import { DELETE, PUT } from './route'
 
 const adminSession = {
   user: {
@@ -90,5 +90,33 @@ describe('DELETE /api/admin/gift-cards/[id]', () => {
     const res = await DELETE(delReq(), params)
     expect(res.status).toBe(400)
     expect((await res.json()).error).toContain('ONLY DRAFT OR VOIDED CARDS CAN BE DELETED')
+  })
+})
+
+describe('PUT /api/admin/gift-cards/[id]', () => {
+  it('refuses to edit a SwiftPOS-reconciled card and writes nothing', async () => {
+    mocks.prisma.giftCard.findFirst.mockResolvedValue({
+      id: 'c1',
+      number: '20260001',
+      customerName: null,
+      customerEmail: null,
+      amount: 50,
+      message: null,
+      notes: null,
+      status: 'ISSUED',
+      history: [],
+      swiftPosReconciledAt: new Date('2026-12-22T00:00:00.000Z'),
+    })
+    const res = await PUT(
+      new NextRequest('http://localhost/api/admin/gift-cards/c1', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ notes: 'trying to edit', status: 'DRAFT' }),
+      }),
+      params,
+    )
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('REDEEM IN SWIFT POS')
+    expect(mocks.prisma.giftCard.update).not.toHaveBeenCalled()
   })
 })

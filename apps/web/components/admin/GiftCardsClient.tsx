@@ -7,6 +7,7 @@ import { Panel } from '@/components/ui/Panel'
 import { GiftCardModal } from '@/components/admin/GiftCardModal'
 import { IssueGiftCardModal } from '@/components/admin/IssueGiftCardModal'
 import { GiftCardPosLinkPanel } from '@/components/admin/GiftCardPosLinkPanel'
+import { GiftCardPosReconcilePanel } from '@/components/admin/GiftCardPosReconcilePanel'
 import { PrintProfilesPanel } from '@/components/admin/PrintProfilesPanel'
 import { PdfDocumentView } from '@/components/ui/PdfDocumentView'
 import { giftCardCreateYears } from '@/lib/gift-card-numbers'
@@ -27,6 +28,8 @@ interface GiftCard {
   expiresAt: string | null
   pdfPath: string | null
   notes: string | null
+  swiftPosReconciledAt?: string | null
+  swiftPosReconciledSource?: string | null
   createdAt: string
 }
 
@@ -87,8 +90,11 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
   // timezone) so a refresh always shows this year's cards; ALL is one click away.
   const [yearFilter, setYearFilter] = useState(defaultYear ?? String(fallbackYear))
   // The next premade card (server-authoritative — independent of the list
-  // filters above).
+  // filters above). `nextNumber` previews the current-year number that will be
+  // premade when no eligible draft remains (e.g. 20260201 when the 2026 series
+  // is exhausted and only 2027 drafts exist).
   const [nextDraft, setNextDraft] = useState<{ id: string; number: string } | null>(null)
+  const [nextNumber, setNextNumber] = useState<string | null>(null)
 
   const [issueOpen, setIssueOpen] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
@@ -164,6 +170,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
     if (nextRes.ok) {
       const d = await nextRes.json().catch(() => null)
       setNextDraft(d?.draft ?? null)
+      setNextNumber(typeof d?.nextNumber === 'string' ? d.nextNumber : null)
     }
   }, [venueId])
 
@@ -597,7 +604,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
             </h2>
 
             <div className="flex items-center gap-3 flex-wrap">
-              <span className="font-mono text-sm text-white">NEXT CARD: {nextDraft?.number ?? '—'}</span>
+              <span className="font-mono text-sm text-white">NEXT CARD: {nextDraft?.number ?? nextNumber ?? '—'}</span>
               {activeTemplate && (
                 <span className="font-mono text-xs uppercase border border-info text-info px-1.5 py-0.5">
                   TEMPLATE: {activeTemplate.name}
@@ -606,7 +613,10 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
             </div>
             <p className="font-mono text-xs text-grey-light leading-relaxed">
               OPENS THE ISSUE POPUP — CUSTOMER DETAILS, AMOUNT, MESSAGE AND A PREVIEW OF THE CARD DESIGN BEFORE CONFIRMING.
-              {!nextDraft && ' NO BLANK CARDS EXIST — ONE WILL BE PREMADE AUTOMATICALLY WHEN YOU ISSUE.'}
+              {!nextDraft &&
+                (nextNumber
+                  ? ` NO BLANK CARDS EXIST — ${nextNumber} WILL BE PREMADE AUTOMATICALLY WHEN YOU ISSUE.`
+                  : ' NO BLANK CARDS EXIST — ONE WILL BE PREMADE AUTOMATICALLY WHEN YOU ISSUE.')}
             </p>
             <div className="border-t border-grey-mid pt-3">
               <Button size="sm" onClick={() => setIssueOpen(true)}>
@@ -619,7 +629,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
           {issueOpen && (
             <IssueGiftCardModal
               cardId={nextDraft?.id ?? null}
-              cardNumber={nextDraft?.number ?? '—'}
+              cardNumber={nextDraft?.number ?? nextNumber ?? '—'}
               templates={templates}
               activeTemplateId={activeTemplate?.id ?? null}
               onClose={() => setIssueOpen(false)}
@@ -854,8 +864,15 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
                       </span>
                     </span>
                     <span className="flex items-center justify-between mt-0.5">
-                      <span className={`font-mono text-xs uppercase ${STATUS_COLORS[c.status] || 'text-grey-light'}`}>
-                        {c.status}
+                      <span className="flex items-center gap-1.5">
+                        <span className={`font-mono text-xs uppercase ${STATUS_COLORS[c.status] || 'text-grey-light'}`}>
+                          {c.status}
+                        </span>
+                        {c.swiftPosReconciledAt && (
+                          <span className="font-mono text-2xs uppercase border border-warning text-warning px-1 py-0.5">
+                            USED IN SWIFT POS
+                          </span>
+                        )}
                       </span>
                       <span className="font-sans text-xs text-grey-light truncate max-w-[200px]">
                         {c.customerName || (c.isInternal ? 'INTERNAL' : '')}
@@ -877,6 +894,9 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
 
       {/* SwiftPOS member link visibility + local manual link (#540 Phase 1, #579) */}
       <GiftCardPosLinkPanel venueId={venueId} />
+
+      {/* SwiftPOS used-numbers reconcile preview → apply (#581) */}
+      <GiftCardPosReconcilePanel venueId={venueId} onReconciled={refreshAll} />
 
       {/* Single / Bulk Create Modal */}
       {createMode && (

@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   issuePremade: vi.fn(),
   issueSpecificPremade: vi.fn(),
   nextPremadeNumber: vi.fn(),
+  currentVenueYear: vi.fn(),
   logGiftCardEvent: vi.fn(),
 }))
 
@@ -27,6 +28,7 @@ vi.mock('@/lib/gift-cards', () => ({
   issuePremade: mocks.issuePremade,
   issueSpecificPremade: mocks.issueSpecificPremade,
   nextPremadeNumber: mocks.nextPremadeNumber,
+  currentVenueYear: mocks.currentVenueYear,
 }))
 vi.mock('@/lib/gift-card-history', () => ({ logGiftCardEvent: mocks.logGiftCardEvent }))
 
@@ -48,6 +50,7 @@ beforeEach(() => {
   mocks.workerMayManageGiftCards.mockResolvedValue(false)
   mocks.prisma.giftCard.findMany.mockResolvedValue(rows)
   mocks.nextPremadeNumber.mockResolvedValue(null)
+  mocks.currentVenueYear.mockResolvedValue(2026)
   mocks.logGiftCardEvent.mockResolvedValue(undefined)
 })
 
@@ -68,6 +71,30 @@ describe('GET /api/worker/giftcards', () => {
       draft: { id: 'd1', number: '20260011' },
       draftCount: 1,
     })
+    // Future-year DRAFTs wait; used/reconciled cards are ISSUED so the DRAFT
+    // query never offers them as the next number.
+    expect(mocks.prisma.giftCard.findMany.mock.calls[0][0].where).toEqual({
+      venueId: 'v1',
+      status: 'DRAFT',
+      deletedAt: null,
+      number: { lt: '2027' },
+    })
+  })
+
+  it('previews premaking the next current-year number (20260201) when only 2027 drafts exist', async () => {
+    mocks.prisma.giftCard.findMany.mockResolvedValue([])
+    mocks.nextPremadeNumber.mockResolvedValue('20260201')
+    const res = await GET(get('http://localhost/api/worker/giftcards'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body).toMatchObject({
+      draft: null,
+      draftCount: 0,
+      nextNumber: '20260201',
+      poolFull: false,
+    })
+    expect(mocks.currentVenueYear).toHaveBeenCalledWith('v1')
+    expect(mocks.nextPremadeNumber).toHaveBeenCalledWith('v1')
   })
 
   it('searches number, customer name and email within the session venue', async () => {
@@ -96,8 +123,11 @@ describe('GET /api/worker/giftcards', () => {
       venueId: 'v1',
       deletedAt: null,
       status: 'DRAFT',
+      number: { lt: '2027' },
     })
     expect(body.cards).toHaveLength(1)
+    // The blank-card picker does not offer future-year (2027) drafts.
+    expect(body.cards.some((c: { number: string }) => c.number.startsWith('2027'))).toBe(false)
   })
 })
 
@@ -132,12 +162,17 @@ describe('POST /api/worker/giftcards', () => {
     expect(mocks.issueSpecificPremade).not.toHaveBeenCalled()
   })
 
-  it('returns 409 when the chosen draft was already issued elsewhere', async () => {
+  it('returns 409 when the chosen draft was already issued or reconciled elsewhere', async () => {
     mocks.issueSpecificPremade.mockRejectedValue(
       new Error('CARD NO LONGER AVAILABLE — IT WAS ISSUED ELSEWHERE. REFRESH THE LIST.'),
     )
-    const res = await POST(post({ cardId: 'draft-2', amount: 25 }))
+    const res = await POST(post({ cardId: 'draft-used', amount: 25 }))
     expect(res.status).toBe(409)
+    expect(mocks.issueSpecificPremade).toHaveBeenCalledWith(
+      'v1',
+      'draft-used',
+      expect.objectContaining({ amount: 25 }),
+    )
     expect(mocks.logGiftCardEvent).not.toHaveBeenCalled()
   })
 

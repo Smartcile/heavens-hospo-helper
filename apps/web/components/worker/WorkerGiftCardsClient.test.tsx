@@ -194,4 +194,53 @@ describe('WorkerGiftCardsClient', () => {
       })
     })
   })
+
+  it('shows a SwiftPOS-reconciled card as read-only (no redeem or reset)', async () => {
+    const reconciledCard = {
+      ...searchCard,
+      id: 'card-9',
+      number: '20260009',
+      swiftPosReconciledAt: '2026-12-22T00:00:00.000Z',
+      swiftPosReconciledSource: 'MANUAL',
+    }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && url.pathname === '/api/worker/giftcards' && url.searchParams.get('search')) {
+        return { ok: true, json: async () => ({ cards: [reconciledCard], canManage: true }) } as Response
+      }
+      if (method === 'GET' && url.pathname === '/api/worker/giftcards/card-9') {
+        return {
+          ok: true,
+          json: async () => ({
+            card: {
+              ...reconciledCard,
+              history: [
+                { at: '2026-12-22T00:00:00.000Z', type: 'POS_RECONCILED', note: 'USED IN SWIFT POS' },
+              ],
+            },
+            balance: 50,
+          }),
+        } as Response
+      }
+      return { ok: true, json: async () => moduleState } as Response
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<WorkerGiftCardsClient />)
+    await screen.findByText('GIFT CARDS')
+
+    fireEvent.change(screen.getByPlaceholderText('SEARCH NUMBER, NAME OR EMAIL'), {
+      target: { value: '2026' },
+    })
+    const result = await screen.findByText('20260009', {}, { timeout: 2000 })
+    // The result row itself carries the used-in-POS badge.
+    expect(screen.getAllByText('USED IN SWIFT POS').length).toBeGreaterThanOrEqual(1)
+    fireEvent.click(result)
+
+    expect(await screen.findByText('READ-ONLY IN HHH — REDEEM IN SWIFT POS.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'REDEEM' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'FULL BALANCE' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'RESET TO DRAFT (REUSE NUMBER)' })).toBeNull()
+  })
 })

@@ -65,6 +65,8 @@ describe('GET /api/worker/giftcards/[id]', () => {
     expect(call.where).toEqual({ id: 'c1', venueId: 'v1', deletedAt: null })
     expect(call.select.history).toBe(true)
     expect(call.select.number).toBe(true)
+    expect(call.select.swiftPosReconciledAt).toBe(true)
+    expect(call.select.swiftPosReconciledSource).toBe(true)
     expect(call.select.notes).toBeUndefined()
     expect(call.select.wooOrderId).toBeUndefined()
     expect(call.select.replacesId).toBeUndefined()

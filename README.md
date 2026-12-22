@@ -1373,6 +1373,33 @@ media writes, all venue-scoped.
 
 ---
 
+## GIFT CARDS — SWIFT POS USED-NUMBER RECONCILE (#581)
+
+`/admin/gift-cards` includes a **SWIFT POS RECONCILE** panel for numbers that
+were already sold/used in SwiftPOS before HHH tracked them. The read-only
+preview (`GET /api/admin/gift-cards/reconcile-pos`, guard
+`performance.giftcards.view`, `?year=&allYears=1&refresh=1`) reuses the cached
+`GET /api/members` report: default scope is the current venue-year series (2027
+untouched), and only DRAFT cards with `pointsBalance > 0` are preselected
+(1 point = $1). Zero-balance numbers (`0` is ambiguous — unused or fully
+redeemed) and unknown balances are never auto-selected; managers can tick rows
+or type a number/range quick select (e.g. `20260001-20260111`) for known used
+numbers. The explicit confirmed apply (`POST /api/admin/gift-cards/reconcile-pos`,
+guard `performance.giftcards.redeem`, body `{ cardIds }`, cap 500) marks only
+still-DRAFT venue-scoped cards as `ISSUED` with `amount` = POS points snapshot
+or `$0`, `issuedAt` null, no PDF, `POS_RECONCILED` history and additive
+`swiftPosReconciledAt` / `swiftPosReconciledSource` / `swiftPosReconciledBy`
+columns. Nothing is written to SwiftPOS; a disconnected venue still supports
+manual selection ($0 snapshots). Apply is idempotent and race-safe. Reconciled
+cards show `USED IN SWIFT POS`, are read-only in HHH (redeem/reset/replace/
+status edits blocked — redeem in SwiftPOS until #568 Phase 3) and are skipped
+by every next-number/issue path; pre-created future-year DRAFTs wait, so when
+the current series is exhausted the issue flow premakes the next current-year
+number (e.g. `20260201`) rather than moving to 2027. Deploy: additive
+`prisma db push` (three nullable `GiftCard` columns), no backfill.
+
+---
+
 ## CELEBRATION CARDS
 
 Printable celebration cards render on demand through

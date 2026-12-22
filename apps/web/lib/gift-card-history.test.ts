@@ -39,4 +39,8 @@ describe('EVENT_LABELS', () => {
     expect(EVENT_LABELS.POS_LINK).toBe('SWIFT POS LINK')
     expect(EVENT_LABELS.POS_UNLINK).toBe('SWIFT POS UNLINK')
   })
+
+  it('labels SwiftPOS used-number reconcile events', () => {
+    expect(EVENT_LABELS.POS_RECONCILED).toBe('USED IN SWIFT POS')
+  })
 })

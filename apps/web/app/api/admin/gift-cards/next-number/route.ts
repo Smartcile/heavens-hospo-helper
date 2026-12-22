@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { nextDraft } from '@/lib/gift-cards'
+import { nextDraft, nextPremadeNumber } from '@/lib/gift-cards'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 
-/** GET — the next premade card (lowest-numbered DRAFT, any year) or null. */
+/**
+ * GET — the next premade card that may be issued: the lowest-numbered DRAFT
+ * in the current venue year or older (future-year DRAFTs wait), or null when
+ * none remains. `nextNumber` previews the number the issue flow will premake
+ * in the current year's series (e.g. 20260201) when no eligible draft exists.
+ */
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -15,6 +20,7 @@ export async function GET(req: NextRequest) {
   const scoped = resolveScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const draft = await nextDraft(scoped.venueId)
+  const nextNumber = draft?.number ?? (await nextPremadeNumber(scoped.venueId))
 
-  return NextResponse.json({ draft })
+  return NextResponse.json({ draft, nextNumber })
 }

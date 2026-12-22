@@ -27,6 +27,8 @@ interface CardSummary {
   issuedAt: string | null
   expiresAt: string | null
   redeemedAt: string | null
+  swiftPosReconciledAt?: string | null
+  swiftPosReconciledSource?: string | null
   createdAt: string
 }
 
@@ -339,8 +341,10 @@ export function WorkerGiftCardsClient() {
 
   if (selected) {
     const balance = remainingBalance(selected)
-    const canRedeem = selected.status === 'ISSUED' || selected.status === 'SENT'
-    const canReset = state.canManage && ['ISSUED', 'SENT', 'VOIDED'].includes(selected.status)
+    const reconciled = Boolean(selected.swiftPosReconciledAt)
+    const canRedeem = (selected.status === 'ISSUED' || selected.status === 'SENT') && !reconciled
+    const canReset =
+      state.canManage && ['ISSUED', 'SENT', 'VOIDED'].includes(selected.status) && !reconciled
     const history = [...(selected.history ?? [])].sort((a, b) => (a.at < b.at ? 1 : -1))
     return (
       <div className="min-h-screen bg-black px-4 pt-4 pb-28">
@@ -372,6 +376,17 @@ export function WorkerGiftCardsClient() {
             <DetailRow label="EMAIL" value={selected.customerEmail || '—'} />
             <DetailRow label="MESSAGE" value={selected.message || '—'} />
           </div>
+
+          {reconciled && (
+            <div className="border border-warning p-4 space-y-1">
+              <p className="font-mono text-xs uppercase text-warning tracking-wider">
+                USED IN SWIFT POS
+              </p>
+              <p className="font-mono text-xs text-grey-light leading-relaxed">
+                READ-ONLY IN HHH — REDEEM IN SWIFT POS.
+              </p>
+            </div>
+          )}
 
           {canRedeem && (
             <div className="border border-grey-mid p-4 space-y-3">
@@ -500,8 +515,15 @@ export function WorkerGiftCardsClient() {
                 >
                   <span className="flex items-center justify-between gap-2">
                     <span className="font-mono text-sm text-white">{c.number}</span>
-                    <span className={`font-mono text-xs uppercase border px-1.5 py-0.5 ${STATUS_CLASSES[c.status] ?? 'text-grey-light border-grey-mid'}`}>
-                      {c.status}
+                    <span className="flex items-center gap-1">
+                      {c.swiftPosReconciledAt && (
+                        <span className="font-mono text-2xs uppercase border border-warning text-warning px-1 py-0.5">
+                          USED IN SWIFT POS
+                        </span>
+                      )}
+                      <span className={`font-mono text-xs uppercase border px-1.5 py-0.5 ${STATUS_CLASSES[c.status] ?? 'text-grey-light border-grey-mid'}`}>
+                        {c.status}
+                      </span>
                     </span>
                   </span>
                   <span className="flex items-center justify-between gap-2">

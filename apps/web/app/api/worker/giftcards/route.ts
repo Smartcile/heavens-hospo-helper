@@ -3,7 +3,12 @@ import { getWorkerSession } from '@/lib/worker-session'
 import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerMayIssueGiftCards, workerMayManageGiftCards } from '@/lib/worker-gift-access'
 import { prisma } from '@hospo-ops/db'
-import { issuePremade, issueSpecificPremade, nextPremadeNumber } from '@/lib/gift-cards'
+import {
+  currentVenueYear,
+  issuePremade,
+  issueSpecificPremade,
+  nextPremadeNumber,
+} from '@/lib/gift-cards'
 import { giftCardSortValue } from '@/lib/gift-card-numbers'
 import { MAX_GIFT_CARD_AMOUNT } from '@/lib/gift-card-redemption'
 import { logGiftCardEvent } from '@/lib/gift-card-history'
@@ -30,6 +35,8 @@ const LIST_SELECT = {
   issuedAt: true,
   expiresAt: true,
   redeemedAt: true,
+  swiftPosReconciledAt: true,
+  swiftPosReconciledSource: true,
   createdAt: true,
 } as const
 
@@ -56,6 +63,12 @@ export async function GET(req: NextRequest) {
   if (listMode) {
     const where: Record<string, unknown> = { venueId, deletedAt: null }
     if (status && CARD_STATUSES.includes(status)) where.status = status
+    if (status === 'DRAFT') {
+      // Future-year DRAFTs wait (#581): the blank-card picker only offers the
+      // current year or older, so issuing premakes the current-year next card.
+      const currentYear = await currentVenueYear(venueId)
+      where.number = { lt: String(currentYear + 1) }
+    }
     if (search) {
       where.OR = [
         { number: { contains: search } },
@@ -77,8 +90,16 @@ export async function GET(req: NextRequest) {
     })
   }
 
+  const currentYear = await currentVenueYear(venueId)
   const drafts = await prisma.giftCard.findMany({
-    where: { venueId, status: 'DRAFT', deletedAt: null },
+    where: {
+      venueId,
+      status: 'DRAFT',
+      deletedAt: null,
+      // Future-year DRAFTs wait (#581) — when the current series is exhausted
+      // issuing premakes the next current-year number instead of jumping ahead.
+      number: { lt: String(currentYear + 1) },
+    },
     select: { id: true, number: true },
     orderBy: { number: 'asc' },
   })

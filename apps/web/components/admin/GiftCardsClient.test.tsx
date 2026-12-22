@@ -23,6 +23,8 @@ const card = {
   expiresAt: null,
   pdfPath: null,
   notes: null,
+  swiftPosReconciledAt: null as string | null,
+  swiftPosReconciledSource: null as string | null,
   createdAt: '2026-08-20T00:00:00Z',
 }
 
@@ -906,5 +908,140 @@ describe('GiftCardsClient', () => {
     render(<GiftCardsClient venueId="v1" />)
     expect(await screen.findByText('A5 PRINT PROFILES')).toBeTruthy()
     expect(await screen.findByText(/NO PRINT PROFILES YET/)).toBeTruthy()
+  })
+
+  it('shows the USED IN SWIFT POS badge on reconciled cards', async () => {
+    mockFetch({
+      '/api/admin/gift-cards?': [
+        makeCard({
+          id: 'gc-reconciled',
+          number: '20260001',
+          status: 'ISSUED',
+          amount: 50,
+          swiftPosReconciledAt: '2026-12-22T00:00:00.000Z',
+          swiftPosReconciledSource: 'POS_BALANCE',
+        }),
+      ],
+      '/api/admin/gift-card-templates': [],
+      '/api/admin/print-profiles': [],
+    })
+
+    render(<GiftCardsClient venueId="v1" />)
+
+    expect(await screen.findByText('USED IN SWIFT POS')).toBeTruthy()
+  })
+
+  it('previews the premade current-year next number when no draft remains', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      const res = (data: unknown) => ({ ok: true, json: async () => data }) as Response
+      if (url.includes('/api/admin/gift-cards/next-number')) {
+        return res({ draft: null, nextNumber: '20260201' })
+      }
+      if (url.includes('/api/admin/gift-cards?')) return res([])
+      if (url.includes('/api/admin/gift-card-templates')) return res([])
+      if (url.includes('/api/admin/print-profiles')) return res([])
+      return res({ rows: [], summary: {}, state: 'NOT_CONNECTED' })
+    })
+
+    render(<GiftCardsClient venueId="v1" defaultYear="2026" />)
+
+    expect(await screen.findByText('NEXT CARD: 20260201')).toBeTruthy()
+    expect(screen.getByText(/20260201 WILL BE PREMADE AUTOMATICALLY WHEN YOU ISSUE/)).toBeTruthy()
+  })
+
+  it('mounts the SwiftPOS reconcile panel and refreshes cards + next number after apply', async () => {
+    const previewBody = {
+      venueId: 'v1',
+      venueName: 'VENUE V1',
+      state: 'OK',
+      error: null,
+      fetchedAt: '2026-12-22T00:00:00.000Z',
+      cached: false,
+      currentYear: 2026,
+      year: 2026,
+      allYears: false,
+      cardsTruncated: false,
+      summary: {
+        drafts: 1,
+        posBalance: 1,
+        ambiguousZero: 0,
+        unknown: 0,
+        notInPos: 0,
+        ambiguous: 0,
+        notConnected: 0,
+      },
+      rows: [
+        {
+          cardId: 'c1',
+          number: '20260108',
+          status: 'DRAFT',
+          signal: 'POS_BALANCE',
+          pointsBalance: 50,
+          preselected: true,
+          amount: 50,
+          memberNumber: 20260108,
+          swiftPosMemberNumber: null,
+          linkedManually: false,
+        },
+      ],
+    }
+    let nextNumberCalls = 0
+    let cardsCalls = 0
+    let reconcilePosts = 0
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = String(init?.method ?? 'GET').toUpperCase()
+      const res = (data: unknown, ok = true) => ({ ok, json: async () => data }) as Response
+      if (url.includes('/reconcile-pos') && method === 'POST') {
+        reconcilePosts += 1
+        return res({ success: true, reconciled: 1, reconciledIds: ['c1'], skipped: [] })
+      }
+      if (url.includes('/reconcile-pos')) return res(previewBody)
+      if (url.includes('/next-number')) {
+        nextNumberCalls += 1
+        return res({ draft: { id: 'd1', number: '20260001' }, nextNumber: '20260001' })
+      }
+      if (url.includes('/api/admin/gift-cards?')) {
+        cardsCalls += 1
+        return res([makeCard()])
+      }
+      if (url.includes('/gift-card-templates')) return res([])
+      if (url.includes('/print-profiles')) return res([])
+      if (url.includes('/pos-link')) {
+        return res({
+          venueId: 'v1',
+          venueName: 'VENUE V1',
+          state: 'NOT_CONNECTED',
+          error: 'SWIFTPOS NOT CONNECTED',
+          fetchedAt: null,
+          cached: false,
+          summary: {
+            cards: 0, matched: 0, unmatched: 0, notConnected: 0, draft: 0, voided: 0, expired: 0,
+            categoryMismatch: 0, statusMismatch: 0, ambiguous: 0, posMembers: 0, posMembersMatched: 0,
+            posMembersUnmatched: 0, posGiftCardMembers: 0, posGiftCardMembersMatched: 0,
+            posGiftCardMembersNotInHhh: 0, otherPosMembers: 0, balanceProvided: false,
+            pointsProvided: false, balanceFieldPresent: false, pointsFieldPresent: false,
+          },
+          cards: [],
+          posGiftCardsNotInHhh: [],
+        })
+      }
+      return res({})
+    })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    render(<GiftCardsClient venueId="v1" defaultYear="2026" />)
+    expect(await screen.findByText('SWIFT POS RECONCILE')).toBeTruthy()
+    expect(await screen.findByText('20260108')).toBeTruthy()
+    expect(nextNumberCalls).toBe(1)
+    expect(cardsCalls).toBe(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'APPLY SELECTED (1)' }))
+
+    await waitFor(() => expect(reconcilePosts).toBe(1))
+    await waitFor(() => expect(nextNumberCalls).toBe(2))
+    await waitFor(() => expect(cardsCalls).toBe(2))
+    expect(await screen.findByText('RECONCILED 1 CARD — MARKED USED IN SWIFT POS')).toBeTruthy()
   })
 })

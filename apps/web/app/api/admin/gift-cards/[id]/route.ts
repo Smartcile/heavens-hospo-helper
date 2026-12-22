@@ -49,11 +49,21 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const card = await prisma.giftCard.findFirst({
     where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
     select: {
-      id: true, customerName: true, customerEmail: true, amount: true, message: true,
-      notes: true, status: true, history: true,
+      id: true, number: true, customerName: true, customerEmail: true, amount: true, message: true,
+      notes: true, status: true, history: true, swiftPosReconciledAt: true,
     },
   })
   if (!card) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  // SwiftPOS-reconciled cards stay read-only in HHH until #568 Phase 3.
+  if (card.swiftPosReconciledAt) {
+    return NextResponse.json(
+      {
+        error: `CARD #${card.number} WAS USED IN SWIFT POS — IT IS READ-ONLY IN HHH — REDEEM IN SWIFT POS`,
+      },
+      { status: 409 },
+    )
+  }
 
   const { customerName, customerEmail, amount, message, notes, status } = await req.json()
 

@@ -81,6 +81,16 @@ describe('validateRedemption', () => {
   it('rejects a card with no balance left', () => {
     expect(validateRedemption({ ...base, redeemedAmount: 50 }, 10, now)?.status).toBe(409)
   })
+
+  it('rejects a SwiftPOS-reconciled card with 409 — redeem in SwiftPOS', () => {
+    const error = validateRedemption(
+      { ...base, swiftPosReconciledAt: '2026-12-22T00:00:00.000Z' },
+      10,
+      now,
+    )
+    expect(error?.status).toBe(409)
+    expect(error?.error).toContain('REDEEM IN SWIFT POS')
+  })
 })
 
 describe('nextRedemptionState', () => {
