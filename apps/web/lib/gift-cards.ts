@@ -15,6 +15,8 @@ import {
 } from './gift-card-history'
 import { getTodayDate } from '@/lib/utils'
 import { syncGiftCardMembership } from './customer-memberships.server'
+import { roundMoney } from './gift-card-redemption'
+import { GIFT_CARD_POS_RECONCILE_MAX } from './gift-card-pos-reconcile'
 
 async function syncGiftCardMemberBestEffort(cardId: string): Promise<void> {
   try {
@@ -27,10 +29,13 @@ async function syncGiftCardMemberBestEffort(cardId: string): Promise<void> {
 // ── Gift card numbers: PREMADE year-series drafts ───────────────────────
 // Cards are pre-created (CREATE GIFT CARDS) as numbered DRAFT rows —
 // `${currentVenueYear}` + 4-digit sequence, e.g. 20260019 — and issuing
-// CONSUMES the lowest-numbered draft without ever inventing a number. When no
-// draft remains an issuer premakes the next one in the year's series and uses
-// it. This matches physical pre-printed cards: the number on the paper card
-// is the number in the database.
+// CONSUMES the lowest-numbered draft in the current year or older without
+// ever inventing a number. Future-year drafts wait; when no draft remains (or
+// only future-year drafts exist) an issuer premakes the next one in the
+// CURRENT year's series and uses it (#581 owner rule: 2026 exhausted + 2027
+// drafts present → premake 20260201, not 20270001). This matches physical
+// pre-printed cards: the number on the paper card is the number in the
+// database.
 
 export {
   giftCardNumberForYear,
@@ -39,7 +44,8 @@ export {
   GIFT_CARD_YEAR_MAX_SEQUENCE,
 } from './gift-card-numbers'
 
-async function venueYear(venueId: string): Promise<number> {
+/** The current calendar year in the venue's timezone. */
+export async function currentVenueYear(venueId: string): Promise<number> {
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
     select: { timezone: true },
@@ -82,7 +88,7 @@ export async function premadeCards(
     throw new Error('Count must be between 1 and 1000')
   }
 
-  const currentYear = await venueYear(venueId)
+  const currentYear = await currentVenueYear(venueId)
   let targetYear = currentYear
   if (year !== undefined) {
     if (!isAllowedGiftCardCreateYear(year, currentYear)) {
@@ -113,12 +119,24 @@ export async function premadeCards(
   return numbers
 }
 
-/** The lowest-numbered DRAFT card for the venue (any year), or null. */
+/**
+ * The lowest-numbered DRAFT card for the venue that may be issued next:
+ * current venue-year cards or older. Pre-created FUTURE-year DRAFTs wait until
+ * their year arrives — when every current-year DRAFT is used/reconciled, the
+ * issue flow premakes the next current-year card instead of jumping ahead
+ * (#581 owner rule).
+ */
 export async function nextDraft(
   venueId: string,
 ): Promise<{ id: string; number: string } | null> {
+  const year = await currentVenueYear(venueId)
   const draft = await prisma.giftCard.findFirst({
-    where: { venueId, status: 'DRAFT', deletedAt: null },
+    where: {
+      venueId,
+      status: 'DRAFT',
+      deletedAt: null,
+      number: { lt: String(year + 1) },
+    },
     orderBy: { number: 'asc' },
     select: { id: true, number: true },
   })
@@ -128,7 +146,7 @@ export async function nextDraft(
 /** The number the NEXT premade card would take in the current year's series
  *  (used for previews — premakeCards actually creates it). */
 export async function nextPremadeNumber(venueId: string): Promise<string | null> {
-  const year = await venueYear(venueId)
+  const year = await currentVenueYear(venueId)
   const seq = await nextSequenceForYear(venueId, year)
   return seq <= GIFT_CARD_YEAR_MAX_SEQUENCE ? giftCardNumberForYear(year, seq) : null
 }
@@ -261,6 +279,14 @@ export async function resetGiftCardToDraft(
   })
   if (!card) return { ok: false, status: 404, error: 'Not found' }
 
+  if (card.swiftPosReconciledAt) {
+    return {
+      ok: false,
+      status: 409,
+      error: `CARD #${card.number} WAS USED IN SWIFT POS — REDEEM IN SWIFT POS; IT CANNOT BE RESET IN HHH`,
+    }
+  }
+
   if (!['ISSUED', 'SENT', 'VOIDED'].includes(card.status)) {
     return {
       ok: false,
@@ -305,6 +331,7 @@ export async function resetGiftCardToDraft(
       deletedAt: null,
       status: card.status,
       redeemedAmount: card.redeemedAmount,
+      swiftPosReconciledAt: null,
     },
     data: {
       status: 'DRAFT',
@@ -367,6 +394,11 @@ export async function replaceGiftCard(
     where: { id: cardId, deletedAt: null },
   })
   if (!card) throw new Error('Card not found')
+  if (card.swiftPosReconciledAt) {
+    throw new Error(
+      `CARD #${card.number} WAS USED IN SWIFT POS — REDEEM IN SWIFT POS; IT CANNOT BE REPLACED IN HHH`,
+    )
+  }
   if (!REPLACEABLE_STATUSES.includes(card.status)) {
     throw new Error(`Only ${REPLACEABLE_STATUSES.join('/')} cards can be replaced`)
   }
@@ -547,4 +579,148 @@ export async function deleteGiftCards(
 
     return { deleted: deletedIds.length, skipped: [...skipped, ...concurrencySkipped] }
   })
+}
+
+// ── SwiftPOS "used numbers" reconcile (#581) ─────────────────────────────
+// Mark selected DRAFT cards as ISSUED because they were already sold/used in
+// SwiftPOS. Local only: nothing is written to SwiftPOS, no PDF is generated,
+// issuedAt stays null (unknown), amount = POS points balance snapshot (1 point
+// = $1) or $0, and the additive provenance columns make the card read-only in
+// HHH (redeem/reset/replace guarded) until #568 Phase 3.
+
+export type GiftCardPosReconcileSource = 'MANUAL' | 'POS_BALANCE'
+
+export interface ReconcileGiftCardsInput {
+  venueId: string
+  cardIds: unknown
+  actor?: string | null
+  /** Cached POS points balance per card id (null/absent = unknown/unlinked). */
+  posBalances?: Record<string, number | null> | null
+  /** POS read state from the cached report (OK / NOT_CONNECTED / ...). */
+  posState?: string | null
+  posFetchedAt?: string | null
+  now?: Date
+}
+
+export interface ReconcileGiftCardSkip {
+  id: string
+  number: string
+  status: string
+}
+
+export interface ReconcileGiftCardsResult {
+  reconciled: number
+  reconciledIds: string[]
+  skipped: ReconcileGiftCardSkip[]
+}
+
+export function normaliseReconcileCardIds(cardIds: unknown): string[] {
+  if (!Array.isArray(cardIds) || cardIds.length === 0) {
+    throw new Error('Select at least one gift card')
+  }
+  if (cardIds.length > GIFT_CARD_POS_RECONCILE_MAX) {
+    throw new Error(`Too many cards — max ${GIFT_CARD_POS_RECONCILE_MAX}`)
+  }
+  const ids = [
+    ...new Set(
+      cardIds
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter(Boolean),
+    ),
+  ]
+  if (ids.length === 0) throw new Error('Select at least one gift card')
+  return ids
+}
+
+export async function reconcileGiftCardsWithSwiftPos(
+  input: ReconcileGiftCardsInput,
+): Promise<ReconcileGiftCardsResult> {
+  const ids = normaliseReconcileCardIds(input.cardIds)
+  const now = input.now ?? new Date()
+  const actor = input.actor?.trim() || null
+  const posState = input.posState?.trim().toUpperCase() || null
+  const posFetchedAt = input.posFetchedAt?.trim() || null
+  const posBalances = input.posBalances ?? {}
+
+  const cards = await prisma.giftCard.findMany({
+    where: { id: { in: ids }, venueId: input.venueId, deletedAt: null },
+    select: { id: true, number: true, status: true, history: true },
+  })
+
+  const eligible = cards.filter((card) => card.status === 'DRAFT')
+  const skipped: ReconcileGiftCardSkip[] = cards
+    .filter((card) => card.status !== 'DRAFT')
+    .map((card) => ({ id: card.id, number: card.number, status: card.status }))
+  if (eligible.length === 0) {
+    return { reconciled: 0, reconciledIds: [], skipped }
+  }
+
+  const reconciledIds: string[] = []
+  const failedIds: string[] = []
+  const by = actor ? ` — BY ${actor}` : ''
+
+  for (const card of eligible) {
+    const rawBalance = posBalances[card.id]
+    const balance =
+      typeof rawBalance === 'number' && Number.isFinite(rawBalance) && rawBalance > 0
+        ? roundMoney(rawBalance)
+        : 0
+    const source: GiftCardPosReconcileSource = balance > 0 ? 'POS_BALANCE' : 'MANUAL'
+    const sourceLabel =
+      source === 'POS_BALANCE' ? 'POS POINTS BALANCE (1 POINT = $1)' : 'MANUAL SELECTION'
+    const posNote =
+      posState && posState !== 'OK'
+        ? ` — POS ${posState}`
+        : posFetchedAt
+          ? ` — POS READ ${posFetchedAt}`
+          : ''
+    const note = `USED IN SWIFT POS — MARKED ISSUED FOR $${balance.toFixed(2)} — ${sourceLabel}${posNote} — CARD #${card.number}${by}`
+    const history = appendHistoryEvent(
+      card.history as unknown as GiftCardHistoryEvent[],
+      'POS_RECONCILED',
+      note,
+      now,
+    )
+
+    const updated = await prisma.giftCard.updateMany({
+      where: { id: card.id, venueId: input.venueId, status: 'DRAFT', deletedAt: null },
+      data: {
+        status: 'ISSUED',
+        amount: balance,
+        redeemedAmount: 0,
+        redeemedAt: null,
+        issuedAt: null,
+        pdfPath: null,
+        swiftPosReconciledAt: now,
+        swiftPosReconciledSource: source,
+        swiftPosReconciledBy: actor,
+        history: JSON.parse(JSON.stringify(history)),
+      },
+    })
+    if (updated.count === 1) reconciledIds.push(card.id)
+    else failedIds.push(card.id)
+  }
+
+  if (failedIds.length > 0) {
+    // A card changed between the read and the conditional update (e.g. it was
+    // issued or deleted). Re-read to report its fresh state.
+    const fresh = await prisma.giftCard.findMany({
+      where: { id: { in: failedIds }, venueId: input.venueId },
+      select: { id: true, number: true, status: true, deletedAt: true },
+    })
+    const byId = new Map(fresh.map((row) => [row.id, row]))
+    for (const id of failedIds) {
+      const row = byId.get(id)
+      if (!row) skipped.push({ id, number: '', status: 'MISSING' })
+      else if (row.deletedAt !== null) skipped.push({ id, number: row.number, status: 'DELETED' })
+      else skipped.push({ id, number: row.number, status: row.status })
+    }
+  }
+
+  for (const id of reconciledIds) {
+    await syncGiftCardMemberBestEffort(id)
+  }
+
+  return { reconciled: reconciledIds.length, reconciledIds, skipped }
 }

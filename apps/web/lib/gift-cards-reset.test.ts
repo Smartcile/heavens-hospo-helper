@@ -104,4 +104,21 @@ describe('resetGiftCardToDraft', () => {
     expect(result).toMatchObject({ ok: false, status: 400 })
     expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
   })
+
+  it('refuses to reset a SwiftPOS-reconciled card and keeps the condition race-safe', async () => {
+    mocks.prisma.giftCard.findFirst.mockResolvedValue(
+      card({ swiftPosReconciledAt: new Date('2026-12-22T00:00:00.000Z') }),
+    )
+    const result = await resetGiftCardToDraft('v1', 'c1')
+    expect(result).toMatchObject({ ok: false, status: 409 })
+    expect(result.ok ? '' : result.error).toContain('REDEEM IN SWIFT POS')
+    expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('locks the reset on swiftPosReconciledAt = null in the conditional update', async () => {
+    await resetGiftCardToDraft('v1', 'c1')
+    expect(mocks.prisma.giftCard.updateMany.mock.calls[0][0].where).toMatchObject({
+      swiftPosReconciledAt: null,
+    })
+  })
 })

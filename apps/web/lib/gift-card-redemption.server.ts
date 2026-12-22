@@ -42,6 +42,15 @@ export async function redeemGiftCard(
   })
   if (!card) return { status: 404, body: { error: 'Not found' } }
 
+  // Reconciled SwiftPOS-used cards are read-only in HHH until #568 Phase 3 —
+  // never redeem locally (the POS keeps the value) and never stamp EXPIRED.
+  if (card.swiftPosReconciledAt) {
+    return {
+      status: 409,
+      body: { error: `CARD #${card.number} IS READ-ONLY IN HHH — REDEEM IN SWIFT POS` },
+    }
+  }
+
   // Expiry is a status rule, not a balance rule: stamp the card EXPIRED once
   // it is past its date so the lookup shows the truth, then refuse the sale.
   // Conditional on the same state read, so concurrent expiry/redemption

@@ -2,9 +2,21 @@ import { beforeEach, describe, it, expect, vi } from 'vitest'
 import {
   deleteGiftCards,
   giftCardNumberForYear,
+  issuePremade,
+  nextDraft,
+  nextPremadeNumber,
   parseGiftCardNumber,
   premadeCards,
+  reconcileGiftCardsWithSwiftPos,
+  replaceGiftCard,
 } from './gift-cards'
+
+vi.mock('./gift-card-issue', () => ({
+  issueGiftCardPdf: vi.fn(async ({ number }: { number: string }) => `/tmp/Gift Card - ${number}.pdf`),
+}))
+vi.mock('./customer-memberships.server', () => ({
+  syncGiftCardMembership: vi.fn(async () => ({ ok: true })),
+}))
 
 const mocks = vi.hoisted(() => ({
   prisma: {
@@ -241,5 +253,297 @@ describe('deleteGiftCards', () => {
     const tooMany = Array.from({ length: 501 }, (_, i) => `c${i}`)
     await expect(deleteGiftCards('v1', tooMany)).rejects.toThrow('Too many cards — max 500')
     expect(mocks.prisma.giftCard.findMany).not.toHaveBeenCalled()
+  })
+
+  it('keeps refusing reconciled ISSUED cards (only DRAFT / VOIDED are deletable)', async () => {
+    mocks.prisma.giftCard.findMany.mockResolvedValue([
+      { id: 'r1', number: '20260001', status: 'ISSUED' },
+    ])
+    const result = await deleteGiftCards('v1', ['r1'])
+    expect(result).toEqual({
+      deleted: 0,
+      skipped: [{ id: 'r1', number: '20260001', status: 'ISSUED' }],
+    })
+    expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('next-year DRAFTs wait and premaking continues the current series (#581)', () => {
+  it('nextDraft only considers current-year or older DRAFT cards', async () => {
+    mocks.prisma.giftCard.findFirst.mockResolvedValue(null)
+    await nextDraft('v1')
+    const call = mocks.prisma.giftCard.findFirst.mock.calls[0][0]
+    expect(call.where).toEqual({
+      venueId: 'v1',
+      status: 'DRAFT',
+      deletedAt: null,
+      number: { lt: String(currentYear + 1) },
+    })
+    expect(call.orderBy).toEqual({ number: 'asc' })
+    expect(call.select).toEqual({ id: true, number: true })
+  })
+
+  it('premakes the next current-year number (e.g. 20260201) instead of claiming a 2027 draft', async () => {
+    mocks.prisma.giftCard.findMany.mockImplementation(
+      async (args: { where?: { number?: { startsWith?: string } } }) => {
+        if (args?.where?.number?.startsWith === String(currentYear)) {
+          return [{ number: `${currentYear}0200` }]
+        }
+        // A 2027 draft exists in the DB, but no current-year draft remains.
+        return [{ number: `${currentYear + 1}0001` }]
+      },
+    )
+    mocks.prisma.giftCard.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'new-card', number: `${currentYear}0201` })
+    mocks.prisma.giftCard.updateMany.mockResolvedValue({ count: 1 })
+
+    const issued = await issuePremade('v1', { amount: 50 })
+
+    expect(issued).toMatchObject({ id: 'new-card', number: `${currentYear}0201` })
+    expect(mocks.prisma.giftCard.createMany).toHaveBeenCalledWith({
+      data: [{ venueId: 'v1', number: `${currentYear}0201`, amount: 0, status: 'DRAFT' }],
+    })
+    expect(mocks.prisma.giftCard.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'new-card', status: 'DRAFT', deletedAt: null },
+        data: expect.objectContaining({ status: 'ISSUED', issuedAt: expect.any(Date) }),
+      }),
+    )
+    for (const [call] of mocks.prisma.giftCard.findFirst.mock.calls) {
+      expect(call.where.number).toEqual({ lt: String(currentYear + 1) })
+    }
+  })
+
+  it('nextPremadeNumber previews the current-year continuation (20260201)', async () => {
+    mocks.prisma.giftCard.findMany.mockResolvedValue([{ number: `${currentYear}0200` }])
+    await expect(nextPremadeNumber('v1')).resolves.toBe(`${currentYear}0201`)
+  })
+
+  it('replaceGiftCard refuses a SwiftPOS-reconciled card', async () => {
+    mocks.prisma.giftCard.findFirst.mockResolvedValue({
+      id: 'c1',
+      venueId: 'v1',
+      number: '20260001',
+      status: 'ISSUED',
+      amount: 50,
+      replacesId: null,
+      swiftPosReconciledAt: new Date('2026-12-22T00:00:00.000Z'),
+      history: [],
+    })
+    await expect(replaceGiftCard('c1', { reason: 'wrong name' })).rejects.toThrow(
+      /REDEEM IN SWIFT POS/,
+    )
+    expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
+    expect(mocks.prisma.$transaction).not.toHaveBeenCalled()
+  })
+})
+
+describe('reconcileGiftCardsWithSwiftPos', () => {
+  const now = new Date('2026-12-22T00:00:00.000Z')
+
+  function draft(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'c1',
+      number: '20260108',
+      status: 'DRAFT',
+      history: [],
+      ...overrides,
+    }
+  }
+
+  it('marks selected DRAFT cards ISSUED with the POS balance snapshot, provenance and POS_RECONCILED history', async () => {
+    mocks.prisma.giftCard.findMany.mockResolvedValue([
+      draft({ id: 'c1', number: '20260108', history: [] }),
+      draft({
+        id: 'c2',
+        number: '20260001',
+        history: [{ at: '2026-01-01T00:00:00.000Z', type: 'CREATED', note: 'PREMAKE' }],
+      }),
+    ])
+    mocks.prisma.giftCard.updateMany.mockResolvedValue({ count: 1 })
+
+    const result = await reconcileGiftCardsWithSwiftPos({
+      venueId: 'v1',
+      cardIds: ['c1', 'c2', 'c1'],
+      actor: 'BEA',
+      posBalances: { c1: 50, c2: 0 },
+      posState: 'OK',
+      posFetchedAt: '2026-12-22T00:00:00.000Z',
+      now,
+    })
+
+    expect(result).toEqual({ reconciled: 2, reconciledIds: ['c1', 'c2'], skipped: [] })
+    expect(mocks.prisma.giftCard.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['c1', 'c2'] }, venueId: 'v1', deletedAt: null },
+      select: { id: true, number: true, status: true, history: true },
+    })
+
+    const first = mocks.prisma.giftCard.updateMany.mock.calls[0][0]
+    expect(first.where).toEqual({ id: 'c1', venueId: 'v1', status: 'DRAFT', deletedAt: null })
+    expect(first.data).toMatchObject({
+      status: 'ISSUED',
+      amount: 50,
+      redeemedAmount: 0,
+      redeemedAt: null,
+      issuedAt: null,
+      pdfPath: null,
+      swiftPosReconciledAt: now,
+      swiftPosReconciledSource: 'POS_BALANCE',
+      swiftPosReconciledBy: 'BEA',
+    })
+    expect(first.data.number).toBeUndefined()
+    expect(first.data.history).toHaveLength(1)
+    expect(first.data.history[0]).toMatchObject({ type: 'POS_RECONCILED' })
+    expect(first.data.history[0].note).toContain('$50.00')
+    expect(first.data.history[0].note).toContain('POS POINTS BALANCE (1 POINT = $1)')
+    expect(first.data.history[0].note).toContain('POS READ 2026-12-22T00:00:00.000Z')
+    expect(first.data.history[0].note).toContain('CARD #20260108')
+    expect(first.data.history[0].note).toContain('BY BEA')
+
+    const second = mocks.prisma.giftCard.updateMany.mock.calls[1][0]
+    expect(second.data).toMatchObject({
+      status: 'ISSUED',
+      amount: 0,
+      redeemedAmount: 0,
+      issuedAt: null,
+      pdfPath: null,
+      swiftPosReconciledAt: now,
+      swiftPosReconciledSource: 'MANUAL',
+      swiftPosReconciledBy: 'BEA',
+    })
+    expect(second.data.history).toHaveLength(2)
+    expect(second.data.history[1]).toMatchObject({ type: 'POS_RECONCILED' })
+    expect(second.data.history[1].note).toContain('MANUAL SELECTION')
+    expect(second.data.history[1].note).toContain('$0.00')
+    expect(second.data.history[1].note).toContain('CARD #20260001')
+  })
+
+  it('is idempotent: a repeat apply skips cards that are no longer DRAFT and reports them', async () => {
+    mocks.prisma.giftCard.findMany
+      .mockResolvedValueOnce([draft()])
+      .mockResolvedValueOnce([draft({ status: 'ISSUED' })])
+    mocks.prisma.giftCard.updateMany.mockResolvedValue({ count: 1 })
+
+    const first = await reconcileGiftCardsWithSwiftPos({
+      venueId: 'v1',
+      cardIds: ['c1'],
+      posBalances: { c1: 20 },
+      now,
+    })
+    expect(first).toEqual({ reconciled: 1, reconciledIds: ['c1'], skipped: [] })
+
+    const second = await reconcileGiftCardsWithSwiftPos({
+      venueId: 'v1',
+      cardIds: ['c1', 'missing'],
+      posBalances: { c1: 20 },
+      now,
+    })
+    expect(second).toEqual({
+      reconciled: 0,
+      reconciledIds: [],
+      skipped: [{ id: 'c1', number: '20260108', status: 'ISSUED' }],
+    })
+    expect(mocks.prisma.giftCard.updateMany).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips non-DRAFT cards from the initial read', async () => {
+    mocks.prisma.giftCard.findMany.mockResolvedValue([
+      draft({ id: 'c1', status: 'ISSUED' }),
+      draft({ id: 'c2', number: '20260002', status: 'REDEEMED' }),
+    ])
+    const result = await reconcileGiftCardsWithSwiftPos({ venueId: 'v1', cardIds: ['c1', 'c2'] })
+    expect(result.reconciled).toBe(0)
+    expect(result.skipped).toEqual([
+      { id: 'c1', number: '20260108', status: 'ISSUED' },
+      { id: 'c2', number: '20260002', status: 'REDEEMED' },
+    ])
+    expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('reports a conditional-update race with the fresh status instead of reconciled', async () => {
+    mocks.prisma.giftCard.findMany
+      .mockResolvedValueOnce([draft()])
+      .mockResolvedValueOnce([
+        { id: 'c1', number: '20260108', status: 'ISSUED', deletedAt: null },
+      ])
+    mocks.prisma.giftCard.updateMany.mockResolvedValue({ count: 0 })
+
+    const result = await reconcileGiftCardsWithSwiftPos({
+      venueId: 'v1',
+      cardIds: ['c1'],
+      posBalances: { c1: 50 },
+      now,
+    })
+
+    expect(result).toEqual({
+      reconciled: 0,
+      reconciledIds: [],
+      skipped: [{ id: 'c1', number: '20260108', status: 'ISSUED' }],
+    })
+    expect(mocks.prisma.giftCard.findMany.mock.calls[1][0]).toEqual({
+      where: { id: { in: ['c1'] }, venueId: 'v1' },
+      select: { id: true, number: true, status: true, deletedAt: true },
+    })
+  })
+
+  it('works manually with $0 and notes POS unavailability when POS is disconnected', async () => {
+    mocks.prisma.giftCard.findMany.mockResolvedValue([draft({ id: 'c1', number: '20260001' })])
+    mocks.prisma.giftCard.updateMany.mockResolvedValue({ count: 1 })
+
+    const result = await reconcileGiftCardsWithSwiftPos({
+      venueId: 'v1',
+      cardIds: ['c1'],
+      posBalances: {},
+      posState: 'NOT_CONNECTED',
+      posFetchedAt: null,
+      now,
+    })
+
+    expect(result.reconciled).toBe(1)
+    const call = mocks.prisma.giftCard.updateMany.mock.calls[0][0]
+    expect(call.data).toMatchObject({
+      status: 'ISSUED',
+      amount: 0,
+      swiftPosReconciledSource: 'MANUAL',
+      swiftPosReconciledBy: null,
+    })
+    expect(call.data.history[0].note).toContain('MANUAL SELECTION')
+    expect(call.data.history[0].note).toContain('POS NOT_CONNECTED')
+  })
+
+  it('rejects empty, invalid and over-cap id lists without touching the DB', async () => {
+    await expect(reconcileGiftCardsWithSwiftPos({ venueId: 'v1', cardIds: [] })).rejects.toThrow(
+      'Select at least one gift card',
+    )
+    await expect(
+      reconcileGiftCardsWithSwiftPos({ venueId: 'v1', cardIds: 'c1' }),
+    ).rejects.toThrow('Select at least one gift card')
+    await expect(
+      reconcileGiftCardsWithSwiftPos({ venueId: 'v1', cardIds: [123] }),
+    ).rejects.toThrow('Select at least one gift card')
+    const tooMany = Array.from({ length: 501 }, (_, i) => `c${i}`)
+    await expect(
+      reconcileGiftCardsWithSwiftPos({ venueId: 'v1', cardIds: tooMany }),
+    ).rejects.toThrow('Too many cards — max 500')
+    expect(mocks.prisma.giftCard.findMany).not.toHaveBeenCalled()
+    expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('scopes the read and conditional update to the requested venue', async () => {
+    // Foreign-venue / missing ids are not returned by the venue-scoped read.
+    mocks.prisma.giftCard.findMany.mockResolvedValue([])
+    const result = await reconcileGiftCardsWithSwiftPos({
+      venueId: 'v1',
+      cardIds: ['foreign-card'],
+      posBalances: { 'foreign-card': 99 },
+    })
+    expect(result).toEqual({ reconciled: 0, reconciledIds: [], skipped: [] })
+    expect(mocks.prisma.giftCard.findMany.mock.calls[0][0].where).toEqual({
+      id: { in: ['foreign-card'] },
+      venueId: 'v1',
+      deletedAt: null,
+    })
+    expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
   })
 })

@@ -15,6 +15,8 @@ export interface RedeemableCard {
   status: string
   expiresAt?: Date | string | null
   number?: string
+  /** Set when the card was reconciled as already used in SwiftPOS (#581). */
+  swiftPosReconciledAt?: Date | string | null
 }
 
 export interface RedemptionError {
@@ -65,6 +67,13 @@ export function validateRedemption(
   }
 
   const label = card.number ? `CARD #${card.number}` : 'THIS CARD'
+
+  if (card.swiftPosReconciledAt) {
+    return {
+      status: 409,
+      error: `${label} IS READ-ONLY IN HHH — REDEEM IN SWIFT POS`,
+    }
+  }
 
   if (!REDEEMABLE_STATUSES.includes(card.status)) {
     return {

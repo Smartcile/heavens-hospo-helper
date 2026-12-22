@@ -26,6 +26,7 @@ export type GiftCardEventType =
   | 'RESET'
   | 'POS_LINK'
   | 'POS_UNLINK'
+  | 'POS_RECONCILED'
 
 export interface GiftCardHistoryEvent {
   at: string
@@ -100,6 +101,7 @@ export const EVENT_LABELS: Record<string, string> = {
   RESET: 'RESET TO DRAFT',
   POS_LINK: 'SWIFT POS LINK',
   POS_UNLINK: 'SWIFT POS UNLINK',
+  POS_RECONCILED: 'USED IN SWIFT POS',
 }
 
 export const ORDER_EVENT_LABELS: Record<string, string> = {

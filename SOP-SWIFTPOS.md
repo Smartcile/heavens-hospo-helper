@@ -138,6 +138,35 @@ called.
 > JSON the panel shows UNAVAILABLE (never cached as an empty list); only the
 > 2,000 highest-numbered cards are checked and a truncation note appears if
 > more exist. No write or top-up controls target SwiftPOS.
+>
+> **Gift cards → SWIFT POS RECONCILE (used numbers, #581):** below the link
+> panel, **SWIFT POS RECONCILE** lists DRAFT cards in scope (default = the
+> current venue-year series — 2027 DRAFTs untouched; **ALL YEARS** widens it)
+> and classifies each from the cached read-only report: `POS BALANCE`
+> (`pointsBalance > 0`, preselected; 1 point = $1), `ZERO BALANCE — CONFIRM`
+> (`0` is ambiguous — unused or fully redeemed, never preselected),
+> `NO BALANCE DATA` (null/absent — fail closed), `NOT IN SWIFT POS`,
+> `AMBIGUOUS MEMBER` or `POS NOT CONNECTED`. Managers can add rows manually or
+> type a number/range quick-select (e.g. `20260001-20260111`) to mark known
+> used zero-balance numbers. `GET /api/admin/gift-cards/reconcile-pos`
+> (preview, guard `performance.giftcards.view`, `?year=&allYears=1&refresh=1`)
+> reuses `loadGiftCardPosLinkReport`; `POST /api/admin/gift-cards/reconcile-pos`
+> (apply `{ cardIds }`, cap 500, guard `performance.giftcards.redeem`) re-reads
+> the cached POS balance and marks only still-DRAFT venue cards as `ISSUED`
+> with `amount` = POS points snapshot or `$0`, `issuedAt` null, no PDF,
+> provenance `swiftPosReconciledAt` / `swiftPosReconciledSource`
+> (`POS_BALANCE` | `MANUAL`) / `swiftPosReconciledBy`, and a `POS_RECONCILED`
+> history event. Nothing is written to SwiftPOS; a disconnected venue can still
+> apply manually ($0 snapshots). Apply is idempotent and race-safe (per-card
+> conditional update; non-DRAFT cards are reported skipped), and reconciled
+> cards are read-only in HHH — redeem, reset, replace, status/edit PUT and
+> delete are blocked (`REDEEM IN SWIFT POS`) until #568 Phase 3. They show a
+> `USED IN SWIFT POS` badge in admin/worker lists and the worker detail hides
+> redeem/reset. Because reconciled cards are `ISSUED`, the next-card/issue
+> flows skip them automatically; pre-created future-year DRAFTs wait, so when
+> every 2026 DRAFT is used/reconciled the issue flow premakes the next
+> current-year number (e.g. `20260201`) rather than jumping to 2027. Deploy:
+> additive `prisma db push` (three nullable `GiftCard` columns), no backfill.
 
 ### Identity outcomes (one brain: `parseSwiftPosVersion`)
 

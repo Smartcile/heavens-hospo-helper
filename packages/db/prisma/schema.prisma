@@ -5784,6 +5784,13 @@ model GiftCard {
   // number differs from the card number (#579). Null = automatic by card
   // number. Local HHH matching only — never written to SwiftPOS.
   swiftPosMemberNumber Int?
+  // Provenance for cards reconciled as already used in SwiftPOS (#581).
+  // Nullable: null = normal HHH card. Once set the card is read-only in HHH
+  // (redeem in SwiftPOS) until #568 Phase 3. Local only — never written to
+  // SwiftPOS.
+  swiftPosReconciledAt     DateTime?
+  swiftPosReconciledSource String?
+  swiftPosReconciledBy     String?
   pdfPath       String?
   notes         String?
   // Append-only lifecycle log: [{ at, type, note }] — created/issued/sent/

@@ -14,6 +14,8 @@ export const GIFT_CARD_PHONE_SELECT = {
   expiresAt: true,
   redeemedAt: true,
   pdfPath: true,
+  swiftPosReconciledAt: true,
+  swiftPosReconciledSource: true,
   createdAt: true,
   history: true,
 } as const

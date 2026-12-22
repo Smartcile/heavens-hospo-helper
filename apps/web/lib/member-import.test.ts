@@ -149,6 +149,8 @@ describe('member-import', () => {
         { number: '20260003', status: 'REDEEMED', expiresAt: null },
         { number: '20260004', status: 'ISSUED', expiresAt: '2026-05-01' },
         { number: '20260005', status: 'VOIDED', expiresAt: null },
+        // #581: a reconciled card is ISSUED unexpired, so it stays active.
+        { number: '20260006', status: 'ISSUED', expiresAt: null },
       ],
       mapping,
       now,
@@ -167,6 +169,7 @@ describe('member-import', () => {
       '20260003,Gift Card,20260003,9,0',
       '20260004,Gift Card,20260004,9,0',
       '20260005,Gift Card,20260005,9,0',
+      '20260006,Gift Card,20260006,3,1',
     ])
   })
 

@@ -144,4 +144,18 @@ describe('redeemGiftCard', () => {
     expect(result.status).toBe(400)
     expect(prisma.giftCard.updateMany).not.toHaveBeenCalled()
   })
+
+  it('refuses a SwiftPOS-reconciled card without writing (even when expired)', async () => {
+    prisma.giftCard.findFirst.mockResolvedValue(
+      card({
+        swiftPosReconciledAt: new Date('2026-12-22T00:00:00.000Z'),
+        expiresAt: new Date('2026-11-01T00:00:00.000Z'),
+      }),
+    )
+    const result = await redeemGiftCard('v1', 'c1', 10, { now })
+    expect(result.status).toBe(409)
+    expect(result.body.error).toContain('REDEEM IN SWIFT POS')
+    expect(prisma.giftCard.updateMany).not.toHaveBeenCalled()
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
 })

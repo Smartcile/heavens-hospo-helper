@@ -407,3 +407,55 @@ describe('GiftCardModal print layout selector', () => {
     })
   })
 })
+
+describe('GiftCardModal reconciled SwiftPOS card (#581)', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(window, 'confirm').mockImplementation(() => true)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows USED IN SWIFT POS read-only state and hides redeem, replace, reset, void and status jump', async () => {
+    const reconciled = {
+      ...cardDetail,
+      card: {
+        ...cardDetail.card,
+        status: 'ISSUED',
+        pdfPath: null,
+        swiftPosReconciledAt: '2026-12-22T00:00:00.000Z',
+        swiftPosReconciledSource: 'POS_BALANCE',
+        history: [
+          {
+            at: '2026-12-22T00:00:00.000Z',
+            type: 'POS_RECONCILED',
+            note: 'USED IN SWIFT POS — MARKED ISSUED',
+          },
+        ],
+      },
+    }
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      const res = (data: unknown) => ({ ok: true, json: async () => data }) as Response
+      if (url.endsWith('/detail')) return res(reconciled)
+      if (url === '/api/admin/gift-card-templates') return res([])
+      if (url === '/api/admin/print-profiles') return res([])
+      return res({})
+    })
+
+    render(<GiftCardModal cardId="card-1" onClose={() => {}} onChanged={() => {}} />)
+
+    expect(await screen.findByText('USED IN SWIFT POS — READ-ONLY IN HHH')).toBeTruthy()
+    expect(screen.getAllByText('USED IN SWIFT POS').length).toBeGreaterThanOrEqual(2) // header badge + history label
+    expect(screen.getAllByText(/REDEEM IN SWIFT POS/).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: 'REDEEM' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'REDEEM FULL BALANCE' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'REPLACE CARD' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'RESET' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'VOID' })).toBeNull()
+    expect(screen.queryByText('STATUS — SET DIRECTLY')).toBeNull()
+    expect(screen.getByRole('button', { name: 'SAVE DETAILS' })).toBeDisabled()
+  })
+})

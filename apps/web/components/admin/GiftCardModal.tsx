@@ -79,6 +79,8 @@ interface CardDetail {
     redeemedAt: string | null
     pdfPath: string | null
     notes: string | null
+    swiftPosReconciledAt?: string | null
+    swiftPosReconciledSource?: string | null
     createdAt: string
     updatedAt?: string | null
     history: HistoryEvent[]
@@ -110,6 +112,7 @@ const EVENT_LABELS: Record<string, string> = {
   RESET: 'RESET TO DRAFT',
   POS_LINK: 'SWIFT POS LINK',
   POS_UNLINK: 'SWIFT POS UNLINK',
+  POS_RECONCILED: 'USED IN SWIFT POS',
 }
 
 // What the APP did to the linked order (WooOrder.history) — the store's own
@@ -206,6 +209,9 @@ export function GiftCardModal({
 
   const card = detail?.card ?? null
   const order = detail?.order ?? null
+  // Reconciled as already used in SwiftPOS (#581) — read-only in HHH until
+  // #568 Phase 3: no local redeem, reset, replace or status jump.
+  const reconciled = Boolean(card?.swiftPosReconciledAt)
 
   async function saveDetails() {
     if (!card) return
@@ -485,6 +491,11 @@ export function GiftCardModal({
             <span className={`font-mono text-xs uppercase border px-2 py-0.5 ${card ? STATUS_COLORS[card.status] || 'text-grey-light' : ''} ${card ? 'border-grey-mid' : ''}`}>
               {card?.status ?? '—'}
             </span>
+            {reconciled && (
+              <span className="font-mono text-xs uppercase border border-warning text-warning px-1.5 py-0.5">
+                USED IN SWIFT POS
+              </span>
+            )}
             {order && (
               <span className="font-mono text-xs uppercase text-info border border-info/50 px-1.5 py-0.5">WOO ORDER #{order.orderNumber ?? order.wooOrderId}</span>
             )}
@@ -501,19 +512,19 @@ export function GiftCardModal({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
                   <label className="font-mono text-xs uppercase text-grey-light block mb-1">CUSTOMER NAME</label>
-                  <Input value={draft.customerName} onChange={(e) => setDraft({ ...draft, customerName: e.target.value })} placeholder="CUSTOMER NAME" />
+                  <Input value={draft.customerName} onChange={(e) => setDraft({ ...draft, customerName: e.target.value })} placeholder="CUSTOMER NAME" disabled={reconciled} />
                 </div>
                 <div>
                   <label className="font-mono text-xs uppercase text-grey-light block mb-1">CUSTOMER EMAIL</label>
-                  <Input value={draft.customerEmail} onChange={(e) => setDraft({ ...draft, customerEmail: e.target.value })} placeholder="email@example.com" />
+                  <Input value={draft.customerEmail} onChange={(e) => setDraft({ ...draft, customerEmail: e.target.value })} placeholder="email@example.com" disabled={reconciled} />
                 </div>
                 <div>
                   <label className="font-mono text-xs uppercase text-grey-light block mb-1">AMOUNT ($)</label>
-                  <Input type="number" value={draft.amount} onChange={(e) => setDraft({ ...draft, amount: e.target.value })} placeholder="0.00" className="text-right" />
+                  <Input type="number" value={draft.amount} onChange={(e) => setDraft({ ...draft, amount: e.target.value })} placeholder="0.00" className="text-right" disabled={reconciled} />
                 </div>
                 <div>
                   <label className="font-mono text-xs uppercase text-grey-light block mb-1">MESSAGE</label>
-                  <Input value={draft.message} onChange={(e) => setDraft({ ...draft, message: e.target.value })} placeholder="Something special just for you..." />
+                  <Input value={draft.message} onChange={(e) => setDraft({ ...draft, message: e.target.value })} placeholder="Something special just for you..." disabled={reconciled} />
                 </div>
               </div>
               {card?.isInternal && <p className="font-mono text-xs text-warning">INTERNAL — PRINT LATER</p>}
@@ -523,7 +534,15 @@ export function GiftCardModal({
                     <span className="font-mono text-xs uppercase text-grey-light">REMAINING BALANCE</span>
                     <span className="font-mono text-sm text-white">${remainingBalance(card).toFixed(2)}</span>
                   </div>
-                  {(card.status === 'ISSUED' || card.status === 'SENT') && (
+                  {reconciled && (
+                    <div className="border border-warning px-2 py-1.5 space-y-1">
+                      <p className="font-mono text-xs uppercase text-warning">USED IN SWIFT POS — READ-ONLY IN HHH</p>
+                      <p className="font-mono text-2xs uppercase text-grey-light">
+                        RECONCILED FROM SWIFT POS (1 POINT = $1 SNAPSHOT). REDEEM IN SWIFT POS — HHH REDEEM, RESET AND REPLACE ARE BLOCKED UNTIL THE POS ACTIVITY SYNC (#568 PHASE 3).
+                      </p>
+                    </div>
+                  )}
+                  {(card.status === 'ISSUED' || card.status === 'SENT') && !reconciled && (
                     <div className="flex items-end gap-2">
                       <div className="flex-1">
                         <label className="font-mono text-xs uppercase text-grey-light block mb-1">
@@ -589,14 +608,14 @@ export function GiftCardModal({
                 </div>
               )}
               <div className="border-t border-grey-mid pt-3 flex items-center gap-2 flex-wrap">
-                <Button size="sm" onClick={saveDetails} disabled={saving}>{saving ? 'SAVING' : 'SAVE DETAILS'}</Button>
+                <Button size="sm" onClick={saveDetails} disabled={saving || reconciled} title={reconciled ? 'USED IN SWIFT POS — READ-ONLY IN HHH' : undefined}>{saving ? 'SAVING' : 'SAVE DETAILS'}</Button>
                 {card?.status === 'DRAFT' && (
                   <Button size="sm" onClick={issueCard} disabled={saving}>ISSUE + GENERATE PDF</Button>
                 )}
                 {card && (card.pdfPath || selectedProfile) && (
                   <Button size="sm" variant="ghost" onClick={() => setPdfOpen(true)}>VIEW / PRINT PDF</Button>
                 )}
-                {card?.pdfPath && (
+                {card?.pdfPath && !reconciled && (
                   <>
                     {(card.status === 'ISSUED' || card.status === 'SENT') && (
                       <Button
@@ -612,21 +631,21 @@ export function GiftCardModal({
                     <Button size="sm" variant="ghost" onClick={() => { setError(''); setSendOpen(true) }}>SEND EMAIL</Button>
                   </>
                 )}
-                {(card?.status === 'ISSUED' || card?.status === 'SENT') && (
+                {(card?.status === 'ISSUED' || card?.status === 'SENT') && !reconciled && (
                   <Button size="sm" variant="ghost" onClick={() => redeemCard(remainingBalance(card))} disabled={saving}>
                     REDEEM FULL BALANCE
                   </Button>
                 )}
-                {(card?.status === 'ISSUED' || card?.status === 'SENT') && (
+                {(card?.status === 'ISSUED' || card?.status === 'SENT') && !reconciled && (
                   <Button size="sm" variant="ghost" onClick={openReplace} disabled={saving}>REPLACE CARD</Button>
                 )}
-                {(card?.status === 'DRAFT' || card?.status === 'ISSUED' || card?.status === 'SENT') && (
+                {(card?.status === 'DRAFT' || card?.status === 'ISSUED' || card?.status === 'SENT') && !reconciled && (
                   <Button size="sm" variant="danger" onClick={() => setStatus('VOIDED')} disabled={saving}>VOID</Button>
                 )}
-                {(card?.status === 'ISSUED' || card?.status === 'SENT' || card?.status === 'VOIDED') && (
+                {(card?.status === 'ISSUED' || card?.status === 'SENT' || card?.status === 'VOIDED') && !reconciled && (
                   <Button size="sm" variant="ghost" onClick={resetCard} disabled={saving}>RESET</Button>
                 )}
-                {(card?.status === 'DRAFT' || card?.status === 'VOIDED') && (
+                {(card?.status === 'DRAFT' || card?.status === 'VOIDED') && !reconciled && (
                   <Button size="sm" variant="danger" onClick={deleteCard} disabled={saving}>DELETE</Button>
                 )}
               </div>
@@ -643,31 +662,34 @@ export function GiftCardModal({
                 value={draft.notes}
                 onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
                 rows={4}
+                disabled={reconciled}
                 placeholder="INTERNAL NOTES — NOT SHOWN TO THE CUSTOMER"
                 className="bg-black border border-grey-mid text-white font-sans text-sm px-3 py-2 w-full outline-none focus:border-white transition-colors placeholder:text-grey-light resize-none"
               />
             </Panel>
 
-            {/* Status jump */}
-            <Panel padding="md" variant="outline">
-              <p className="font-mono text-xs uppercase text-grey-light tracking-wider">STATUS — SET DIRECTLY</p>
-              <div className="flex items-center gap-1 flex-wrap">
-                {['DRAFT', 'ISSUED', 'SENT', 'REDEEMED', 'VOIDED', 'EXPIRED'].map((s) => (
-                  <button
-                    key={s}
-                    onClick={() => setStatus(s)}
-                    disabled={saving || s === card?.status}
-                    className={`font-mono text-xs uppercase border px-2 py-1 transition-colors disabled:opacity-40 ${
-                      s === card?.status
-                        ? 'border-white text-white'
-                        : 'border-grey-mid text-grey-light hover:border-white hover:text-white'
-                    }`}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-            </Panel>
+            {/* Status jump — hidden for SwiftPOS-reconciled cards (read-only) */}
+            {!reconciled && (
+              <Panel padding="md" variant="outline">
+                <p className="font-mono text-xs uppercase text-grey-light tracking-wider">STATUS — SET DIRECTLY</p>
+                <div className="flex items-center gap-1 flex-wrap">
+                  {['DRAFT', 'ISSUED', 'SENT', 'REDEEMED', 'VOIDED', 'EXPIRED'].map((s) => (
+                    <button
+                      key={s}
+                      onClick={() => setStatus(s)}
+                      disabled={saving || s === card?.status}
+                      className={`font-mono text-xs uppercase border px-2 py-1 transition-colors disabled:opacity-40 ${
+                        s === card?.status
+                          ? 'border-white text-white'
+                          : 'border-grey-mid text-grey-light hover:border-white hover:text-white'
+                      }`}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </Panel>
+            )}
 
             <Panel padding="md" variant="outline" className="space-y-2">
               <p className="font-mono text-xs uppercase text-grey-light tracking-wider">WOOCOMMERCE ORDER</p>
