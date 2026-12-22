@@ -1091,11 +1091,16 @@ is read-only and shows the `SHARED FROM <venue> - MANAGE FREE THE PARKING IN
   it and can reveal it later), and for the hardest lock turn on iPad **Guided
   Access**. A guest taps their plate on the big keypad, sees the end time and a
   large QR code to view or extend, and the screen clears itself on a visible
-  timer. A plate that is already registered gets the matching choice: one
-  **EXTEND MY SESSION** card while the free session is still running, or
-  **PAY FOR TIME USED** / **EXTEND MY SESSION** once it has ended (both use
-  Scan2Pay&rsquo;s **EXTEND PREVIOUS**; **NEW SESSION** starts a fresh visit and
-  does not pay for time already used).
+  timer. A fresh registration keeps that single QR. A plate that is already
+  registered gets two QR panels side by side — **PAY FOR TIME USED** and
+  **EXTEND MY SESSION** — once the session has ended, or one **EXTEND MY
+  SESSION** QR panel while the free session is still running. Scan2Pay exposes
+  only one SelectTime link, so both panels use the same QR code with different
+  instruction copy (both use **EXTEND PREVIOUS**; **NEW SESSION** starts a fresh
+  visit and does not pay for time already used). On the worker **PARKING** page
+  the form shows those two links up front once a plate is entered, and each
+  row in **TODAY&rsquo;S REGISTRATIONS** has a **PAY / EXTEND ON SCAN2PAY**
+  action.
 - **Five credentials** — the kiosk code, a member's membership number, the
   per-type **kiosk event PIN**, the per-type **guest link PIN**, and the per-type
   **admin PIN**. Admins set and reveal every PIN/code except the admin PIN;

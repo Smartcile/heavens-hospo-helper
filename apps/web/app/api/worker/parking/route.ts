@@ -220,6 +220,28 @@ export async function POST(req: NextRequest) {
     )
   }
 
+  // The vendor already holds a session for this plate even though we had no
+  // local row (e.g. it was started only at the 90-minute kiosk, which stores no
+  // plate). The row above is kept as an ALREADY_ACTIVE blocker, and the
+  // response mirrors the local-duplicate 409 shape so the UI offers PAY /
+  // EXTEND instead of a fresh "PARKING REGISTERED" card.
+  if (result.status === 'ALREADY_ACTIVE') {
+    return NextResponse.json(
+      {
+        error: 'THIS PLATE IS ALREADY REGISTERED TODAY',
+        alreadyActive: true,
+        result,
+        registration,
+        extendUrl,
+        existingKind: result.existing?.existingKind ?? null,
+        existingExpiry: result.existing?.expiry ?? null,
+        timezone,
+        sharedFrom: ftpSharedFrom(ctx),
+      },
+      { status: 409 },
+    )
+  }
+
   return NextResponse.json({
     result,
     registration,
