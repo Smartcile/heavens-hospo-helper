@@ -980,8 +980,9 @@ edit under Settings → SWIFT POS → SALES → VENUE LOCATIONS).
 
 - **Modes.** One live venue with no live receivers = `SINGLE` — every clock row
   behaves exactly as before (all locations imported). Owner + live receivers
-  (2+ venues sharing the SwiftPOS source: live, active, sharing enabled,
-  `sharedSwiftPosVenueId = owner`, SWIFTPOS scope on) = `SHARED`. In `SHARED`
+  (2+ venues sharing the SwiftPOS source: owner live/active/sharing the SWIFTPOS
+  scope; receiver live/active/sharing enabled with `sharedSwiftPosVenueId = owner`
+  — the receiver's own SWIFTPOS scope is outbound-only and not required) = `SHARED`. In `SHARED`
   an empty `swiftPosLocationIds` claims **nothing** (no import; the Clocks tab
   warns `NO SWIFT POS LOCATIONS CONFIGURED FOR THIS VENUE — SET IN SETTINGS →
   SWIFT POS → SALES`).
@@ -1667,7 +1668,8 @@ and token twice.
    with legacy all-on scope settings).
 2. On the **receiving venue**: **Settings → SHARING → SWIFTPOS SOURCE**, pick
    the source venue and save. The source must be active and share the SWIFTPOS
-   scope.
+   scope. The receiver only needs **SHARING ENABLED** and the source link; its
+   own SWIFTPOS scope switch is outbound-only and is not required to receive.
 3. The receiving venue's **Settings → SWIFT POS** now shows a **SHARED FROM
    &lt;venue&gt;** banner. Every consumer (health, sales, covers, dockets, menu
    links, staff sync, SwiftPOS clocks, live staff, sales pull, dashboard
