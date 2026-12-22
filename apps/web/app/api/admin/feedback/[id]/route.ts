@@ -80,11 +80,12 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   if (!loaded.ok) return loaded.error
   const { item } = loaded
 
-  const [suggestions, assignees, canTriage, canRespond] = await Promise.all([
+  const [suggestions, assignees, canTriage, canRespond, canManageRequests] = await Promise.all([
     loadFeedbackLinkSuggestions(item, item.venueId),
     loadFeedbackAssignees(item.venueId),
     canAccess(session, req, 'feedback.inbox.triage'),
     canAccess(session, req, 'feedback.inbox.respond'),
+    canAccess(session, req, 'feedback.requests.manage'),
   ])
 
   return NextResponse.json({
@@ -92,7 +93,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     suggestions,
     assignees,
     transitions: allowedTransitions(item.status as FeedbackStatus),
-    permissions: { canTriage, canRespond },
+    permissions: { canTriage, canRespond, canManageRequests },
   })
 }
 

@@ -504,6 +504,18 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'respond', label: 'LOG RESPONSES' },
         ],
       },
+      {
+        // Review request follow-ups (#537). VIEW covers templates, history,
+        // progress and opt-out lists; MANAGE covers template CRUD, creating /
+        // sending requests and opt-out CRUD. Voucher actions also require the
+        // existing performance.giftcards.view / .issue keys.
+        key: 'requests',
+        label: 'REVIEW REQUESTS',
+        functions: [
+          { key: 'view', label: 'VIEW TEMPLATES, HISTORY & PROGRESS' },
+          { key: 'manage', label: 'MANAGE TEMPLATES, SEND & OPT-OUTS' },
+        ],
+      },
     ],
   },
   {

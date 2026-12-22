@@ -18,13 +18,14 @@ import {
   type FeedbackLinkKind,
   type LinkSuggestion,
 } from '@/lib/feedback-links'
+import { ReviewRequestModal } from '@/components/admin/ReviewRequestModal'
 
 interface DetailResponse {
   item: FeedbackItemView
   suggestions: LinkSuggestion[]
   assignees: { id: string; name: string }[]
   transitions: string[]
-  permissions: { canTriage: boolean; canRespond: boolean }
+  permissions: { canTriage: boolean; canRespond: boolean; canManageRequests?: boolean }
 }
 
 function emailMetadataOf(payload: Record<string, unknown> | null | undefined): { label: string; value: string }[] {
@@ -76,6 +77,7 @@ export function FeedbackDetail({
   const [followUpNote, setFollowUpNote] = useState('')
   const [followUpDue, setFollowUpDue] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [reviewRequestOpen, setReviewRequestOpen] = useState(false)
 
   const syncForm = useCallback((item: FeedbackItemView) => {
     setAssigneeId(item.assigneeId ?? '')
@@ -189,6 +191,7 @@ export function FeedbackDetail({
   const { item, suggestions, assignees, transitions, permissions } = data
   const canTriage = permissions.canTriage
   const canRespond = permissions.canRespond
+  const canManageRequests = Boolean(permissions.canManageRequests)
   const isDeleted = Boolean(item.deletedAt)
   const emailMetadata = item.source === 'EMAIL' ? emailMetadataOf(item.payload) : []
   const nextRiskReason = riskFlag ? riskReason.trim() || null : null
@@ -209,6 +212,11 @@ export function FeedbackDetail({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Button size="sm" variant="ghost" onClick={onBack}>← BACK TO INBOX</Button>
         <div className="flex flex-wrap items-center gap-2 font-mono text-2xs uppercase">
+          {canManageRequests && !isDeleted && (
+            <Button size="sm" variant="ghost" onClick={() => setReviewRequestOpen(true)}>
+              REVIEW REQUEST
+            </Button>
+          )}
           <span className="border border-grey-mid px-2 py-0.5 text-white">{sourceLabel(item.source)}</span>
           <span className="border border-grey-mid px-2 py-0.5 text-white">{statusLabel(item.status)}</span>
           {item.deletedAt && <span className="border border-danger px-2 py-0.5 text-danger">DELETED</span>}
@@ -217,6 +225,26 @@ export function FeedbackDetail({
           )}
         </div>
       </div>
+
+      <ReviewRequestModal
+        isOpen={reviewRequestOpen}
+        onClose={() => setReviewRequestOpen(false)}
+        subject={{
+          venueId: item.venueId,
+          customerId: item.customerId,
+          bookingId: item.bookingId,
+          eventId: item.eventId,
+          feedbackItemId: item.id,
+          name: item.authorLabel ?? item.links.customer?.label ?? null,
+          email: item.authorEmail,
+          phone: item.authorPhone,
+          visitDate: item.serviceDate ?? item.receivedDay,
+        }}
+        onCreated={() => {
+          void load()
+          onChanged()
+        }}
+      />
 
       {error && (
         <p role="alert" className="font-mono text-xs uppercase border border-danger px-3 py-2 text-danger">

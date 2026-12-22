@@ -4,6 +4,7 @@ import { EventBuilder, type EventDetail } from '@/components/admin/EventBuilder'
 
 const pdfMocks = vi.hoisted(() => ({ PdfViewerModal: vi.fn() }))
 const celebrationMocks = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[] }))
+const reviewRequestMocks = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[] }))
 
 vi.mock('@/components/ui/PdfViewerModal', () => ({
   PdfViewerModal: (props: Record<string, unknown>) => {
@@ -15,6 +16,13 @@ vi.mock('@/components/ui/PdfViewerModal', () => ({
 vi.mock('@/components/admin/CelebrationCardModal', () => ({
   CelebrationCardModal: (props: Record<string, unknown>) => {
     celebrationMocks.calls.push(props)
+    return null
+  },
+}))
+
+vi.mock('@/components/admin/ReviewRequestModal', () => ({
+  ReviewRequestModal: (props: Record<string, unknown>) => {
+    reviewRequestMocks.calls.push(props)
     return null
   },
 }))
@@ -85,6 +93,7 @@ describe('EventBuilder', () => {
   beforeEach(() => {
     pdfMocks.PdfViewerModal.mockReset()
     celebrationMocks.calls.length = 0
+    reviewRequestMocks.calls.length = 0
     // The builder saves the event, then its blocks, then re-reads the event to
     // pick up real block ids — so the mock answers all three.
     globalThis.fetch = vi.fn((url: string) =>
@@ -260,6 +269,34 @@ describe('EventBuilder', () => {
     )
     expect(screen.queryByText('CELEBRATION CARD')).toBeNull()
     expect(screen.getByText('FULL BEO')).toBeTruthy()
+  })
+
+  it('opens the review request modal from the action row for the event', () => {
+    renderBuilder()
+    fireEvent.click(screen.getByText('REVIEW REQUEST'))
+    const open = reviewRequestMocks.calls.find((c) => c.isOpen === true)
+    expect(open).toBeTruthy()
+    expect(open?.subject).toMatchObject({
+      venueId: 'v1',
+      eventId: 'e1',
+      name: 'SMITH WEDDING',
+      visitDate: '2026-11-14',
+    })
+  })
+
+  it('hides the review request entry without feedback.requests.manage', () => {
+    render(
+      <EventBuilder
+        event={EVENT}
+        venueId="v1"
+        refs={REFS}
+        canRequestReview={false}
+        onBack={() => {}}
+        onSaved={() => {}}
+      />,
+    )
+    expect(screen.queryByText('REVIEW REQUEST')).toBeNull()
+    expect(screen.getByText('CELEBRATION CARD')).toBeTruthy()
   })
 
   it('uses the event owner venue for the celebration subject on a cross-venue deep link', () => {

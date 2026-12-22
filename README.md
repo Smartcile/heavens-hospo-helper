@@ -1352,6 +1352,86 @@ creates the `FeedbackItem` and `FeedbackConnector` tables, the feedback enums an
 the `SyncEntity.FEEDBACK` value; no backfill is required. The existing
 staff `FollowUp` system is unchanged.
 
+## CUSTOMER FEEDBACK — REVIEW REQUESTS, TEMPLATES & HISTORY (#537)
+
+The **REQUESTS** tab inside `/admin/feedback` adds review-request follow-ups for
+recent guests/customers and event contacts. Permissions: the new
+`feedback.requests.view` (templates, history, progress, opt-outs) and
+`feedback.requests.manage` (template CRUD, create/send requests, opt-out CRUD)
+sub-area under `feedback`; OWNER inherits both, other presets are unchanged.
+Voucher actions also require the existing `performance.giftcards.view` (link an
+existing card) or `performance.giftcards.issue` (issue a new card).
+
+Compliance rules are enforced in code and tested:
+
+- **No review gating:** recipients are selected/derived from record contact
+  details and recency/transaction only (completed bookings, `COMPLETED` events,
+  completed/fulfilled WooOrders; 30-day recency window constant) — never from a
+  rating, sentiment or "positive feedback". Eligible sources never filter on a
+  `FeedbackItem.rating` (a 1-star item is just as eligible). `POST
+  /api/admin/feedback/review-requests` enforces this server-side: a linked
+  record must be a qualifying completed record inside the 30-day window (else
+  422 `NOT_ELIGIBLE` / `OUT_OF_WINDOW`, or `VISIT_DATE_REQUIRED` when the record
+  has no real date); bare recipient-only requests with no linked record are
+  rejected (there is no manual bare-recipient composer — start a request from
+  the Customer drawer, BEO event builder or feedback detail). The rendered
+  `{{visit_date}}` always comes from the qualifying record (or an explicit
+  in-window `visitDate`), never a fabricated "today".
+- **Neutral copy:** `checkReviewRequestCopy()` hard-blocks (422) rating-gating
+  and incentive-conditional wording on template save and on request create/send.
+  The default template is a code constant (not seeded):
+  `Thank you for visiting {{venue_name}}` / `Hi {{customer_name}}, thank you for
+  your recent visit to {{venue_name}} on {{visit_date}}. If you have a moment, we
+  would appreciate hearing about your experience: {{review_url}}. Thank you,
+  {{venue_name}}.` Merge fields: `{{customer_name}}`, `{{venue_name}}`,
+  `{{visit_date}}`, `{{review_url}}`; unknown tokens are rejected (422). Rendered
+  subject/body snapshots are stored on the request so later edits do not rewrite
+  history.
+- **Unconditional voucher:** optional and defaults to `NONE` (nothing is ever
+  auto-issued). `EXISTING` links a same-venue `ISSUED`/`SENT` `GiftCard`
+  read-only; `ISSUE_NEW` requires the explicit confirm flag (and only when no
+  voucher is linked yet) and calls the existing premade-card issue flow. Status
+  changes never issue, void or edit a card.
+- **Suppression:** one request per recipient per venue per cooldown (default
+  **30 days**, `Venue.reviewRequestCooldownDays`, clamped 1–365; blank in
+  Settings resets to 30); 409 responses report `OPT_OUT` or `COOLDOWN`.
+  `ReviewRequestOptOut` is keyed by normalised email/phone per venue; a customer
+  **DECLINED** response auto-creates/revives an opt-out for every known key
+  (both email and phone when the request has them). Reminders stay stored at `0`
+  (no reminder automation in this slice).
+
+Channels: **EMAIL** (nodemailer, SMTP credentials supplied per request and never
+stored/logged; status becomes `SENT` + `sentAt` only after a successful send,
+failure appends `EMAIL_FAILED` history and stays `REQUESTED`; a resend updates
+history as `EMAIL RESENT` and keeps the original `sentAt`), **PRINT** (print /
+copy sheet) and **LINK** (plain copyable Google review URL + manual statuses —
+no tracked redirect). `OPENED` is a manual status.
+
+Settings → GENERAL → **REVIEW REQUESTS** stores the per-venue Google review URL
+(http/https only, blank clears) and the cooldown. Surfaces: REQUESTS tab on
+`/admin/feedback` (templates manager, history/status actions, opt-outs,
+inline-SVG outcome/channel/trend charts + rate bars with sample sizes), and a
+shared composer modal from the Customer drawer, BEO event builder and feedback
+detail. Optional public-review progress only: this app never posts to Google or
+any review platform.
+
+Routes (all venue-scoped; MANAGER locked to active venue, ADMIN aggregate reads
+are read-only for writes): `GET/POST /api/admin/feedback/review-request-templates`,
+`GET/PUT/DELETE .../review-request-templates/[id]`,
+`GET/POST /api/admin/feedback/review-requests`, `GET/PATCH/DELETE
+.../review-requests/[id]` (a conditional claim guards concurrent explicit
+voucher issuance), `POST .../review-requests/[id]/send`,
+`GET/POST/DELETE /api/admin/feedback/review-request-opt-outs`; `GET
+/api/admin/feedback` also returns `permissions.canViewRequests` /
+`canManageRequests` (the page computes these server-side too so a
+requests-only manager still sees the REQUESTS tab, with a clear
+`feedback.inbox.view` notice on the inbox). Models: `ReviewRequestTemplate`,
+`ReviewRequest` (with `idempotencyKey`, `recipientPhone` and `voucherClaimedAt`
+internal fields), `ReviewRequestOptOut`; venue fields `googleReviewUrl` +
+`reviewRequestCooldownDays`; `GiftCard` gains only a back-relation (no column
+changes). Deploy is additive (`prisma db push` only, no backfill/seed). Customer
+merge re-points `ReviewRequest.customerId` / `ReviewRequestOptOut.customerId`.
+
 ---
 
 ## GIFT CARDS — A5 VOUCHER PRINT PROFILES

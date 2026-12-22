@@ -3,10 +3,18 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { CustomerDrawer } from './CustomerDrawer'
 
 const celebrationMocks = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[] }))
+const reviewRequestMocks = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[] }))
 
 vi.mock('@/components/admin/CelebrationCardModal', () => ({
   CelebrationCardModal: (props: Record<string, unknown>) => {
     celebrationMocks.calls.push(props)
+    return null
+  },
+}))
+
+vi.mock('@/components/admin/ReviewRequestModal', () => ({
+  ReviewRequestModal: (props: Record<string, unknown>) => {
+    reviewRequestMocks.calls.push(props)
     return null
   },
 }))
@@ -32,6 +40,7 @@ const detail = {
   counts: { bookings: 1, orders: 1, events: 1, memberships: 1 },
   canEdit: true,
   canCelebrate: true,
+  canRequestReview: true,
   timeline: {
     bookings: [
       {
@@ -130,6 +139,7 @@ function installFetch() {
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   celebrationMocks.calls.length = 0
+  reviewRequestMocks.calls.length = 0
   mockDetail = detail
   failUrlFragment = null
   installFetch()
@@ -313,6 +323,31 @@ describe('CustomerDrawer', () => {
 
     expect(screen.getByRole('button', { name: 'EDIT' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'CELEBRATION CARD' })).toBeNull()
+  })
+
+  it('opens the review request modal for the customer', async () => {
+    render(<CustomerDrawer isOpen onClose={() => {}} customerId="c1" />)
+    await screen.findByText('SUE LANE')
+
+    fireEvent.click(screen.getByRole('button', { name: 'REVIEW REQUEST' }))
+    await waitFor(() => {
+      const open = reviewRequestMocks.calls.find((call) => call.isOpen === true)
+      expect(open).toBeTruthy()
+      expect(open?.subject).toMatchObject({
+        venueId: 'v1',
+        customerId: 'c1',
+        name: 'SUE LANE',
+        email: 'sue@example.com',
+        phone: '021 555 1234',
+      })
+    })
+  })
+
+  it('hides REVIEW REQUEST without the feedback.requests.manage grant', async () => {
+    mockDetail = { ...detail, canRequestReview: false }
+    render(<CustomerDrawer isOpen onClose={() => {}} customerId="c1" />)
+    await screen.findByText('SUE LANE')
+    expect(screen.queryByRole('button', { name: 'REVIEW REQUEST' })).toBeNull()
   })
 
   it('falls back to the contact search for an unlinked booking', async () => {

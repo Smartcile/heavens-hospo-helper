@@ -64,6 +64,8 @@ interface Venue {
   brandEmail?: string | null
   brandWebsite?: string | null
   brandLogoFile?: string | null
+  googleReviewUrl?: string | null
+  reviewRequestCooldownDays?: number | null
 }
 
 const PRESET_START_OPTIONS = quarterHourOptions().map((t) => ({ value: t, label: t }))
@@ -186,6 +188,13 @@ export function SettingsClient({
   const [brandMessage, setBrandMessage] = useState('')
   const [brandError, setBrandError] = useState('')
 
+  // Review requests (#537) — Google review URL + per-venue cooldown.
+  const [googleReviewUrl, setGoogleReviewUrl] = useState('')
+  const [reviewRequestCooldownDays, setReviewRequestCooldownDays] = useState('30')
+  const [reviewSaving, setReviewSaving] = useState(false)
+  const [reviewMessage, setReviewMessage] = useState('')
+  const [reviewError, setReviewError] = useState('')
+
   // External API keys (public API)
   const [extKeys, setExtKeys] = useState<{ id: string; name: string; masked: string; lastUsedAt: string | null }[]>([])
   const [extKeyName, setExtKeyName] = useState('')
@@ -284,6 +293,10 @@ export function SettingsClient({
     setBrandLogoFile(v.brandLogoFile ?? '')
     setBrandMessage('')
     setBrandError('')
+    setGoogleReviewUrl(v.googleReviewUrl ?? '')
+    setReviewRequestCooldownDays(String(v.reviewRequestCooldownDays ?? 30))
+    setReviewMessage('')
+    setReviewError('')
   }
 
   function requireVenue(): boolean {
@@ -387,6 +400,35 @@ export function SettingsClient({
     } else {
       const d = await r.json().catch(() => null)
       setBrandError(d?.error ?? 'SAVE FAILED')
+    }
+  }
+
+  async function saveReviewRequestSettings() {
+    if (!requireVenue()) return
+    setReviewSaving(true)
+    setReviewMessage('')
+    setReviewError('')
+    const r = await fetch(`/api/admin/venues/${venueId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        googleReviewUrl,
+        reviewRequestCooldownDays:
+          reviewRequestCooldownDays.trim() === '' ? null : Number(reviewRequestCooldownDays),
+      }),
+    })
+    setReviewSaving(false)
+    if (r.ok) {
+      const v = await r.json().catch(() => null)
+      if (v?.id) {
+        setVenues((prev) => prev.map((x) => (x.id === v.id ? { ...x, ...v } : x)))
+        setGoogleReviewUrl(v.googleReviewUrl ?? '')
+        setReviewRequestCooldownDays(String(v.reviewRequestCooldownDays ?? 30))
+      }
+      setReviewMessage('SAVED')
+    } else {
+      const d = await r.json().catch(() => null)
+      setReviewError(d?.error ?? 'SAVE FAILED')
     }
   }
 
@@ -861,6 +903,58 @@ export function SettingsClient({
           {brandMessage && <p className="font-mono text-xs text-success">{brandMessage}</p>}
           <Button onClick={savePrintBranding} loading={brandSaving} size="sm" disabled={!venueId}>
             SAVE PRINT BRANDING
+          </Button>
+        </div>
+      </div>
+
+      {/* Review requests (#537) — Google review URL + per-venue cooldown */}
+      <div className="max-w-2xl border-l-4 border-l-grey-mid pl-4" data-testid="settings-review-requests">
+        <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">REVIEW REQUESTS</h2>
+        <p className="font-mono text-xs text-grey-light mb-3">
+          THE GOOGLE REVIEW URL IS USED FOR THE {'{{review_url}}'} MERGE FIELD, THE SHARE LINK
+          CHANNEL AND PRINT SHEETS. ONLY HTTP:// OR HTTPS:// URLS ARE ACCEPTED; LEAVE BLANK TO
+          CLEAR. THE COOLDOWN IS THE MINIMUM NUMBER OF DAYS BEFORE THE SAME CUSTOMER CAN BE SENT
+          ANOTHER REVIEW REQUEST AT THIS VENUE (1-365; LEAVE BLANK FOR THE DEFAULT 30).
+        </p>
+        <div className="space-y-3">
+          {!venueId && (
+            <div className="border border-warning px-3 py-2">
+              <span className="font-mono text-2xs uppercase tracking-wider text-warning">
+                SELECT A VENUE IN THE LEFT PANEL
+              </span>
+            </div>
+          )}
+          <Input
+            label="Google review URL"
+            aria-label="Google review URL"
+            value={googleReviewUrl}
+            onChange={(e) => setGoogleReviewUrl(e.target.value)}
+            placeholder="https://g.page/r/..."
+          />
+          <Input
+            label="Review request cooldown (days)"
+            aria-label="Review request cooldown (days)"
+            type="number"
+            value={reviewRequestCooldownDays}
+            onChange={(e) => setReviewRequestCooldownDays(e.target.value)}
+            placeholder="30"
+          />
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            LEAVE BLANK TO USE THE DEFAULT 30 DAYS. VALUES ARE CLAMPED TO 1-365.
+          </p>
+          {reviewError && (
+            <p role="alert" className="font-mono text-xs text-danger">
+              {reviewError}
+            </p>
+          )}
+          {reviewMessage && <p className="font-mono text-xs text-success">{reviewMessage}</p>}
+          <Button
+            onClick={saveReviewRequestSettings}
+            loading={reviewSaving}
+            size="sm"
+            disabled={!venueId}
+          >
+            SAVE REVIEW REQUEST SETTINGS
           </Button>
         </div>
       </div>

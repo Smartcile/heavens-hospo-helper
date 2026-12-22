@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { canAccessAtVenue } from '@/lib/permissions'
 import { getTodayDate } from '@/lib/utils'
 import { FeedbackClient } from '@/components/admin/FeedbackClient'
 
@@ -33,7 +34,19 @@ export default async function FeedbackPage({
   const activeVenue = venueRows.find((venue) => venue.id === pageVenueId)
   const today = getTodayDate(activeVenue?.timezone ?? process.env.DEFAULT_TIMEZONE).toISOString().slice(0, 10)
   const tabRaw = Array.isArray(searchParams?.tab) ? searchParams?.tab[0] : searchParams?.tab
-  const initialTab = tabRaw === 'reports' ? 'reports' : tabRaw === 'sources' ? 'sources' : 'inbox'
+  const initialTab =
+    tabRaw === 'reports'
+      ? 'reports'
+      : tabRaw === 'sources'
+        ? 'sources'
+        : tabRaw === 'requests'
+          ? 'requests'
+          : 'inbox'
+
+  const [canViewRequests, canManageRequests] = await Promise.all([
+    canAccessAtVenue(session, pageVenueId, 'feedback.requests.view'),
+    canAccessAtVenue(session, pageVenueId, 'feedback.requests.manage'),
+  ])
 
   return (
     <div className="min-h-screen bg-black p-4 md:p-6 space-y-4">
@@ -43,6 +56,8 @@ export default async function FeedbackPage({
         today={today}
         role={session.user.role}
         initialTab={initialTab}
+        initialCanViewRequests={canViewRequests}
+        initialCanManageRequests={canManageRequests}
       />
     </div>
   )

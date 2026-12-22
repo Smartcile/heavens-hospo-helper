@@ -77,6 +77,25 @@ describe('permissions registry', () => {
   })
 })
 
+describe('review request permissions (#537)', () => {
+  it('adds feedback.requests.view + .manage under the feedback area', () => {
+    const keys = allPermissionKeys()
+    expect(keys).toContain('feedback.requests.view')
+    expect(keys).toContain('feedback.requests.manage')
+    expect(areaKeyOfPermissionKey('feedback.requests.manage')).toBe('feedback')
+    const owner = PERMISSION_PRESETS.find((preset) => preset.key === 'owner')
+    expect(owner?.keys).toEqual(expect.arrayContaining(['feedback.requests.view', 'feedback.requests.manage']))
+    for (const preset of PERMISSION_PRESETS.filter((p) => p.key !== 'owner')) {
+      expect(preset.keys).not.toContain('feedback.requests.view')
+      expect(preset.keys).not.toContain('feedback.requests.manage')
+    }
+    expect(completeGrantSet(['feedback.requests.manage'])).toEqual(
+      expect.arrayContaining(['feedback.requests.view', 'feedback.requests.manage']),
+    )
+    expect(registryErrors()).toEqual([])
+  })
+})
+
 describe('hidden pay (#453)', () => {
   it('adds team.payroll.viewhidden and keeps it out of the automatic presets', () => {
     expect(allPermissionKeys()).toContain('team.payroll.viewhidden')
@@ -301,7 +320,8 @@ describe('feedback inbox grants (#536)', () => {
       expect(allPermissionKeys()).toContain(key)
     }
     expect(areaKeyOfPermissionKey('feedback.inbox.view')).toBe('feedback')
-    expect(keysForArea('feedback')).toHaveLength(4)
+    // 4 inbox keys + 2 review-request keys (#537).
+    expect(keysForArea('feedback')).toHaveLength(6)
     // OWNER inherits every leaf key; no other preset silently gains feedback.
     const owner = PERMISSION_PRESETS.find((p) => p.key === 'owner')
     expect(owner?.keys).toContain('feedback.inbox.respond')

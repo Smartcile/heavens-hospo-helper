@@ -16,6 +16,7 @@ import { BeoBlockLibrary, BEO_BLOCK_DRAG_PREFIX } from '@/components/admin/BeoBl
 import { BeoBlockReferences } from '@/components/admin/BeoBlockReferences'
 import { EventPromptModal, type EventPromptApply } from '@/components/admin/EventPromptModal'
 import { CelebrationCardModal } from '@/components/admin/CelebrationCardModal'
+import { ReviewRequestModal } from '@/components/admin/ReviewRequestModal'
 import type { EventPromptEvent } from '@/lib/event-prompt'
 import {
   BEO_BLOCKS,
@@ -205,6 +206,7 @@ export function EventBuilder({
   refs,
   library = BEO_BLOCKS,
   canCelebrate = true,
+  canRequestReview = true,
   onBack,
   onSaved,
 }: {
@@ -214,6 +216,8 @@ export function EventBuilder({
   venueTimezone?: string | null
   /** Server-computed capability (events view + performance.giftcards.view). */
   canCelebrate?: boolean
+  /** Server-computed capability (events view + feedback.requests.manage). */
+  canRequestReview?: boolean
   /**
    * Whether the menu list actually loaded. `true` = a bound menu missing from
    * it is purged; `false` = menu data is unavailable (do not claim purged).
@@ -248,6 +252,7 @@ export function EventBuilder({
   const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
   const [promptOpen, setPromptOpen] = useState(false)
   const [celebrateOpen, setCelebrateOpen] = useState(false)
+  const [reviewRequestOpen, setReviewRequestOpen] = useState(false)
 
   function patch(p: Partial<Draft>) {
     setDraft((d) => ({ ...d, ...p }))
@@ -811,6 +816,15 @@ export function EventBuilder({
               ATTACHED BEO
             </button>
           )}
+          {canRequestReview && (
+            <button
+              type="button"
+              onClick={() => setReviewRequestOpen(true)}
+              className="font-mono text-xs uppercase tracking-wider border border-grey-mid text-white px-2 py-1 hover:border-white transition-colors"
+            >
+              REVIEW REQUEST
+            </button>
+          )}
           {canCelebrate && (
             <button
               type="button"
@@ -1047,6 +1061,19 @@ export function EventBuilder({
           email: draft.contactEmail,
           eventDate: draft.eventDate,
           eventType: draft.eventType,
+        }}
+      />
+
+      <ReviewRequestModal
+        isOpen={reviewRequestOpen}
+        onClose={() => setReviewRequestOpen(false)}
+        subject={{
+          venueId: event.venueId || venueId,
+          eventId: event.id,
+          name: draft.contactName || draft.name,
+          email: draft.contactEmail,
+          phone: draft.contactPhone,
+          visitDate: draft.eventDate,
         }}
       />
     </div>

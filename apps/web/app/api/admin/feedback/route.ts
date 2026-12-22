@@ -181,10 +181,12 @@ export async function GET(req: NextRequest) {
   const truncated = fetched.length >= MAX_FETCH || rows.length > MAX_RETURN
   const items = rows.slice(0, MAX_RETURN).map((row) => serialiseFeedbackItem(row, { includePayload: false }))
 
-  const [canTriage, canImport, canRespond] = await Promise.all([
+  const [canTriage, canImport, canRespond, canViewRequests, canManageRequests] = await Promise.all([
     canAccess(session, req, 'feedback.inbox.triage'),
     canAccess(session, req, 'feedback.inbox.import'),
     canAccess(session, req, 'feedback.inbox.respond'),
+    canAccess(session, req, 'feedback.requests.view'),
+    canAccess(session, req, 'feedback.requests.manage'),
   ])
 
   return NextResponse.json({
@@ -195,7 +197,7 @@ export async function GET(req: NextRequest) {
     total: rows.length,
     returned: items.length,
     truncated,
-    permissions: { canTriage, canImport, canRespond },
+    permissions: { canTriage, canImport, canRespond, canViewRequests, canManageRequests },
     filters: {
       source: (sourceRaw || null) as FeedbackSource | null,
       status: (statusRaw || null) as FeedbackStatus | null,

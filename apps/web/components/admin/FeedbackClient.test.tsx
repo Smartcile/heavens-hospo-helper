@@ -4,6 +4,7 @@ import { FeedbackClient } from '@/components/admin/FeedbackClient'
 import type { FeedbackCounts, FeedbackItemView } from '@/lib/feedback'
 import { buildFeedbackReports } from '@/lib/feedback-reports'
 import { analyseFeedbackThemes } from '@/lib/feedback-themes'
+import { buildReviewRequestReport } from '@/lib/review-requests-report'
 
 function json(data: unknown, status = 200): Response {
   return { ok: status >= 200 && status < 300, status, json: async () => data } as unknown as Response
@@ -63,7 +64,16 @@ const COUNTS: FeedbackCounts = {
   archived: 0,
 }
 
-function inboxPayload(item: FeedbackItemView, permissions = { canTriage: true, canImport: true, canRespond: false }) {
+function inboxPayload(
+  item: FeedbackItemView,
+  permissions: {
+    canTriage: boolean
+    canImport: boolean
+    canRespond: boolean
+    canViewRequests?: boolean
+    canManageRequests?: boolean
+  } = { canTriage: true, canImport: true, canRespond: false },
+) {
   return {
     venueId: 'v1',
     venueIds: ['v1'],
@@ -509,5 +519,125 @@ describe('FeedbackClient (inbox)', () => {
     expect((screen.getByLabelText('FEEDBACK TEXT') as HTMLTextAreaElement).value).toBe(
       'Draft that must survive a background reload',
     )
+  })
+
+  it('shows the REQUESTS tab only with feedback.requests.view and mounts the panel', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback/review-requests?')) {
+        return json({
+          venueId: 'v1',
+          venueIds: ['v1'],
+          venue: { id: 'v1', name: 'Demo', googleReviewUrl: 'https://g.page/r/x', cooldownDays: 30 },
+          requests: [],
+          report: buildReviewRequestReport([]),
+          permissions: { canManage: true, canViewGiftCards: true, canIssueGiftCards: true },
+        })
+      }
+      if (url.startsWith('/api/admin/feedback/review-request-opt-outs?')) {
+        return json({ venueId: 'v1', optOuts: [], permissions: { canManage: true } })
+      }
+      if (url.startsWith('/api/admin/feedback/review-request-templates?')) {
+        return json({ venueId: 'v1', templates: [], permissions: { canManage: true } })
+      }
+      if (url.startsWith('/api/admin/feedback?')) {
+        return json(
+          inboxPayload(makeItem(), {
+            canTriage: true,
+            canImport: false,
+            canRespond: false,
+            canViewRequests: true,
+            canManageRequests: true,
+          }),
+        )
+      }
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="ADMIN"
+        initialTab="inbox"
+      />,
+    )
+    await screen.findByText('Lovely view and fresh fish')
+    fireEvent.click(screen.getByRole('button', { name: 'REQUESTS' }))
+    expect(await screen.findByTestId('review-requests-panel')).toBeTruthy()
+    expect(
+      fetchMock.mock.calls.some((call) =>
+        String(call[0]).startsWith('/api/admin/feedback/review-requests?venueId=v1'),
+      ),
+    ).toBe(true)
+  })
+
+  it('shows the REQUESTS tab for a requests-only manager (no inbox grant) and a clear notice when the inbox is denied', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback/review-requests?')) {
+        return json({
+          venueId: 'v1',
+          venueIds: ['v1'],
+          venue: { id: 'v1', name: 'Demo', googleReviewUrl: 'https://g.page/r/x', cooldownDays: 30 },
+          requests: [],
+          report: buildReviewRequestReport([]),
+          permissions: { canManage: true, canViewGiftCards: true, canIssueGiftCards: true },
+        })
+      }
+      if (url.startsWith('/api/admin/feedback/review-request-opt-outs?')) {
+        return json({ venueId: 'v1', optOuts: [], permissions: { canManage: true } })
+      }
+      if (url.startsWith('/api/admin/feedback/review-request-templates?')) {
+        return json({ venueId: 'v1', templates: [], permissions: { canManage: true } })
+      }
+      if (url.startsWith('/api/admin/feedback?')) {
+        return json({ error: 'Forbidden' }, 403)
+      }
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="MANAGER"
+        initialTab="requests"
+        initialCanViewRequests
+        initialCanManageRequests
+      />,
+    )
+    expect(await screen.findByTestId('review-requests-panel')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'REQUESTS' })).toBeTruthy()
+    expect(screen.queryByText('FEEDBACK INBOX REQUIRES THE feedback.inbox.view GRANT')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'INBOX' }))
+    expect(
+      await screen.findByText('FEEDBACK INBOX REQUIRES THE feedback.inbox.view GRANT'),
+    ).toBeTruthy()
+  })
+
+  it('hides the REQUESTS tab without the view grant and falls back to the inbox', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback?')) {
+        return json(inboxPayload(makeItem(), { canTriage: true, canImport: false, canRespond: false }))
+      }
+      return json({}, 404)
+    })
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="MANAGER"
+        initialTab="requests"
+      />,
+    )
+    await screen.findByText('Lovely view and fresh fish')
+    expect(screen.queryByRole('button', { name: 'REQUESTS' })).toBeNull()
+    expect(screen.queryByTestId('review-requests-panel')).toBeNull()
   })
 })

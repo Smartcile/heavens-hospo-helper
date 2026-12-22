@@ -508,6 +508,10 @@ model Venue {
   brandEmail              String?
   brandWebsite            String?
   brandLogoFile           String?
+  // Review requests (#537). `googleReviewUrl` is http/https only (blank clears);
+  // `reviewRequestCooldownDays` defaults to 30 and is clamped 1-365.
+  googleReviewUrl            String?
+  reviewRequestCooldownDays  Int     @default(30)
   // External embeds (pasteable links shown live in the app)
   loadedRosterUrl        String?
   googleCalendarUrl      String? // also imported into the planner via its derived iCal feed
@@ -682,6 +686,9 @@ model Venue {
   followUps           FollowUp[]
   feedbackItems       FeedbackItem[]
   feedbackConnectors  FeedbackConnector[]
+  reviewRequestTemplates ReviewRequestTemplate[]
+  reviewRequests      ReviewRequest[]
+  reviewRequestOptOuts ReviewRequestOptOut[]
   checklists          Checklist[]
   taskPushes          TaskPush[]
   floorPlans          FloorPlan[]
@@ -1041,6 +1048,8 @@ model Staff {
   meetingsCreated         ManagerMeeting[] @relation("MeetingCreatedBy")
   meetingAttendees        MeetingAttendee[]
   meetingActionsOwned     MeetingAction[] @relation("MeetingActionOwner")
+  reviewRequests          ReviewRequest[] @relation("ReviewRequestCreatedBy")
+  reviewRequestOptOuts    ReviewRequestOptOut[] @relation("ReviewRequestOptOutCreatedBy")
 }
 
 // A single granted function within the permission tree (area → sub-area →
@@ -2786,6 +2795,7 @@ model Booking {
   orders        WooOrder[]
   events        Event[]
   feedbackItems FeedbackItem[]
+  reviewRequests ReviewRequest[]
 
   @@index([venueId, date])
   @@index([venueId])
@@ -5538,6 +5548,8 @@ model Customer {
   memberships CustomerMembership[]
   mergeEventsAsWinner CustomerMergeEvent[] @relation("CustomerMergeWinner")
   mergeEventsAsLoser  CustomerMergeEvent[] @relation("CustomerMergeLoser")
+  reviewRequests      ReviewRequest[]
+  reviewRequestOptOuts ReviewRequestOptOut[]
 
   // Email is a strong identity - enforced at the DB so a duplicate is impossible.
   // Phone is only indexed, not unique: households legitimately share a landline,
@@ -5839,6 +5851,7 @@ model GiftCard {
   // `replacedBy` holds any cards issued in its place.
   replaces   GiftCard?  @relation("GiftCardReplacement", fields: [replacesId], references: [id])
   replacedBy GiftCard[] @relation("GiftCardReplacement")
+  reviewRequests ReviewRequest[]
 
   @@index([venueId])
   @@unique([venueId, number])
@@ -5996,6 +6009,7 @@ model Event {
   changeRequests BeoChangeRequest[]
   menuLinks     EventMenu[]
   feedbackItems FeedbackItem[]
+  reviewRequests ReviewRequest[]
 
   @@index([venueId, eventDate])
   @@index([venueId])
@@ -7646,6 +7660,7 @@ model FeedbackItem {
   booking   Booking?  @relation(fields: [bookingId], references: [id])
   event     Event?    @relation(fields: [eventId], references: [id])
   wooOrder  WooOrder? @relation(fields: [wooOrderId], references: [id])
+  reviewRequests ReviewRequest[]
 
   @@unique([venueId, idempotencyKey])
   @@index([venueId, status])
@@ -7681,4 +7696,130 @@ model FeedbackConnector {
   @@unique([venueId, source])
   @@index([venueId])
   @@index([isEnabled, nextAttemptAt])
+}
+
+// --- REVIEW REQUEST TEMPLATES, REQUESTS, HISTORY & OPT-OUTS (#537) ---
+// Slice B of the feedback/review-growth brief. Compliance rules live in
+// lib/review-request-compliance.ts and lib/review-requests.ts:
+//  - no review gating: recipients are selected by recency + completed
+//    transaction/event, never by rating or sentiment;
+//  - neutral copy only (hard 422 on rating-gating/incentive wording);
+//  - an optional gift voucher is an unconditional thank-you, never conditioned
+//    on a review;
+//  - one request per recipient per venue per cooldown; opt-out honoured;
+//    reminders stay at 0 (no reminder automation in this slice).
+enum ReviewRequestChannel {
+  EMAIL
+  PRINT
+  LINK
+}
+
+enum ReviewRequestStatus {
+  REQUESTED
+  SENT
+  OPENED
+  REVIEWED
+  DECLINED
+}
+
+model ReviewRequestTemplate {
+  id        String               @id @default(uuid())
+  venueId   String
+  name      String
+  channel   ReviewRequestChannel
+  subject   String?
+  body      String
+  isActive  Boolean              @default(true)
+  // Append-only log: [{ at, type, by, byName, note }]
+  history   Json                 @default("[]")
+  createdAt DateTime             @default(now())
+  updatedAt DateTime             @updatedAt
+  deletedAt DateTime?
+
+  venue    Venue           @relation(fields: [venueId], references: [id])
+  requests ReviewRequest[]
+
+  @@index([venueId])
+  @@index([venueId, channel])
+}
+
+model ReviewRequest {
+  id                String               @id @default(uuid())
+  venueId           String
+  customerId        String?
+  eventId           String?
+  bookingId         String?
+  feedbackItemId    String?
+  templateId        String?
+  // Snapshots so a later template/contact edit never rewrites history.
+  templateName      String?
+  recipientName     String?
+  recipientEmail    String?
+  recipientPhone    String?
+  recipientKey      String
+  subject           String?
+  body              String?
+  channel           ReviewRequestChannel
+  status            ReviewRequestStatus @default(REQUESTED)
+  suppressionKey    String
+  cooldownUntil     DateTime?
+  sentAt            DateTime?
+  openedAt          DateTime?
+  reviewedAt        DateTime?
+  declinedAt        DateTime?
+  // Read-only link to an already-issued card (or one issued on explicit
+  // confirm). Status changes never issue/void/edit the card.
+  voucherGiftCardId String?
+  // Short-lived claim so two concurrent "issue new voucher" PATCHes cannot
+  // both call issuePremade for the same request.
+  voucherClaimedAt  DateTime?
+  // Reminders stay stored at 0; no reminder automation in this slice.
+  remindersSent     Int                  @default(0)
+  createdById       String?
+  // Optional client-supplied guard so a double-click cannot create a second
+  // request or issue a second voucher.
+  idempotencyKey    String?
+  // Append-only log: [{ at, type, by, byName, note, from, to, ... }]
+  history           Json                 @default("[]")
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  deletedAt         DateTime?
+
+  venue           Venue                 @relation(fields: [venueId], references: [id])
+  customer        Customer?             @relation(fields: [customerId], references: [id])
+  event           Event?                @relation(fields: [eventId], references: [id])
+  booking         Booking?              @relation(fields: [bookingId], references: [id])
+  feedbackItem    FeedbackItem?         @relation(fields: [feedbackItemId], references: [id])
+  template        ReviewRequestTemplate? @relation(fields: [templateId], references: [id])
+  voucherGiftCard GiftCard?             @relation(fields: [voucherGiftCardId], references: [id])
+  createdBy       Staff?                @relation("ReviewRequestCreatedBy", fields: [createdById], references: [id])
+
+  @@unique([venueId, idempotencyKey])
+  @@index([venueId, status])
+  @@index([venueId, recipientKey])
+  @@index([venueId, customerId])
+  @@index([eventId])
+  @@index([feedbackItemId])
+  @@index([voucherGiftCardId])
+  @@index([venueId, cooldownUntil])
+}
+
+model ReviewRequestOptOut {
+  id           String    @id @default(uuid())
+  venueId      String
+  recipientKey String
+  customerId   String?
+  reason       String?
+  createdById  String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  venue     Venue    @relation(fields: [venueId], references: [id])
+  customer  Customer? @relation(fields: [customerId], references: [id])
+  createdBy Staff?   @relation("ReviewRequestOptOutCreatedBy", fields: [createdById], references: [id])
+
+  @@unique([venueId, recipientKey])
+  @@index([venueId])
+  @@index([customerId])
 }

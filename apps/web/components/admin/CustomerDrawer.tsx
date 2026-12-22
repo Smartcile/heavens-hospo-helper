@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { pushToast } from '@/components/ui/Toast'
 import { CelebrationCardModal } from '@/components/admin/CelebrationCardModal'
+import { ReviewRequestModal } from '@/components/admin/ReviewRequestModal'
 
 interface CustomerSummary {
   id: string
@@ -31,6 +32,7 @@ interface CustomerDetail {
   counts: { bookings: number; orders: number; events: number; memberships: number }
   canEdit: boolean
   canCelebrate?: boolean
+  canRequestReview?: boolean
   timeline: {
     bookings: Array<{
       id: string
@@ -127,6 +129,7 @@ export function CustomerDrawer({
   const [busy, setBusy] = useState('')
   const [confirmHide, setConfirmHide] = useState(false)
   const [celebrateOpen, setCelebrateOpen] = useState(false)
+  const [reviewRequestOpen, setReviewRequestOpen] = useState(false)
 
   const [mergeStep, setMergeStep] = useState<'idle' | 'pick' | 'confirm'>('idle')
   const [mergeCandidates, setMergeCandidates] = useState<CustomerSummary[]>([])
@@ -167,6 +170,7 @@ export function CustomerDrawer({
     setEditOpen(false)
     setConfirmHide(false)
     setCelebrateOpen(false)
+    setReviewRequestOpen(false)
     setMergeStep('idle')
     setMergeTarget(null)
     setMergeCandidates([])
@@ -358,13 +362,20 @@ export function CustomerDrawer({
   const counts = detail?.counts
   const canEdit = Boolean(detail?.canEdit)
   const canCelebrate = Boolean(detail?.canCelebrate)
+  const canRequestReview = Boolean(detail?.canRequestReview)
   const hidden = Boolean(detail?.customer.hidden)
 
   return (
     <>
     <Modal
       isOpen={isOpen}
-      onClose={celebrateOpen ? () => setCelebrateOpen(false) : onClose}
+      onClose={
+        celebrateOpen
+          ? () => setCelebrateOpen(false)
+          : reviewRequestOpen
+            ? () => setReviewRequestOpen(false)
+            : onClose
+      }
       title="CUSTOMER DETAILS"
       size="lg"
     >
@@ -392,7 +403,7 @@ export function CustomerDrawer({
                   {counts.bookings} BOOKINGS · {counts.orders} ORDERS · {counts.events} EVENTS · {counts.memberships} MEMBERSHIPS
                 </div>
               )}
-              {(canEdit || canCelebrate) && (
+              {(canEdit || canCelebrate || canRequestReview) && (
                 <div className="flex flex-wrap gap-2 pt-2">
                   {!hidden && (
                     <>
@@ -401,6 +412,11 @@ export function CustomerDrawer({
                       )}
                       {canCelebrate && (
                         <Button size="sm" variant="ghost" onClick={() => setCelebrateOpen(true)}>CELEBRATION CARD</Button>
+                      )}
+                      {canRequestReview && (
+                        <Button size="sm" variant="ghost" onClick={() => setReviewRequestOpen(true)}>
+                          REVIEW REQUEST
+                        </Button>
                       )}
                       {canEdit && (
                         <>
@@ -690,6 +706,22 @@ export function CustomerDrawer({
             }
           : null
       }
+    />
+    <ReviewRequestModal
+      isOpen={reviewRequestOpen && Boolean(detail)}
+      onClose={() => setReviewRequestOpen(false)}
+      subject={
+        detail
+          ? {
+              venueId: detail.customer.venueId,
+              customerId: detail.customer.id,
+              name: detail.customer.name,
+              email: detail.customer.email,
+              phone: detail.customer.phone,
+            }
+          : null
+      }
+      onCreated={() => onChanged?.()}
     />
     </>
   )

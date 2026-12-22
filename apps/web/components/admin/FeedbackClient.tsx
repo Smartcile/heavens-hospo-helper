@@ -22,6 +22,7 @@ import { FeedbackDetail } from '@/components/admin/FeedbackDetail'
 import { FeedbackImportModal } from '@/components/admin/FeedbackImportModal'
 import { FeedbackReportsPanel } from '@/components/admin/FeedbackReportsPanel'
 import { FeedbackConnectorsPanel } from '@/components/admin/FeedbackConnectorsPanel'
+import { ReviewRequestsPanel } from '@/components/admin/ReviewRequestsPanel'
 
 interface InboxResponse {
   venueId: string | null
@@ -31,10 +32,22 @@ interface InboxResponse {
   total: number
   returned: number
   truncated: boolean
-  permissions: { canTriage: boolean; canImport: boolean; canRespond: boolean }
+  permissions: {
+    canTriage: boolean
+    canImport: boolean
+    canRespond: boolean
+    canViewRequests?: boolean
+    canManageRequests?: boolean
+  }
 }
 
-const EMPTY_PERMISSIONS = { canTriage: false, canImport: false, canRespond: false }
+const EMPTY_PERMISSIONS = {
+  canTriage: false,
+  canImport: false,
+  canRespond: false,
+  canViewRequests: false,
+  canManageRequests: false,
+}
 
 function sourceLabel(source: string): string {
   return FEEDBACK_SOURCE_LABELS[source as FeedbackSource] ?? source
@@ -50,15 +63,26 @@ export function FeedbackClient({
   today,
   role,
   initialTab,
+  initialCanViewRequests = false,
+  initialCanManageRequests = false,
 }: {
   venueId: string
   venues: FeedbackVenueOption[]
   today: string
   role: string
-  initialTab?: 'inbox' | 'reports' | 'sources'
+  initialTab?: 'inbox' | 'reports' | 'sources' | 'requests'
+  /** Server-computed grants so a requests-only manager still sees the tab. */
+  initialCanViewRequests?: boolean
+  initialCanManageRequests?: boolean
 }) {
-  const [tab, setTab] = useState<'INBOX' | 'REPORTS' | 'SOURCES'>(
-    initialTab === 'reports' ? 'REPORTS' : initialTab === 'sources' ? 'SOURCES' : 'INBOX',
+  const [tab, setTab] = useState<'INBOX' | 'REPORTS' | 'SOURCES' | 'REQUESTS'>(
+    initialTab === 'reports'
+      ? 'REPORTS'
+      : initialTab === 'sources'
+        ? 'SOURCES'
+        : initialTab === 'requests'
+          ? 'REQUESTS'
+          : 'INBOX',
   )
   const defaultVenueFilter = venueId || 'all'
   const [venueFilter, setVenueFilter] = useState(defaultVenueFilter)
@@ -75,7 +99,11 @@ export function FeedbackClient({
 
   const [items, setItems] = useState<FeedbackItemView[]>([])
   const [counts, setCounts] = useState<FeedbackCounts | null>(null)
-  const [permissions, setPermissions] = useState(EMPTY_PERMISSIONS)
+  const [permissions, setPermissions] = useState({
+    ...EMPTY_PERMISSIONS,
+    canViewRequests: Boolean(initialCanViewRequests),
+    canManageRequests: Boolean(initialCanManageRequests),
+  })
   const [total, setTotal] = useState(0)
   const [truncated, setTruncated] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -123,12 +151,22 @@ export function FeedbackClient({
       const data = (await res.json().catch(() => ({}))) as Partial<InboxResponse> & { error?: string }
       if (seq !== requestSeq.current) return
       if (!res.ok) {
-        setError(data.error ?? 'COULD NOT LOAD FEEDBACK')
+        setError(
+          res.status === 403 && data.error === 'Forbidden'
+            ? 'FEEDBACK INBOX REQUIRES THE feedback.inbox.view GRANT'
+            : data.error ?? 'COULD NOT LOAD FEEDBACK',
+        )
         return
       }
       setItems(Array.isArray(data.items) ? data.items : [])
       setCounts(data.counts ?? null)
-      setPermissions(data.permissions ?? EMPTY_PERMISSIONS)
+      setPermissions({
+        canTriage: Boolean(data.permissions?.canTriage),
+        canImport: Boolean(data.permissions?.canImport),
+        canRespond: Boolean(data.permissions?.canRespond),
+        canViewRequests: Boolean(data.permissions?.canViewRequests),
+        canManageRequests: Boolean(data.permissions?.canManageRequests),
+      })
       setTotal(data.total ?? 0)
       setTruncated(Boolean(data.truncated))
     } catch {
@@ -202,7 +240,13 @@ export function FeedbackClient({
   // SOURCES reuses the IMPORT CSV grant server-side; hide both the tab and
   // panel for view-only users so they never hit a 403 connectors panel.
   const showingSources = tab === 'SOURCES' && permissions.canImport
-  const showingInbox = tab === 'INBOX' || (tab === 'SOURCES' && !permissions.canImport)
+  // REQUESTS requires the additive feedback.requests.view grant; without it the
+  // tab is hidden and the view falls back to the inbox.
+  const showingRequests = tab === 'REQUESTS' && Boolean(permissions.canViewRequests)
+  const showingInbox =
+    tab === 'INBOX' ||
+    (tab === 'SOURCES' && !permissions.canImport) ||
+    (tab === 'REQUESTS' && !permissions.canViewRequests)
 
   return (
     <div className="space-y-4">
@@ -244,6 +288,18 @@ export function FeedbackClient({
               SOURCES
             </Button>
           )}
+          {permissions.canViewRequests && (
+            <Button
+              size="sm"
+              variant={tab === 'REQUESTS' ? 'primary' : 'ghost'}
+              onClick={() => {
+                setSelectedId(null)
+                setTab('REQUESTS')
+              }}
+            >
+              REQUESTS
+            </Button>
+          )}
         </div>
       </div>
 
@@ -252,6 +308,12 @@ export function FeedbackClient({
           venueId={role === 'ADMIN' ? (venueFilter === 'all' ? '' : venueFilter) : venueId}
           venues={venues}
           role={role}
+        />
+      ) : showingRequests ? (
+        <ReviewRequestsPanel
+          venueId={scopeVenue}
+          venues={venues}
+          canManage={Boolean(permissions.canManageRequests)}
         />
       ) : tab === 'REPORTS' ? (
         <FeedbackReportsPanel venueId={scopeVenue} />
