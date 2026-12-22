@@ -1939,3 +1939,41 @@ describe('PUT /api/admin/venues/[id] — SwiftPOS gift-card mapping (#568 Phase 
     expect(sourceCall).toBeUndefined()
   })
 })
+
+describe('PUT /api/admin/venues/[id] — review request settings (#537)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('saves an http(s) Google review URL and clears it on blank', async () => {
+    const saved = await PUT(request({ googleReviewUrl: 'https://g.page/r/harbour/review' }), params)
+    expect(saved.status).toBe(200)
+    expect(lastData()).toMatchObject({ googleReviewUrl: 'https://g.page/r/harbour/review' })
+
+    const cleared = await PUT(request({ googleReviewUrl: '  ' }), params)
+    expect(cleared.status).toBe(200)
+    expect(lastData()).toMatchObject({ googleReviewUrl: null })
+  })
+
+  it('rejects a non-http(s) Google review URL with 422 before writing', async () => {
+    for (const bad of ['javascript:alert(1)', 'ftp://example.com/review', 'not a url']) {
+      const res = await PUT(request({ googleReviewUrl: bad }), params)
+      expect(res.status).toBe(422)
+    }
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('clamps the cooldown 1-365 and rejects non-numeric values', async () => {
+    expect((await PUT(request({ reviewRequestCooldownDays: 45 }), params)).status).toBe(200)
+    expect(lastData()).toMatchObject({ reviewRequestCooldownDays: 45 })
+
+    expect((await PUT(request({ reviewRequestCooldownDays: 999 }), params)).status).toBe(200)
+    expect(lastData()).toMatchObject({ reviewRequestCooldownDays: 365 })
+
+    expect((await PUT(request({ reviewRequestCooldownDays: 0 }), params)).status).toBe(200)
+    expect(lastData()).toMatchObject({ reviewRequestCooldownDays: 1 })
+
+    expect((await PUT(request({ reviewRequestCooldownDays: 'abc' }), params)).status).toBe(422)
+  })
+})

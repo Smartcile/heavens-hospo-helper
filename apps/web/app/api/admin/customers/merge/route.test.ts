@@ -9,6 +9,8 @@ interface MergeTestPrisma {
   wooOrder: { updateMany: MockFn }
   event: { updateMany: MockFn }
   customerMembership: { updateMany: MockFn }
+  reviewRequest: { updateMany: MockFn }
+  reviewRequestOptOut: { updateMany: MockFn }
   customerVenue: { deleteMany: MockFn }
   customerMergeEvent: { create: MockFn }
   $transaction: MockFn
@@ -21,6 +23,8 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => {
     wooOrder: { updateMany: vi.fn() },
     event: { updateMany: vi.fn() },
     customerMembership: { updateMany: vi.fn() },
+    reviewRequest: { updateMany: vi.fn() },
+    reviewRequestOptOut: { updateMany: vi.fn() },
     customerVenue: { deleteMany: vi.fn() },
     customerMergeEvent: { create: vi.fn() },
     $transaction: vi.fn(),
@@ -77,6 +81,8 @@ beforeEach(() => {
   prisma.wooOrder.updateMany.mockResolvedValue({ count: 1 })
   prisma.event.updateMany.mockResolvedValue({ count: 1 })
   prisma.customerMembership.updateMany.mockResolvedValue({ count: 3 })
+  prisma.reviewRequest.updateMany.mockResolvedValue({ count: 2 })
+  prisma.reviewRequestOptOut.updateMany.mockResolvedValue({ count: 1 })
   prisma.customerVenue.deleteMany.mockResolvedValue({ count: 0 })
   prisma.customer.update.mockResolvedValue({})
   prisma.customerMergeEvent.create.mockResolvedValue({ id: 'merge-1' })
@@ -92,11 +98,11 @@ describe('POST /api/admin/customers/merge', () => {
       ok: true,
       winnerId: 'w1',
       loserId: 'l1',
-      moved: { bookings: 2, orders: 1, events: 1, memberships: 3 },
+      moved: { bookings: 2, orders: 1, events: 1, memberships: 3, reviewRequests: 2 },
       eventId: 'merge-1',
     })
 
-    for (const model of ['booking', 'wooOrder', 'event', 'customerMembership'] as const) {
+    for (const model of ['booking', 'wooOrder', 'event', 'customerMembership', 'reviewRequest', 'reviewRequestOptOut'] as const) {
       expect(prisma[model].updateMany).toHaveBeenCalledWith({
         where: { customerId: 'l1' },
         data: { customerId: 'w1' },

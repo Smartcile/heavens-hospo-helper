@@ -4,6 +4,14 @@ import { FeedbackDetail } from '@/components/admin/FeedbackDetail'
 import type { FeedbackItemView } from '@/lib/feedback'
 import type { LinkSuggestion } from '@/lib/feedback-links'
 
+const reviewModalMocks = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[] }))
+vi.mock('@/components/admin/ReviewRequestModal', () => ({
+  ReviewRequestModal: (props: Record<string, unknown>) => {
+    reviewModalMocks.calls.push(props)
+    return null
+  },
+}))
+
 function json(data: unknown, status = 200): Response {
   return { ok: status >= 200 && status < 300, status, json: async () => data } as unknown as Response
 }
@@ -74,7 +82,7 @@ function detailPayload(
     suggestions: LinkSuggestion[]
     assignees: { id: string; name: string }[]
     transitions: string[]
-    permissions: { canTriage: boolean; canRespond: boolean }
+    permissions: { canTriage: boolean; canRespond: boolean; canManageRequests?: boolean }
   }> = {},
 ) {
   return {
@@ -313,5 +321,40 @@ describe('FeedbackDetail', () => {
     fireEvent.click(screen.getByRole('button', { name: 'CONFIRM DELETE' }))
     await waitFor(() => expect(callsWithMethod(fetchMock, 'DELETE')).toHaveLength(1))
     await waitFor(() => expect(onBack).toHaveBeenCalledTimes(1))
+  })
+
+  it('offers REVIEW REQUEST for a 1-star item when feedback.requests.manage is granted', async () => {
+    reviewModalMocks.calls.length = 0
+    mockDetailFetch(
+      detailPayload(makeItem({ rating: 1, ratingScale: 5, customerId: 'c1' }), {
+        permissions: { canTriage: true, canRespond: true, canManageRequests: true },
+      }),
+    )
+    render(<FeedbackDetail itemId="f1" onBack={() => {}} onChanged={() => {}} />)
+    await screen.findByTestId('feedback-detail')
+
+    const button = screen.getByRole('button', { name: 'REVIEW REQUEST' })
+    fireEvent.click(button)
+    const open = reviewModalMocks.calls.find((call) => call.isOpen === true)
+    expect(open).toBeTruthy()
+    expect(open?.subject).toMatchObject({
+      venueId: 'v1',
+      feedbackItemId: 'f1',
+      customerId: 'c1',
+      name: 'Jane Doe',
+      email: 'jane@example.com',
+      visitDate: '2026-11-30',
+    })
+  })
+
+  it('hides REVIEW REQUEST without the manage grant', async () => {
+    mockDetailFetch(
+      detailPayload(makeItem(), {
+        permissions: { canTriage: true, canRespond: true, canManageRequests: false },
+      }),
+    )
+    render(<FeedbackDetail itemId="f1" onBack={() => {}} onChanged={() => {}} />)
+    await screen.findByTestId('feedback-detail')
+    expect(screen.queryByRole('button', { name: 'REVIEW REQUEST' })).toBeNull()
   })
 })

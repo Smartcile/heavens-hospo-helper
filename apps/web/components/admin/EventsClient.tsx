@@ -25,11 +25,13 @@ interface EventsClientProps {
   venueTimezone?: string | null
   /** Server-computed: events view + performance.giftcards.view at the venue. */
   canCelebrate?: boolean
+  /** Server-computed: events view + feedback.requests.manage at the venue. */
+  canRequestReview?: boolean
 }
 
 const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-export function EventsClient({ role, sessionVenueId, defaultVenueId, grantedAreas, venueTimezone, canCelebrate }: EventsClientProps) {
+export function EventsClient({ role, sessionVenueId, defaultVenueId, grantedAreas, venueTimezone, canCelebrate, canRequestReview }: EventsClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const canSeeRooms = !grantedAreas || grantedAreas.includes('floorplans')
@@ -81,6 +83,7 @@ export function EventsClient({ role, sessionVenueId, defaultVenueId, grantedArea
             {...venueProps}
             venueTimezone={venueTimezone}
             canCelebrate={canCelebrate}
+            canRequestReview={canRequestReview}
             initialEventId={openEventId}
             onInitialOpened={() => setOpenEventId(null)}
           />

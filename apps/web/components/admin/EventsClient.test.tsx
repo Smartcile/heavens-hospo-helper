@@ -64,4 +64,12 @@ describe('EventsClient ?event deep link (#306)', () => {
       expect.objectContaining({ canCelebrate: false }),
     )
   })
+
+  it('forwards the server-computed canRequestReview capability to the planner', () => {
+    mocks.params = new URLSearchParams('tab=events')
+    render(<EventsClient role="MANAGER" sessionVenueId="v1" canRequestReview={false} />)
+    expect(mocks.planner).toHaveBeenCalledWith(
+      expect.objectContaining({ canRequestReview: false }),
+    )
+  })
 })

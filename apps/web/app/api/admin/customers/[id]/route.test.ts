@@ -244,3 +244,19 @@ describe('DELETE /api/admin/customers/[id]', () => {
     expect(res.status).toBe(404)
   })
 })
+
+describe('GET /api/admin/customers/[id] — review request capability (#537)', () => {
+  it('exposes canRequestReview only when feedback.requests.manage is granted', async () => {
+    canAccess.mockImplementation(async (_s: unknown, _r: unknown, key: string) =>
+      key === 'customers.customers.view',
+    )
+    const without = await GET(request('GET'), params)
+    expect((await without.json()).canRequestReview).toBe(false)
+
+    canAccess.mockImplementation(async (_s: unknown, _r: unknown, key: string) =>
+      key === 'customers.customers.view' || key === 'feedback.requests.manage',
+    )
+    const withGrant = await GET(request('GET'), params)
+    expect((await withGrant.json()).canRequestReview).toBe(true)
+  })
+})

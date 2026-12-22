@@ -55,6 +55,7 @@ export function EventsPlanner({
   defaultVenueId,
   venueTimezone,
   canCelebrate,
+  canRequestReview,
   initialEventId,
   onInitialOpened,
 }: {
@@ -63,6 +64,7 @@ export function EventsPlanner({
   defaultVenueId?: string | null
   venueTimezone?: string | null
   canCelebrate?: boolean
+  canRequestReview?: boolean
   initialEventId?: string | null
   onInitialOpened?: () => void
 }) {
@@ -197,6 +199,7 @@ export function EventsPlanner({
         refs={refs}
         library={library}
         canCelebrate={canCelebrate}
+        canRequestReview={canRequestReview}
         onBack={() => { setSelected(null); loadEvents() }}
         onSaved={async () => {
           const r = await fetch(`/api/admin/events/${selected.id}`)

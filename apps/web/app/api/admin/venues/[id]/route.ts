@@ -39,6 +39,10 @@ import {
 import { parseVenueExcludedTableNumbersInput } from '@/lib/swiftpos-pending-sales'
 import { parseTemperaturePickerSetting } from '@/lib/food-safety-temperature'
 import { normaliseImageFileRef } from '@/lib/print-blocks'
+import {
+  normaliseGoogleReviewUrl,
+  parseReviewRequestCooldownDaysInput,
+} from '@/lib/review-requests'
 
 interface Params {
   params: { id: string }
@@ -126,6 +130,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
     sellsAlcohol,
     workerFoodSafetyEnabled,
     foodSafetyTemperaturePicker,
+    googleReviewUrl,
+    reviewRequestCooldownDays,
   } = body
 
   // Sharing settings are ADMIN + unrestricted MANAGER only (same rule as
@@ -256,6 +262,18 @@ export async function PUT(req: NextRequest, { params }: Params) {
       }
       data.brandLogoFile = file
     }
+  }
+  // Review requests (#537): Google review URL (http/https only, blank clears)
+  // + per-venue cooldown window (clamped 1-365 on write, default 30 days).
+  if (googleReviewUrl !== undefined) {
+    const parsed = normaliseGoogleReviewUrl(googleReviewUrl)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
+    data.googleReviewUrl = parsed.value
+  }
+  if (reviewRequestCooldownDays !== undefined) {
+    const parsed = parseReviewRequestCooldownDaysInput(reviewRequestCooldownDays)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
+    data.reviewRequestCooldownDays = parsed.value
   }
   // Council Notice of Management Change form settings (#434): trim, cap,
   // blank -> null, omitted untouched. Same admin / own-manager access as the

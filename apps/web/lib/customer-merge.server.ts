@@ -20,6 +20,7 @@ export interface MergeCustomersResult {
     orders: number
     events: number
     memberships: number
+    reviewRequests: number
   }
   eventId: string
 }
@@ -48,6 +49,16 @@ export async function mergeCustomers(
       data: { customerId: winner.id },
     })
     const memberships = await tx.customerMembership.updateMany({
+      where: { customerId: loser.id },
+      data: { customerId: winner.id },
+    })
+    // Review requests + opt-outs (#537): a later request/opt-out must follow the
+    // surviving person, not the hidden loser.
+    const reviewRequests = await tx.reviewRequest.updateMany({
+      where: { customerId: loser.id },
+      data: { customerId: winner.id },
+    })
+    await tx.reviewRequestOptOut.updateMany({
       where: { customerId: loser.id },
       data: { customerId: winner.id },
     })
@@ -92,6 +103,7 @@ export async function mergeCustomers(
         orders: orders.count,
         events: events.count,
         memberships: memberships.count,
+        reviewRequests: reviewRequests.count,
       },
       eventId: audit.id,
     }

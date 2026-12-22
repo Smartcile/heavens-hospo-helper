@@ -1022,3 +1022,100 @@ describe('SettingsClient — print branding (#538)', () => {
     expect(puts[0].brandLogoFile).toBeNull()
   })
 })
+
+describe('SettingsClient - review request settings (#537)', () => {
+  const VENUE = {
+    id: 'v1',
+    name: 'TEST VENUE',
+    googleReviewUrl: 'https://g.page/r/old',
+    reviewRequestCooldownDays: 30,
+    loadedRosterUrl: null,
+    googleCalendarUrl: null,
+    icalFeedUrl: null,
+    externalRefreshMinutes: 0,
+    availabilityLockDays: 0,
+    availabilityCutoff: null,
+    availabilityPresets: null,
+    workerSessionTimeoutMinutes: 15,
+    sharingEnabled: false,
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('loads and saves the Google review URL + cooldown via PUT /api/admin/venues/[id]', async () => {
+    const puts: Record<string, unknown>[] = []
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const res = (data: unknown) => ({ ok: true, json: async () => data }) as Response
+      if (url === '/api/admin/venues' && (init?.method ?? 'GET') === 'GET') return res([VENUE])
+      if (url === '/api/admin/venues/v1' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        puts.push(body)
+        return res({ ...VENUE, ...body })
+      }
+      return res([])
+    })
+
+    render(<SettingsClient {...props} />)
+    expect(await screen.findByText('REVIEW REQUESTS')).toBeTruthy()
+    await waitFor(() => {
+      expect((screen.getByLabelText('Google review URL') as HTMLInputElement).value).toBe(
+        'https://g.page/r/old',
+      )
+    })
+    expect((screen.getByLabelText('Review request cooldown (days)') as HTMLInputElement).value).toBe(
+      '30',
+    )
+
+    fireEvent.change(screen.getByLabelText('Google review URL'), {
+      target: { value: 'https://g.page/r/new' },
+    })
+    fireEvent.change(screen.getByLabelText('Review request cooldown (days)'), {
+      target: { value: '45' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE REVIEW REQUEST SETTINGS' }))
+
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(puts[0]).toEqual({
+      googleReviewUrl: 'https://g.page/r/new',
+      reviewRequestCooldownDays: 45,
+    })
+    expect(await screen.findByText('SAVED')).toBeTruthy()
+  })
+
+  it('shows the server 422 validation error inline', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/admin/venues' && (init?.method ?? 'GET') === 'GET') {
+        return { ok: true, json: async () => [VENUE] } as Response
+      }
+      if (url === '/api/admin/venues/v1' && init?.method === 'PUT') {
+        return {
+          ok: false,
+          status: 422,
+          json: async () => ({ error: 'GOOGLE REVIEW URL MUST START WITH HTTP:// OR HTTPS://' }),
+        } as Response
+      }
+      return { ok: true, json: async () => [] } as Response
+    })
+
+    render(<SettingsClient {...props} />)
+    await waitFor(() => {
+      expect((screen.getByLabelText('Google review URL') as HTMLInputElement).value).toBe(
+        'https://g.page/r/old',
+      )
+    })
+    fireEvent.change(screen.getByLabelText('Google review URL'), {
+      target: { value: 'javascript:alert(1)' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE REVIEW REQUEST SETTINGS' }))
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent',
+      'GOOGLE REVIEW URL MUST START WITH HTTP:// OR HTTPS://',
+    )
+  })
+})

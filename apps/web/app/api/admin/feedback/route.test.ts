@@ -261,7 +261,13 @@ describe('GET /api/admin/feedback', () => {
     expect(body.total).toBe(1)
     expect(body.counts.total).toBe(1)
     expect(body.counts.new).toBe(1)
-    expect(body.permissions).toEqual({ canTriage: true, canImport: true, canRespond: false })
+    expect(body.permissions).toEqual({
+      canTriage: true,
+      canImport: true,
+      canRespond: false,
+      canViewRequests: true,
+      canManageRequests: true,
+    })
     expect(body.filters).toMatchObject({
       source: 'GOOGLE',
       status: 'NEW',

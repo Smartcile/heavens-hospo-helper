@@ -186,7 +186,11 @@ describe('GET /api/admin/feedback/[id]', () => {
     ])
     expect(body.assignees).toEqual([{ id: 's1', name: 'Ana Lee' }])
     expect(body.transitions).toContain('TRIAGED')
-    expect(body.permissions).toEqual({ canTriage: true, canRespond: false })
+    expect(body.permissions).toEqual({
+      canTriage: true,
+      canRespond: false,
+      canManageRequests: true,
+    })
     expect(body.item.id).toBe('f1')
   })
 })
