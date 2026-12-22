@@ -44,6 +44,7 @@ vi.mock('./swiftpos-sales.server', () => ({
 }))
 
 import {
+  backfillVenueSalesPull,
   loadSwiftPosSalesRuns,
   runScheduledSalesPulls,
   runVenueSalesPull,
@@ -938,5 +939,171 @@ describe('loadSwiftPosSalesRuns + swiftPosSalesHealthForVenue', () => {
       tone: 'WARN',
       message: `SALES PULL DID NOT FINISH — TRADING DAY ${LAST_COMPLETED}`,
     })
+  })
+})
+
+describe('run log range + limit (#578)', () => {
+  it('filters the run list by trading-day range and limit while lastRun stays overall latest', async () => {
+    for (let day = 1; day <= 15; day++) {
+      seedRun({
+        tradingDay: `2026-12-${String(day).padStart(2, '0')}`,
+        startedAt: new Date(NOW.getTime() - day * 60_000),
+      })
+    }
+
+    const latest = await loadSwiftPosSalesRuns('v1', { now: NOW, venue: VENUE })
+    expect(latest?.runs).toHaveLength(10)
+    expect(latest?.runs.map((run) => run.tradingDay)).not.toContain('2026-12-13')
+
+    const range = await loadSwiftPosSalesRuns('v1', {
+      now: NOW,
+      venue: VENUE,
+      from: '2026-12-13',
+      to: '2026-12-15',
+      limit: 100,
+    })
+    expect(range?.runs.map((run) => run.tradingDay).sort()).toEqual([
+      '2026-12-13',
+      '2026-12-14',
+      '2026-12-15',
+    ])
+    expect(range?.runs.every((run) => run.report === null)).toBe(true)
+    // The latest run stays the venue's newest attempt, not the newest in range.
+    expect(range?.lastRun?.tradingDay).toBe('2026-12-01')
+
+    const limited = await loadSwiftPosSalesRuns('v1', {
+      now: NOW,
+      venue: VENUE,
+      from: '2026-12-13',
+      to: '2026-12-15',
+      limit: 2,
+    })
+    expect(limited?.runs).toHaveLength(2)
+
+    const clamped = await loadSwiftPosSalesRuns('v1', {
+      now: NOW,
+      venue: VENUE,
+      limit: 999,
+    })
+    expect(clamped?.runs).toHaveLength(15)
+  })
+})
+
+describe('backfillVenueSalesPull (#578)', () => {
+  it('pulls only missing/FAILED/PARTIAL days oldest first, skips COMPLETE and deleted rows', async () => {
+    seedRun({ tradingDay: '2026-12-01', status: 'COMPLETE' })
+    seedRun({ tradingDay: '2026-12-02', status: 'FAILED', error: 'OLD', complete: false })
+    seedRun({
+      tradingDay: '2026-12-03',
+      status: 'PARTIAL',
+      partial: true,
+      complete: false,
+    })
+    seedRun({
+      tradingDay: '2026-12-04',
+      status: 'COMPLETE',
+      deletedAt: new Date('2026-12-15T16:00:00Z'),
+      report: { old: true },
+    })
+
+    const result = await backfillVenueSalesPull({
+      venueId: 'v1',
+      from: '2026-12-01',
+      to: '2026-12-06',
+      actorId: 'staff-1',
+      now: NOW,
+      venue: VENUE,
+    })
+
+    expect(result.from).toBe('2026-12-01')
+    expect(result.to).toBe('2026-12-06')
+    expect(result.days.map((day) => [day.tradingDay, day.status])).toEqual([
+      ['2026-12-01', 'SKIPPED'],
+      ['2026-12-02', 'COMPLETE'],
+      ['2026-12-03', 'COMPLETE'],
+      ['2026-12-04', 'SKIPPED'],
+      ['2026-12-05', 'COMPLETE'],
+      ['2026-12-06', 'COMPLETE'],
+    ])
+    expect(result.summary).toEqual({
+      total: 6,
+      complete: 4,
+      partial: 0,
+      failed: 0,
+      skipped: 2,
+    })
+    expect(mocks.runSwiftPosSalesReport.mock.calls.map((call) => call[0].from)).toEqual([
+      '2026-12-02',
+      '2026-12-03',
+      '2026-12-05',
+      '2026-12-06',
+    ])
+    for (const call of mocks.runSwiftPosSalesReport.mock.calls) {
+      expect(call[0].from).toBe(call[0].to)
+    }
+    const retried = store.get(keyOf('v1', dayDate('2026-12-02')))
+    expect(retried).toMatchObject({
+      status: 'COMPLETE',
+      attempts: 2,
+      triggeredBy: 'MANUAL',
+      triggeredById: 'staff-1',
+      error: null,
+    })
+    const deleted = store.get(keyOf('v1', dayDate('2026-12-04')))
+    expect(deleted).toMatchObject({
+      status: 'COMPLETE',
+      deletedAt: new Date('2026-12-15T16:00:00Z'),
+      report: { old: true },
+    })
+  })
+
+  it('records FAILED and PARTIAL days in the per-day summary and keeps going', async () => {
+    mocks.runSwiftPosSalesReport.mockImplementation(async (args: { from: string }) => {
+      if (args.from === '2026-12-02') {
+        return { ok: false, status: 502, body: { error: 'VENDOR DOWN' } }
+      }
+      return okReport()
+    })
+    mocks.buildSalesReportPayload.mockImplementation(
+      async (args: { from: string; to: string }) =>
+        payloadFor(args, args.from === '2026-12-03' ? { partial: true, complete: false } : {}),
+    )
+
+    const result = await backfillVenueSalesPull({
+      venueId: 'v1',
+      from: '2026-12-01',
+      to: '2026-12-03',
+      now: NOW,
+      venue: VENUE,
+    })
+
+    expect(result.days.map((day) => [day.tradingDay, day.status])).toEqual([
+      ['2026-12-01', 'COMPLETE'],
+      ['2026-12-02', 'FAILED'],
+      ['2026-12-03', 'PARTIAL'],
+    ])
+    expect(result.summary).toEqual({
+      total: 3,
+      complete: 1,
+      partial: 1,
+      failed: 1,
+      skipped: 0,
+    })
+    expect(result.days[1].error).toBe('VENDOR DOWN')
+    expect(store.get(keyOf('v1', dayDate('2026-12-02')))?.status).toBe('FAILED')
+    expect(store.get(keyOf('v1', dayDate('2026-12-03')))?.status).toBe('PARTIAL')
+  })
+
+  it('refuses an over-cap range instead of calling the vendor', async () => {
+    await expect(
+      backfillVenueSalesPull({
+        venueId: 'v1',
+        from: '2026-11-01',
+        to: '2026-12-02',
+        now: NOW,
+        venue: VENUE,
+      }),
+    ).rejects.toThrow('DATE RANGE TOO WIDE — 32 DAYS (MAX 31)')
+    expect(mocks.runSwiftPosSalesReport).not.toHaveBeenCalled()
   })
 })

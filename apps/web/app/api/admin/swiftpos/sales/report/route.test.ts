@@ -1167,3 +1167,105 @@ describe('GET /api/admin/swiftpos/sales/report configured scope + master-group a
   })
 })
 
+describe('GET /api/admin/swiftpos/sales/report day-row range clip (#578)', () => {
+  const dayRow = (key: string, gross: number) => ({
+    key,
+    label: key,
+    gross,
+    net: gross,
+    gst: 0,
+    receipts: 1,
+    qty: 1,
+    avg: gross,
+  })
+
+  it('clips out-of-range day rows to from..to, keeps vendor totals and reports outsideRange + warning', async () => {
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      groupBy: 'day',
+      rows: [
+        dayRow('2026-10-18', 120),
+        dayRow('2026-11-29', 30),
+        dayRow('2026-11-30', 500),
+        dayRow('2026-12-15', 400),
+        dayRow('2026-12-16', 20),
+      ],
+      totals: TOTALS,
+      adjustments: ADJUSTMENTS,
+    })
+
+    const res = await GET(
+      request(`${REPORT_URL}?from=2026-11-30&to=2026-12-15&groupBy=day`),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.rows.map((row: { key: string }) => row.key)).toEqual([
+      '2026-11-30',
+      '2026-12-15',
+    ])
+    expect(body.outsideRange).toEqual({ count: 3, gross: 170 })
+    // Vendor totals stay the receipt-range truth, never re-summed from clipped rows.
+    expect(body.totals).toEqual(TOTALS)
+    expect(body.totalsSource).toBe('VENDOR')
+    expect(body.adjustments).toEqual(ADJUSTMENTS)
+    expect(body.warnings).toContain(
+      '3 DAY ROWS OUTSIDE 11-30..12-15 HIDDEN — DAY BUCKETS USE SOLD TIME, TOTALS USE RECEIPT TIME',
+    )
+  })
+
+  it('leaves non-day groups and in-range day rows untouched', async () => {
+    mocks.fetchGroupedSales.mockResolvedValue({ ...REPORT, groupBy: 'product', rows: ROWS })
+    const product = await GET(
+      request(`${REPORT_URL}?from=2026-11-30&to=2026-12-15&groupBy=product`),
+    )
+    const productBody = await product.json()
+    expect(productBody.rows).toEqual(ROWS)
+    expect(productBody.outsideRange).toEqual({ count: 0, gross: 0 })
+    expect(productBody.warnings.join(' ')).not.toContain('HIDDEN')
+
+    resetSwiftPosRouteCaches()
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      groupBy: 'day',
+      rows: [dayRow('2026-12-01', 50)],
+    })
+    const day = await GET(request(`${REPORT_URL}?from=2026-12-01&to=2026-12-01`))
+    const dayBody = await day.json()
+    expect(dayBody.rows.map((row: { key: string }) => row.key)).toEqual(['2026-12-01'])
+    expect(dayBody.outsideRange).toEqual({ count: 0, gross: 0 })
+    expect(dayBody.warnings).toEqual([])
+  })
+
+  it('clips after the per-location merge and keeps the merged vendor totals', async () => {
+    mocks.fetchGroupedSales.mockImplementation(
+      (_connection: unknown, query: { groupBy: string; location?: number }) =>
+        Promise.resolve({
+          ...REPORT,
+          groupBy: query.groupBy,
+          rows:
+            query.location === 1
+              ? [dayRow('2026-11-29', 25), dayRow('2026-11-30', 300)]
+              : [dayRow('2026-12-15', 200), dayRow('2026-12-16', 10)],
+          totals: query.location === 1 ? { ...TOTALS, gross: 325 } : { ...TOTALS, gross: 210 },
+          adjustments: { gross: 1, net: 1, gst: 0 },
+        }),
+    )
+
+    const res = await GET(
+      request(`${REPORT_URL}?from=2026-11-30&to=2026-12-15&location=1&location=2`),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.rows.map((row: { key: string }) => row.key)).toEqual([
+      '2026-11-30',
+      '2026-12-15',
+    ])
+    expect(body.outsideRange).toEqual({ count: 2, gross: 35 })
+    expect(body.totals.gross).toBe(535)
+    expect(body.totalsSource).toBe('VENDOR')
+  })
+})
+

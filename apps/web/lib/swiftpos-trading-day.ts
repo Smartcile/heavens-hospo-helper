@@ -17,6 +17,12 @@ export const SWIFTPOS_SALES_RUN_STALE_MINUTES = 30
 export const SWIFTPOS_SALES_PULL_ALERT_GRACE_MINUTES = 15
 /** How many trading days back the scheduler catches up missing pulls (one per tick). */
 export const SWIFTPOS_SALES_CATCHUP_DAYS = 7
+/** Max inclusive trading days a single manual backfill request may cover (#578). */
+export const SWIFTPOS_SALES_BACKFILL_MAX_DAYS = 31
+/** Default run-log list size for GET /api/admin/swiftpos/sales/runs. */
+export const SWIFTPOS_SALES_RUNS_DEFAULT_LIMIT = 10
+/** Hard cap for the run-log list `limit` query param. */
+export const SWIFTPOS_SALES_RUNS_MAX_LIMIT = 100
 
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -276,6 +282,35 @@ export function swiftPosServiceTradingDayCaption(
 /** Services are configured but have no opening windows on the date (#495). */
 export function swiftPosClosedTradingDayCaption(dateKey: string): string {
   return `TRADING DAY ${dateKey} · NO SERVICE HOURS TODAY`
+}
+
+/**
+ * Inclusive trading-day keys from `from` to `to`, oldest first. Invalid or
+ * reversed dates return an empty list.
+ */
+export function tradingDayRangeKeys(from: string, to: string): string[] {
+  if (!isTradingDayKey(from) || !isTradingDayKey(to) || from > to) return []
+  const keys: string[] = []
+  for (let key = from; key <= to; key = addTradingDays(key, 1)) {
+    keys.push(key)
+  }
+  return keys
+}
+
+/**
+ * Strict manual-backfill range validation (#578): real `YYYY-MM-DD` trading-day
+ * keys, ordered, and at most `SWIFTPOS_SALES_BACKFILL_MAX_DAYS` inclusive days.
+ * Returns the 400 error message, else null.
+ */
+export function salesBackfillRangeError(from: string, to: string): string | null {
+  if (!isTradingDayKey(from)) return 'FROM MUST BE A YYYY-MM-DD DATE'
+  if (!isTradingDayKey(to)) return 'TO MUST BE A YYYY-MM-DD DATE'
+  if (from > to) return 'FROM MUST NOT BE AFTER TO'
+  const days = tradingDayRangeKeys(from, to).length
+  if (days > SWIFTPOS_SALES_BACKFILL_MAX_DAYS) {
+    return `DATE RANGE TOO WIDE — ${days} DAYS (MAX ${SWIFTPOS_SALES_BACKFILL_MAX_DAYS})`
+  }
+  return null
 }
 
 /**

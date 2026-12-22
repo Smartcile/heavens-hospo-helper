@@ -6,6 +6,7 @@ import {
   SWIFTPOS_SALES_REPORT_GROUP_LABELS,
   SWIFTPOS_SALES_REPORT_MAX_RANGE_DAYS,
   buildSalesReportChart,
+  clipSalesReportDayRows,
   formatSalesReportCount,
   formatSalesReportFetchedAt,
   formatSalesReportMoney,
@@ -13,6 +14,7 @@ import {
   formatSalesReportSignedMoney,
   isTemporalSalesReportGroup,
   normaliseSalesReportLocationScope,
+  normaliseSalesReportOutsideRange,
   parseSalesReportQuery,
   reconciledHeaderGross,
   salesDatePresetRange,
@@ -279,6 +281,118 @@ describe('salesReportWarnings', () => {
     })
     expect(warned.join(' ')).toContain('LIMITED TO THE VENUE CONFIGURED LOCATIONS')
     expect(warned.join(' ')).toContain('HEADER ADJUSTMENTS CANNOT BE ATTRIBUTED')
+  })
+
+  it('notes hidden out-of-range day rows with the sold-time vs receipt-time caveat (#578)', () => {
+    const warned = salesReportWarnings({
+      from: '2026-11-30',
+      to: '2026-12-15',
+      groupBy: 'day',
+      appliedLocations: [],
+      configuredLocationCount: 0,
+      outsideRangeCount: 13,
+    })
+    expect(warned).toContain(
+      '13 DAY ROWS OUTSIDE 11-30..12-15 HIDDEN — DAY BUCKETS USE SOLD TIME, TOTALS USE RECEIPT TIME',
+    )
+    const singular = salesReportWarnings({
+      from: '2026-11-30',
+      to: '2026-12-15',
+      groupBy: 'day',
+      appliedLocations: [],
+      configuredLocationCount: 0,
+      outsideRangeCount: 1,
+    })
+    expect(singular.join(' ')).toContain('1 DAY ROW OUTSIDE 11-30..12-15 HIDDEN')
+    expect(
+      salesReportWarnings({
+        from: '2026-11-30',
+        to: '2026-12-15',
+        groupBy: 'day',
+        appliedLocations: [],
+        configuredLocationCount: 0,
+        outsideRangeCount: 0,
+      }),
+    ).toEqual([])
+  })
+})
+
+describe('clipSalesReportDayRows (#578)', () => {
+  const row = (key: string, gross: number): SwiftPosGroupedSalesRow => ({
+    key,
+    label: key,
+    gross,
+    net: gross,
+    gst: 0,
+    receipts: 1,
+    qty: 1,
+    avg: null,
+  })
+
+  it('clips day rows to from..to and reports excluded count and gross', () => {
+    const rows = [
+      row('2026-10-18', 120),
+      row('2026-11-29', 30.005),
+      row('2026-11-30', 500),
+      row('2026-12-15', 400),
+      row('2026-12-16', 20),
+    ]
+    const clipped = clipSalesReportDayRows(rows, {
+      from: '2026-11-30',
+      to: '2026-12-15',
+      groupBy: 'day',
+    })
+    expect(clipped.rows.map((r) => r.key)).toEqual(['2026-11-30', '2026-12-15'])
+    expect(clipped.outsideRange).toEqual({ count: 3, gross: 170.01 })
+    expect(rows).toHaveLength(5)
+  })
+
+  it('keeps non-date keys and leaves non-day groups untouched', () => {
+    const mixed = [row('TOTAL', 10), row('2026-12-15', 5), row('2026-12-16', 7)]
+    const clipped = clipSalesReportDayRows(mixed, {
+      from: '2026-12-15',
+      to: '2026-12-15',
+      groupBy: 'day',
+    })
+    expect(clipped.rows.map((r) => r.key)).toEqual(['TOTAL', '2026-12-15'])
+    expect(clipped.outsideRange).toEqual({ count: 1, gross: 7 })
+
+    const product = [row('2026-10-18', 10), row('2026-12-15', 5)]
+    const untouched = clipSalesReportDayRows(product, {
+      from: '2026-12-15',
+      to: '2026-12-15',
+      groupBy: 'product',
+    })
+    expect(untouched.rows).toEqual(product)
+    expect(untouched.outsideRange).toEqual({ count: 0, gross: 0 })
+  })
+
+  it('is a no-op for invalid or reversed ranges', () => {
+    const rows = [row('2026-12-15', 5)]
+    for (const options of [
+      { from: 'bad', to: '2026-12-15', groupBy: 'day' },
+      { from: '2026-12-15', to: '2026-12-14', groupBy: 'day' },
+    ]) {
+      const clipped = clipSalesReportDayRows(rows, options)
+      expect(clipped.rows).toEqual(rows)
+      expect(clipped.outsideRange).toEqual({ count: 0, gross: 0 })
+    }
+  })
+})
+
+describe('normaliseSalesReportOutsideRange (#578)', () => {
+  it('parses additive outsideRange metadata tolerantly', () => {
+    expect(normaliseSalesReportOutsideRange({ count: '3', gross: '170.005' })).toEqual({
+      count: 3,
+      gross: 170.01,
+    })
+    expect(normaliseSalesReportOutsideRange({ count: 0, gross: 0 })).toEqual({
+      count: 0,
+      gross: 0,
+    })
+    expect(normaliseSalesReportOutsideRange({ count: -1, gross: 1 })).toBeNull()
+    expect(normaliseSalesReportOutsideRange({ count: 'x' })).toBeNull()
+    expect(normaliseSalesReportOutsideRange(null)).toBeNull()
   })
 })
 

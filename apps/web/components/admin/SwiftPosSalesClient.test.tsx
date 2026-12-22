@@ -608,7 +608,9 @@ describe('SwiftPosSalesClient', () => {
     render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
 
     await waitFor(() => expect(screen.getByText('MAIN BAR (1)')).toBeTruthy())
-    const dates = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="date"]'))
+    const dates = Array.from(
+      document.querySelectorAll<HTMLInputElement>('input[type="date"]'),
+    ).filter((input) => !input.getAttribute('aria-label')?.startsWith('BACKFILL'))
     expect(dates).toHaveLength(2)
     fireEvent.change(dates[0], { target: { value: '2026-10-01' } })
     fireEvent.change(dates[1], { target: { value: '2026-12-31' } })
@@ -2023,5 +2025,210 @@ describe('SwiftPosSalesClient — PENDING SALES excluded table numbers (#558)', 
     expect((screen.getByLabelText('EXCLUDED TABLE NUMBER') as HTMLInputElement).disabled).toBe(
       true,
     )
+  })
+})
+
+describe('SwiftPosSalesClient — run history + range backfill (#578)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const baseRun = {
+    id: 'r1',
+    tradingDay: '2026-12-15',
+    status: 'COMPLETE',
+    attempts: 1,
+    startedAt: '2026-12-15T17:05:00.000Z',
+    finishedAt: '2026-12-15T17:05:01.000Z',
+    durationMs: 800,
+    calls: 1,
+    complete: true,
+    partial: false,
+    truncated: false,
+    warnings: [],
+    error: null,
+    triggeredBy: 'CRON',
+    triggeredById: null,
+  }
+
+  const historyState = (overrides: Record<string, unknown> = {}) => ({
+    venueId: 'v1',
+    tradingDayStart: '06:00',
+    salesPullTime: '06:05',
+    lastCompletedTradingDay: '2026-12-15',
+    pullDue: true,
+    lastRun: baseRun,
+    lastCompletedRun: baseRun,
+    runs: [
+      baseRun,
+      {
+        ...baseRun,
+        id: 'r2',
+        tradingDay: '2026-12-14',
+        status: 'FAILED',
+        error: 'GAP FAILURE',
+      },
+    ],
+    ...overrides,
+  })
+
+  it('shows run history, backfill controls and the /admin/sales link', async () => {
+    useFetch({
+      health: { snapshot: snapshot('OK') },
+      runs: historyState(),
+    })
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() =>
+      expect(screen.getByText(/run history & range backfill/i)).toBeTruthy(),
+    )
+    expect(screen.getByRole('button', { name: 'BACKFILL RANGE' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'FILTER RUNS' })).toBeTruthy()
+    expect(screen.getByLabelText('BACKFILL FROM')).toBeTruthy()
+    expect(screen.getByLabelText('BACKFILL TO')).toBeTruthy()
+    expect(screen.getByText('LATEST RUNS (2)')).toBeTruthy()
+    expect(screen.getAllByText('2026-12-14').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('2026-12-15').length).toBeGreaterThan(0)
+
+    const links = screen.getAllByRole('link', { name: /SALES REPORTS \(\/ADMIN\/SALES\)/ })
+    expect(links.length).toBeGreaterThan(0)
+    expect(links[0].getAttribute('href')).toBe('/admin/sales')
+  })
+
+  it('backfills a range: POSTs from/to, renders the per-day summary and filtered runs', async () => {
+    const backfilledRun = {
+      ...baseRun,
+      id: 'r3',
+      tradingDay: '2026-11-30',
+      triggeredBy: 'MANUAL',
+    }
+    const state = historyState({
+      lastRun: backfilledRun,
+      lastCompletedRun: null,
+      runs: [backfilledRun],
+    })
+    const fetchMock = useFetch({
+      health: { snapshot: snapshot('OK') },
+      runs: state,
+      runsPost: {
+        ...state,
+        ok: true,
+        from: '2026-11-30',
+        to: '2026-11-30',
+        days: [
+          { tradingDay: '2026-11-30', status: 'COMPLETE' },
+          {
+            tradingDay: '2026-12-01',
+            status: 'SKIPPED',
+            reason: 'DELETED RUN — NOT BACKFILLED',
+          },
+        ],
+        summary: { total: 2, complete: 1, partial: 0, failed: 0, skipped: 1 },
+      },
+    })
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() =>
+      expect(screen.getByText(/run history & range backfill/i)).toBeTruthy(),
+    )
+    fireEvent.change(screen.getByLabelText('BACKFILL FROM'), {
+      target: { value: '2026-11-30' },
+    })
+    fireEvent.change(screen.getByLabelText('BACKFILL TO'), {
+      target: { value: '2026-12-01' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'BACKFILL RANGE' }))
+
+    await waitFor(() =>
+      expect(screen.getByText(/BACKFILL 2026-11-30 → 2026-12-01: 1 COMPLETE/)).toBeTruthy(),
+    )
+    expect(screen.getByText('FILTERED 2026-11-30 → 2026-12-01')).toBeTruthy()
+    expect(screen.getAllByText('2026-11-30').length).toBeGreaterThan(0)
+    expect(screen.getByText(/SKIPPED — DELETED RUN — NOT BACKFILLED/)).toBeTruthy()
+    expect(screen.getByText('RUNS IN RANGE (1)')).toBeTruthy()
+
+    const post = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).startsWith('/api/admin/swiftpos/sales/runs') &&
+        (init as RequestInit | undefined)?.method === 'POST',
+    )
+    expect(post).toBeTruthy()
+    expect(String(post![0])).toContain('venueId=v1')
+    expect(JSON.parse(String((post![1] as RequestInit).body))).toEqual({
+      venueId: 'v1',
+      from: '2026-11-30',
+      to: '2026-12-01',
+    })
+    expect(pushToast).toHaveBeenCalledWith('BACKFILL COMPLETE', 'success')
+  })
+
+  it('validates the backfill range client-side before any POST', async () => {
+    const fetchMock = useFetch({
+      health: { snapshot: snapshot('OK') },
+      runs: historyState(),
+    })
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByText(/run history & range backfill/i)).toBeTruthy(),
+    )
+    fireEvent.change(screen.getByLabelText('BACKFILL FROM'), {
+      target: { value: '2026-11-01' },
+    })
+    fireEvent.change(screen.getByLabelText('BACKFILL TO'), {
+      target: { value: '2026-12-02' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'BACKFILL RANGE' }))
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/DATE RANGE TOO WIDE — 32 DAYS \(MAX 31\)/),
+      ).toBeTruthy(),
+    )
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url).startsWith('/api/admin/swiftpos/sales/runs') &&
+          (init as RequestInit | undefined)?.method === 'POST',
+      ),
+    ).toBe(false)
+  })
+
+  it('filters the run history by date range with limit=100 and clears the filter', async () => {
+    const fetchMock = useFetch({
+      health: { snapshot: snapshot('OK') },
+      runs: historyState(),
+    })
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByText(/run history & range backfill/i)).toBeTruthy(),
+    )
+    fireEvent.change(screen.getByLabelText('BACKFILL FROM'), {
+      target: { value: '2026-12-13' },
+    })
+    fireEvent.change(screen.getByLabelText('BACKFILL TO'), {
+      target: { value: '2026-12-15' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'FILTER RUNS' }))
+
+    await waitFor(() =>
+      expect(screen.getByText('FILTERED 2026-12-13 → 2026-12-15')).toBeTruthy(),
+    )
+    const filtered = fetchMock.mock.calls.find(([url]) =>
+      String(url).includes('from=2026-12-13'),
+    )
+    expect(filtered).toBeTruthy()
+    const url = new URL(String(filtered![0]), 'http://localhost')
+    expect(url.pathname).toBe('/api/admin/swiftpos/sales/runs')
+    expect(url.searchParams.get('venueId')).toBe('v1')
+    expect(url.searchParams.get('from')).toBe('2026-12-13')
+    expect(url.searchParams.get('to')).toBe('2026-12-15')
+    expect(url.searchParams.get('limit')).toBe('100')
+
+    fireEvent.click(screen.getByRole('button', { name: 'CLEAR FILTER' }))
+    await waitFor(() => expect(screen.getByText('LATEST RUNS (2)')).toBeTruthy())
+    expect((screen.getByLabelText('BACKFILL FROM') as HTMLInputElement).value).toBe('')
   })
 })

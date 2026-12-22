@@ -36,6 +36,7 @@ import {
   formatSalesReportShare,
   formatSalesReportSignedMoney,
   normaliseSalesReportLocationScope,
+  normaliseSalesReportOutsideRange,
   reconciledHeaderGross,
   salesDatePresetRange,
   salesReportAverage,
@@ -106,6 +107,7 @@ function normaliseView(raw: Record<string, unknown>): SalesReportView {
   const view = raw as unknown as SalesReportView
   const locationScope = normaliseSalesReportLocationScope(raw.locationScope)
   const masterGroupAttribution = normaliseMasterGroupAttributionStatus(raw.masterGroupAttribution)
+  const outsideRange = normaliseSalesReportOutsideRange(raw.outsideRange)
   const next: SalesReportView = {
     ...view,
     rows: Array.isArray(view.rows) ? view.rows : [],
@@ -124,6 +126,8 @@ function normaliseView(raw: Record<string, unknown>): SalesReportView {
   else delete next.locationScope
   if (masterGroupAttribution) next.masterGroupAttribution = masterGroupAttribution
   else delete next.masterGroupAttribution
+  if (outsideRange && outsideRange.count > 0) next.outsideRange = outsideRange
+  else delete next.outsideRange
   return next
 }
 
@@ -308,6 +312,14 @@ function RowsTable({ view }: { view: SalesReportView }) {
           NEVER SUMMED INTO A COMPLETE TOTAL.
         </div>
       </div>
+      {view.outsideRange && view.outsideRange.count > 0 && (
+        <p className="font-mono text-2xs uppercase text-warning px-3 py-2 border-b border-grey-mid">
+          OUTSIDE RANGE HIDDEN: {view.outsideRange.count}{' '}
+          {view.outsideRange.count === 1 ? 'DAY ROW' : 'DAY ROWS'} ·{' '}
+          {formatSalesReportMoney(view.outsideRange.gross)} GROSS — TOTALS INCLUDE THEM
+          (RECEIPT-TIME RANGE).
+        </p>
+      )}
       {rows.length === 0 ? (
         <p className="font-mono text-xs uppercase text-grey-light px-3 py-2">
           NO SALES FOR THIS RANGE.
@@ -725,6 +737,13 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
   const [result, setResult] = useState<ReportResult | null>(null)
   const [reconcile, setReconcile] = useState<ReconcileResults | null>(null)
   const [loading, setLoading] = useState(false)
+  const [appliedQuery, setAppliedQuery] = useState<{
+    from: string
+    to: string
+    groupBy: string
+    locations: string[]
+    viewMode: 'report' | 'reconcile'
+  } | null>(null)
 
   const applyDefaults = useCallback((next: ReportResult) => {
     const meta =
@@ -741,6 +760,7 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
     let cancelled = false
     setResult(null)
     setReconcile(null)
+    setAppliedQuery(null)
     if (!venueId) {
       setLoading(false)
       setResult({ kind: 'select-venue', message: 'SELECT A VENUE IN THE LEFT PANEL' })
@@ -758,6 +778,13 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
           setPreset('today')
           setGroupBy('day')
           setLocationOptions(next.view.locationOptions)
+          setAppliedQuery({
+            from: next.view.from,
+            to: next.view.to,
+            groupBy: next.view.groupBy,
+            locations: [],
+            viewMode: 'report',
+          })
         } else if (next.meta?.from && next.meta?.to) {
           setFrom(next.meta.from)
           setTo(next.meta.to)
@@ -771,22 +798,46 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
     }
   }, [venueId, applyDefaults])
 
-  async function run(force = false) {
+  function selectionKey(q: {
+    from: string
+    to: string
+    groupBy: string
+    locations: readonly string[]
+    viewMode: 'report' | 'reconcile'
+  }): string {
+    return JSON.stringify({
+      from: q.from,
+      to: q.to,
+      groupBy: q.viewMode === 'report' ? q.groupBy : '',
+      locations: [...q.locations].sort(),
+      viewMode: q.viewMode,
+    })
+  }
+
+  async function runWith(selection: {
+    from: string
+    to: string
+    groupBy: SwiftPosSalesReportGroupBy
+    locations: string[]
+    viewMode: 'report' | 'reconcile'
+    force?: boolean
+  }) {
     if (!venueId) {
       setResult({ kind: 'select-venue', message: 'SELECT A VENUE IN THE LEFT PANEL' })
       return
     }
+    const force = selection.force === true
     setLoading(true)
     try {
-      if (viewMode === 'reconcile') {
+      if (selection.viewMode === 'reconcile') {
         const results = await Promise.all(
           RECONCILE_GROUPS.map((entry) =>
             requestReport({
               venueId,
-              from,
-              to,
+              from: selection.from,
+              to: selection.to,
               groupBy: entry.key,
-              locations,
+              locations: selection.locations,
               refresh: force,
             }),
           ),
@@ -796,18 +847,29 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
       } else {
         const next = await requestReport({
           venueId,
-          from,
-          to,
-          groupBy,
-          locations,
+          from: selection.from,
+          to: selection.to,
+          groupBy: selection.groupBy,
+          locations: selection.locations,
           refresh: force,
         })
         applyDefaults(next)
         setResult(next)
       }
+      setAppliedQuery({
+        from: selection.from,
+        to: selection.to,
+        groupBy: selection.viewMode === 'report' ? selection.groupBy : '',
+        locations: [...selection.locations],
+        viewMode: selection.viewMode,
+      })
     } finally {
       setLoading(false)
     }
+  }
+
+  async function run(force = false) {
+    await runWith({ from, to, groupBy, locations, viewMode, force })
   }
 
   function choosePreset(key: SalesDatePresetKey) {
@@ -816,6 +878,14 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
     if (range.from && range.to) {
       setFrom(range.from)
       setTo(range.to)
+      // Owner-approved (#578): a preset click re-runs the report immediately.
+      void runWith({
+        from: range.from,
+        to: range.to,
+        groupBy,
+        locations,
+        viewMode,
+      })
     }
   }
 
@@ -833,6 +903,10 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
   const validRange =
     isSalesDateKey(from) && isSalesDateKey(to) ? { start: from, end: to } : undefined
   const validToday = isSalesDateKey(today) ? today : undefined
+  const staleSelection =
+    !loading &&
+    appliedQuery !== null &&
+    selectionKey(appliedQuery) !== selectionKey({ from, to, groupBy, locations, viewMode })
 
   return (
     <div className="space-y-4">
@@ -853,6 +927,8 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
               setFrom(r.start)
               setTo(r.end)
               setPreset('custom')
+              // Owner-approved (#578): a date-picker change re-runs the report.
+              void runWith({ from: r.start, to: r.end, groupBy, locations, viewMode })
             }}
           />
         </div>
@@ -993,6 +1069,13 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
           RECEIPT TIME; TENDER / MEDIA ATTRIBUTES A RECEIPT TO ITS LARGEST TENDER. SEE HOW
           THESE NUMBERS WORK BELOW.
         </p>
+        {staleSelection && appliedQuery && (
+          <p role="status" className="font-mono text-2xs uppercase text-warning">
+            SELECTION CHANGED SINCE THIS REPORT (SHOWING {appliedQuery.from} →{' '}
+            {appliedQuery.to}) — PRESS {viewMode === 'reconcile' ? 'RUN RECONCILE' : 'RUN REPORT'}{' '}
+            TO REFRESH.
+          </p>
+        )}
       </div>
 
       {viewMode === 'report' ? (
