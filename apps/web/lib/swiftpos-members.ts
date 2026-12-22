@@ -10,13 +10,14 @@
 // Member_Number. This module owns number parsing, category resolution and
 // gift-card <-> member matching so it can be unit-tested without DB/network.
 //
-// Read-only: nothing here writes to SwiftPOS. PII (email, mobile, home phone,
-// address and names) is stripped before parsing and never included in admin
-// responses or logs.
+// Read-only to SwiftPOS: nothing here writes to SwiftPOS. A persisted local
+// manual link (`GiftCard.swiftPosMemberNumber`, #579) overrides the automatic
+// card-number match. PII (email, mobile, home phone, address and names) is
+// stripped before parsing and never included in admin responses or logs.
 //
 // Prisma-free and client-safe.
 
-import { giftCardMemberIsActiveForCard } from './gift-card-members'
+import { giftCardExportIsActiveForCard } from './gift-card-members'
 
 /** SWIFTPOS `Member_Number` is a SQL `int`; reject anything outside it. */
 export const SWIFTPOS_MEMBER_NUMBER_MAX = 2_147_483_647
@@ -298,6 +299,8 @@ export interface GiftCardPosLinkCardInput {
   expiresAt?: string | Date | null
   /** The mirrored local GIFT CARDS membership, when one exists. */
   membership?: GiftCardPosLinkMembership | null
+  /** Persisted manual link override (#579); null/undefined = match by card number. */
+  swiftPosMemberNumber?: number | null
 }
 
 export interface GiftCardPosLinkRow {
@@ -312,12 +315,22 @@ export interface GiftCardPosLinkRow {
   category: ResolvedMemberCategory | null
   /** POS `Membership_Type` does not match the group mapping for the card state. */
   categoryMismatch: boolean
-  /** DRAFT card has a POS member, or POS status does not match the mapping. */
+  /** POS status does not match the mapping for the card state. */
   statusMismatch: boolean
   /** Card number and local membership number disagree (both parseable). */
   membershipNumberMismatch: boolean
   /** More than one POS member shares the number — never silently pick one. */
   ambiguous: boolean
+  /** Stored manual link target; null when matching automatically by card number. */
+  swiftPosMemberNumber: number | null
+  /** True when the row resolves through the persisted manual link (#579). */
+  linkedManually: boolean
+  /** Expected POS membership type from the group mapping (null when unmapped/unlinked). */
+  expectedType: number | null
+  /** Expected POS membership status from the group mapping (null when unmapped/unlinked). */
+  expectedStatus: number | null
+  /** Why those codes are expected (DRAFT / ISSUED / EXPIRED / REDEEMED / ...). */
+  expectedBasis: string | null
 }
 
 export interface GiftCardPosLinkSummary {
@@ -331,9 +344,19 @@ export interface GiftCardPosLinkSummary {
   categoryMismatch: number
   statusMismatch: number
   ambiguous: number
+  /** All SwiftPOS members regardless of membership type. */
   posMembers: number
+  /** All matched POS member numbers (automatic or manual link). */
   posMembersMatched: number
   posMembersUnmatched: number
+  /** POS members whose type is one of the GIFT CARDS group's mapped types. */
+  posGiftCardMembers: number
+  /** Mapped gift-card-type POS members matched to an HHH card. */
+  posGiftCardMembersMatched: number
+  /** Mapped gift-card-type POS members with no HHH card match. */
+  posGiftCardMembersNotInHhh: number
+  /** POS members whose type is NOT one of the mapped gift-card types. */
+  otherPosMembers: number
   balanceProvided: boolean
   pointsProvided: boolean
   /** The vendor payload carried the Account_Balance key on at least one member row (even null). */
@@ -353,6 +376,8 @@ export interface GiftCardPosLinkReport {
   cached: boolean
   summary: GiftCardPosLinkSummary
   cards: GiftCardPosLinkRow[]
+  /** Read-only list of mapped gift-card-type POS members with no HHH card match (#579). */
+  posGiftCardsNotInHhh: SwiftPosMember[]
   /** True when the venue has more than 2,000 live gift cards and only the newest were checked. */
   cardsTruncated?: boolean
 }
@@ -382,16 +407,42 @@ function expiresOrNull(value: string | Date | null | undefined): string | null {
 }
 
 /**
- * Match every local gift card to a SwiftPOS member by number and build the
- * read-only report rows + summary counts. A card matches when the card number
- * (or, when that is unparseable, its mirrored membership number) equals the
- * POS `Member_Number`. Card status (including DRAFT / VOIDED / EXPIRED) is
- * always returned; the expected category/status from the GIFT CARDS group
- * mapping is used only to flag mismatches.
+ * Whether a SwiftPOS member belongs to one of the GIFT CARDS group's mapped
+ * membership types (active or removed). Used to scope POS counters to gift
+ * cards and to restrict manual links to gift-card members (#579).
+ */
+export function isGiftCardMemberType(
+  membershipType: number | null | undefined,
+  mapping: GiftCardPosLinkMapping | null | undefined,
+): boolean {
+  if (!mapping || membershipType === null || membershipType === undefined) return false
+  return membershipType === mapping.typeActive || membershipType === mapping.typeRemoved
+}
+
+function expectedCodesBasis(status: string, activeCard: boolean): string {
+  if (status === 'DRAFT') return 'DRAFT'
+  if (activeCard) return status
+  if (status === 'ISSUED' || status === 'SENT') return 'EXPIRED'
+  return status
+}
+
+/**
+ * Match every local gift card to a SwiftPOS member and build the read-only
+ * report rows + summary counts. Precedence: persisted manual link
+ * (`swiftPosMemberNumber`) > card number > mirrored membership number. A
+ * manual link to a missing POS member stays NOT_IN_SWIFT_POS (never silently
+ * falls back). Card status (including DRAFT / VOIDED / EXPIRED) is always
+ * returned; the expected category/status codes come from the same active
+ * predicate as the #553 SwiftPOS CSV export, and are used only to flag
+ * mismatches.
  */
 export function buildGiftCardPosLinkReport(
   input: GiftCardPosLinkReportInput,
-): { summary: GiftCardPosLinkSummary; cards: GiftCardPosLinkRow[] } {
+): {
+  summary: GiftCardPosLinkSummary
+  cards: GiftCardPosLinkRow[]
+  posGiftCardsNotInHhh: SwiftPosMember[]
+} {
   const connected = input.connected !== false
   const mapping = input.mapping ?? null
   const now = input.now ?? new Date()
@@ -412,7 +463,9 @@ export function buildGiftCardPosLinkReport(
     const membershipNumber = parseSwiftPosMemberNumber(card.membership?.membershipNumber ?? null)
     const membershipNumberMismatch =
       cardNumber !== null && membershipNumber !== null && cardNumber !== membershipNumber
-    const targetNumber = cardNumber ?? membershipNumber
+    const manualNumber = parseSwiftPosMemberNumber(card.swiftPosMemberNumber ?? null)
+    const linkedManually = manualNumber !== null
+    const targetNumber = manualNumber ?? cardNumber ?? membershipNumber
     const base = {
       cardId: card.id,
       number: card.number,
@@ -420,6 +473,8 @@ export function buildGiftCardPosLinkReport(
       amount: finiteOrZero(card.amount),
       redeemedAmount: finiteOrZero(card.redeemedAmount),
       expiresAt: expiresOrNull(card.expiresAt),
+      swiftPosMemberNumber: manualNumber,
+      linkedManually,
     }
 
     if (!connected) {
@@ -432,6 +487,9 @@ export function buildGiftCardPosLinkReport(
         statusMismatch: false,
         membershipNumberMismatch,
         ambiguous: false,
+        expectedType: null,
+        expectedStatus: null,
+        expectedBasis: null,
       })
       continue
     }
@@ -447,6 +505,9 @@ export function buildGiftCardPosLinkReport(
         statusMismatch: false,
         membershipNumberMismatch,
         ambiguous: true,
+        expectedType: null,
+        expectedStatus: null,
+        expectedBasis: null,
       })
       continue
     }
@@ -462,13 +523,16 @@ export function buildGiftCardPosLinkReport(
         statusMismatch: false,
         membershipNumberMismatch,
         ambiguous: false,
+        expectedType: null,
+        expectedStatus: null,
+        expectedBasis: null,
       })
       continue
     }
 
     if (targetNumber !== null) matchedPosNumbers.add(targetNumber)
 
-    const activeCard = giftCardMemberIsActiveForCard(
+    const activeCard = giftCardExportIsActiveForCard(
       { status, expiresAt: card.expiresAt ?? null },
       now,
     )
@@ -479,10 +543,9 @@ export function buildGiftCardPosLinkReport(
       member.membershipType !== null &&
       member.membershipType !== expectedType
     const statusMismatch =
-      status === 'DRAFT' ||
-      (expectedStatus !== null &&
-        member.membershipStatus !== null &&
-        member.membershipStatus !== expectedStatus)
+      expectedStatus !== null &&
+      member.membershipStatus !== null &&
+      member.membershipStatus !== expectedStatus
 
     cards.push({
       ...base,
@@ -493,11 +556,29 @@ export function buildGiftCardPosLinkReport(
       statusMismatch,
       membershipNumberMismatch,
       ambiguous: false,
+      expectedType,
+      expectedStatus,
+      expectedBasis: mapping ? expectedCodesBasis(status, activeCard) : null,
     })
   }
 
   const posMembers = connected ? membersByNumber.size : 0
   const posMembersMatched = connected ? matchedPosNumbers.size : 0
+  let posGiftCardMembers = 0
+  let posGiftCardMembersMatched = 0
+  const posGiftCardsNotInHhh: SwiftPosMember[] = []
+  if (connected) {
+    for (const [memberNumber, list] of membersByNumber) {
+      const giftCardMember = list.find((member) =>
+        isGiftCardMemberType(member.membershipType, mapping),
+      )
+      if (!giftCardMember) continue
+      posGiftCardMembers += 1
+      if (matchedPosNumbers.has(memberNumber)) posGiftCardMembersMatched += 1
+      else posGiftCardsNotInHhh.push(giftCardMember)
+    }
+    posGiftCardsNotInHhh.sort((a, b) => a.memberNumber - b.memberNumber)
+  }
   const summary: GiftCardPosLinkSummary = {
     cards: cards.length,
     matched: cards.filter((row) => row.linkState === 'LINKED').length,
@@ -512,11 +593,15 @@ export function buildGiftCardPosLinkReport(
     posMembers,
     posMembersMatched,
     posMembersUnmatched: Math.max(0, posMembers - posMembersMatched),
+    posGiftCardMembers,
+    posGiftCardMembersMatched,
+    posGiftCardMembersNotInHhh: posGiftCardsNotInHhh.length,
+    otherPosMembers: Math.max(0, posMembers - posGiftCardMembers),
     balanceProvided: connected && input.members.some((member) => member.accountBalance !== null),
     pointsProvided: connected && input.members.some((member) => member.pointsBalance !== null),
     balanceFieldPresent: connected && input.fields?.accountBalance === true,
     pointsFieldPresent: connected && input.fields?.pointsBalance === true,
   }
 
-  return { summary, cards }
+  return { summary, cards, posGiftCardsNotInHhh }
 }

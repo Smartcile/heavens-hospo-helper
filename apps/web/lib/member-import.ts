@@ -3,7 +3,7 @@
 // the client and the commit route can reuse exactly the same rules.
 
 import { parseCsv, toCsv } from './csv'
-import { giftCardMemberIsActiveForCard } from './gift-card-members'
+import { giftCardExportIsActiveForCard } from './gift-card-members'
 import {
   buildFamilyLastName,
   dedupeSurnameFromFirstName,
@@ -638,8 +638,8 @@ export function toSwiftPosGiftCardCsv(
   for (const card of cards) {
     // Premade DRAFT cards are exported with the active mapping codes too so
     // SwiftPOS can import the whole series; only non-DRAFT inactive cards use
-    // the removed codes.
-    const active = card.status.toUpperCase() === 'DRAFT' || giftCardMemberIsActiveForCard(card, now)
+    // the removed codes. Shared with the POS link report (#579).
+    const active = giftCardExportIsActiveForCard(card, now)
     out.push([
       card.number,
       'Gift Card',

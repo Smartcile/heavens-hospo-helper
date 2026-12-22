@@ -81,7 +81,7 @@ describe('GiftCardsClient', () => {
     render(<GiftCardsClient venueId="v1" />)
 
     expect(await screen.findByText('GIFT CARDS')).toBeDefined()
-    expect(screen.getAllByText(/20260001/).length).toBeGreaterThan(0)
+    await waitFor(() => expect(screen.getAllByText(/20260001/).length).toBeGreaterThan(0))
     expect(screen.getAllByText('ISSUE GIFT CARD').length).toBeGreaterThan(0)
   })
 
@@ -444,12 +444,17 @@ describe('GiftCardsClient', () => {
             posMembers: 0,
             posMembersMatched: 0,
             posMembersUnmatched: 0,
+            posGiftCardMembers: 0,
+            posGiftCardMembersMatched: 0,
+            posGiftCardMembersNotInHhh: 0,
+            otherPosMembers: 0,
             balanceProvided: false,
             pointsProvided: false,
             balanceFieldPresent: false,
             pointsFieldPresent: false,
           },
           cards: [],
+          posGiftCardsNotInHhh: [],
         })
       }
       if (url.includes('/api/admin/gift-cards?')) return mockResponse([card])
@@ -458,7 +463,7 @@ describe('GiftCardsClient', () => {
 
     render(<GiftCardsClient venueId="v1" />)
 
-    expect(await screen.findByText('SWIFT POS LINK (READ-ONLY)')).toBeTruthy()
+    expect(await screen.findByText('SWIFT POS LINK')).toBeTruthy()
     expect(await screen.findByText('SWIFT POS: NOT CONNECTED')).toBeTruthy()
     const call = fetchSpy.mock.calls.find(([input]) =>
       String(input).includes('/api/admin/customer-memberships/gift-cards/pos-link'),

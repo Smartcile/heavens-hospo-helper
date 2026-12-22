@@ -108,6 +108,8 @@ const EVENT_LABELS: Record<string, string> = {
   PDF_UPDATED: 'PDF UPDATED',
   REPLACED: 'REPLACED (VOIDED)',
   RESET: 'RESET TO DRAFT',
+  POS_LINK: 'SWIFT POS LINK',
+  POS_UNLINK: 'SWIFT POS UNLINK',
 }
 
 // What the APP did to the linked order (WooOrder.history) — the store's own

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildGiftCardPosLinkReport,
+  isGiftCardMemberType,
   parseSwiftPosMemberNumber,
   parseSwiftPosMembers,
   parseSwiftPosMembersPayload,
@@ -512,12 +513,16 @@ describe('buildGiftCardPosLinkReport', () => {
       categoryMismatch: false,
       statusMismatch: false,
     })
-    // A DRAFT card must not be a POS member: it is surfaced with a mismatch flag.
+    // DRAFT cards are exported with the active codes (#553), so a DRAFT member
+    // with the active mapping codes is correct and is NOT flagged (#579).
     expect(voided.cards[2]).toMatchObject({
       status: 'DRAFT',
       linkState: 'LINKED',
-      categoryMismatch: true,
-      statusMismatch: true,
+      categoryMismatch: false,
+      statusMismatch: false,
+      expectedType: 3,
+      expectedStatus: 1,
+      expectedBasis: 'DRAFT',
     })
     // An expired ISSUED card should use the removed type/status in SwiftPOS.
     expect(voided.cards[3]).toMatchObject({
@@ -526,13 +531,210 @@ describe('buildGiftCardPosLinkReport', () => {
       linkState: 'LINKED',
       categoryMismatch: true,
       statusMismatch: true,
+      expectedType: 9,
+      expectedStatus: 0,
+      expectedBasis: 'EXPIRED',
     })
     expect(voided.summary).toMatchObject({
       draft: 1,
       voided: 1,
       expired: 1,
-      categoryMismatch: 2,
-      statusMismatch: 2,
+      categoryMismatch: 1,
+      statusMismatch: 1,
+    })
+  })
+
+  it('flags a DRAFT card with the removed status code and a genuine active mismatch inline', () => {
+    const liveMapping = { typeActive: 4, typeRemoved: 4, statusActive: 1, statusRemoved: 0 }
+    const draftRemoved = buildGiftCardPosLinkReport({
+      cards: [card({ id: 'gc-draft', number: '20260001', status: 'DRAFT' })],
+      members: [member({ memberNumber: 20260001, membershipType: 4, membershipStatus: 0 })],
+      mapping: liveMapping,
+    })
+    expect(draftRemoved.cards[0]).toMatchObject({
+      linkState: 'LINKED',
+      categoryMismatch: false,
+      statusMismatch: true,
+      expectedType: 4,
+      expectedStatus: 1,
+      expectedBasis: 'DRAFT',
+    })
+    expect(draftRemoved.summary.statusMismatch).toBe(1)
+
+    const draftActive = buildGiftCardPosLinkReport({
+      cards: [card({ id: 'gc-draft', number: '20260001', status: 'DRAFT' })],
+      members: [member({ memberNumber: 20260001, membershipType: 4, membershipStatus: 1 })],
+      mapping: liveMapping,
+    })
+    expect(draftActive.cards[0]).toMatchObject({
+      linkState: 'LINKED',
+      categoryMismatch: false,
+      statusMismatch: false,
+      expectedType: 4,
+      expectedStatus: 1,
+      expectedBasis: 'DRAFT',
+    })
+
+    const redeemed = buildGiftCardPosLinkReport({
+      cards: [card({ id: 'gc-redeemed', number: '20260002', status: 'REDEEMED' })],
+      members: [member({ memberNumber: 20260002, membershipType: 4, membershipStatus: 1 })],
+      mapping: liveMapping,
+    })
+    expect(redeemed.cards[0]).toMatchObject({
+      linkState: 'LINKED',
+      categoryMismatch: false,
+      statusMismatch: true,
+      expectedType: 4,
+      expectedStatus: 0,
+      expectedBasis: 'REDEEMED',
+    })
+  })
+
+  it('prefers a persisted manual link over card-number matching and counts it as matched', () => {
+    const result = buildGiftCardPosLinkReport({
+      cards: [
+        card({
+          id: 'gc-manual',
+          number: '20260001',
+          swiftPosMemberNumber: 20260009,
+        }),
+      ],
+      members: [
+        member({ memberNumber: 20260001 }),
+        member({ memberNumber: 20260002 }),
+        member({ memberNumber: 20260009 }),
+      ],
+      mapping: MAPPING,
+    })
+
+    expect(result.cards[0]).toMatchObject({
+      linkState: 'LINKED',
+      linkedManually: true,
+      swiftPosMemberNumber: 20260009,
+      member: member({ memberNumber: 20260009 }),
+    })
+    expect(result.summary).toMatchObject({
+      matched: 1,
+      posMembers: 3,
+      posMembersMatched: 1,
+      posMembersUnmatched: 2,
+      posGiftCardMembers: 3,
+      posGiftCardMembersMatched: 1,
+      posGiftCardMembersNotInHhh: 2,
+    })
+    expect(result.posGiftCardsNotInHhh.map((m) => m.memberNumber)).toEqual([20260001, 20260002])
+  })
+
+  it('keeps a dangling manual link NOT_IN_SWIFT_POS instead of using the card number', () => {
+    const result = buildGiftCardPosLinkReport({
+      cards: [
+        card({
+          id: 'gc-dangling',
+          number: '20260001',
+          swiftPosMemberNumber: 20269999,
+        }),
+      ],
+      members: [member({ memberNumber: 20260001 })],
+      mapping: MAPPING,
+    })
+
+    expect(result.cards[0]).toMatchObject({
+      linkState: 'NOT_IN_SWIFT_POS',
+      member: null,
+      linkedManually: true,
+      swiftPosMemberNumber: 20269999,
+      expectedType: null,
+      expectedStatus: null,
+    })
+    expect(result.summary).toMatchObject({
+      matched: 0,
+      unmatched: 1,
+      posMembersMatched: 0,
+      posGiftCardMembersNotInHhh: 1,
+    })
+    expect(result.posGiftCardsNotInHhh.map((m) => m.memberNumber)).toEqual([20260001])
+  })
+
+  it('returns to automatic card-number matching when the manual link is absent', () => {
+    const result = buildGiftCardPosLinkReport({
+      cards: [card({ number: '20260001', swiftPosMemberNumber: null })],
+      members: [member({ memberNumber: 20260001 })],
+      mapping: MAPPING,
+    })
+
+    expect(result.cards[0]).toMatchObject({
+      linkState: 'LINKED',
+      linkedManually: false,
+      swiftPosMemberNumber: null,
+      member: member({ memberNumber: 20260001 }),
+    })
+  })
+
+  it('keeps manual link fields when SwiftPOS is not connected', () => {
+    const result = buildGiftCardPosLinkReport({
+      cards: [card({ swiftPosMemberNumber: 20260009 })],
+      members: [],
+      connected: false,
+      mapping: MAPPING,
+    })
+
+    expect(result.cards[0]).toMatchObject({
+      linkState: 'NOT_CONNECTED',
+      linkedManually: true,
+      swiftPosMemberNumber: 20260009,
+    })
+    expect(result.posGiftCardsNotInHhh).toEqual([])
+  })
+
+  it('scopes POS gift-card counters to mapped membership types and lists not-in-HHH members', () => {
+    const mapping = { typeActive: 4, typeRemoved: 4, statusActive: 1, statusRemoved: 0 }
+    const result = buildGiftCardPosLinkReport({
+      cards: [card({ number: '20260001' })],
+      members: [
+        member({ memberNumber: 20260001, membershipType: 4, membershipStatus: 1 }),
+        member({ memberNumber: 20260002, membershipType: 4, membershipStatus: 0 }),
+        member({ memberNumber: 20260003, membershipType: 7, membershipStatus: 1 }),
+        member({ memberNumber: 20260004, membershipType: null, membershipStatus: 1 }),
+        member({ memberNumber: 20260005, membershipType: 9, membershipStatus: 0 }),
+      ],
+      mapping,
+    })
+
+    expect(isGiftCardMemberType(4, mapping)).toBe(true)
+    expect(isGiftCardMemberType(7, mapping)).toBe(false)
+    expect(isGiftCardMemberType(null, mapping)).toBe(false)
+    expect(isGiftCardMemberType(4, null)).toBe(false)
+    expect(result.summary).toMatchObject({
+      posMembers: 5,
+      posMembersMatched: 1,
+      posMembersUnmatched: 4,
+      posGiftCardMembers: 2,
+      posGiftCardMembersMatched: 1,
+      posGiftCardMembersNotInHhh: 1,
+      otherPosMembers: 3,
+    })
+    expect(result.posGiftCardsNotInHhh.map((m) => m.memberNumber)).toEqual([20260002])
+  })
+
+  it('treats every POS member as other when no mapping is available', () => {
+    const result = buildGiftCardPosLinkReport({
+      cards: [card()],
+      members: [member()],
+      mapping: null,
+    })
+    expect(result.summary).toMatchObject({
+      posMembers: 1,
+      posMembersMatched: 1,
+      posGiftCardMembers: 0,
+      posGiftCardMembersMatched: 0,
+      posGiftCardMembersNotInHhh: 0,
+      otherPosMembers: 1,
+    })
+    expect(result.posGiftCardsNotInHhh).toEqual([])
+    expect(result.cards[0]).toMatchObject({
+      expectedType: null,
+      expectedStatus: null,
+      expectedBasis: null,
     })
   })
 

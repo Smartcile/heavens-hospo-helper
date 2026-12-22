@@ -109,20 +109,35 @@ called.
 > v2.2.1 or newer when the time-clock path probe is missing/404 or reports
 > `SCOPE_DENIED`.
 
-> **Gift cards → SWIFT POS LINK (READ-ONLY):** on `/admin/gift-cards` the
-> panel matches each local gift card to its SwiftPOS member by card/member
-> number and shows LINKED / NOT IN SWIFT POS / NOT CONNECTED, the POS
-> `Membership_Type` + description (with `Membership_Group`), the last-known
-> `POINTS BALANCE` and `ACCOUNT BALANCE` (both `$x.xx`), mismatch flags,
-> matched/unmatched counts and a REFRESH action. A linked card whose field is
-> null/absent shows `NOT PROVIDED` for that field. When POS members were
-> inspected, a field absent from the payload shows the pending note (account
-> fields #85, points #91 — older SwiftDOSnet build), while a field present with
-> every value null shows `SWIFTDOSNET RETURNED NULL`; `$0.00` is a real value
-> and hides the note. With UNRECOGNISED members JSON the panel shows UNAVAILABLE
-> (never cached as an empty list); only the 2,000 highest-numbered cards are
-> checked and a truncation note appears if more exist. Read-only — no write or
-> top-up controls.
+> **Gift cards → SWIFT POS LINK:** on `/admin/gift-cards` the panel matches
+> each local gift card to its SwiftPOS member by persisted manual link, else
+> card/member number, and shows LINKED / NOT IN SWIFT POS / NOT CONNECTED, the
+> POS `Membership_Type` + description (with `Membership_Group`), the last-known
+> `POINTS BALANCE` and `ACCOUNT BALANCE` (both `$x.xx`), mismatch flags with
+> expected-vs-actual type/status codes, scoped counters and a REFRESH action.
+> Gift-card-type POS counters use the GIFT CARDS group's mapped types (`POS
+> MEMBERS (ALL TYPES)`, `POS GIFT CARDS`, `POS GIFT CARDS MATCHED`, `POS GIFT
+> CARDS NOT IN HHH`, `OTHER POS MEMBERS`); the mapped gift-card-type POS
+> members not in HHH are listed read-only (creating them is #568 Phase 4).
+> DRAFT cards are expected to carry the active codes (matching the #553 CSV
+> export), so a DRAFT member with `4/1` is not flagged; a real type/status code
+> difference (e.g. `4/0` on a DRAFT) is flagged inline. A manager with
+> `performance.giftcards.redeem` can **LINK** a card to a mapped GIFT CARDS
+> SwiftPOS member through a cached picker (`GET
+> /api/admin/customer-memberships/gift-cards/pos-link/members?q=`, capped,
+> PII-stripped) or **UNLINK** it (`POST`/`DELETE
+> /api/admin/gift-cards/[id]/pos-link`); a member another live card already
+> claims is rejected (409) and link/unlink append `POS_LINK`/`POS_UNLINK`
+> history. Manual link changes HHH matching only — the card number and the
+> SwiftPOS CSV export are unchanged, and nothing is written to SwiftPOS. A
+> linked card whose field is null/absent shows `NOT PROVIDED` for that field.
+> When POS members were inspected, a field absent from the payload shows the
+> pending note (account fields #85, points #91 — older SwiftDOSnet build),
+> while a field present with every value null shows `SWIFTDOSNET RETURNED
+> NULL`; `$0.00` is a real value and hides the note. With UNRECOGNISED members
+> JSON the panel shows UNAVAILABLE (never cached as an empty list); only the
+> 2,000 highest-numbered cards are checked and a truncation note appears if
+> more exist. No write or top-up controls target SwiftPOS.
 
 ### Identity outcomes (one brain: `parseSwiftPosVersion`)
 
