@@ -887,3 +887,188 @@ describe('planGiftCardPosEvents — funding, drift & ordering', () => {
     expect(amounts).toEqual([50, 55, 55.3])
   })
 })
+
+describe('planGiftCardPosEvents — gift-card member scope (#603)', () => {
+  const now = new Date('2026-12-22T00:00:00.000Z')
+
+  it('skips out-of-scope purchase, redemption and reversal events without card actions', () => {
+    const reversalEvents = classifyGiftCardActivityRow(
+      row({
+        transactionNumber: '702',
+        memberNumber: 995,
+        lines: [purchaseLine({ transactionNumber: '702', quantity: -1, salesInc: -20 })],
+        tenders: [redemptionTender({ id: '7021', transactionNumber: '702', amount: -10 })],
+      }),
+      config,
+      { timezone: TZ },
+    )
+    const result = planGiftCardPosEvents(
+      [
+        purchaseEvent({ transactionNumber: '700', memberNumber: 995 }),
+        redemptionEvent({
+          transactionNumber: '701',
+          memberNumber: 995,
+          tenders: [redemptionTender({ transactionNumber: '701' })],
+        }),
+        ...reversalEvents,
+      ],
+      [],
+      { now, giftCardMemberNumbers: new Set(['200']) },
+    )
+    expect(result.counts).toMatchObject({ total: 4, applied: 0, skipped: 4, conflicts: 0 })
+    for (const plan of result.events) {
+      expect(plan.status).toBe('SKIPPED')
+      expect(plan.reason).toBe('NOT_GIFT_CARD_MEMBER')
+      expect(plan.cardAction).toBeNull()
+      expect(plan.history).toBeNull()
+      expect(plan.warning).toBeNull()
+      expect(plan.cardNumber).toBeNull()
+      expect(plan.cardId).toBeNull()
+    }
+    expect(result.warnings).toEqual([])
+  })
+
+  it('keeps existing purchase, redemption and reversal rules for in-scope gift-card members', () => {
+    const scope = new Set(['200'])
+    const purchase = planGiftCardPosEvents([purchaseEvent()], [], {
+      now,
+      memberBalances: { '200': 60 },
+      giftCardMemberNumbers: scope,
+    })
+    expect(purchase.events[0].status).toBe('APPLIED')
+    expect(purchase.events[0].cardAction?.type).toBe('CREATE')
+
+    const redemption = planGiftCardPosEvents([redemptionEvent()], [card({ amount: 50 })], {
+      now,
+      giftCardMemberNumbers: scope,
+    })
+    expect(redemption.events[0].status).toBe('APPLIED')
+    expect(redemption.events[0].history?.type).toBe('POS_REDEMPTION')
+
+    const reversal = planGiftCardPosEvents(
+      [redemptionEvent({ tenders: [redemptionTender({ amount: -10 })] })],
+      [card({ amount: 50, redeemedAmount: 10, status: 'ISSUED' })],
+      { now, giftCardMemberNumbers: scope },
+    )
+    expect(reversal.events[0].status).toBe('APPLIED')
+    expect(reversal.events[0].history?.type).toBe('POS_REVERSAL')
+  })
+
+  it('applies only in-scope events and leaves out-of-scope cards untouched', () => {
+    const events = [
+      redemptionEvent({
+        transactionNumber: '710',
+        memberNumber: 200,
+        tenders: [redemptionTender({ id: '1', transactionNumber: '710', amount: 10 })],
+      }),
+      purchaseEvent({ transactionNumber: '711', memberNumber: 995 }),
+    ]
+    const result = planGiftCardPosEvents(
+      events,
+      [card({ amount: 50 }), card({ id: 'legacy-card', number: '995', amount: 50 })],
+      { now, giftCardMemberNumbers: new Set(['200']) },
+    )
+    expect(result.counts).toMatchObject({ applied: 1, skipped: 1 })
+    expect(result.events[0]).toMatchObject({
+      status: 'APPLIED',
+      cardId: 'card-1',
+      history: { type: 'POS_REDEMPTION' },
+    })
+    expect(result.events[1]).toMatchObject({
+      status: 'SKIPPED',
+      reason: 'NOT_GIFT_CARD_MEMBER',
+      cardId: null,
+      cardNumber: null,
+      cardAction: null,
+      history: null,
+    })
+  })
+
+  it('excludes NOT_GIFT_CARD_MEMBER events from unmapped finaliser rows', () => {
+    const unmappedConfig = normaliseSwiftPosGiftCardConfig({
+      enabled: true,
+      purchaseProductCodes: ['GIFTCARD'],
+      redemptionMediaIds: ['32'],
+      media: [],
+    })
+    const inScope = classifyGiftCardActivityRow(
+      row({
+        transactionNumber: '720',
+        memberNumber: 200,
+        tenders: [
+          redemptionTender({ id: '1', transactionNumber: '720', mediaType: '32', amount: 12 }),
+        ],
+      }),
+      unmappedConfig,
+      { timezone: TZ },
+    )
+    const outOfScope = classifyGiftCardActivityRow(
+      row({
+        transactionNumber: '721',
+        memberNumber: 995,
+        tenders: [
+          redemptionTender({ id: '1', transactionNumber: '721', mediaType: '32', amount: 18 }),
+        ],
+      }),
+      unmappedConfig,
+      { timezone: TZ },
+    )
+    const result = planGiftCardPosEvents([inScope[0], outOfScope[0]], [card({ amount: 50 })], {
+      now,
+      giftCardMemberNumbers: new Set(['200']),
+    })
+    expect(result.counts).toMatchObject({ applied: 1, skipped: 1, unmapped: 1 })
+    expect(result.unmapped).toEqual([
+      {
+        mediaType: '32',
+        mediaDescription: 'Redemption',
+        events: 1,
+        amount: 12,
+        sampleTransactions: ['720'],
+      },
+    ])
+  })
+
+  it('still reports drift rows for existing cards while out-of-scope events are skipped', () => {
+    const result = planGiftCardPosEvents(
+      [redemptionEvent({ memberNumber: 995 })],
+      [card({ id: 'card-2', number: '201', amount: 10 })],
+      { now, memberBalances: { '201': 5 }, giftCardMemberNumbers: new Set(['200']) },
+    )
+    expect(result.counts).toMatchObject({ applied: 0, skipped: 1 })
+    expect(result.events[0]).toMatchObject({
+      status: 'SKIPPED',
+      reason: 'NOT_GIFT_CARD_MEMBER',
+    })
+    expect(result.drift).toEqual([
+      {
+        cardId: 'card-2',
+        number: '201',
+        memberNumber: 201,
+        localBalance: 10,
+        posBalance: 5,
+        delta: 5,
+        negativeBalance: false,
+      },
+    ])
+  })
+
+  it('keeps unguarded legacy behaviour when omitted and skips all events with an empty set', () => {
+    const legacy = planGiftCardPosEvents([purchaseEvent({ memberNumber: 995 })], [], { now })
+    expect(legacy.events[0].status).toBe('APPLIED')
+    expect(legacy.events[0].cardAction?.type).toBe('CREATE')
+
+    const empty = planGiftCardPosEvents([purchaseEvent()], [], {
+      now,
+      giftCardMemberNumbers: new Set(),
+    })
+    expect(empty.counts).toMatchObject({ applied: 0, skipped: 1 })
+    expect(empty.events[0]).toMatchObject({
+      status: 'SKIPPED',
+      reason: 'NOT_GIFT_CARD_MEMBER',
+      cardAction: null,
+      history: null,
+      cardNumber: null,
+    })
+  })
+})

@@ -777,6 +777,13 @@ export interface PlanGiftCardPosOptions {
   actor?: string | null
   /** Keyed by String(memberNumber). null = member exists but no balance data. */
   memberBalances?: Record<string, number | null> | null
+  /**
+   * Scoped POS gift-card member numbers (#603). When provided, events whose
+   * receipt-header `memberNumber` is not in this set are skipped
+   * (`NOT_GIFT_CARD_MEMBER`) with no card action/history/warning. Omitted keeps
+   * the unguarded planner behaviour for pure callers.
+   */
+  giftCardMemberNumbers?: ReadonlySet<string>
   /** Existing venue WooOrders for best-effort unambiguous linkage. */
   wooOrders?: readonly GiftCardPosWooOrderCandidate[] | null
 }
@@ -887,6 +894,7 @@ function buildUnmapped(planned: readonly PlannedGiftCardPosEvent[]): {
   let count = 0
   for (const plan of planned) {
     const event = plan.event
+    if (plan.reason === 'NOT_GIFT_CARD_MEMBER') continue
     if (event.stream !== 'REDEMPTION') continue
     if (event.fundingSource !== 'UNMAPPED') continue
     count += 1
@@ -935,6 +943,7 @@ export function planGiftCardPosEvents(
   const now = options.now ?? new Date()
   const actor = options.actor?.trim() || null
   const memberBalances = options.memberBalances ?? {}
+  const giftCardMemberNumbers = options.giftCardMemberNumbers ?? null
   const wooOrders = options.wooOrders ?? []
   const hasBalanceKey = (memberNumber: number | null): boolean =>
     memberNumber !== null && Object.prototype.hasOwnProperty.call(memberBalances, String(memberNumber))
@@ -1087,6 +1096,14 @@ export function planGiftCardPosEvents(
       plan.status = 'SKIPPED'
       plan.reason = 'UNKNOWN_CARD'
       plan.warning = 'NO MEMBER NUMBER ANCHOR ON RECEIPT HEADER'
+      plan.cardNumber = null
+      plans.push(plan)
+      continue
+    }
+
+    if (giftCardMemberNumbers && !giftCardMemberNumbers.has(String(memberNumber))) {
+      plan.status = 'SKIPPED'
+      plan.reason = 'NOT_GIFT_CARD_MEMBER'
       plan.cardNumber = null
       plans.push(plan)
       continue
