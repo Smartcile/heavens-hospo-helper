@@ -1,8 +1,12 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/Button'
+
+// Stack of open modals so Escape only closes the topmost one (e.g. a guide
+// popup opened from inside another modal closes first, not both).
+const modalStack: string[] = []
 
 // Reference-counted body scroll lock so a nested confirm dialog never unlocks
 // the page while the modal underneath is still open.
@@ -48,6 +52,16 @@ export function Modal({
 }: ModalProps) {
   const overlayRef = useRef<HTMLDivElement>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const modalId = useId()
+
+  useEffect(() => {
+    if (!isOpen) return
+    modalStack.push(modalId)
+    return () => {
+      const index = modalStack.lastIndexOf(modalId)
+      if (index !== -1) modalStack.splice(index, 1)
+    }
+  }, [isOpen, modalId])
 
   useEffect(() => {
     if (!isOpen) setConfirmOpen(false)
@@ -61,6 +75,7 @@ export function Modal({
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
+      if (modalStack[modalStack.length - 1] !== modalId) return
       if (confirmOpen) {
         setConfirmOpen(false)
         return
@@ -69,7 +84,7 @@ export function Modal({
     }
     if (isOpen) document.addEventListener('keydown', handleKey)
     return () => document.removeEventListener('keydown', handleKey)
-  }, [isOpen, requestClose, confirmOpen])
+  }, [isOpen, requestClose, confirmOpen, modalId])
 
   useEffect(() => {
     if (!isOpen) return

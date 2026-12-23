@@ -65,21 +65,25 @@ interface ApplyResult {
 export function GiftCardPosReconcilePanel({
   venueId,
   onReconciled,
+  bare,
 }: {
   venueId: string
   onReconciled?: () => void
+  bare?: boolean
 }) {
   // Remount per venue so a previous venue's preview/selection can never render
   // beside the next venue's loading or error state.
-  return <GiftCardPosReconcilePanelForVenue key={venueId} venueId={venueId} onReconciled={onReconciled} />
+  return <GiftCardPosReconcilePanelForVenue key={venueId} venueId={venueId} onReconciled={onReconciled} bare={bare} />
 }
 
 function GiftCardPosReconcilePanelForVenue({
   venueId,
   onReconciled,
+  bare = false,
 }: {
   venueId: string
   onReconciled?: () => void
+  bare?: boolean
 }) {
   const [preview, setPreview] = useState<GiftCardPosReconcilePreview | null>(null)
   const [loading, setLoading] = useState(true)
@@ -224,8 +228,8 @@ function GiftCardPosReconcilePanelForVenue({
     }
   }
 
-  return (
-    <Panel variant="outline" padding="lg" className="space-y-3">
+  const content = (
+    <>
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div>
           <h2 className="font-mono text-xs font-bold uppercase text-white tracking-wider">
@@ -405,6 +409,14 @@ function GiftCardPosReconcilePanelForVenue({
           {notice && <p className="font-mono text-xs text-success">{notice}</p>}
         </div>
       )}
+    </>
+  )
+
+  if (bare) return <div className="space-y-3">{content}</div>
+
+  return (
+    <Panel variant="outline" padding="lg" className="space-y-3">
+      {content}
     </Panel>
   )
 }

@@ -359,13 +359,13 @@ function ReportView({
   )
 }
 
-export function GiftCardPosLinkPanel({ venueId }: { venueId: string }) {
+export function GiftCardPosLinkPanel({ venueId, bare }: { venueId: string; bare?: boolean }) {
   // Remount per venue so a previous venue's report/error can never render
   // beside the next venue's loading or error state.
-  return <GiftCardPosLinkPanelForVenue key={venueId} venueId={venueId} />
+  return <GiftCardPosLinkPanelForVenue key={venueId} venueId={venueId} bare={bare} />
 }
 
-function GiftCardPosLinkPanelForVenue({ venueId }: { venueId: string }) {
+function GiftCardPosLinkPanelForVenue({ venueId, bare = false }: { venueId: string; bare?: boolean }) {
   const [report, setReport] = useState<GiftCardPosLinkReport | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -539,8 +539,8 @@ function GiftCardPosLinkPanelForVenue({ venueId }: { venueId: string }) {
     [closePicker, load, pickerCardId],
   )
 
-  return (
-    <Panel variant="outline" padding="lg" className="space-y-3">
+  const content = (
+    <>
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div>
           <h2 className="font-mono text-xs font-bold uppercase text-white tracking-wider">
@@ -584,6 +584,14 @@ function GiftCardPosLinkPanelForVenue({ venueId }: { venueId: string }) {
           onUnlink={(cardId) => void unlinkCard(cardId)}
         />
       )}
+    </>
+  )
+
+  if (bare) return <div className="space-y-3">{content}</div>
+
+  return (
+    <Panel variant="outline" padding="lg" className="space-y-3">
+      {content}
     </Panel>
   )
 }

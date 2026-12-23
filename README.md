@@ -1469,7 +1469,8 @@ media writes, all venue-scoped.
 
 ## GIFT CARDS — SWIFT POS USED-NUMBER RECONCILE (#581)
 
-`/admin/gift-cards` includes a **SWIFT POS RECONCILE** panel for numbers that
+`/admin/gift-cards` has a **SWIFT POS RECONCILE** popup (opened from the top
+**SWIFT POS RECONCILE** button) for numbers that
 were already sold/used in SwiftPOS before HHH tracked them. The read-only
 preview (`GET /api/admin/gift-cards/reconcile-pos`, guard
 `performance.giftcards.view`, `?year=&allYears=1&refresh=1`) reuses the cached
@@ -1502,7 +1503,8 @@ writes to SwiftPOS). Nothing here writes to SwiftPOS.
 
 ### Guide attachment (#568 Phase 1)
 
-`/admin/gift-cards` has a **GIFT CARD GUIDES** panel listing the venue playbook
+`/admin/gift-cards` has a **GIFT CARD GUIDES** popup (opened from the top
+**GIFT CARD GUIDES** button) listing the venue playbook
 guides attached to the Gift Cards area. Multiple guides may be attached
 (additive `GuideAreaLink` join, enum `GuideArea.GIFT_CARDS`, venue-scoped
 unique `(venueId, guideId, area)`). The panel lists linked guides with

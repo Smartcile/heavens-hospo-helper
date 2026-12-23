@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react'
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
@@ -11,6 +11,7 @@ const card = {
   id: 'gc1',
   number: '20260001',
   amount: 50,
+  redeemedAmount: 0 as number | null | undefined,
   customerName: null,
   customerEmail: null,
   message: null,
@@ -47,6 +48,70 @@ const template = {
     { name: 'Voucher Number', type: 'text' },
     { name: 'Date of Issue', type: 'text' },
   ],
+}
+
+const posLinkNotConnected = {
+  venueId: 'v1',
+  venueName: 'VENUE V1',
+  state: 'NOT_CONNECTED',
+  error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE',
+  fetchedAt: null,
+  cached: false,
+  summary: {
+    cards: 0,
+    matched: 0,
+    unmatched: 0,
+    notConnected: 0,
+    draft: 0,
+    voided: 0,
+    expired: 0,
+    categoryMismatch: 0,
+    statusMismatch: 0,
+    ambiguous: 0,
+    posMembers: 0,
+    posMembersMatched: 0,
+    posMembersUnmatched: 0,
+    posGiftCardMembers: 0,
+    posGiftCardMembersMatched: 0,
+    posGiftCardMembersNotInHhh: 0,
+    otherPosMembers: 0,
+    balanceProvided: false,
+    pointsProvided: false,
+    balanceFieldPresent: false,
+    pointsFieldPresent: false,
+  },
+  cards: [],
+  posGiftCardsNotInHhh: [],
+}
+
+const guidesPayload = {
+  venueId: 'v1',
+  canEdit: false,
+  guides: [
+    {
+      linkId: 'link-1',
+      guideId: 'g1',
+      title: 'SELLING GIFT CARDS',
+      status: 'PUBLISHED',
+      guideType: 'HOW_TO',
+      description: null,
+      createdAt: '2026-12-22T00:00:00.000Z',
+      updatedAt: null,
+    },
+  ],
+  availableGuides: [],
+}
+
+const guideDetail = {
+  id: 'g1',
+  title: 'SELLING GIFT CARDS',
+  description: null,
+  category: null,
+  guideType: 'HOW_TO',
+  bodyHtml: '<p>Steps</p>',
+  isTracked: false,
+  steps: [],
+  tableRows: [],
 }
 
 const mockResponse = (data: unknown, ok = true) => ({ ok, json: async () => data } as Response)
@@ -421,51 +486,33 @@ describe('GiftCardsClient', () => {
     })
   })
 
-  it('mounts the read-only Swift POS link panel for the active venue', async () => {
+  it('lazy-mounts the read-only Swift POS link panel in a popup for the active venue', async () => {
     const fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes('/api/admin/customer-memberships/gift-cards/pos-link')) {
-        return mockResponse({
-          venueId: 'v1',
-          venueName: 'VENUE V1',
-          state: 'NOT_CONNECTED',
-          error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE',
-          fetchedAt: null,
-          cached: false,
-          summary: {
-            cards: 0,
-            matched: 0,
-            unmatched: 0,
-            notConnected: 0,
-            draft: 0,
-            voided: 0,
-            expired: 0,
-            categoryMismatch: 0,
-            statusMismatch: 0,
-            ambiguous: 0,
-            posMembers: 0,
-            posMembersMatched: 0,
-            posMembersUnmatched: 0,
-            posGiftCardMembers: 0,
-            posGiftCardMembersMatched: 0,
-            posGiftCardMembersNotInHhh: 0,
-            otherPosMembers: 0,
-            balanceProvided: false,
-            pointsProvided: false,
-            balanceFieldPresent: false,
-            pointsFieldPresent: false,
-          },
-          cards: [],
-          posGiftCardsNotInHhh: [],
-        })
+        return mockResponse(posLinkNotConnected)
       }
-      if (url.includes('/api/admin/gift-cards?')) return mockResponse([card])
-      return mockResponse([])
+      if (url.includes('/api/admin/gift-cards?') && !url.includes('next-number')) {
+        return mockResponse([card])
+      }
+      if (url.includes('/api/admin/gift-card-templates')) return mockResponse([])
+      return mockResponse({})
     })
 
     render(<GiftCardsClient venueId="v1" />)
 
-    expect(await screen.findByText('SWIFT POS LINK')).toBeTruthy()
+    const openButton = await screen.findByRole('button', { name: 'SWIFT POS LINK' })
+    // The panel is not mounted and does not fetch until the popup is opened.
+    expect(screen.queryByRole('heading', { name: 'SWIFT POS LINK' })).toBeNull()
+    expect(
+      fetchSpy.mock.calls.some(([input]) =>
+        String(input).includes('/api/admin/customer-memberships/gift-cards/pos-link'),
+      ),
+    ).toBe(false)
+
+    fireEvent.click(openButton)
+
+    expect(await screen.findByRole('heading', { name: 'SWIFT POS LINK' })).toBeTruthy()
     expect(await screen.findByText('SWIFT POS: NOT CONNECTED')).toBeTruthy()
     const call = fetchSpy.mock.calls.find(([input]) =>
       String(input).includes('/api/admin/customer-memberships/gift-cards/pos-link'),
@@ -473,6 +520,10 @@ describe('GiftCardsClient', () => {
     expect(call).toBeTruthy()
     expect(String(call?.[0])).toContain('venueId=v1')
     expect(String((call?.[1] as RequestInit | undefined)?.method ?? 'GET').toUpperCase()).toBe('GET')
+
+    fireEvent.click(screen.getByRole('button', { name: 'CLOSE' }))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'SWIFT POS LINK' })).toBeNull())
+    expect(screen.queryByText('SWIFT POS: NOT CONNECTED')).toBeNull()
   })
 
   it('lets the issue popup choose which template the card prints on', async () => {
@@ -989,6 +1040,7 @@ describe('GiftCardsClient', () => {
     let nextNumberCalls = 0
     let cardsCalls = 0
     let reconcilePosts = 0
+    let reconcilePreviews = 0
     vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       const method = String(init?.method ?? 'GET').toUpperCase()
@@ -997,7 +1049,10 @@ describe('GiftCardsClient', () => {
         reconcilePosts += 1
         return res({ success: true, reconciled: 1, reconciledIds: ['c1'], skipped: [] })
       }
-      if (url.includes('/reconcile-pos')) return res(previewBody)
+      if (url.includes('/reconcile-pos')) {
+        reconcilePreviews += 1
+        return res(previewBody)
+      }
       if (url.includes('/next-number')) {
         nextNumberCalls += 1
         return res({ draft: { id: 'd1', number: '20260001' }, nextNumber: '20260001' })
@@ -1032,10 +1087,19 @@ describe('GiftCardsClient', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
 
     render(<GiftCardsClient venueId="v1" defaultYear="2026" />)
-    expect(await screen.findByText('SWIFT POS RECONCILE')).toBeTruthy()
-    expect(await screen.findByText('20260108')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'GIFT CARDS' })).toBeTruthy()
+    await waitFor(() => expect(cardsCalls).toBe(1))
+    // The reconcile panel is not mounted until the top popup button is clicked.
+    expect(screen.queryByRole('heading', { name: 'SWIFT POS RECONCILE' })).toBeNull()
+    expect(screen.queryByText('20260108')).toBeNull()
+    expect(reconcilePreviews).toBe(0)
     expect(nextNumberCalls).toBe(1)
     expect(cardsCalls).toBe(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'SWIFT POS RECONCILE' }))
+    expect(await screen.findByRole('heading', { name: 'SWIFT POS RECONCILE' })).toBeTruthy()
+    expect(await screen.findByText('20260108')).toBeTruthy()
+    expect(reconcilePreviews).toBe(1)
 
     fireEvent.click(screen.getByRole('button', { name: 'APPLY SELECTED (1)' }))
 
@@ -1043,5 +1107,207 @@ describe('GiftCardsClient', () => {
     await waitFor(() => expect(nextNumberCalls).toBe(2))
     await waitFor(() => expect(cardsCalls).toBe(2))
     expect(await screen.findByText('RECONCILED 1 CARD — MARKED USED IN SWIFT POS')).toBeTruthy()
+  })
+
+  it('links GIFT CARD SETTINGS to the SwiftPOS settings tab', async () => {
+    mockFetch({
+      '/api/admin/gift-cards?': [card],
+      '/api/admin/gift-card-templates': [],
+      '/api/admin/print-profiles': [],
+    })
+
+    render(<GiftCardsClient venueId="v1" />)
+
+    const link = await screen.findByRole('link', { name: 'GIFT CARD SETTINGS' })
+    expect(link.getAttribute('href')).toBe('/admin/settings?tab=swiftpos')
+  })
+
+  it('opens one gift-card popup at a time and lazy-loads each panel only when opened', async () => {
+    const calls = { guides: 0, posLink: 0, reconcile: 0 }
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/admin/gift-cards/guides')) {
+        calls.guides += 1
+        return mockResponse(guidesPayload)
+      }
+      if (url.includes('/customer-memberships/gift-cards/pos-link')) {
+        calls.posLink += 1
+        return mockResponse(posLinkNotConnected)
+      }
+      if (url.includes('/api/admin/gift-cards/reconcile-pos')) {
+        calls.reconcile += 1
+        return mockResponse({
+          state: 'NOT_CONNECTED',
+          error: 'SWIFTPOS NOT CONNECTED',
+          rows: [],
+          summary: {
+            drafts: 0,
+            posBalance: 0,
+            ambiguousZero: 0,
+            unknown: 0,
+            notInPos: 0,
+            ambiguous: 0,
+            notConnected: 0,
+          },
+          fetchedAt: null,
+          cached: false,
+          currentYear: 2026,
+          year: 2026,
+          allYears: false,
+          cardsTruncated: false,
+        })
+      }
+      if (url.includes('/api/admin/gift-cards?') && !url.includes('next-number')) return mockResponse([card])
+      if (url.includes('/next-number')) return mockResponse({ draft: null })
+      if (url.includes('/gift-card-templates')) return mockResponse([])
+      return mockResponse({})
+    })
+
+    render(<GiftCardsClient venueId="v1" defaultYear="2026" />)
+    await screen.findByRole('heading', { name: 'GIFT CARDS' })
+    await waitFor(() => expect(screen.getByTitle('OPEN 20260001')).toBeTruthy())
+
+    // No panel is mounted and none of the popup endpoints are fetched on load.
+    expect(calls).toEqual({ guides: 0, posLink: 0, reconcile: 0 })
+    expect(screen.queryByRole('heading', { name: 'GIFT CARD GUIDES' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'SWIFT POS LINK' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'SWIFT POS RECONCILE' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'GIFT CARD GUIDES' }))
+    expect(await screen.findByRole('heading', { name: 'GIFT CARD GUIDES' })).toBeTruthy()
+    expect(await screen.findByText('SELLING GIFT CARDS')).toBeTruthy()
+    expect(calls.guides).toBe(1)
+    expect(screen.queryByRole('heading', { name: 'SWIFT POS LINK' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'SWIFT POS RECONCILE' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'SWIFT POS LINK' }))
+    expect(await screen.findByRole('heading', { name: 'SWIFT POS LINK' })).toBeTruthy()
+    expect(await screen.findByText('SWIFT POS: NOT CONNECTED')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'GIFT CARD GUIDES' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'SWIFT POS RECONCILE' })).toBeNull()
+    expect(calls.guides).toBe(1)
+    expect(calls.posLink).toBe(1)
+    expect(calls.reconcile).toBe(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'SWIFT POS RECONCILE' }))
+    expect(await screen.findByRole('heading', { name: 'SWIFT POS RECONCILE' })).toBeTruthy()
+    await waitFor(() => expect(calls.reconcile).toBe(1))
+    expect(screen.queryByRole('heading', { name: 'GIFT CARD GUIDES' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'SWIFT POS LINK' })).toBeNull()
+    expect(calls.guides).toBe(1)
+    expect(calls.posLink).toBe(1)
+  })
+
+  it('closes the popup on CLOSE, overlay click and Escape, and ignores clicks on panel controls', async () => {
+    let posLinkCalls = 0
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/customer-memberships/gift-cards/pos-link')) {
+        posLinkCalls += 1
+        return mockResponse(posLinkNotConnected)
+      }
+      if (url.includes('/api/admin/gift-cards?') && !url.includes('next-number')) return mockResponse([card])
+      if (url.includes('/gift-card-templates')) return mockResponse([])
+      return mockResponse({})
+    })
+
+    render(<GiftCardsClient venueId="v1" defaultYear="2026" />)
+    await screen.findByRole('heading', { name: 'GIFT CARDS' })
+    const open = screen.getByRole('button', { name: 'SWIFT POS LINK' })
+    const overlay = () => document.querySelector('.bg-scrim') as HTMLElement
+
+    // CLOSE button.
+    fireEvent.click(open)
+    expect(await screen.findByRole('heading', { name: 'SWIFT POS LINK' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'CLOSE' }))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'SWIFT POS LINK' })).toBeNull())
+    expect(overlay()).toBeNull()
+
+    // Overlay click.
+    fireEvent.click(open)
+    expect(await screen.findByRole('heading', { name: 'SWIFT POS LINK' })).toBeTruthy()
+    fireEvent.click(overlay())
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'SWIFT POS LINK' })).toBeNull())
+    expect(overlay()).toBeNull()
+
+    // Clicking an interactive control inside the panel must not close the popup.
+    fireEvent.click(open)
+    expect(await screen.findByRole('heading', { name: 'SWIFT POS LINK' })).toBeTruthy()
+    expect(await screen.findByText('SWIFT POS: NOT CONNECTED')).toBeTruthy()
+    const refresh = within(overlay()).getByRole('button', { name: /REFRESH/ })
+    const beforeRefresh = posLinkCalls
+    fireEvent.click(refresh)
+    await waitFor(() => expect(posLinkCalls).toBe(beforeRefresh + 1))
+    expect(screen.getByRole('heading', { name: 'SWIFT POS LINK' })).toBeTruthy()
+    expect(document.querySelector('.bg-scrim')).toBeTruthy()
+
+    // Escape.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'SWIFT POS LINK' })).toBeNull())
+    expect(overlay()).toBeNull()
+  })
+
+  it('closes a nested guide popup on Escape before the outer gift-card popup', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/admin/gift-cards/guides')) return mockResponse(guidesPayload)
+      if (url.includes('/api/admin/guides/g1')) return mockResponse(guideDetail)
+      if (url.includes('/api/admin/gift-cards?') && !url.includes('next-number')) return mockResponse([card])
+      if (url.includes('/gift-card-templates')) return mockResponse([])
+      return mockResponse({})
+    })
+
+    render(<GiftCardsClient venueId="v1" defaultYear="2026" />)
+    await screen.findByRole('heading', { name: 'GIFT CARDS' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'GIFT CARD GUIDES' }))
+    expect(await screen.findByRole('heading', { name: 'GIFT CARD GUIDES' })).toBeTruthy()
+    const outerOverlay = document.querySelector('.bg-scrim') as HTMLElement
+    fireEvent.click(await within(outerOverlay).findByRole('button', { name: 'OPEN' }))
+
+    expect(await screen.findByText('Steps')).toBeTruthy()
+    expect(document.querySelectorAll('.bg-scrim')).toHaveLength(2)
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByText('Steps')).toBeNull())
+    expect(screen.getByRole('heading', { name: 'GIFT CARD GUIDES' })).toBeTruthy()
+    expect(document.querySelectorAll('.bg-scrim')).toHaveLength(1)
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'GIFT CARD GUIDES' })).toBeNull())
+    expect(document.querySelectorAll('.bg-scrim')).toHaveLength(0)
+  })
+
+  it('shows the remaining balance on each card row (partial, unredeemed, full, over-redeemed and null)', async () => {
+    const cards = [
+      makeCard({ id: 'c1', number: '20260001', amount: 101, redeemedAmount: 50, status: 'ISSUED' }),
+      makeCard({ id: 'c2', number: '20260002', amount: 50, redeemedAmount: 0, status: 'ISSUED' }),
+      makeCard({ id: 'c3', number: '20260003', amount: 100, redeemedAmount: 100, status: 'REDEEMED' }),
+      makeCard({ id: 'c4', number: '20260004', amount: 50, redeemedAmount: 80, status: 'REDEEMED' }),
+      makeCard({ id: 'c5', number: '20260005', amount: 25, redeemedAmount: null, status: 'DRAFT' }),
+    ]
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/admin/gift-cards?') && !url.includes('next-number')) return mockResponse(cards)
+      if (url.includes('/gift-card-templates')) return mockResponse([])
+      return mockResponse({})
+    })
+
+    render(<GiftCardsClient venueId="v1" defaultYear="2026" />)
+    await waitFor(() => expect(screen.getByTitle('OPEN 20260005')).toBeTruthy())
+
+    // Partially redeemed: remaining balance + face value.
+    expect(screen.getByText('$51.00 LEFT')).toBeTruthy()
+    expect(screen.getByText('OF $101.00')).toBeTruthy()
+    // Unredeemed: remaining balance only.
+    expect(screen.getByText('$50.00 LEFT')).toBeTruthy()
+    // Fully redeemed (including over-redeemed) clamps to $0.00 with warning tone.
+    const zero = screen.getAllByText('$0.00 LEFT')
+    expect(zero).toHaveLength(2)
+    for (const badge of zero) expect(badge.className).toContain('border-warning')
+    expect(screen.getAllByText('OF $50.00')).toHaveLength(1)
+    // Missing/null redeemedAmount is treated as zero.
+    expect(screen.getByText('$25.00 LEFT')).toBeTruthy()
+    expect(screen.queryByText('OF $25.00')).toBeNull()
   })
 })

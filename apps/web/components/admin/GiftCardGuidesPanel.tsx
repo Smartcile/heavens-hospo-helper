@@ -21,13 +21,13 @@ import {
 
 const PLAYBOOK_URL = '/admin/training?tab=playbook'
 
-export function GiftCardGuidesPanel({ venueId }: { venueId: string }) {
+export function GiftCardGuidesPanel({ venueId, bare }: { venueId: string; bare?: boolean }) {
   // Remount per venue so a previous venue's guides can never render beside the
   // next venue's loading state.
-  return <GiftCardGuidesPanelForVenue key={venueId} venueId={venueId} />
+  return <GiftCardGuidesPanelForVenue key={venueId} venueId={venueId} bare={bare} />
 }
 
-function GiftCardGuidesPanelForVenue({ venueId }: { venueId: string }) {
+function GiftCardGuidesPanelForVenue({ venueId, bare = false }: { venueId: string; bare?: boolean }) {
   const [payload, setPayload] = useState<GiftCardGuidesPayload | null>(null)
   const [hidden, setHidden] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -134,8 +134,8 @@ function GiftCardGuidesPanelForVenue({ venueId }: { venueId: string }) {
   const available = payload?.availableGuides ?? []
   const canEdit = payload?.canEdit === true
 
-  return (
-    <Panel variant="outline" padding="lg" className="space-y-3">
+  const content = (
+    <>
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div>
           <h2 className="font-mono text-xs font-bold uppercase text-white tracking-wider">
@@ -271,6 +271,14 @@ function GiftCardGuidesPanelForVenue({ venueId }: { venueId: string }) {
         variant="admin"
         onClose={() => setOpenGuideId(null)}
       />
+    </>
+  )
+
+  if (bare) return <div className="space-y-3">{content}</div>
+
+  return (
+    <Panel variant="outline" padding="lg" className="space-y-3">
+      {content}
     </Panel>
   )
 }

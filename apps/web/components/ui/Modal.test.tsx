@@ -67,4 +67,23 @@ describe('Modal unsaved-changes guard', () => {
     expect(screen.queryByText('DISCARD CHANGES?')).toBeNull()
     expect(onClose).not.toHaveBeenCalled()
   })
+
+  it('closes only the topmost open modal on Escape', () => {
+    const outerClose = vi.fn()
+    const innerClose = vi.fn()
+    render(
+      <>
+        <Modal isOpen onClose={outerClose} title="OUTER MODAL">
+          <p>OUTER BODY</p>
+        </Modal>
+        <Modal isOpen onClose={innerClose} title="INNER MODAL">
+          <p>INNER BODY</p>
+        </Modal>
+      </>,
+    )
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(innerClose).toHaveBeenCalledTimes(1)
+    expect(outerClose).not.toHaveBeenCalled()
+  })
 })

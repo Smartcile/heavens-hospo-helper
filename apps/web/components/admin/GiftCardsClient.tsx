@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
+import { Modal } from '@/components/ui/Modal'
 import { Panel } from '@/components/ui/Panel'
 import { GiftCardModal } from '@/components/admin/GiftCardModal'
 import { IssueGiftCardModal } from '@/components/admin/IssueGiftCardModal'
@@ -14,11 +15,13 @@ import { GiftCardGuidesPanel } from '@/components/admin/GiftCardGuidesPanel'
 import { PrintProfilesPanel } from '@/components/admin/PrintProfilesPanel'
 import { PdfDocumentView } from '@/components/ui/PdfDocumentView'
 import { giftCardCreateYears } from '@/lib/gift-card-numbers'
+import { remainingBalance } from '@/lib/gift-card-redemption'
 
 interface GiftCard {
   id: string
   number: string
   amount: number
+  redeemedAmount?: number | null
   customerName: string | null
   customerEmail: string | null
   message: string | null
@@ -58,6 +61,10 @@ const DATA_KEY_OPTIONS = [
   { key: 'issueDate', label: 'DATE OF ISSUE' },
   { key: 'message', label: 'MESSAGE' },
 ]
+
+const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
+
+type GiftCardPopup = 'guides' | 'link' | 'reconcile'
 
 const AMOUNT_FORMAT_OPTIONS = [
   { value: '2dp', label: '$50.00' },
@@ -101,6 +108,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
 
   const [issueOpen, setIssueOpen] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
+  const [openPopup, setOpenPopup] = useState<GiftCardPopup | null>(null)
 
   const [saving, setSaving] = useState(false)
 
@@ -573,27 +581,62 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <h1 className="font-mono text-xl font-bold uppercase tracking-widest text-white">GIFT CARDS</h1>
-        {selectedIds.size > 0 ? (
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <h1 className="font-mono text-xl font-bold uppercase tracking-widest text-white">GIFT CARDS</h1>
+          {selectedIds.size > 0 ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={handleExportSelected}
+              disabled={saving}
+              title="EXPORT THE SELECTED CARDS AS A SWIFT POS GIFT-CARD CSV"
+            >
+              SWIFT POS CSV
+            </Button>
+          ) : (
+            <a
+              href={exportHref}
+              className="btn btn-sm btn-ghost"
+              title="EXPORT THE FILTERED CARDS AS A SWIFT POS GIFT-CARD CSV"
+            >
+              SWIFT POS CSV
+            </a>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 flex-wrap">
           <Button
             size="sm"
             variant="ghost"
-            onClick={handleExportSelected}
-            disabled={saving}
-            title="EXPORT THE SELECTED CARDS AS A SWIFT POS GIFT-CARD CSV"
+            onClick={() => setOpenPopup('guides')}
+            title="OPEN THE VENUE PLAYBOOK GUIDES ATTACHED TO GIFT CARDS"
           >
-            SWIFT POS CSV
+            GIFT CARD GUIDES
           </Button>
-        ) : (
-          <a
-            href={exportHref}
-            className="btn btn-sm btn-ghost"
-            title="EXPORT THE FILTERED CARDS AS A SWIFT POS GIFT-CARD CSV"
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setOpenPopup('link')}
+            title="OPEN THE READ-ONLY SWIFT POS LINK REPORT"
           >
-            SWIFT POS CSV
+            SWIFT POS LINK
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setOpenPopup('reconcile')}
+            title="OPEN THE SWIFT POS USED-NUMBER RECONCILE PREVIEW"
+          >
+            SWIFT POS RECONCILE
+          </Button>
+          <a
+            href={SETTINGS_HREF}
+            className="btn btn-sm btn-ghost"
+            title="OPEN SETTINGS - SWIFT POS - GIFT CARDS"
+          >
+            GIFT CARD SETTINGS
           </a>
-        )}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -837,7 +880,10 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
               {loading && (
                 <p className="font-mono text-xs text-grey-light px-2 py-1 loading-cursor">LOADING</p>
               )}
-              {cards.map((c) => (
+              {cards.map((c) => {
+                const remaining = remainingBalance(c)
+                const hasRedemptions = Number(c.redeemedAmount ?? 0) > 0
+                return (
                 <button
                   key={c.id}
                   onClick={(e) => { e.stopPropagation(); setOpenCardId(c.id) }}
@@ -861,8 +907,13 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
                         {c.wooOrderNumber && (
                           <span className="font-mono text-xs uppercase text-info">WOO #{c.wooOrderNumber}</span>
                         )}
-                        <span className={`font-mono text-xs border px-1.5 py-0.5 ${c.amount === 0 ? 'border-warning text-warning' : 'border-danger text-danger'}`}>
-                          ${c.amount.toFixed(2)}
+                        {hasRedemptions && (
+                          <span className="font-mono text-2xs uppercase text-grey-light">
+                            OF ${c.amount.toFixed(2)}
+                          </span>
+                        )}
+                        <span className={`font-mono text-xs border px-1.5 py-0.5 ${remaining === 0 ? 'border-warning text-warning' : 'border-danger text-danger'}`}>
+                          ${remaining.toFixed(2)} LEFT
                         </span>
                       </span>
                     </span>
@@ -883,7 +934,8 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
                     </span>
                   </span>
                 </button>
-              ))}
+                )
+              })}
               {!loading && cards.length === 0 && (
                 <p className="font-mono text-xs text-grey-light px-2 py-1">No gift cards. Click CREATE GIFT CARDS to make some.</p>
               )}
@@ -895,20 +947,28 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
       {/* A5 voucher print profiles + advert page builder (#538) */}
       <PrintProfilesPanel venueId={venueId} />
 
-      {/* Venue playbook guides attached to the Gift Cards area (#568 Phase 1) */}
-      <GiftCardGuidesPanel venueId={venueId} />
-
-      {/* SwiftPOS member link visibility + local manual link (#540 Phase 1, #579) */}
-      <GiftCardPosLinkPanel venueId={venueId} />
-
-      {/* SwiftPOS used-numbers reconcile preview → apply (#581) */}
-      <GiftCardPosReconcilePanel venueId={venueId} onReconciled={refreshAll} />
-
       {/* SwiftPOS missing cards discover → create (#568 Phase 4) */}
       <GiftCardPosMissingPanel venueId={venueId} onCreated={refreshAll} />
 
       {/* SwiftPOS gift-card activity sync (#568 Phase 3, #595) */}
       <GiftCardPosSyncPanel venueId={venueId} onSynced={refreshAll} />
+
+      {/* Gift-card guides / Swift POS link / Swift POS reconcile popups (#604):
+          lazy-mounted one at a time so each panel only loads when opened. */}
+      <Modal isOpen={openPopup !== null} onClose={() => setOpenPopup(null)} size="xl">
+        <div className="space-y-3">
+          <div className="flex justify-end">
+            <Button size="sm" variant="ghost" onClick={() => setOpenPopup(null)}>
+              CLOSE
+            </Button>
+          </div>
+          {openPopup === 'guides' && <GiftCardGuidesPanel venueId={venueId} bare />}
+          {openPopup === 'link' && <GiftCardPosLinkPanel venueId={venueId} bare />}
+          {openPopup === 'reconcile' && (
+            <GiftCardPosReconcilePanel venueId={venueId} onReconciled={refreshAll} bare />
+          )}
+        </div>
+      </Modal>
 
       {/* Single / Bulk Create Modal */}
       {createMode && (
