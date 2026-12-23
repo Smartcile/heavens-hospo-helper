@@ -48,12 +48,24 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     attachments: [{ filename: `Gift Card - ${card.number}.pdf`, path: card.pdfPath }],
   })
 
-  const updated = await prisma.giftCard.update({
-    where: { id: params.id },
-    data: { status: 'SENT', sentAt: new Date() },
-  })
+  // Only an unsent DRAFT / ISSUED card becomes SENT — sending an email never
+  // rewrites a terminal REDEEMED / EXPIRED (or VOIDED) card.
+  if (card.status === 'DRAFT' || card.status === 'ISSUED') {
+    await prisma.giftCard.updateMany({
+      where: {
+        id: params.id,
+        venueId: scoped.venueId,
+        deletedAt: null,
+        status: { in: ['DRAFT', 'ISSUED'] },
+      },
+      data: { status: 'SENT', sentAt: new Date() },
+    })
+  }
 
   await logGiftCardEvent(params.id, 'EMAIL_SENT', `TO ${card.customerEmail} — SUBJECT: ${mailSubject}`)
 
+  const updated = await prisma.giftCard.findFirst({
+    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
+  })
   return NextResponse.json(updated)
 }

@@ -4,9 +4,50 @@ import {
   parseGiftCardWooOrderPayload,
   WOO_PURCHASE_MAX_BODY_BYTES,
 } from '@/lib/gift-card-woo-purchases'
-import { upsertWooGiftCardPurchase } from '@/lib/gift-card-woo-purchases.server'
+import {
+  upsertWooGiftCardPurchase,
+  WooPurchaseBusyError,
+} from '@/lib/gift-card-woo-purchases.server'
 
 export const runtime = 'nodejs'
+
+type LimitedBodyResult =
+  | { ok: true; text: string }
+  | { ok: false; status: number; error: string }
+
+/**
+ * Read the request body with a hard byte cap — a missing/lying Content-Length
+ * header can never make `req.text()` buffer an unbounded payload.
+ */
+async function readLimitedBody(req: NextRequest, maxBytes: number): Promise<LimitedBodyResult> {
+  if (!req.body) return { ok: true, text: '' }
+  const reader = req.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        try {
+          await reader.cancel()
+        } catch {
+          // ignore cancel errors
+        }
+        return { ok: false, status: 413, error: 'PAYLOAD TOO LARGE' }
+      }
+      chunks.push(value)
+    }
+  } catch {
+    return { ok: false, status: 400, error: 'INVALID REQUEST BODY' }
+  }
+  return {
+    ok: true,
+    text: Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8'),
+  }
+}
 
 /**
  * POST /api/public/woocommerce/gift-card-orders
@@ -28,19 +69,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'PAYLOAD TOO LARGE' }, { status: 413 })
   }
 
-  let rawText: string
-  try {
-    rawText = await req.text()
-  } catch {
-    return NextResponse.json({ error: 'INVALID REQUEST BODY' }, { status: 400 })
-  }
-  if (Buffer.byteLength(rawText, 'utf8') > WOO_PURCHASE_MAX_BODY_BYTES) {
-    return NextResponse.json({ error: 'PAYLOAD TOO LARGE' }, { status: 413 })
-  }
+  const read = await readLimitedBody(req, WOO_PURCHASE_MAX_BODY_BYTES)
+  if (!read.ok) return NextResponse.json({ error: read.error }, { status: read.status })
 
   let raw: unknown
   try {
-    raw = JSON.parse(rawText)
+    raw = JSON.parse(read.text)
   } catch {
     return NextResponse.json({ error: 'INVALID JSON BODY' }, { status: 400 })
   }
@@ -60,6 +94,9 @@ export async function POST(req: NextRequest) {
       cardAction: result.cardAction,
     })
   } catch (error) {
+    if (error instanceof WooPurchaseBusyError) {
+      return NextResponse.json({ error: error.message }, { status: 409 })
+    }
     console.error('gift card WooCommerce purchase push failed:', error)
     return NextResponse.json({ error: 'COULD NOT SAVE PURCHASE' }, { status: 500 })
   }

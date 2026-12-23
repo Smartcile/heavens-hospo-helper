@@ -423,17 +423,17 @@ describe('deriveGiftCardWooState', () => {
     expect(state).toMatchObject({ drift: false, swiftPosBalance: 80, creditState: 'SWIFT_POS_CONFIRMED' })
   })
 
-  it('derives VOIDED for a voided purchase/card and unblocks the card', () => {
+  it('derives VOIDED for a voided purchase/card but keeps the linked card locked', () => {
     expect(
       deriveGiftCardWooState({ ...purchase, status: 'VOIDED' }, { ...card, status: 'VOIDED' }),
-    ).toMatchObject({ creditState: 'VOIDED', blocked: false, label: 'VOIDED' })
+    ).toMatchObject({ creditState: 'VOIDED', blocked: true, label: 'VOIDED' })
     expect(deriveGiftCardWooState({ ...purchase, status: 'CANCELLED' }, card)).toMatchObject({
       creditState: 'CANCELLED',
-      blocked: false,
+      blocked: true,
     })
     expect(deriveGiftCardWooState(purchase, { ...card, status: 'VOIDED' })).toMatchObject({
       creditState: 'VOIDED',
-      blocked: false,
+      blocked: true,
     })
   })
 
@@ -442,7 +442,7 @@ describe('deriveGiftCardWooState', () => {
       deriveGiftCardWooState({ ...purchase, status: 'VOIDED', warning: 'REFUND/CANCEL AFTER CARD REDEEMED — CARD LEFT UNCHANGED — MANUAL REVIEW' }, { ...card, status: 'REDEEMED' }),
     ).toMatchObject({
       creditState: 'VOIDED',
-      blocked: false,
+      blocked: true,
       label: 'REFUNDED — CARD REDEEMED',
       detail: expect.stringContaining('CARD REDEEMED LEFT UNCHANGED — MANUAL REVIEW'),
     })
@@ -471,16 +471,15 @@ describe('deriveGiftCardWooState', () => {
 })
 
 describe('wooCardLockError / wooPurchaseBlocksCard', () => {
-  it('blocks PENDING/ISSUED purchases only and ignores VOIDED/CANCELLED', () => {
+  it('blocks ANY linked purchase — PENDING/ISSUED/VOIDED/CANCELLED all stay locked', () => {
     expect(wooPurchaseBlocksCard(null)).toBe(false)
     expect(wooPurchaseBlocksCard({ status: 'PENDING' })).toBe(true)
     expect(wooPurchaseBlocksCard({ status: 'ISSUED' })).toBe(true)
-    expect(wooPurchaseBlocksCard({ status: 'ISSUED' }, 'VOIDED')).toBe(false)
-    expect(wooPurchaseBlocksCard({ status: 'VOIDED' })).toBe(false)
-    expect(wooPurchaseBlocksCard({ status: 'CANCELLED' })).toBe(false)
+    expect(wooPurchaseBlocksCard({ status: 'VOIDED' })).toBe(true)
+    expect(wooPurchaseBlocksCard({ status: 'CANCELLED' })).toBe(true)
   })
 
-  it('returns the awaiting or confirmed SwiftPOS message per action', () => {
+  it('returns the awaiting/confirmed/locked message per status and action', () => {
     expect(
       wooCardLockError({ number: '20260001', status: 'ISSUED' }, { status: 'ISSUED' }, 'redeem'),
     ).toContain('AWAITING SWIFT POS CREDIT — LOAD/REDEEM IN SWIFT POS')
@@ -492,7 +491,13 @@ describe('wooCardLockError / wooPurchaseBlocksCard', () => {
       ),
     ).toContain('LINKED TO A WOOCOMMERCE PURCHASE — REDEEM IN SWIFT POS')
     expect(
-      wooCardLockError({ number: '20260001', status: 'ISSUED' }, { status: 'VOIDED' }, 'reset'),
+      wooCardLockError({ number: '20260001', status: 'VOIDED' }, { status: 'VOIDED' }, 'reset'),
+    ).toContain('LINKED TO A VOIDED WOOCOMMERCE PURCHASE — IT IS LOCKED IN HHH')
+    expect(
+      wooCardLockError({ number: '20260001', status: 'ISSUED' }, { status: 'CANCELLED' }, 'redeem'),
+    ).toContain('LINKED TO A CANCELLED WOOCOMMERCE PURCHASE')
+    expect(
+      wooCardLockError({ number: '20260001', status: 'ISSUED' }, null, 'reset'),
     ).toBeNull()
   })
 })

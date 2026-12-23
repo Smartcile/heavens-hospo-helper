@@ -357,6 +357,13 @@ export async function resetGiftCardToDraft(
       sentAt: null,
       expiresAt: null,
       wooOrderId: null,
+      // Clear SWIFT POS activity / reconcile snapshots so a reused number can
+      // never derive SWIFT POS CONFIRMED from old data.
+      swiftPosPointsBalance: null,
+      swiftPosBalanceSyncedAt: null,
+      swiftPosReconciledAt: null,
+      swiftPosReconciledSource: null,
+      swiftPosReconciledBy: null,
       history: JSON.parse(JSON.stringify(history)),
     },
   })

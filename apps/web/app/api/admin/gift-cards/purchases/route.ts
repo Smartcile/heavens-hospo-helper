@@ -4,7 +4,6 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { canAccess, guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import {
   GIFT_CARD_WOO_PURCHASE_STATUSES,
   deriveGiftCardWooState,

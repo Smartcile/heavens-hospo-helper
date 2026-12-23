@@ -108,12 +108,45 @@ describe('GET /api/public/orders/[wooOrderId]/gift-card-pdf', () => {
       }),
     )
     expect(mocks.prisma.giftCard.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ['c1'] }, status: { not: 'SENT' }, deletedAt: null },
+      where: {
+        id: { in: ['c1'] },
+        venueId: 'v1',
+        status: { in: ['DRAFT', 'ISSUED'] },
+        deletedAt: null,
+      },
       data: { status: 'SENT', sentAt: expect.any(Date) },
     })
     expect(mocks.giftCardPdfBuffer).toHaveBeenCalledTimes(1)
     expect(Buffer.from(await res.arrayBuffer()).toString()).toContain('%PDF')
   })
+
+  it.each(['REDEEMED', 'EXPIRED'])(
+    'never rewrites a %s card to SENT or repairs its status',
+    async (status) => {
+      mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue({
+        id: 'p1',
+        status: 'ISSUED',
+        giftCardId: 'c1',
+      })
+      mocks.prisma.giftCard.findMany.mockResolvedValue([
+        { ...card, status, pdfPath: null },
+      ])
+      const res = await GET(req, params)
+      expect(res.status).toBe(200)
+      // Lazy PDF generation may write the file, but must not set ISSUED.
+      expect(
+        mocks.prisma.giftCard.updateMany.mock.calls.some(
+          ([call]) => call?.data?.status === 'ISSUED',
+        ),
+      ).toBe(false)
+      // The SENT transition is guarded to DRAFT/ISSUED only.
+      const sent = mocks.prisma.giftCard.updateMany.mock.calls.find(
+        ([call]) => call?.data?.status === 'SENT',
+      )
+      expect(sent?.[0].where).toMatchObject({ status: { in: ['DRAFT', 'ISSUED'] } })
+      expect(mocks.prisma.giftCard.update).not.toHaveBeenCalled()
+    },
+  )
 
   it('excludes a voided linked card (404)', async () => {
     mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue({

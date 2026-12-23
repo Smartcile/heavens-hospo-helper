@@ -182,10 +182,20 @@ describe('redeemGiftCard', () => {
     expect(prisma.giftCard.updateMany).not.toHaveBeenCalled()
   })
 
-  it('allows redeeming when the linked purchase was voided', async () => {
+  it('refuses a Woo-purchase-linked card even when the linked purchase was voided', async () => {
     prisma.giftCardWooPurchase.findFirst.mockResolvedValue({ status: 'VOIDED' })
     const result = await redeemGiftCard('v1', 'c1', 10, { now })
-    expect(result.status).toBe(200)
-    expect(prisma.giftCard.updateMany).toHaveBeenCalledTimes(1)
+    expect(result.status).toBe(409)
+    expect(result.body.error).toContain('LINKED TO A VOIDED WOOCOMMERCE PURCHASE')
+    expect(result.body.error).toContain('LOCKED IN HHH')
+    expect(prisma.giftCard.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('refuses a Woo-purchase-linked card when the linked purchase was cancelled', async () => {
+    prisma.giftCardWooPurchase.findFirst.mockResolvedValue({ status: 'CANCELLED' })
+    const result = await redeemGiftCard('v1', 'c1', 10, { now })
+    expect(result.status).toBe(409)
+    expect(result.body.error).toContain('LINKED TO A CANCELLED WOOCOMMERCE PURCHASE')
+    expect(prisma.giftCard.updateMany).not.toHaveBeenCalled()
   })
 })

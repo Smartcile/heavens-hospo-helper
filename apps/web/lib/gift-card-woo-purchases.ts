@@ -606,7 +606,7 @@ export function deriveGiftCardWooState(
       cardStatusUpper === 'REDEEMED' || cardStatusUpper === 'EXPIRED'
     return {
       ...base,
-      blocked: false,
+      blocked: true,
       creditState: 'VOIDED',
       awaitingSwiftPosCredit: false,
       swiftPosConfirmed: false,
@@ -616,14 +616,14 @@ export function deriveGiftCardWooState(
       badge: consumedCard ? `REFUNDED — CARD ${cardStatusUpper}` : 'VOIDED',
       detail: consumedCard
         ? `WOO REFUND/CANCEL — CARD ${cardStatusUpper} LEFT UNCHANGED — MANUAL REVIEW — ${orderRef}`
-        : `VOIDED — WOO REFUND/CANCEL — ${orderRef}`,
+        : `VOIDED — WOO REFUND/CANCEL — ${orderRef} — LOCKED IN HHH`,
     }
   }
 
   if (purchaseStatus === 'CANCELLED') {
     return {
       ...base,
-      blocked: false,
+      blocked: true,
       creditState: 'CANCELLED',
       awaitingSwiftPosCredit: false,
       swiftPosConfirmed: false,
@@ -631,7 +631,7 @@ export function deriveGiftCardWooState(
       drift: false,
       label: 'CANCELLED',
       badge: 'CANCELLED',
-      detail: `CANCELLED — WOO ORDER ${orderRef}`,
+      detail: `CANCELLED — WOO ORDER ${orderRef} — LOCKED IN HHH`,
     }
   }
 
@@ -680,17 +680,16 @@ export function deriveGiftCardWooState(
 }
 
 /**
- * True when a linked purchase blocks HHH redeem/reset/replace/amount/status
- * edits. VOIDED/CANCELLED purchases do not; a card already VOIDED does not.
+ * True for ANY card linked to a `GiftCardWooPurchase` row — including VOIDED
+ * and CANCELLED purchases. Woo-linked cards stay under SwiftPOS control for
+ * their whole life (owner rule): HHH redeem/reset/replace/amount/status edits
+ * are blocked; only an explicit VOID transition or the existing delete rules
+ * stay allowed.
  */
 export function wooPurchaseBlocksCard(
   purchase: { status: GiftCardWooPurchaseStatus | string } | null | undefined,
-  cardStatus?: string | null,
 ): boolean {
-  if (!purchase) return false
-  if (cardStatus && String(cardStatus).toUpperCase() === 'VOIDED') return false
-  const status = String(purchase.status).toUpperCase()
-  return status === 'PENDING' || status === 'ISSUED'
+  return Boolean(purchase)
 }
 
 export type WooCardLockAction = 'redeem' | 'reset' | 'replace' | 'editAmount' | 'editStatus'
@@ -717,12 +716,16 @@ export function wooCardLockError(
   purchase: { status: GiftCardWooPurchaseStatus | string } | null | undefined,
   action: WooCardLockAction = 'redeem',
 ): string | null {
-  if (!wooPurchaseBlocksCard(purchase, card.status)) return null
+  if (!wooPurchaseBlocksCard(purchase)) return null
+  const purchaseStatus = String(purchase?.status ?? '').toUpperCase()
+  const verb = LOCK_VERBS[action]
+  if (purchaseStatus === 'VOIDED' || purchaseStatus === 'CANCELLED') {
+    return `CARD #${card.number} IS LINKED TO A ${purchaseStatus} WOOCOMMERCE PURCHASE — IT IS LOCKED IN HHH AND CANNOT BE ${verb}`
+  }
   const synced =
     card.swiftPosBalanceSyncedAt !== null && card.swiftPosBalanceSyncedAt !== undefined
       ? dateOrNull(card.swiftPosBalanceSyncedAt) !== null
       : isFiniteNumber(card.swiftPosPointsBalance)
-  const verb = LOCK_VERBS[action]
   if (!synced) {
     return `CARD #${card.number} IS AWAITING SWIFT POS CREDIT — LOAD/REDEEM IN SWIFT POS; IT CANNOT BE ${verb} IN HHH`
   }

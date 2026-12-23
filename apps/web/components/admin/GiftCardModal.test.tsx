@@ -299,6 +299,51 @@ describe('GiftCardModal replacement', () => {
     expect((screen.getByPlaceholderText('0.00') as HTMLInputElement).disabled).toBe(true)
     expect((screen.getByPlaceholderText('CUSTOMER NAME') as HTMLInputElement).disabled).toBe(false)
   })
+
+  it('keeps a VOIDED Woo-linked card locked after refund (no RESET/status, DELETE allowed)', async () => {
+    const voidedWooDetail = {
+      ...cardDetail,
+      card: {
+        ...cardDetail.card,
+        status: 'VOIDED',
+        wooPurchase: null,
+        wooCreditState: {
+          linked: true,
+          purchaseId: 'p1',
+          purchaseStatus: 'VOIDED',
+          blocked: true,
+          creditState: 'VOIDED',
+          awaitingSwiftPosCredit: false,
+          swiftPosConfirmed: false,
+          expectedAmount: 50,
+          swiftPosBalance: null,
+          drift: false,
+          label: 'VOIDED',
+          badge: 'VOIDED',
+          detail: 'VOIDED — WOO REFUND/CANCEL — ORDER #501 — LOCKED IN HHH',
+          orderNumber: '501',
+          orderRef: 'ORDER #501',
+          warning: null,
+        },
+      },
+    }
+    mocks.fetch.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/detail')) {
+        return { ok: true, json: async () => voidedWooDetail } as Response
+      }
+      return { ok: true, json: async () => ({}) } as Response
+    })
+
+    render(<GiftCardModal cardId="card-1" onClose={() => {}} onChanged={() => {}} />)
+
+    expect(await screen.findByRole('button', { name: 'DELETE' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'RESET' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'REDEEM FULL BALANCE' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'REPLACE CARD' })).toBeNull()
+    expect(screen.queryByText('STATUS — SET DIRECTLY')).toBeNull()
+    expect((screen.getByPlaceholderText('0.00') as HTMLInputElement).disabled).toBe(true)
+  })
 })
 
 describe('GiftCardModal UPDATE PDF', () => {

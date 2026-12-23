@@ -74,7 +74,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     where: { venueId: scoped.venueId, giftCardId: card.id, deletedAt: null },
     select: { id: true, status: true },
   })
-  const lockedWoo = wooPurchaseBlocksCard(wooPurchase, card.status) ? wooPurchase : null
+  const lockedWoo = wooPurchaseBlocksCard(wooPurchase) ? wooPurchase : null
 
   const { customerName, customerEmail, amount, message, notes, status } = await req.json()
 
@@ -138,10 +138,16 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
   const updated = await prisma.giftCard.update({ where: { id: params.id }, data })
 
-  if (lockedWoo && status === 'VOIDED') {
+  if (lockedWoo && status === 'VOIDED' && lockedWoo.status !== 'VOIDED') {
     try {
-      await prisma.giftCardWooPurchase.update({
-        where: { id: lockedWoo.id },
+      await prisma.giftCardWooPurchase.updateMany({
+        where: {
+          id: lockedWoo.id,
+          venueId: scoped.venueId,
+          status: { in: ['PENDING', 'ISSUED'] },
+          giftCardId: card.id,
+          deletedAt: null,
+        },
         data: { status: 'VOIDED', voidedAt: new Date() },
       })
     } catch (error) {

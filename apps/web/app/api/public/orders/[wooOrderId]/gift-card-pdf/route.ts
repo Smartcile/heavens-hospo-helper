@@ -75,16 +75,33 @@ export async function GET(req: NextRequest, { params }: { params: { wooOrderId: 
     let pdfPath = card.pdfPath
     if (!pdfPath || !existsSync(pdfPath)) {
       pdfPath = await issueGiftCardPdf(card)
-      await prisma.giftCard.update({
-        where: { id: card.id },
-        data: { pdfPath, status: 'ISSUED', issuedAt: card.issuedAt ?? now },
-      })
+      // Lazy repair is only allowed for DRAFT / ISSUED cards; never rewrite
+      // SENT / REDEEMED / EXPIRED cards from the email-attachment fetch.
+      if (card.status === 'DRAFT' || card.status === 'ISSUED') {
+        await prisma.giftCard.updateMany({
+          where: {
+            id: card.id,
+            venueId: venue.id,
+            deletedAt: null,
+            status: { in: ['DRAFT', 'ISSUED'] },
+          },
+          data: { pdfPath, status: 'ISSUED', issuedAt: card.issuedAt ?? now },
+        })
+        card.pdfPath = pdfPath
+      }
     }
   }
 
   // The fetch is the delivery — the store emailed the PDF to the customer.
+  // Only DRAFT / ISSUED cards may transition to SENT; REDEEMED / EXPIRED keep
+  // their terminal status.
   await prisma.giftCard.updateMany({
-    where: { id: { in: cards.map((c) => c.id) }, status: { not: 'SENT' }, deletedAt: null },
+    where: {
+      id: { in: cards.map((c) => c.id) },
+      venueId: venue.id,
+      status: { in: ['DRAFT', 'ISSUED'] },
+      deletedAt: null,
+    },
     data: { status: 'SENT', sentAt: now },
   })
 

@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   prisma: {
     giftCardWooPurchase: {
       findFirst: vi.fn(),
-      update: vi.fn(),
+      updateMany: vi.fn(),
     },
     giftCard: {
       findFirst: vi.fn(),
@@ -54,6 +54,7 @@ beforeEach(() => {
   mocks.guardAccess.mockResolvedValue(null)
   mocks.deleteGiftCards.mockResolvedValue({ deleted: 1, skipped: [] })
   mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(null)
+  mocks.prisma.giftCardWooPurchase.updateMany.mockResolvedValue({ count: 1 })
   mocks.prisma.giftCard.update.mockResolvedValue({ id: 'c1' })
 })
 
@@ -196,9 +197,37 @@ describe('PUT /api/admin/gift-cards/[id]', () => {
     const data = mocks.prisma.giftCard.update.mock.calls[0][0].data
     expect(data.status).toBe('VOIDED')
     expect(data.history.at(-1).note).toContain('WOO PURCHASE VOIDED')
-    expect(mocks.prisma.giftCardWooPurchase.update).toHaveBeenCalledWith({
-      where: { id: 'p1' },
+    expect(mocks.prisma.giftCardWooPurchase.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'p1',
+        venueId: 'v1',
+        status: { in: ['PENDING', 'ISSUED'] },
+        giftCardId: 'c1',
+        deletedAt: null,
+      },
       data: expect.objectContaining({ status: 'VOIDED', voidedAt: expect.any(Date) }),
     })
+  })
+
+  it('keeps a VOIDED/CANCELLED Woo-linked card locked (no status/amount resurrection)', async () => {
+    for (const purchaseStatus of ['VOIDED', 'CANCELLED']) {
+      mocks.prisma.giftCard.update.mockClear()
+      mocks.prisma.giftCard.findFirst.mockResolvedValue(
+        wooCard({ status: purchaseStatus === 'VOIDED' ? 'VOIDED' : 'SENT' }),
+      )
+      mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue({
+        id: 'p1',
+        status: purchaseStatus,
+      })
+
+      const revive = await PUT(putReq({ status: 'ISSUED' }), params)
+      expect(revive.status).toBe(409)
+      expect((await revive.json()).error).toContain(`A ${purchaseStatus} WOOCOMMERCE PURCHASE`)
+
+      const amount = await PUT(putReq({ amount: 250 }), params)
+      expect(amount.status).toBe(409)
+      expect((await amount.json()).error).toContain('LOCKED IN HHH')
+      expect(mocks.prisma.giftCard.update).not.toHaveBeenCalled()
+    }
   })
 })

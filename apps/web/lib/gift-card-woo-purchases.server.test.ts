@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
       findFirst: vi.fn(),
       findMany: vi.fn(),
       create: vi.fn(),
-      update: vi.fn(),
       updateMany: vi.fn(),
     },
     giftCard: {
@@ -40,6 +39,7 @@ import {
   issueWooGiftCardPurchase,
   upsertWooGiftCardPurchase,
   voidWooGiftCardPurchase,
+  WooPurchaseBusyError,
 } from './gift-card-woo-purchases.server'
 
 const payload = (overrides: Partial<GiftCardWooOrderPayload> = {}): GiftCardWooOrderPayload => ({
@@ -105,17 +105,32 @@ function cardRow(overrides: Record<string, unknown> = {}) {
   }
 }
 
+// In-memory purchase row so reload-after-updateMany returns the fresh state.
+let storeRow: ReturnType<typeof purchaseRow> | null = null
+
+function setExisting(overrides: Record<string, unknown> = {}) {
+  storeRow = purchaseRow(overrides)
+  return storeRow
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(null)
+  storeRow = null
+  mocks.prisma.giftCardWooPurchase.findFirst.mockImplementation(async () => storeRow)
   mocks.prisma.giftCardWooPurchase.findMany.mockResolvedValue([])
-  mocks.prisma.giftCardWooPurchase.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) =>
-    purchaseRow(data),
+  mocks.prisma.giftCardWooPurchase.create.mockImplementation(
+    async ({ data }: { data: Record<string, unknown> }) => {
+      storeRow = purchaseRow(data)
+      return storeRow
+    },
   )
-  mocks.prisma.giftCardWooPurchase.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) =>
-    purchaseRow(data),
+  mocks.prisma.giftCardWooPurchase.updateMany.mockImplementation(
+    async ({ data }: { data: Record<string, unknown> }) => {
+      if (!storeRow) return { count: 0 }
+      storeRow = { ...storeRow, ...data }
+      return { count: 1 }
+    },
   )
-  mocks.prisma.giftCardWooPurchase.updateMany.mockResolvedValue({ count: 1 })
   mocks.prisma.giftCard.findFirst.mockResolvedValue(cardRow())
   mocks.prisma.giftCard.findMany.mockResolvedValue([])
   mocks.prisma.giftCard.update.mockResolvedValue(cardRow())
@@ -142,44 +157,70 @@ describe('upsertWooGiftCardPurchase', () => {
   })
 
   it('is idempotent — replaying the same push updates the one row, never duplicates', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(
-      purchaseRow({ status: 'PENDING', paid: true }),
-    )
+    setExisting({ status: 'PENDING', paid: true })
     const result = await upsertWooGiftCardPurchase('v1', payload())
     expect(result.outcome).toBe('UPDATED')
     expect(mocks.prisma.giftCardWooPurchase.create).not.toHaveBeenCalled()
-    expect(mocks.prisma.giftCardWooPurchase.update).toHaveBeenCalledTimes(1)
-    expect(mocks.prisma.giftCardWooPurchase.update.mock.calls[0][0].data.status).toBe('PENDING')
+    expect(mocks.prisma.giftCardWooPurchase.updateMany).toHaveBeenCalledTimes(1)
+    expect(
+      mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[0][0].where,
+    ).toMatchObject({
+      id: 'p1',
+      venueId: 'v1',
+      status: 'PENDING',
+      paid: true,
+      giftCardId: null,
+      issuedAt: null,
+      deletedAt: null,
+    })
   })
 
   it('re-reads and replays once on a concurrent-create unique violation', async () => {
     const race = Object.assign(new Error('unique'), { code: 'P2002' })
     mocks.prisma.giftCardWooPurchase.create.mockRejectedValueOnce(race)
-    mocks.prisma.giftCardWooPurchase.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(purchaseRow({ status: 'PENDING', paid: true }))
+    let reads = 0
+    setExisting({ status: 'PENDING', paid: true })
+    mocks.prisma.giftCardWooPurchase.findFirst.mockImplementation(async () => {
+      reads += 1
+      return reads === 1 ? null : storeRow
+    })
     const result = await upsertWooGiftCardPurchase('v1', payload())
     expect(result.outcome).toBe('UPDATED')
-    expect(mocks.prisma.giftCardWooPurchase.findFirst).toHaveBeenCalledTimes(2)
+    // read null -> P2002 -> re-read existing -> reload after conditional update
+    expect(mocks.prisma.giftCardWooPurchase.findFirst).toHaveBeenCalledTimes(3)
+    expect(mocks.prisma.giftCardWooPurchase.create).toHaveBeenCalledTimes(1)
   })
 
-  it('cancels a pending purchase on full refund/cancel — no number consumed', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(purchaseRow({ status: 'PENDING' }))
+  it('cancels a pending purchase conditionally on expected status/paid/link/claim state', async () => {
+    setExisting({ status: 'PENDING', paid: false })
     const result = await upsertWooGiftCardPurchase(
       'v1',
       payload({ status: 'cancelled', refundedTotal: 100 }),
     )
     expect(result.outcome).toBe('CANCELLED')
-    const data = mocks.prisma.giftCardWooPurchase.update.mock.calls[0][0].data
-    expect(data.status).toBe('CANCELLED')
-    expect(data.cancelledAt).toBeInstanceOf(Date)
+    const call = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[0][0]
+    expect(call.where).toEqual({
+      id: 'p1',
+      venueId: 'v1',
+      status: 'PENDING',
+      deletedAt: null,
+      paid: false,
+      giftCardId: null,
+      issuedAt: null,
+    })
+    expect(call.data.status).toBe('CANCELLED')
+    expect(call.data.cancelledAt).toBeInstanceOf(Date)
     expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
   })
 
-  it('voids the issued card on refund/cancel after issue and logs history', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(
-      purchaseRow({ status: 'ISSUED', paid: true, giftCardId: 'c1', giftCard: { id: 'c1', status: 'SENT' } }),
-    )
+  it('voids the issued card on refund/cancel after issue and guards the conditional purchase update', async () => {
+    setExisting({
+      status: 'ISSUED',
+      paid: true,
+      giftCardId: 'c1',
+      issuedAt: new Date('2026-12-23T01:00:00.000Z'),
+      giftCard: { id: 'c1', status: 'SENT' },
+    })
     mocks.prisma.giftCard.findFirst.mockResolvedValue(cardRow({ status: 'SENT' }))
     const result = await upsertWooGiftCardPurchase(
       'v1',
@@ -196,94 +237,191 @@ describe('upsertWooGiftCardPurchase', () => {
     expect(cardCall.data.status).toBe('VOIDED')
     expect(cardCall.data.history.at(-1).note).toContain('WOO REFUND/CANCEL')
     expect(cardCall.data.history.at(-1).note).toContain('REMOVE/ADJUST CREDIT IN SWIFT POS')
-    expect(mocks.prisma.giftCardWooPurchase.update.mock.calls[0][0].data).toMatchObject({
+    const purchaseCall = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[0][0]
+    expect(purchaseCall.where).toMatchObject({
+      id: 'p1',
+      venueId: 'v1',
+      status: 'ISSUED',
+      paid: true,
+      giftCardId: 'c1',
+      issuedAt: new Date('2026-12-23T01:00:00.000Z'),
+      deletedAt: null,
+    })
+    expect(purchaseCall.data).toMatchObject({
       status: 'VOIDED',
       voidedAt: expect.any(Date),
     })
     expect(mocks.syncGiftCardMembership).toHaveBeenCalledWith('c1')
   })
 
-  it('leaves a REDEEMED/EXPIRED card untouched on refund and warns for manual review', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(
-      purchaseRow({
+  it('leaves a REDEEMED/EXPIRED card unchanged on refund, voids the purchase and warns for review', async () => {
+    for (const cardStatus of ['REDEEMED', 'EXPIRED']) {
+      vi.clearAllMocks()
+      storeRow = null
+      mocks.prisma.giftCardWooPurchase.findFirst.mockImplementation(async () => storeRow)
+      mocks.prisma.giftCardWooPurchase.updateMany.mockImplementation(
+        async ({ data }: { data: Record<string, unknown> }) => {
+          if (!storeRow) return { count: 0 }
+          storeRow = { ...storeRow, ...data }
+          return { count: 1 }
+        },
+      )
+      setExisting({
         status: 'ISSUED',
         paid: true,
         giftCardId: 'c1',
-        giftCard: { id: 'c1', status: 'REDEEMED' },
-      }),
-    )
-    mocks.prisma.giftCard.findFirst.mockResolvedValue(cardRow({ status: 'REDEEMED' }))
-    const result = await upsertWooGiftCardPurchase(
-      'v1',
-      payload({ status: 'refunded', refundedTotal: 100 }),
-    )
-    expect(result.outcome).toBe('WARNED')
-    expect(result.cardAction).toBe('WARN_REDEEMED')
-    expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
-    expect(mocks.prisma.giftCard.update).toHaveBeenCalledTimes(1)
-    const cardHistory = mocks.prisma.giftCard.update.mock.calls[0][0].data.history
-    expect(cardHistory.at(-1).note).toContain('REFUND/CANCEL AFTER CARD REDEEMED')
-    const purchaseUpdate = mocks.prisma.giftCardWooPurchase.update.mock.calls[0][0].data
-    expect(purchaseUpdate.status).toBe('VOIDED')
-    expect(purchaseUpdate.voidedAt).toBeInstanceOf(Date)
-    expect(purchaseUpdate.warning).toContain('MANUAL REVIEW')
+        issuedAt: new Date('2026-12-23T01:00:00.000Z'),
+        giftCard: { id: 'c1', status: cardStatus },
+      })
+      mocks.prisma.giftCard.findFirst.mockResolvedValue(cardRow({ status: cardStatus }))
+      const result = await upsertWooGiftCardPurchase(
+        'v1',
+        payload({ status: 'refunded', refundedTotal: 100 }),
+      )
+      expect(result.outcome).toBe('WARNED')
+      expect(result.cardAction).toBe('WARN_REDEEMED')
+      expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
+      expect(mocks.prisma.giftCard.update).toHaveBeenCalledTimes(1)
+      const cardHistory = mocks.prisma.giftCard.update.mock.calls[0][0].data.history
+      expect(cardHistory.at(-1).note).toContain(`REFUND/CANCEL AFTER CARD ${cardStatus}`)
+      const purchaseUpdate = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[0][0]
+      expect(purchaseUpdate.where).toMatchObject({
+        status: 'ISSUED',
+        paid: true,
+        giftCardId: 'c1',
+      })
+      expect(purchaseUpdate.data.status).toBe('VOIDED')
+      expect(purchaseUpdate.data.voidedAt).toBeInstanceOf(Date)
+      expect(purchaseUpdate.data.warning).toContain('MANUAL REVIEW')
+    }
   })
 
   it('flags a partial refund without voiding or cancelling', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(
-      purchaseRow({ status: 'ISSUED', paid: true, giftCardId: 'c1' }),
-    )
+    setExisting({
+      status: 'ISSUED',
+      paid: true,
+      giftCardId: 'c1',
+      issuedAt: new Date('2026-12-23T01:00:00.000Z'),
+    })
     const result = await upsertWooGiftCardPurchase('v1', payload({ refundedTotal: 25 }))
     expect(result.outcome).toBe('WARNED')
-    const data = mocks.prisma.giftCardWooPurchase.update.mock.calls[0][0].data
+    const data = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[0][0].data
     expect(data.status).toBe('ISSUED')
     expect(data.refundedTotal).toBe(25)
     expect(data.warning).toContain('PARTIAL REFUND $25.00')
     expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
   })
 
-  it('never lets an unpaid push downgrade an issued purchase', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(
-      purchaseRow({ status: 'ISSUED', paid: true, giftCardId: 'c1' }),
-    )
+  it('keeps the paid/issued/link/issuedAt guards so stale pushes cannot clobber ISSUED', async () => {
+    const issuedAt = new Date('2026-12-23T01:00:00.000Z')
+    setExisting({
+      status: 'ISSUED',
+      paid: true,
+      giftCardId: 'c1',
+      issuedAt,
+    })
     const result = await upsertWooGiftCardPurchase('v1', payload({ paid: false, paidAt: null }))
     expect(result.outcome).toBe('UPDATED')
-    const data = mocks.prisma.giftCardWooPurchase.update.mock.calls[0][0].data
-    expect(data).toMatchObject({ status: 'ISSUED', paid: true, amount: 100 })
+    const call = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[0][0]
+    expect(call.where).toEqual({
+      id: 'p1',
+      venueId: 'v1',
+      status: 'ISSUED',
+      deletedAt: null,
+      paid: true,
+      giftCardId: 'c1',
+      issuedAt,
+    })
+    expect(call.data).toMatchObject({ status: 'ISSUED', paid: true, amount: 100 })
+  })
+
+  it('re-reads and retries when a conditional transition loses a race (no stale overwrite)', async () => {
+    setExisting({ status: 'PENDING', paid: false })
+    let attempts = 0
+    mocks.prisma.giftCardWooPurchase.updateMany.mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => {
+        attempts += 1
+        if (attempts === 1) {
+          // Another request issued the purchase while this refund push read PENDING.
+          storeRow = purchaseRow({
+            status: 'ISSUED',
+            paid: true,
+            giftCardId: 'c1',
+            issuedAt: new Date('2026-12-23T01:00:00.000Z'),
+            giftCard: { id: 'c1', status: 'ISSUED' },
+          })
+          return { count: 0 }
+        }
+        if (!storeRow) return { count: 0 }
+        storeRow = { ...storeRow, ...data }
+        return { count: 1 }
+      },
+    )
+    mocks.prisma.giftCard.findFirst.mockResolvedValue(cardRow({ status: 'ISSUED' }))
+
+    const result = await upsertWooGiftCardPurchase(
+      'v1',
+      payload({ status: 'refunded', refundedTotal: 100 }),
+    )
+    expect(result.outcome).toBe('VOIDED')
+    expect(attempts).toBe(2)
+    // The retried write was against ISSUED, not the stale PENDING read.
+    const second = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[1][0]
+    expect(second.where).toMatchObject({ status: 'ISSUED', paid: true, giftCardId: 'c1' })
+    expect(storeRow?.status).toBe('VOIDED')
+  })
+
+  it('throws a busy error instead of clobbering a PENDING row claimed by ISSUE', async () => {
+    setExisting({
+      status: 'PENDING',
+      paid: true,
+      issuedAt: new Date('2026-12-23T01:00:00.000Z'),
+    })
+    await expect(
+      upsertWooGiftCardPurchase('v1', payload({ status: 'cancelled', refundedTotal: 100 })),
+    ).rejects.toBeInstanceOf(WooPurchaseBusyError)
+    expect(mocks.prisma.giftCardWooPurchase.updateMany).not.toHaveBeenCalled()
   })
 
   it('treats VOIDED as terminal (no writes on a late push)', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(
-      purchaseRow({ status: 'VOIDED', paid: true, giftCardId: 'c1' }),
-    )
+    setExisting({ status: 'VOIDED', paid: true, giftCardId: 'c1' })
     const result = await upsertWooGiftCardPurchase('v1', payload())
     expect(result.outcome).toBe('UNCHANGED')
-    expect(mocks.prisma.giftCardWooPurchase.update).not.toHaveBeenCalled()
+    expect(mocks.prisma.giftCardWooPurchase.updateMany).not.toHaveBeenCalled()
     expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
   })
 
   it('revives a cancelled no-card purchase only when a later paid payload arrives', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(
-      purchaseRow({ status: 'CANCELLED', paid: false }),
-    )
+    setExisting({ status: 'CANCELLED', paid: false })
     const unpaid = await upsertWooGiftCardPurchase('v1', payload({ paid: false }))
     expect(unpaid.outcome).toBe('UNCHANGED')
 
     const paid = await upsertWooGiftCardPurchase('v1', payload({ paid: true }))
     expect(paid.outcome).toBe('UPDATED')
-    const data = mocks.prisma.giftCardWooPurchase.update.mock.calls[0][0].data
-    expect(data.status).toBe('PENDING')
-    expect(data.cancelledAt).toBeNull()
+    const call = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[0][0]
+    expect(call.where).toMatchObject({ status: 'CANCELLED', paid: false, giftCardId: null })
+    expect(call.data.status).toBe('PENDING')
+    expect(call.data.cancelledAt).toBeNull()
   })
 })
 
 describe('issueWooGiftCardPurchase', () => {
-  it('issues the next premade card for a paid pending purchase and links it', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst
-      .mockResolvedValueOnce(purchaseRow({ status: 'PENDING', paid: true }))
-      .mockResolvedValue(purchaseRow({ status: 'ISSUED', paid: true, giftCardId: 'c1' }))
+  it('claims the pending purchase before issuing, then links the card', async () => {
+    setExisting({ status: 'PENDING', paid: true })
     const result = await issueWooGiftCardPurchase('v1', 'p1')
     expect(result.status).toBe(200)
+    expect(mocks.prisma.giftCardWooPurchase.updateMany).toHaveBeenCalledTimes(2)
+    const claim = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[0][0]
+    expect(claim.where).toEqual({
+      id: 'p1',
+      venueId: 'v1',
+      status: 'PENDING',
+      paid: true,
+      deletedAt: null,
+      giftCardId: null,
+      issuedAt: null,
+    })
+    expect(claim.data.issuedAt).toBeInstanceOf(Date)
     expect(mocks.issuePremade).toHaveBeenCalledWith('v1', {
       amount: 100,
       customerName: 'LIAM',
@@ -291,92 +429,236 @@ describe('issueWooGiftCardPurchase', () => {
       message: 'Enjoy',
       notes: 'WOOCOMMERCE ORDER #501',
     })
-    // No WooOrder stub is ever referenced.
     expect(mocks.issuePremade.mock.calls[0][1].wooOrderId).toBeUndefined()
-    expect(mocks.prisma.giftCardWooPurchase.updateMany).toHaveBeenCalledWith({
-      where: { id: 'p1', venueId: 'v1', status: 'PENDING', paid: true, deletedAt: null },
-      data: { status: 'ISSUED', giftCardId: 'c1', issuedAt: expect.any(Date) },
+    const link = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[1][0]
+    expect(link.where).toMatchObject({
+      id: 'p1',
+      venueId: 'v1',
+      status: 'PENDING',
+      paid: true,
+      giftCardId: null,
+      issuedAt: claim.data.issuedAt,
     })
+    expect(link.data).toMatchObject({ status: 'ISSUED', giftCardId: 'c1' })
     expect(mocks.logGiftCardEvent).toHaveBeenCalledWith(
       'c1',
       'ISSUED',
       expect.stringContaining('AWAITING SWIFT POS CREDIT'),
     )
+    expect(storeRow).toMatchObject({ status: 'ISSUED', giftCardId: 'c1' })
     expect(result.body.purchase).toMatchObject({ id: 'p1', status: 'ISSUED', giftCardId: 'c1' })
   })
 
-  it('refuses an unpaid purchase — issue only when paid', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(
-      purchaseRow({ status: 'PENDING', paid: false }),
-    )
+  it('never double-hashes when orderNumber is null', async () => {
+    setExisting({ status: 'PENDING', paid: true, orderNumber: null })
+    await issueWooGiftCardPurchase('v1', 'p1')
+    expect(mocks.issuePremade.mock.calls[0][1].notes).toBe('WOOCOMMERCE ORDER #501')
+    expect(mocks.logGiftCardEvent.mock.calls[0][2]).toContain('ORDER #501 — EXPECTED')
+    expect(mocks.logGiftCardEvent.mock.calls[0][2]).not.toContain('##')
+  })
+
+  it('refuses an unpaid purchase — issue only when paid (no claim, no draft)', async () => {
+    setExisting({ status: 'PENDING', paid: false })
     const result = await issueWooGiftCardPurchase('v1', 'p1')
     expect(result.status).toBe(409)
     expect(result.body.error).toContain('UNPAID — ISSUE ONLY WHEN PAID')
+    expect(mocks.prisma.giftCardWooPurchase.updateMany).not.toHaveBeenCalled()
     expect(mocks.issuePremade).not.toHaveBeenCalled()
   })
 
   it('is idempotent for an already issued purchase', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(
-      purchaseRow({ status: 'ISSUED', paid: true, giftCardId: 'c1' }),
-    )
+    setExisting({ status: 'ISSUED', paid: true, giftCardId: 'c1' })
     const result = await issueWooGiftCardPurchase('v1', 'p1')
     expect(result.status).toBe(200)
     expect(result.body.alreadyIssued).toBe(true)
     expect(mocks.issuePremade).not.toHaveBeenCalled()
   })
 
-  it('refuses cancelled/voided purchases and missing rows', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(null)
+  it('refuses cancelled/voided purchases and missing rows without consuming a draft', async () => {
+    setExisting({ status: 'CANCELLED' })
+    expect((await issueWooGiftCardPurchase('v1', 'p1')).status).toBe(409)
+    setExisting({ status: 'VOIDED' })
+    expect((await issueWooGiftCardPurchase('v1', 'p1')).status).toBe(409)
+    storeRow = null
     expect((await issueWooGiftCardPurchase('v1', 'p1')).status).toBe(404)
-
-    for (const status of ['CANCELLED', 'VOIDED']) {
-      mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(purchaseRow({ status }))
-      const result = await issueWooGiftCardPurchase('v1', 'p1')
-      expect(result.status).toBe(409)
-    }
     expect(mocks.issuePremade).not.toHaveBeenCalled()
+  })
+
+  it('loses a concurrent claim without consuming a draft (winner returned idempotently)', async () => {
+    setExisting({ status: 'PENDING', paid: true })
+    let claimAttempts = 0
+    mocks.prisma.giftCardWooPurchase.updateMany.mockImplementation(
+      async () => {
+        claimAttempts += 1
+        // Another ISSUE request won the claim and finished linking.
+        storeRow = purchaseRow({
+          status: 'ISSUED',
+          paid: true,
+          giftCardId: 'c-winner',
+          issuedAt: new Date('2026-12-23T02:00:00.000Z'),
+        })
+        return { count: 0 }
+      },
+    )
+    mocks.prisma.giftCard.findFirst.mockResolvedValue(cardRow({ id: 'c-winner' }))
+
+    const result = await issueWooGiftCardPurchase('v1', 'p1')
+    expect(result.status).toBe(200)
+    expect(result.body.alreadyIssued).toBe(true)
+    expect(claimAttempts).toBe(1)
+    expect(mocks.issuePremade).not.toHaveBeenCalled()
+    expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('loses the claim to a cancel/refund before issue — no number consumed', async () => {
+    setExisting({ status: 'PENDING', paid: true })
+    mocks.prisma.giftCardWooPurchase.updateMany.mockImplementation(async () => {
+      // A refund push cancelled the purchase before ISSUE claimed it.
+      storeRow = purchaseRow({ status: 'CANCELLED', paid: false, cancelledAt: new Date() })
+      return { count: 0 }
+    })
+    const result = await issueWooGiftCardPurchase('v1', 'p1')
+    expect(result.status).toBe(409)
+    expect(result.body.error).toContain('PURCHASE IS CANCELLED')
+    expect(mocks.issuePremade).not.toHaveBeenCalled()
+  })
+
+  it('releases the claim when issuePremade fails so a later attempt can issue', async () => {
+    setExisting({ status: 'PENDING', paid: true })
+    mocks.issuePremade.mockRejectedValueOnce(new Error('NO GIFT CARDS COULD BE PREMADE — TRY AGAIN'))
+    const result = await issueWooGiftCardPurchase('v1', 'p1')
+    expect(result.status).toBe(400)
+    expect(result.body.error).toContain('NO GIFT CARDS COULD BE PREMADE')
+    // Claim, release
+    expect(mocks.prisma.giftCardWooPurchase.updateMany).toHaveBeenCalledTimes(2)
+    const release = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[1][0]
+    expect(release.data).toEqual({ issuedAt: null })
+    expect(release.where).toMatchObject({ status: 'PENDING', paid: true, giftCardId: null })
+    expect(storeRow).toMatchObject({ status: 'PENDING', issuedAt: null })
+  })
+
+  it('compensates (voids the minted card) when the link update loses a race', async () => {
+    setExisting({ status: 'PENDING', paid: true })
+    let writeCalls = 0
+    mocks.prisma.giftCardWooPurchase.updateMany.mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => {
+        writeCalls += 1
+        if (writeCalls === 1) {
+          // Claim succeeds.
+          storeRow = { ...storeRow!, ...data }
+          return { count: 1 }
+        }
+        // Link (and release) fail — purchase changed out from under the claim.
+        return { count: 0 }
+      },
+    )
+    mocks.prisma.giftCard.findFirst.mockResolvedValue(cardRow())
+    const result = await issueWooGiftCardPurchase('v1', 'p1')
+    expect(result.status).toBe(409)
+    expect(mocks.prisma.giftCard.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'c1', status: { in: ['ISSUED', 'SENT'] } }),
+        data: expect.objectContaining({ status: 'VOIDED' }),
+      }),
+    )
+    expect(mocks.syncGiftCardMembership).toHaveBeenCalledWith('c1')
   })
 })
 
 describe('voidWooGiftCardPurchase', () => {
-  it('voids an issued card and purchase, logging history', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(
-      purchaseRow({ status: 'ISSUED', paid: true, giftCardId: 'c1' }),
-    )
+  it('voids an issued card and purchase conditionally, logging history', async () => {
+    setExisting({
+      status: 'ISSUED',
+      paid: true,
+      giftCardId: 'c1',
+      issuedAt: new Date('2026-12-23T01:00:00.000Z'),
+    })
     const result = await voidWooGiftCardPurchase('v1', 'p1', { actorName: 'BEA' })
     expect(result.status).toBe(200)
     const cardCall = mocks.prisma.giftCard.updateMany.mock.calls[0][0]
     expect(cardCall.data.status).toBe('VOIDED')
     expect(cardCall.data.history.at(-1).note).toContain('WOO PURCHASE VOIDED')
     expect(cardCall.data.history.at(-1).note).toContain('BY BEA')
-    expect(mocks.prisma.giftCardWooPurchase.update.mock.calls[0][0].data).toMatchObject({
+    const purchaseCall = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[0][0]
+    expect(purchaseCall.where).toEqual({
+      id: 'p1',
+      venueId: 'v1',
+      status: 'ISSUED',
+      deletedAt: null,
+      paid: true,
+      giftCardId: 'c1',
+      issuedAt: new Date('2026-12-23T01:00:00.000Z'),
+    })
+    expect(purchaseCall.data).toMatchObject({
       status: 'VOIDED',
       voidedAt: expect.any(Date),
     })
     expect(mocks.syncGiftCardMembership).toHaveBeenCalledWith('c1')
   })
 
-  it('cancels a pending purchase without touching a card', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(purchaseRow({ status: 'PENDING' }))
+  it('cancels a pending purchase without touching a card and with guarded update', async () => {
+    setExisting({ status: 'PENDING', paid: false })
     const result = await voidWooGiftCardPurchase('v1', 'p1')
     expect(result.status).toBe(200)
-    expect(mocks.prisma.giftCardWooPurchase.update.mock.calls[0][0].data.status).toBe('CANCELLED')
+    const call = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[0][0]
+    expect(call.where).toMatchObject({
+      status: 'PENDING',
+      paid: false,
+      giftCardId: null,
+      issuedAt: null,
+    })
+    expect(call.data.status).toBe('CANCELLED')
     expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
   })
 
   it('is idempotent on VOIDED and refuses REDEEMED/EXPIRED cards', async () => {
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(
-      purchaseRow({ status: 'VOIDED', paid: true, giftCardId: 'c1' }),
-    )
+    setExisting({ status: 'VOIDED', paid: true, giftCardId: 'c1' })
     expect((await voidWooGiftCardPurchase('v1', 'p1')).status).toBe(200)
 
-    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(
-      purchaseRow({ status: 'ISSUED', paid: true, giftCardId: 'c1' }),
-    )
+    setExisting({ status: 'ISSUED', paid: true, giftCardId: 'c1', issuedAt: new Date() })
     mocks.prisma.giftCard.findFirst.mockResolvedValue(cardRow({ status: 'EXPIRED' }))
     const res = await voidWooGiftCardPurchase('v1', 'p1')
     expect(res.status).toBe(409)
     expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
+    expect(mocks.prisma.giftCardWooPurchase.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('does not clobber a purchase that changed after the read (conditional void race)', async () => {
+    setExisting({
+      status: 'ISSUED',
+      paid: true,
+      giftCardId: 'c1',
+      issuedAt: new Date('2026-12-23T01:00:00.000Z'),
+    })
+    let writes = 0
+    mocks.prisma.giftCardWooPurchase.updateMany.mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => {
+        writes += 1
+        if (writes === 1) {
+          // Another request voided it first.
+          storeRow = purchaseRow({ ...storeRow!, ...data, voidedAt: new Date() })
+          return { count: 0 }
+        }
+        storeRow = { ...storeRow!, ...data }
+        return { count: 1 }
+      },
+    )
+    const res = await voidWooGiftCardPurchase('v1', 'p1')
+    expect(res.status).toBe(200)
+    expect(writes).toBe(1) // second read sees VOIDED -> idempotent return
+    expect(storeRow?.status).toBe('VOIDED')
+  })
+
+  it('refuses to cancel a PENDING purchase claimed by an in-flight ISSUE', async () => {
+    setExisting({
+      status: 'PENDING',
+      paid: true,
+      issuedAt: new Date('2026-12-23T01:00:00.000Z'),
+    })
+    const res = await voidWooGiftCardPurchase('v1', 'p1')
+    expect(res.status).toBe(409)
+    expect(res.body.error).toContain('PURCHASE IS BEING ISSUED')
+    expect(mocks.prisma.giftCardWooPurchase.updateMany).not.toHaveBeenCalled()
   })
 })
 

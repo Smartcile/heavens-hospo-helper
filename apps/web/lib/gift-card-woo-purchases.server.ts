@@ -8,6 +8,12 @@
 // until an admin voids the purchase, and the existing SwiftPOS activity sync
 // (untouched) records the POS snapshot that flips the derived state to
 // SWIFT_POS_CONFIRMED.
+//
+// Every purchase transition is a conditional `updateMany` against the exact
+// state read (status + paid + giftCardId + issuedAt), so stale pushes/voids
+// can never clobber a concurrent ISSUE/cancel/void. ISSUE first claims the
+// PENDING row (`issuedAt = claimAt`) before consuming a premade draft; the
+// claim is released if issuing fails.
 
 import { prisma, type GiftCardWooPurchase } from '@hospo-ops/db'
 import {
@@ -36,6 +42,14 @@ async function syncGiftCardMemberBestEffort(cardId: string): Promise<void> {
   }
 }
 
+/** Thrown when a concurrent ISSUE claim / transition could not be applied. */
+export class WooPurchaseBusyError extends Error {
+  constructor(message = 'PURCHASE IS BEING UPDATED — RETRY') {
+    super(message)
+    this.name = 'WooPurchaseBusyError'
+  }
+}
+
 export type GiftCardWooUpsertOutcome =
   | 'CREATED'
   | 'UPDATED'
@@ -54,18 +68,47 @@ function jsonValue(value: unknown): never {
   return JSON.parse(JSON.stringify(value)) as never
 }
 
+function purchaseOrderRef(purchase: { orderNumber?: string | null; wooOrderId: string }): string {
+  return purchase.orderNumber ? `#${purchase.orderNumber}` : `#${purchase.wooOrderId}`
+}
+
+async function releaseIssueClaim(
+  venueId: string,
+  purchaseId: string,
+  claimAt: Date,
+): Promise<void> {
+  try {
+    await prisma.giftCardWooPurchase.updateMany({
+      where: {
+        id: purchaseId,
+        venueId,
+        status: 'PENDING',
+        paid: true,
+        deletedAt: null,
+        giftCardId: null,
+        issuedAt: claimAt,
+      },
+      data: { issuedAt: null },
+    })
+  } catch {
+    // Best-effort release; the claim still prevents a duplicate issue.
+  }
+}
+
 /**
  * Handle one plugin push. Idempotent: duplicate/retry pushes settle on the
  * same row; VOIDED is terminal; out-of-order unpaid payloads never downgrade a
  * paid/issued purchase; full refund/cancel voids an issued card (or cancels a
- * pending purchase); REDEEMED/EXPIRED cards are left untouched with a warning.
+ * pending purchase); REDEEMED/EXPIRED cards are left untouched with a warning
+ * while the purchase is voided. Each write is conditional on the state read;
+ * a lost race re-reads and replays (or throws `WooPurchaseBusyError`).
  */
 export async function upsertWooGiftCardPurchase(
   venueId: string,
   payload: GiftCardWooOrderPayload,
   now: Date = new Date(),
 ): Promise<GiftCardWooUpsertResult> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     const existing = await prisma.giftCardWooPurchase.findFirst({
       where: { venueId, wooOrderId: payload.orderId, deletedAt: null },
       include: { giftCard: { select: { id: true, status: true } } },
@@ -121,7 +164,7 @@ export async function upsertWooGiftCardPurchase(
       } catch (error) {
         // A concurrent push created the same (venueId, wooOrderId) row first —
         // re-read and apply the transition idempotently.
-        if ((error as { code?: string } | null)?.code === 'P2002' && attempt === 0) continue
+        if ((error as { code?: string } | null)?.code === 'P2002' && attempt < 2) continue
         throw error
       }
     }
@@ -130,9 +173,33 @@ export async function upsertWooGiftCardPurchase(
       return { purchase: existing, outcome: 'UNCHANGED', cardAction: null }
     }
 
+    // ISSUE holds a claim by temporarily stamping `issuedAt` on the PENDING
+    // row. Never transition a claimed row out from under it — re-read so a
+    // completed ISSUE is seen as ISSUED (and a refund then voids the card).
+    if (existing.status === 'PENDING' && existing.issuedAt && !existing.giftCardId) {
+      if (attempt < 2) continue
+      throw new WooPurchaseBusyError('PURCHASE IS BEING ISSUED — RETRY')
+    }
+
+    // Conditional guard: every transition must match the exact state read.
+    const guard = {
+      id: existing.id,
+      venueId,
+      status: existing.status,
+      deletedAt: null,
+      paid: existing.paid,
+      giftCardId: existing.giftCardId ?? null,
+      issuedAt: existing.issuedAt ?? null,
+    }
+
+    const reload = async (): Promise<GiftCardWooPurchase | null> =>
+      prisma.giftCardWooPurchase.findFirst({
+        where: { id: existing.id, venueId, deletedAt: null },
+      })
+
     if (plan.refundAction === 'CANCEL_PENDING') {
-      const updated = await prisma.giftCardWooPurchase.update({
-        where: { id: existing.id },
+      const res = await prisma.giftCardWooPurchase.updateMany({
+        where: { ...guard, status: 'PENDING', giftCardId: null, issuedAt: null },
         data: {
           ...baseData,
           status: 'CANCELLED',
@@ -144,11 +211,15 @@ export async function upsertWooGiftCardPurchase(
           cancelledAt: now,
         },
       })
+      if (res.count !== 1) continue
+      const updated = await reload()
+      if (!updated) continue
       return { purchase: updated, outcome: 'CANCELLED', cardAction: null }
     }
 
     if (plan.refundAction === 'VOID_ISSUED') {
       let cardAction: 'VOIDED' | null = null
+      let warning = plan.warning
       const card = existing.giftCardId
         ? await prisma.giftCard.findFirst({
             where: { id: existing.giftCardId, venueId, deletedAt: null },
@@ -174,11 +245,22 @@ export async function upsertWooGiftCardPurchase(
             history: jsonValue(history),
           },
         })
-        if (claimed.count === 1) cardAction = 'VOIDED'
+        if (claimed.count === 1) {
+          cardAction = 'VOIDED'
+        } else {
+          const freshCard = await prisma.giftCard.findFirst({
+            where: { id: card.id, venueId, deletedAt: null },
+          })
+          if (freshCard && (freshCard.status === 'REDEEMED' || freshCard.status === 'EXPIRED')) {
+            warning = `REFUND/CANCEL AFTER CARD ${freshCard.status} — CARD LEFT UNCHANGED — MANUAL REVIEW`
+          }
+        }
+      } else if (card && (card.status === 'REDEEMED' || card.status === 'EXPIRED')) {
+        warning = `REFUND/CANCEL AFTER CARD ${card.status} — CARD LEFT UNCHANGED — MANUAL REVIEW`
       }
 
-      const updated = await prisma.giftCardWooPurchase.update({
-        where: { id: existing.id },
+      const res = await prisma.giftCardWooPurchase.updateMany({
+        where: { ...guard, status: 'ISSUED' },
         data: {
           ...baseData,
           status: 'VOIDED',
@@ -186,17 +268,26 @@ export async function upsertWooGiftCardPurchase(
           paidAt: plan.paidAt,
           amount: plan.amount,
           refundedTotal: plan.refundedTotal,
-          warning: plan.warning,
+          warning,
           voidedAt: now,
         },
       })
+      if (res.count !== 1) continue
       if (cardAction === 'VOIDED' && card) await syncGiftCardMemberBestEffort(card.id)
-      return { purchase: updated, outcome: 'VOIDED', cardAction }
+      const updated = await reload()
+      if (!updated) continue
+      // If the card was already consumed (REDEEMED/EXPIRED), leave it
+      // untouched — only the purchase is voided + flagged for review.
+      return {
+        purchase: updated,
+        outcome: cardAction === 'VOIDED' ? 'VOIDED' : 'WARNED',
+        cardAction,
+      }
     }
 
     if (plan.refundAction === 'WARN_REDEEMED') {
-      // The card was already consumed (REDEEMED/EXPIRED): never rewrite it.
-      // Keep the purchase ISSUED with a warning and append a card note once.
+      // The card was already consumed (REDEEMED/EXPIRED): never rewrite the
+      // card. Void the purchase with a warning and append one card note.
       if (existing.giftCardId && plan.warning && plan.warning !== existing.warning) {
         const card = await prisma.giftCard.findFirst({
           where: { id: existing.giftCardId, venueId, deletedAt: null },
@@ -214,8 +305,8 @@ export async function upsertWooGiftCardPurchase(
           })
         }
       }
-      const updated = await prisma.giftCardWooPurchase.update({
-        where: { id: existing.id },
+      const res = await prisma.giftCardWooPurchase.updateMany({
+        where: { ...guard, status: 'ISSUED' },
         data: {
           ...baseData,
           status: 'VOIDED',
@@ -227,14 +318,17 @@ export async function upsertWooGiftCardPurchase(
           voidedAt: now,
         },
       })
+      if (res.count !== 1) continue
+      const updated = await reload()
+      if (!updated) continue
       return { purchase: updated, outcome: 'WARNED', cardAction: 'WARN_REDEEMED' }
     }
 
     // Normal update (PENDING paid/unpaid/revive, ISSUED details, partial refund
     // flag). paid/issued state is never downgraded by planGiftCardWooTransition.
     const revokedToPending = existing.status === 'CANCELLED' && plan.status === 'PENDING'
-    const updated = await prisma.giftCardWooPurchase.update({
-      where: { id: existing.id },
+    const res = await prisma.giftCardWooPurchase.updateMany({
+      where: guard,
       data: {
         ...baseData,
         status: plan.status,
@@ -246,11 +340,14 @@ export async function upsertWooGiftCardPurchase(
         ...(revokedToPending ? { cancelledAt: null } : {}),
       },
     })
+    if (res.count !== 1) continue
+    const updated = await reload()
+    if (!updated) continue
     const outcome: GiftCardWooUpsertOutcome =
       plan.refundAction === 'WARN_PARTIAL' ? 'WARNED' : 'UPDATED'
     return { purchase: updated, outcome, cardAction: null }
   }
-  throw new Error('PURCHASE PUSH COULD NOT BE APPLIED')
+  throw new WooPurchaseBusyError('PURCHASE CHANGED WHILE UPDATING — RETRY')
 }
 
 export interface WooIssueResult {
@@ -262,107 +359,175 @@ export interface WooIssueResult {
  * Admin ISSUE: consume the next premade card for a PAID pending purchase,
  * link it, and log history. Idempotent — an already-issued purchase returns
  * its linked card. Never sets GiftCard.wooOrderId (no WooOrder stub).
+ *
+ * The PENDING row is claimed FIRST (`issuedAt = claimAt`, conditional on
+ * PENDING + paid + no link), so only one request can consume a draft and a
+ * refund/cancel that won before the claim leaves the purchase cancelled with
+ * no number consumed. The claim is released if `issuePremade` fails.
  */
 export async function issueWooGiftCardPurchase(
   venueId: string,
   purchaseId: string,
 ): Promise<WooIssueResult> {
-  const purchase = await prisma.giftCardWooPurchase.findFirst({
-    where: { id: purchaseId, venueId, deletedAt: null },
-  })
-  if (!purchase) return { status: 404, body: { error: 'Not found' } }
-
-  if (purchase.status === 'ISSUED') {
-    if (!purchase.giftCardId) {
-      return { status: 409, body: { error: 'PURCHASE IS ALREADY ISSUED' } }
-    }
-    const card = await prisma.giftCard.findFirst({
-      where: { id: purchase.giftCardId, venueId, deletedAt: null },
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const purchase = await prisma.giftCardWooPurchase.findFirst({
+      where: { id: purchaseId, venueId, deletedAt: null },
     })
-    return {
-      status: 200,
-      body: { purchase: summarizeGiftCardWooPurchase(purchase), card, alreadyIssued: true },
-    }
-  }
-  if (purchase.status === 'VOIDED' || purchase.status === 'CANCELLED') {
-    return {
-      status: 409,
-      body: { error: `PURCHASE IS ${purchase.status} — IT CANNOT BE ISSUED` },
-    }
-  }
-  if (!purchase.paid) {
-    return {
-      status: 409,
-      body: { error: 'PURCHASE IS UNPAID — ISSUE ONLY WHEN PAID' },
-    }
-  }
+    if (!purchase) return { status: 404, body: { error: 'Not found' } }
 
-  const amount = roundMoney(Number(purchase.amount) || 0)
-  if (!amount || amount <= 0 || amount > MAX_GIFT_CARD_AMOUNT) {
-    return {
-      status: 400,
-      body: { error: `ISSUE AMOUNT MUST BE BETWEEN $1 AND $${MAX_GIFT_CARD_AMOUNT}` },
-    }
-  }
-
-  const orderLabel = purchase.orderNumber || `#${purchase.wooOrderId}`
-  let issued: { id: string; number: string; amount: number; status: string }
-  try {
-    issued = await issuePremade(venueId, {
-      amount,
-      customerName: purchase.customerName,
-      customerEmail: purchase.customerEmail,
-      message: purchase.message,
-      notes: `WOOCOMMERCE ORDER #${orderLabel}`,
-    })
-  } catch (error) {
-    return {
-      status: 400,
-      body: { error: (error as Error).message || 'ISSUE FAILED' },
-    }
-  }
-
-  const now = new Date()
-  const linked = await prisma.giftCardWooPurchase.updateMany({
-    where: { id: purchase.id, venueId, status: 'PENDING', paid: true, deletedAt: null },
-    data: { status: 'ISSUED', giftCardId: issued.id, issuedAt: now },
-  })
-  if (linked.count !== 1) {
-    // Lost a concurrent issue race — return the winner when one exists.
-    const fresh = await prisma.giftCardWooPurchase.findFirst({
-      where: { id: purchase.id, venueId, deletedAt: null },
-    })
-    if (fresh?.status === 'ISSUED' && fresh.giftCardId) {
+    if (purchase.status === 'ISSUED') {
+      if (!purchase.giftCardId) {
+        return { status: 409, body: { error: 'PURCHASE IS ALREADY ISSUED' } }
+      }
       const card = await prisma.giftCard.findFirst({
-        where: { id: fresh.giftCardId, venueId, deletedAt: null },
+        where: { id: purchase.giftCardId, venueId, deletedAt: null },
       })
       return {
         status: 200,
-        body: { purchase: summarizeGiftCardWooPurchase(fresh), card, alreadyIssued: true },
+        body: { purchase: summarizeGiftCardWooPurchase(purchase), card, alreadyIssued: true },
       }
     }
+    if (purchase.status === 'VOIDED' || purchase.status === 'CANCELLED') {
+      return {
+        status: 409,
+        body: { error: `PURCHASE IS ${purchase.status} — IT CANNOT BE ISSUED` },
+      }
+    }
+    if (!purchase.paid) {
+      return {
+        status: 409,
+        body: { error: 'PURCHASE IS UNPAID — ISSUE ONLY WHEN PAID' },
+      }
+    }
+
+    const amount = roundMoney(Number(purchase.amount) || 0)
+    if (!amount || amount <= 0 || amount > MAX_GIFT_CARD_AMOUNT) {
+      return {
+        status: 400,
+        body: { error: `ISSUE AMOUNT MUST BE BETWEEN $1 AND $${MAX_GIFT_CARD_AMOUNT}` },
+      }
+    }
+
+    if (purchase.issuedAt) {
+      // Another issue request holds the claim; re-read once to pick up a
+      // completed ISSUE, otherwise ask the caller to retry.
+      if (attempt === 0) continue
+      return { status: 409, body: { error: 'PURCHASE IS BEING ISSUED — RETRY' } }
+    }
+
+    const claimAt = new Date()
+    const claimed = await prisma.giftCardWooPurchase.updateMany({
+      where: {
+        id: purchase.id,
+        venueId,
+        status: 'PENDING',
+        paid: true,
+        deletedAt: null,
+        giftCardId: null,
+        issuedAt: null,
+      },
+      data: { issuedAt: claimAt },
+    })
+    if (claimed.count !== 1) {
+      if (attempt === 0) continue
+      return {
+        status: 409,
+        body: { error: 'PURCHASE CHANGED WHILE ISSUING — REFRESH AND TRY AGAIN' },
+      }
+    }
+
+    const orderRef = purchaseOrderRef(purchase)
+    let issued: { id: string; number: string; amount: number; status: string }
+    try {
+      issued = await issuePremade(venueId, {
+        amount,
+        customerName: purchase.customerName,
+        customerEmail: purchase.customerEmail,
+        message: purchase.message,
+        notes: `WOOCOMMERCE ORDER ${orderRef}`,
+      })
+    } catch (error) {
+      await releaseIssueClaim(venueId, purchase.id, claimAt)
+      return {
+        status: 400,
+        body: { error: (error as Error).message || 'ISSUE FAILED' },
+      }
+    }
+
+    const issuedAt = new Date()
+    const linked = await prisma.giftCardWooPurchase.updateMany({
+      where: {
+        id: purchase.id,
+        venueId,
+        status: 'PENDING',
+        paid: true,
+        deletedAt: null,
+        giftCardId: null,
+        issuedAt: claimAt,
+      },
+      data: { status: 'ISSUED', giftCardId: issued.id, issuedAt },
+    })
+    if (linked.count !== 1) {
+      // Defensive compensation (should not happen while the claim holds):
+      // release the claim and void the just-minted card so it cannot float
+      // unlinked/spendable.
+      await releaseIssueClaim(venueId, purchase.id, claimAt)
+      try {
+        const card = await prisma.giftCard.findFirst({
+          where: { id: issued.id, venueId, deletedAt: null },
+        })
+        if (card) {
+          const history = appendHistoryEvent(
+            card.history as unknown as GiftCardHistoryEvent[],
+            'STATUS',
+            'ISSUED → VOIDED — ISSUE COMPENSATION — PURCHASE CHANGED WHILE ISSUING',
+            issuedAt,
+          )
+          await prisma.giftCard.updateMany({
+            where: {
+              id: card.id,
+              venueId,
+              deletedAt: null,
+              status: { in: ['ISSUED', 'SENT'] },
+            },
+            data: { status: 'VOIDED', history: jsonValue(history) },
+          })
+          await syncGiftCardMemberBestEffort(card.id)
+        }
+      } catch (error) {
+        console.error('Woo issue compensation failed (non-blocking):', error)
+      }
+      return {
+        status: 409,
+        body: { error: 'PURCHASE CHANGED WHILE ISSUING — CARD VOIDED; REFRESH AND TRY AGAIN' },
+      }
+    }
+
+    try {
+      await logGiftCardEvent(
+        issued.id,
+        'ISSUED',
+        `ISSUED FROM WOO PURCHASE — ORDER ${orderRef} — EXPECTED $${amount.toFixed(2)} — AWAITING SWIFT POS CREDIT — LOAD/REDEEM IN SWIFT POS`,
+      )
+    } catch (error) {
+      console.error('gift card issue history log failed (non-blocking):', error)
+    }
+
+    const [card, fresh] = await Promise.all([
+      prisma.giftCard.findFirst({ where: { id: issued.id, venueId, deletedAt: null } }),
+      prisma.giftCardWooPurchase.findFirst({ where: { id: purchase.id, venueId, deletedAt: null } }),
+    ])
     return {
-      status: 409,
-      body: { error: 'PURCHASE CHANGED WHILE ISSUING — REFRESH AND TRY AGAIN' },
+      status: 200,
+      body: {
+        purchase: fresh ? summarizeGiftCardWooPurchase(fresh) : null,
+        card,
+      },
     }
   }
-
-  await logGiftCardEvent(
-    issued.id,
-    'ISSUED',
-    `ISSUED FROM WOO PURCHASE — ORDER #${orderLabel} — EXPECTED $${amount.toFixed(2)} — AWAITING SWIFT POS CREDIT — LOAD/REDEEM IN SWIFT POS`,
-  )
-
-  const [card, fresh] = await Promise.all([
-    prisma.giftCard.findFirst({ where: { id: issued.id, venueId, deletedAt: null } }),
-    prisma.giftCardWooPurchase.findFirst({ where: { id: purchase.id, venueId, deletedAt: null } }),
-  ])
   return {
-    status: 200,
-    body: {
-      purchase: fresh ? summarizeGiftCardWooPurchase(fresh) : null,
-      card,
-    },
+    status: 409,
+    body: { error: 'PURCHASE CHANGED WHILE ISSUING — REFRESH AND TRY AGAIN' },
   }
 }
 
@@ -370,105 +535,147 @@ export async function issueWooGiftCardPurchase(
  * Admin/manual VOID: void an issued card linked to a purchase (never the
  * credit authority — SwiftPOS stays authoritative; the card number is
  * retired), or cancel a PENDING purchase without consuming a number.
- * Idempotent on VOIDED; refuses REDEEMED/EXPIRED cards.
+ * Idempotent on VOIDED; refuses REDEEMED/EXPIRED cards. Conditional on the
+ * state read; a lost race re-reads and replays.
  */
 export async function voidWooGiftCardPurchase(
   venueId: string,
   purchaseId: string,
   opts: { actorName?: string | null } = {},
 ): Promise<WooIssueResult> {
-  const purchase = await prisma.giftCardWooPurchase.findFirst({
-    where: { id: purchaseId, venueId, deletedAt: null },
-  })
-  if (!purchase) return { status: 404, body: { error: 'Not found' } }
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const purchase = await prisma.giftCardWooPurchase.findFirst({
+      where: { id: purchaseId, venueId, deletedAt: null },
+    })
+    if (!purchase) return { status: 404, body: { error: 'Not found' } }
 
-  if (purchase.status === 'VOIDED') {
+    if (purchase.status === 'VOIDED') {
+      const card = purchase.giftCardId
+        ? await prisma.giftCard.findFirst({
+            where: { id: purchase.giftCardId, venueId, deletedAt: null },
+          })
+        : null
+      return {
+        status: 200,
+        body: { purchase: summarizeGiftCardWooPurchase(purchase), card, alreadyVoided: true },
+      }
+    }
+    if (purchase.status === 'CANCELLED') {
+      return { status: 409, body: { error: 'PURCHASE IS CANCELLED — NOTHING TO VOID' } }
+    }
+
+    const now = new Date()
+    if (purchase.status === 'PENDING') {
+      if (purchase.issuedAt) {
+        // ISSUE claim in progress — re-read; never cancel out from under it.
+        if (attempt < 2) continue
+        return { status: 409, body: { error: 'PURCHASE IS BEING ISSUED — RETRY' } }
+      }
+      const res = await prisma.giftCardWooPurchase.updateMany({
+        where: {
+          id: purchase.id,
+          venueId,
+          status: 'PENDING',
+          deletedAt: null,
+          paid: purchase.paid,
+          giftCardId: null,
+          issuedAt: null,
+        },
+        data: { status: 'CANCELLED', cancelledAt: now },
+      })
+      if (res.count !== 1) continue
+      const updated = await prisma.giftCardWooPurchase.findFirst({
+        where: { id: purchase.id, venueId, deletedAt: null },
+      })
+      if (!updated) continue
+      return { status: 200, body: { purchase: summarizeGiftCardWooPurchase(updated), card: null } }
+    }
+
     const card = purchase.giftCardId
       ? await prisma.giftCard.findFirst({
           where: { id: purchase.giftCardId, venueId, deletedAt: null },
         })
       : null
+    if (card && (card.status === 'REDEEMED' || card.status === 'EXPIRED')) {
+      return {
+        status: 409,
+        body: {
+          error: `CARD #${card.number} IS ${card.status} — IT CANNOT BE VOIDED`,
+        },
+      }
+    }
+
+    const by = opts.actorName?.trim() ? ` — BY ${opts.actorName.trim()}` : ''
+    let cardVoided = false
+    if (card && (card.status === 'ISSUED' || card.status === 'SENT')) {
+      const history = appendHistoryEvent(
+        card.history as unknown as GiftCardHistoryEvent[],
+        'STATUS',
+        `${card.status} → VOIDED — WOO PURCHASE VOIDED — REMOVE/ADJUST CREDIT IN SWIFT POS IF ALREADY LOADED${by}`,
+        now,
+      )
+      const claimed = await prisma.giftCard.updateMany({
+        where: {
+          id: card.id,
+          venueId,
+          deletedAt: null,
+          status: { in: ['ISSUED', 'SENT'] },
+        },
+        data: { status: 'VOIDED', history: jsonValue(history) },
+      })
+      if (claimed.count !== 1) {
+        const freshCard = await prisma.giftCard.findFirst({
+          where: { id: card.id, venueId, deletedAt: null },
+        })
+        if (freshCard && (freshCard.status === 'REDEEMED' || freshCard.status === 'EXPIRED')) {
+          return {
+            status: 409,
+            body: {
+              error: `CARD #${freshCard.number} IS ${freshCard.status} — IT CANNOT BE VOIDED`,
+            },
+          }
+        }
+        // Another request already voided the card — continue to void the
+        // purchase under the conditional guard below.
+      } else {
+        cardVoided = true
+      }
+    }
+
+    const res = await prisma.giftCardWooPurchase.updateMany({
+      where: {
+        id: purchase.id,
+        venueId,
+        status: 'ISSUED',
+        deletedAt: null,
+        paid: purchase.paid,
+        giftCardId: purchase.giftCardId ?? null,
+        issuedAt: purchase.issuedAt ?? null,
+      },
+      data: { status: 'VOIDED', voidedAt: now },
+    })
+    if (res.count !== 1) continue
+    if (cardVoided && card) await syncGiftCardMemberBestEffort(card.id)
+
+    const [updated, freshCard] = await Promise.all([
+      prisma.giftCardWooPurchase.findFirst({
+        where: { id: purchase.id, venueId, deletedAt: null },
+      }),
+      card
+        ? prisma.giftCard.findFirst({
+            where: { id: card.id, venueId, deletedAt: null },
+          })
+        : Promise.resolve(null),
+    ])
+    if (!updated) continue
     return {
       status: 200,
-      body: { purchase: summarizeGiftCardWooPurchase(purchase), card, alreadyVoided: true },
+      body: { purchase: summarizeGiftCardWooPurchase(updated), card: freshCard },
     }
   }
-  if (purchase.status === 'CANCELLED') {
-    return { status: 409, body: { error: 'PURCHASE IS CANCELLED — NOTHING TO VOID' } }
-  }
-
-  const now = new Date()
-  if (purchase.status === 'PENDING') {
-    const updated = await prisma.giftCardWooPurchase.update({
-      where: { id: purchase.id },
-      data: { status: 'CANCELLED', cancelledAt: now },
-    })
-    return { status: 200, body: { purchase: summarizeGiftCardWooPurchase(updated), card: null } }
-  }
-
-  const card = purchase.giftCardId
-    ? await prisma.giftCard.findFirst({
-        where: { id: purchase.giftCardId, venueId, deletedAt: null },
-      })
-    : null
-  if (card && (card.status === 'REDEEMED' || card.status === 'EXPIRED')) {
-    return {
-      status: 409,
-      body: {
-        error: `CARD #${card.number} IS ${card.status} — IT CANNOT BE VOIDED`,
-      },
-    }
-  }
-
-  const by = opts.actorName?.trim() ? ` — BY ${opts.actorName.trim()}` : ''
-  let cardVoided = false
-  if (card && (card.status === 'ISSUED' || card.status === 'SENT')) {
-    const history = appendHistoryEvent(
-      card.history as unknown as GiftCardHistoryEvent[],
-      'STATUS',
-      `${card.status} → VOIDED — WOO PURCHASE VOIDED — REMOVE/ADJUST CREDIT IN SWIFT POS IF ALREADY LOADED${by}`,
-      now,
-    )
-    const claimed = await prisma.giftCard.updateMany({
-      where: {
-        id: card.id,
-        venueId,
-        deletedAt: null,
-        status: { in: ['ISSUED', 'SENT'] },
-      },
-      data: { status: 'VOIDED', history: jsonValue(history) },
-    })
-    if (claimed.count !== 1) {
-      const freshCard = await prisma.giftCard.findFirst({
-        where: { id: card.id, venueId, deletedAt: null },
-      })
-      if (freshCard && (freshCard.status === 'REDEEMED' || freshCard.status === 'EXPIRED')) {
-        return {
-          status: 409,
-          body: {
-            error: `CARD #${freshCard.number} IS ${freshCard.status} — IT CANNOT BE VOIDED`,
-          },
-        }
-      }
-    } else {
-      cardVoided = true
-    }
-  }
-
-  const updated = await prisma.giftCardWooPurchase.update({
-    where: { id: purchase.id },
-    data: { status: 'VOIDED', voidedAt: now },
-  })
-  if (cardVoided && card) await syncGiftCardMemberBestEffort(card.id)
-
-  const freshCard = card
-    ? await prisma.giftCard.findFirst({
-        where: { id: card.id, venueId, deletedAt: null },
-      })
-    : null
   return {
-    status: 200,
-    body: { purchase: summarizeGiftCardWooPurchase(updated), card: freshCard },
+    status: 409,
+    body: { error: 'PURCHASE CHANGED WHILE VOIDING — REFRESH AND TRY AGAIN' },
   }
 }
 

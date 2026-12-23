@@ -1,14 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const mocks = vi.hoisted(() => ({
-  venueFromApiKey: vi.fn(),
-  upsertWooGiftCardPurchase: vi.fn(),
-}))
+const mocks = vi.hoisted(() => {
+  class WooPurchaseBusyError extends Error {}
+  return {
+    venueFromApiKey: vi.fn(),
+    upsertWooGiftCardPurchase: vi.fn(),
+    WooPurchaseBusyError,
+  }
+})
 
 vi.mock('@/lib/public-api', () => ({ venueFromApiKey: mocks.venueFromApiKey }))
 vi.mock('@/lib/gift-card-woo-purchases.server', () => ({
   upsertWooGiftCardPurchase: mocks.upsertWooGiftCardPurchase,
+  WooPurchaseBusyError: mocks.WooPurchaseBusyError,
 }))
 
 import { POST } from './route'
@@ -126,10 +131,26 @@ describe('POST /api/public/woocommerce/gift-card-orders', () => {
     expect(mocks.upsertWooGiftCardPurchase).not.toHaveBeenCalled()
   })
 
-  it('caps oversized bodies with 413', async () => {
+  it('caps oversized bodies with 413 (Content-Length header)', async () => {
     const res = await POST(postReq(validPayload, { 'content-length': String(200 * 1024) }))
     expect(res.status).toBe(413)
     expect(mocks.upsertWooGiftCardPurchase).not.toHaveBeenCalled()
+  })
+
+  it('caps oversized bodies with 413 even without a Content-Length header', async () => {
+    const huge = JSON.stringify({ ...validPayload, message: 'x'.repeat(200 * 1024) })
+    const res = await POST(postReq(huge))
+    expect(res.status).toBe(413)
+    expect(mocks.upsertWooGiftCardPurchase).not.toHaveBeenCalled()
+  })
+
+  it('returns 409 when a concurrent ISSUE/cancel claim makes the push retryable', async () => {
+    mocks.upsertWooGiftCardPurchase.mockRejectedValueOnce(
+      new mocks.WooPurchaseBusyError('PURCHASE IS BEING ISSUED — RETRY'),
+    )
+    const res = await POST(postReq(validPayload))
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'PURCHASE IS BEING ISSUED — RETRY' })
   })
 
   it('never leaks internals when the DB write fails', async () => {

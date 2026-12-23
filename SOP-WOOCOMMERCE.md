@@ -72,6 +72,9 @@ REST credentials.
 - **Unlinked category:** no checkout gift-message field, no purchase push, no
   PDF attachment, no admin gift box and no resend. The plugin never guesses by
   SKU or product name.
+- **Dining details / booking widget:** the checkout dining-details fields and
+  booking-only widget (`[hospo_booking]`) are unchanged; note that the app no
+  longer imports those store orders because order sync is retired.
 
 ### 4. WooCommerce gift-card purchases (v0.7.0+)
 
@@ -149,9 +152,6 @@ this repo — after deploying, on WordPress + WooCommerce:
       failure flag appears on the order; reconnect and **RETRY SYNC** clears
       it.
 - [ ] `php -l` every changed PHP file.
-- **Dining details / booking widget:** the checkout dining-details fields and
-  booking-only widget (`[hospo_booking]`) are unchanged; note that the app no
-  longer imports those store orders because order sync is retired.
 
 ### What is retired
 
