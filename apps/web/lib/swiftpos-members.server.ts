@@ -446,7 +446,7 @@ export async function loadGiftCardPosLinkReport(
   }
 }
 
-const GIFT_CARD_MAPPING_SELECT = {
+export const GIFT_CARD_MAPPING_SELECT = {
   swiftPosTypeActive: true,
   swiftPosStatusActive: true,
   swiftPosTypeRemoved: true,

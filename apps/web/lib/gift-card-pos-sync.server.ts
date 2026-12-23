@@ -36,7 +36,13 @@ import {
 } from '@/lib/swiftpos-source.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 import { SWIFTPOS_AUTH_FAILED_MESSAGE, type SwiftPosConnection } from '@/lib/swiftpos-connection'
-import { fetchSwiftPosMembers } from '@/lib/swiftpos-members.server'
+import {
+  GIFT_CARD_MAPPING_SELECT,
+  fetchSwiftPosMembers,
+  giftCardPosLinkMapping,
+} from '@/lib/swiftpos-members.server'
+import { GIFT_CARD_GROUP_SLUG } from '@/lib/customer-groups'
+import { isGiftCardMember } from '@/lib/swiftpos-members'
 import { resolveSwiftPosSalesPullTime } from '@/lib/swiftpos-trading-day'
 import {
   normaliseSwiftPosGiftCardConfig,
@@ -804,37 +810,69 @@ function classifyRows(
   return { events, fetchedRows }
 }
 
-async function loadMemberBalances(
-  context: SyncContext,
-): Promise<{ balances: Record<string, number | null>; warning: string | null }> {
+type LoadMemberScopeResult =
+  | {
+      ok: true
+      balances: Record<string, number | null>
+      /** String(memberNumber) of POS members inside the GIFT CARDS mapping scope. */
+      giftCardMemberNumbers: Set<string>
+      warning: string | null
+    }
+  | { ok: false; failure: SyncFailure }
+
+/**
+ * One cached `GET /api/members` read + the venue's GIFT CARDS `CustomerGroup`
+ * mapping resolves both POS balance snapshots (all members) and the scoped
+ * gift-card member numbers (#603). A member read failure fails closed — the
+ * sync cannot verify membership scope and must not apply unscoped.
+ */
+async function loadMemberScope(context: SyncContext): Promise<LoadMemberScopeResult> {
   try {
-    const read = await fetchSwiftPosMembers({
-      venueId: context.venueId,
-      connection: context.connection,
-      fingerprint: context.fingerprint,
-      force: true,
-    })
+    const [group, read] = await Promise.all([
+      prisma.customerGroup.findFirst({
+        where: {
+          venueId: context.venueId,
+          slug: GIFT_CARD_GROUP_SLUG,
+          deletedAt: null,
+        },
+        select: GIFT_CARD_MAPPING_SELECT,
+      }),
+      fetchSwiftPosMembers({
+        venueId: context.venueId,
+        connection: context.connection,
+        fingerprint: context.fingerprint,
+        force: true,
+      }),
+    ])
+    const mapping = giftCardPosLinkMapping(group)
     const balances: Record<string, number | null> = {}
+    const giftCardMemberNumbers = new Set<string>()
     for (const member of read.members) {
       if (!Number.isFinite(member.memberNumber)) continue
+      const key = String(member.memberNumber)
       const points = member.pointsBalance
-      balances[String(member.memberNumber)] =
+      balances[key] =
         typeof points === 'number' && Number.isFinite(points) ? points : null
+      if (isGiftCardMember(member, mapping)) giftCardMemberNumbers.add(key)
     }
-    const warning = read.fields.pointsBalance === false
-      ? 'POS POINTS BALANCE NOT PROVIDED BY THIS SWIFTDOSNET BUILD — DRIFT NOT CHECKED'
-      : null
-    return { balances, warning }
+    const warning =
+      read.fields.pointsBalance === false
+        ? 'POS POINTS BALANCE NOT PROVIDED BY THIS SWIFTDOSNET BUILD — DRIFT NOT CHECKED'
+        : null
+    return { ok: true, balances, giftCardMemberNumbers, warning }
   } catch (error) {
-    if (isSwiftPosAuthFailure(error)) {
-      return {
-        balances: {},
-        warning: 'POS MEMBERS AUTH FAILED - BALANCE/DRIFT CHECK SKIPPED',
-      }
-    }
+    const authFailed = isSwiftPosAuthFailure(error)
     return {
-      balances: {},
-      warning: 'POS BALANCE UNAVAILABLE — EVENTS APPLIED WITHOUT CONFIRMATION/DRIFT',
+      ok: false,
+      failure: {
+        ok: false,
+        status: 502,
+        state: 'MEMBERS_UNAVAILABLE',
+        error: authFailed
+          ? 'SWIFT POS MEMBERS AUTH FAILED — CANNOT VERIFY GIFT-CARD MEMBERSHIP; NOTHING APPLIED'
+          : 'SWIFT POS MEMBERS UNAVAILABLE — CANNOT VERIFY GIFT-CARD MEMBERSHIP; NOTHING APPLIED',
+        ...(authFailed ? { authFailed: true } : {}),
+      },
     }
   }
 }
@@ -1200,20 +1238,25 @@ function runMeta(streams: { purchase: StreamFetchResult; redemption: StreamFetch
   }
 }
 
+type BuildPlanResult =
+  | {
+      ok: true
+      plan: GiftCardPosPlan
+      fetchedRows: number
+      eventsCount: number
+      duplicates: number
+      membersWarning: string | null
+      cards: LoadedCardsResult
+    }
+  | { ok: false; failure: SyncFailure }
+
 async function buildPlanForContext(input: {
   context: SyncContext
   now: Date
   actor: string | null
   streams: { purchase: StreamFetchResult; redemption: StreamFetchResult }
   window: GiftCardActivityWindow
-}): Promise<{
-  plan: GiftCardPosPlan
-  fetchedRows: number
-  eventsCount: number
-  duplicates: number
-  membersWarning: string | null
-  cards: LoadedCardsResult
-}> {
+}): Promise<BuildPlanResult> {
   const { context, now, streams } = input
   const allRows = [...streams.purchase.rows, ...streams.redemption.rows]
   const classified = classifyRows(allRows, context.config, context.timezone, context.locations)
@@ -1239,18 +1282,28 @@ async function buildPlanForContext(input: {
   const newEvents = events.filter((event) => !existingKeys.has(event.externalKey))
   const duplicates = events.length - newEvents.length
 
-  const [{ balances, warning: membersWarning }, cards] = await Promise.all([
-    loadMemberBalances(context),
+  const [scope, cards] = await Promise.all([
+    loadMemberScope(context),
     loadVenueCards(context.venueId),
   ])
+  if (!scope.ok) return { ok: false, failure: scope.failure }
   const wooOrders = await loadWooOrdersIfNeeded(context.venueId, newEvents)
   const plan = planGiftCardPosEvents(newEvents, cards.cards, {
     now,
     actor: input.actor,
-    memberBalances: balances,
+    memberBalances: scope.balances,
+    giftCardMemberNumbers: scope.giftCardMemberNumbers,
     wooOrders,
   })
-  return { plan, fetchedRows, eventsCount: newEvents.length, duplicates, membersWarning, cards }
+  return {
+    ok: true,
+    plan,
+    fetchedRows,
+    eventsCount: newEvents.length,
+    duplicates,
+    membersWarning: scope.warning,
+    cards,
+  }
 }
 
 function streamFailureOutcome(args: {
@@ -1342,6 +1395,7 @@ export async function previewGiftCardPosSync(input: {
     streams: { purchase, redemption },
     window,
   })
+  if (!built.ok) return built.failure
   const meta = runMeta({ purchase, redemption })
   const warnings = [
     ...(purchaseFilter.warning ? [purchaseFilter.warning] : []),
@@ -1551,6 +1605,56 @@ export async function applyGiftCardPosSync(
       streams: { purchase, redemption },
       window,
     })
+    if (!built.ok) {
+      const failure = built.failure
+      const error = truncateError(failure.error)
+      const finishedAt = new Date()
+      const updated = await prisma.giftCardPosSyncRun.update({
+        where: { id: run.id },
+        data: {
+          status: 'FAILED',
+          finishedAt,
+          durationMs: Math.max(0, Date.now() - startedMs),
+          pages: meta.pages,
+          calls: meta.calls,
+          windowFrom: activityWallClockToUtc(window.initialFrom, context.timezone),
+          windowTo: now,
+          error,
+          summary: JSON.parse(
+            JSON.stringify({
+              unmapped: [],
+              drift: [],
+              warnings: [],
+              duplicates: 0,
+              membersWarning: null,
+              streamErrors: streamErrors.map((e) => e.error),
+              purchasePages: purchase.pages,
+              purchaseCalls: purchase.calls,
+              purchaseCapReached: purchase.pageCapReached,
+              redemptionPages: redemption.pages,
+              redemptionCalls: redemption.calls,
+              redemptionCapReached: redemption.pageCapReached,
+            }),
+          ) as Prisma.InputJsonValue,
+        },
+        select: RUN_SELECT,
+      })
+      await persistState(input.venueId, token, {
+        lastAttemptAt: now,
+        lastStatus: 'FAILED',
+        lastError: error,
+      })
+      return {
+        ok: false,
+        status: failure.status,
+        state: failure.state,
+        error,
+        ...(failure.authFailed ? { authFailed: true } : {}),
+        ...(failure.vendorCode ? { vendorCode: failure.vendorCode } : {}),
+        ...(failure.build ? { build: failure.build } : {}),
+        run: giftCardPosRunView(updated as RunRowLike),
+      }
+    }
     const plan = built.plan
     const pendingIds = new Map<string, string>()
     const historyById = new Map(built.cards.historyById)

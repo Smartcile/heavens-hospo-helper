@@ -1673,7 +1673,7 @@ written to SwiftPOS.
   visible notice and no controls/requests. A saved mapping missing from the
   live list stays editable and removable on a partial/offline lookup.
 
-### Gift-card activity sync — SwiftDOSnet `GET /api/gift-card-activity` (#568 Phase 3, #595)
+### Gift-card activity sync — SwiftDOSnet `GET /api/gift-card-activity` (#568 Phase 3, #595, #603)
 
 SwiftDOSnet#98 (PR #100, commit `7d5dc16`) serves the read-only
 `GET /api/gift-card-activity` feed (contract §5.11). HHH syncs it into the
@@ -1715,6 +1715,17 @@ written to SwiftPOS or WooCommerce — every vendor call is a GET.**
   `swiftPosMemberNumber` link first, else card number); raw tender
   `accountNumber`/`cardPrefix`/`externalId` are supporting evidence only and
   never stored, logged or used to guess a card.
+- **Membership scope (#603):** events only apply when the receipt header
+  `memberNumber` is a mapped POS gift-card member in the GIFT CARDS
+  `CustomerGroup` scope (`swiftPosTypeActive`/`swiftPosTypeRemoved` **and**
+  `swiftPosGroupCode` via `isGiftCardMember`; group `0` = gift-card database,
+  group `1` = RAYC, Event Rooms type 5 etc. are out of scope). Out-of-scope
+  events — legacy/member numbers absent from `/api/members`, other membership
+  types or groups — are planned as `SKIPPED` / `NOT_GIFT_CARD_MEMBER` with
+  `cardNumber: null`: no card create/update (purchase, redemption or reversal),
+  no history, no per-event warning, and they are excluded from the
+  unmapped-finaliser rows. In-scope gift-card members keep the apply rules
+  above.
 - **Apply rules (owner-approved 2026-12-22; POS balance reconciled once at the
   end of a card's new-event batch):** events are applied chronologically to
   the local card snapshot. A sole purchase on a missing or DRAFT card
@@ -1769,9 +1780,13 @@ written to SwiftPOS or WooCommerce — every vendor call is a GET.**
   re-fetches a 48 h overlap `from` window to catch backdated inserts; the
   existing-key pre-filter / unique ledger key dedupes replays. A mid-stream
   failure keeps that stream's last good cursor and marks `PARTIAL` (one
-  stream) / `FAILED` (both). Member balances come from one cached
-  `GET /api/members` read per run; a balance read failure still applies events
-  and skips/flags drift (never fails the run).
+  stream) / `FAILED` (both). Member balances and the gift-card membership scope
+  come from one cached `GET /api/members` read per run plus the GIFT CARDS
+  `CustomerGroup` mapping. If that member read fails or 401s the sync fails
+  closed (`MEMBERS_UNAVAILABLE` — nothing applied, no card/ledger writes and
+  cursors not advanced) because membership scope cannot be verified; a build
+  whose payload omits `pointsBalance` still applies in-scope events with a
+  warning and skips balance/drift checks.
 - **Lock + runs:** `GiftCardPosSyncState` also holds the per-venue claim
   (`runningSince`/`runningToken`/`runningTrigger`; conditional `updateMany`,
   30-minute stale reclaim, released in `finally`). `GiftCardPosSyncRun`

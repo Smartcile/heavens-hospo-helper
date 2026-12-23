@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => {
       giftCardPosSyncState: { create: fn(), updateMany: fn(), findUnique: fn() },
       giftCardPosSyncRun: { create: fn(), update: fn(), findMany: fn() },
       giftCard: { findMany: fn(), create: fn(), updateMany: fn() },
+      customerGroup: { findFirst: fn() },
       wooOrder: { findMany: fn() },
       $transaction: fn(),
     },
@@ -27,9 +28,13 @@ vi.mock('./swiftpos-source.server', () => ({
 vi.mock('./swiftpos-identity.server', () => ({
   resolveSwiftPosIdentity: mocks.resolveSwiftPosIdentity,
 }))
-vi.mock('./swiftpos-members.server', () => ({
-  fetchSwiftPosMembers: mocks.fetchSwiftPosMembers,
-}))
+vi.mock('./swiftpos-members.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./swiftpos-members.server')>()
+  return {
+    ...actual,
+    fetchSwiftPosMembers: mocks.fetchSwiftPosMembers,
+  }
+})
 vi.mock('./customer-memberships.server', () => ({
   syncGiftCardMembership: mocks.syncGiftCardMembership,
 }))
@@ -42,6 +47,7 @@ import {
   runScheduledGiftCardActivitySync,
 } from './gift-card-pos-sync.server'
 import { normaliseSwiftPosGiftCardConfig } from './swiftpos-gift-cards'
+import { SwiftPosHttpError } from './swiftpos.server'
 
 const CONFIG = normaliseSwiftPosGiftCardConfig({
   enabled: true,
@@ -49,6 +55,34 @@ const CONFIG = normaliseSwiftPosGiftCardConfig({
   redemptionMediaIds: ['30'],
   media: [{ mediaId: '30', mediaName: 'Redemption', fundingSource: 'ON_SITE' }],
 })
+
+const GIFT_CARD_GROUP = {
+  swiftPosTypeActive: 3,
+  swiftPosStatusActive: 1,
+  swiftPosTypeRemoved: 9,
+  swiftPosStatusRemoved: 0,
+  swiftPosGroupCode: 0,
+}
+
+function memberRow(
+  memberNumber: number,
+  pointsBalance: number | null,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    memberNumber,
+    membershipType: 3,
+    membershipTypeDescription: 'GIFT CARDS',
+    membershipGroup: 0,
+    membershipGroupDescription: 'GIFT CARDS',
+    membershipStatus: 1,
+    accountBalance: null,
+    accountTotalSales: null,
+    accountLastSale: null,
+    pointsBalance,
+    ...overrides,
+  }
+}
 
 const NOW = new Date('2026-12-22T00:00:00.000Z') // 2026-12-22 13:00 NZDT
 
@@ -477,8 +511,9 @@ beforeEach(() => {
     message: 'OK',
     canProceed: true,
   })
+  mocks.prisma.customerGroup.findFirst.mockResolvedValue(GIFT_CARD_GROUP)
   mocks.fetchSwiftPosMembers.mockResolvedValue({
-    members: [],
+    members: [memberRow(200, null)],
     fields: { accountBalance: true, pointsBalance: true },
     fetchedAt: Date.now(),
     cached: false,
@@ -584,7 +619,7 @@ describe('applyGiftCardPosSync', () => {
     const state = makeFakeDb()
     await withVenues([venueRow()])
     mocks.fetchSwiftPosMembers.mockResolvedValue({
-      members: [{ memberNumber: 200, pointsBalance: 75 }],
+      members: [memberRow(200, 75)],
       fields: { accountBalance: true, pointsBalance: true },
       fetchedAt: Date.now(),
       cached: false,
@@ -748,7 +783,7 @@ describe('applyGiftCardPosSync', () => {
     })
     await withVenues([venueRow()])
     mocks.fetchSwiftPosMembers.mockResolvedValue({
-      members: [{ memberNumber: 200, pointsBalance: 50 }],
+      members: [memberRow(200, 50)],
       fields: { pointsBalance: true },
       fetchedAt: Date.now(),
       cached: false,
@@ -792,7 +827,7 @@ describe('applyGiftCardPosSync', () => {
     })
     await withVenues([venueRow()])
     mocks.fetchSwiftPosMembers.mockResolvedValue({
-      members: [{ memberNumber: 200, pointsBalance: 50 }],
+      members: [memberRow(200, 50)],
       fields: { pointsBalance: true },
       fetchedAt: Date.now(),
       cached: false,
@@ -975,7 +1010,7 @@ describe('applyGiftCardPosSync', () => {
     })
     await withVenues([venueRow()])
     mocks.fetchSwiftPosMembers.mockResolvedValue({
-      members: [{ memberNumber: 200, pointsBalance: 15 }],
+      members: [memberRow(200, 15)],
       fields: { pointsBalance: true },
       fetchedAt: Date.now(),
       cached: false,
@@ -1039,7 +1074,7 @@ describe('applyGiftCardPosSync', () => {
     })
     await withVenues([venueRow()])
     mocks.fetchSwiftPosMembers.mockResolvedValue({
-      members: [{ memberNumber: 200, pointsBalance: -30 }],
+      members: [memberRow(200, -30)],
       fields: { pointsBalance: true },
       fetchedAt: Date.now(),
       cached: false,
@@ -1063,10 +1098,15 @@ describe('applyGiftCardPosSync', () => {
     expect(outcome.run.summary?.warnings.filter((w) => w.includes('RECONCILED'))).toEqual([])
   })
 
-  it('flags missing POS balance without failing the run or writing drift', async () => {
+  it('applies with a warning when the build omits pointsBalance (membership scope still verified)', async () => {
     const state = makeFakeDb()
     await withVenues([venueRow()])
-    mocks.fetchSwiftPosMembers.mockRejectedValue(new Error('members down'))
+    mocks.fetchSwiftPosMembers.mockResolvedValue({
+      members: [memberRow(200, null)],
+      fields: { accountBalance: true, pointsBalance: false },
+      fetchedAt: Date.now(),
+      cached: false,
+    })
     installVendor(activityHandler({ purchase: [page([vendorRow({ txn: '100', purchase: 40 })])] }))
 
     const outcome = await applyGiftCardPosSync({ venueId: 'v1', trigger: 'MANUAL', now: NOW })
@@ -1074,9 +1114,86 @@ describe('applyGiftCardPosSync', () => {
     if (!outcome.ok) return
     expect(outcome.run.status).toBe('COMPLETE')
     expect(outcome.run.applied).toBe(1)
-    expect(outcome.run.summary?.membersWarning).toContain('POS BALANCE UNAVAILABLE')
+    expect(outcome.run.summary?.membersWarning).toContain('POS POINTS BALANCE NOT PROVIDED')
     expect(outcome.run.summary?.drift).toEqual([])
     expect(state.cards[0].amount).toBe(40)
+  })
+
+  it('fails closed when /api/members is unavailable: nothing applied and cursors unchanged', async () => {
+    const state = makeFakeDb({
+      states: new Map([
+        [
+          'v1',
+          {
+            venueId: 'v1',
+            purchaseCursor: '90',
+            redemptionCursor: '80',
+            lastSuccessAt: new Date('2026-12-21T00:00:00.000Z'),
+            runningSince: null,
+            runningToken: null,
+          },
+        ],
+      ]),
+    })
+    await withVenues([venueRow()])
+    mocks.fetchSwiftPosMembers.mockRejectedValue(new Error('members down'))
+    installVendor(activityHandler({ purchase: [page([vendorRow({ txn: '100', purchase: 40 })])] }))
+
+    const outcome = await applyGiftCardPosSync({ venueId: 'v1', trigger: 'MANUAL', now: NOW })
+    expect(outcome).toMatchObject({
+      ok: false,
+      status: 502,
+      state: 'MEMBERS_UNAVAILABLE',
+    })
+    expect(outcome.ok).toBe(false)
+    if (outcome.ok) return
+    expect(outcome.error).toContain('CANNOT VERIFY GIFT-CARD MEMBERSHIP')
+    expect(outcome.run?.status).toBe('FAILED')
+    expect(state.cards).toHaveLength(0)
+    expect(state.events).toHaveLength(0)
+    expect(state.runs).toHaveLength(1)
+    expect(state.runs[0].status).toBe('FAILED')
+    const syncState = state.states.get('v1')
+    expect(syncState.purchaseCursor).toBe('90')
+    expect(syncState.redemptionCursor).toBe('80')
+    expect(syncState.lastStatus).toBe('FAILED')
+    expect(syncState.runningSince).toBeNull()
+  })
+
+  it('fails closed on a /api/members auth failure without applying', async () => {
+    const state = makeFakeDb()
+    await withVenues([venueRow()])
+    mocks.fetchSwiftPosMembers.mockRejectedValue(new SwiftPosHttpError(401, 'unauthorised'))
+    installVendor(activityHandler({ purchase: [page([vendorRow({ txn: '100', purchase: 40 })])] }))
+
+    const outcome = await applyGiftCardPosSync({ venueId: 'v1', trigger: 'MANUAL', now: NOW })
+    expect(outcome).toMatchObject({
+      ok: false,
+      status: 502,
+      state: 'MEMBERS_UNAVAILABLE',
+      authFailed: true,
+    })
+    expect(state.cards).toHaveLength(0)
+    expect(state.events).toHaveLength(0)
+    expect(state.states.get('v1').purchaseCursor).toBeNull()
+  })
+
+  it('fails closed in PREVIEW when /api/members is unavailable (writes nothing)', async () => {
+    const state = makeFakeDb()
+    await withVenues([venueRow()])
+    mocks.fetchSwiftPosMembers.mockRejectedValue(new Error('members down'))
+    installVendor(activityHandler({ purchase: [page([vendorRow({ txn: '100', purchase: 40 })])] }))
+
+    const outcome = await previewGiftCardPosSync({ venueId: 'v1', now: NOW, actor: 'BEA' })
+    expect(outcome).toMatchObject({
+      ok: false,
+      status: 502,
+      state: 'MEMBERS_UNAVAILABLE',
+    })
+    expect(state.cards).toHaveLength(0)
+    expect(state.events).toHaveLength(0)
+    expect(state.runs).toHaveLength(0)
+    expect(state.states.size).toBe(0)
   })
 
   it('stops at the page cap, persists the cursor and marks the run PARTIAL', async () => {
@@ -1125,7 +1242,7 @@ describe('applyGiftCardPosSync — reviewer fixes (#595)', () => {
     const state = makeFakeDb()
     await withVenues([venueRow()])
     mocks.fetchSwiftPosMembers.mockResolvedValue({
-      members: [{ memberNumber: 200, pointsBalance: 50 }],
+      members: [memberRow(200, 50)],
       fields: { pointsBalance: true },
       fetchedAt: Date.now(),
       cached: false,
@@ -1147,7 +1264,7 @@ describe('applyGiftCardPosSync — reviewer fixes (#595)', () => {
     // Second run: the same purchase is refetched (overlap/cursor replay) plus
     // a genuinely new redemption on that card; POS final balance 40.
     mocks.fetchSwiftPosMembers.mockResolvedValue({
-      members: [{ memberNumber: 200, pointsBalance: 40 }],
+      members: [memberRow(200, 40)],
       fields: { pointsBalance: true },
       fetchedAt: Date.now(),
       cached: false,
@@ -1189,7 +1306,7 @@ describe('applyGiftCardPosSync — reviewer fixes (#595)', () => {
     const state = makeFakeDb()
     await withVenues([venueRow()])
     mocks.fetchSwiftPosMembers.mockResolvedValue({
-      members: [{ memberNumber: 200, pointsBalance: 50 }],
+      members: [memberRow(200, 50)],
       fields: { pointsBalance: true },
       fetchedAt: Date.now(),
       cached: false,
@@ -1204,7 +1321,7 @@ describe('applyGiftCardPosSync — reviewer fixes (#595)', () => {
     expect(first.ok).toBe(true)
 
     mocks.fetchSwiftPosMembers.mockResolvedValue({
-      members: [{ memberNumber: 200, pointsBalance: 70 }],
+      members: [memberRow(200, 70)],
       fields: { pointsBalance: true },
       fetchedAt: Date.now(),
       cached: false,
@@ -1237,7 +1354,7 @@ describe('applyGiftCardPosSync — reviewer fixes (#595)', () => {
     const state = makeFakeDb()
     await withVenues([venueRow()])
     mocks.fetchSwiftPosMembers.mockResolvedValue({
-      members: [{ memberNumber: 200, pointsBalance: 50 }],
+      members: [memberRow(200, 50)],
       fields: { pointsBalance: true },
       fetchedAt: Date.now(),
       cached: false,
@@ -1253,7 +1370,7 @@ describe('applyGiftCardPosSync — reviewer fixes (#595)', () => {
     expect(first.ok).toBe(true)
 
     mocks.fetchSwiftPosMembers.mockResolvedValue({
-      members: [{ memberNumber: 200, pointsBalance: 40 }],
+      members: [memberRow(200, 40)],
       fields: { pointsBalance: true },
       fetchedAt: Date.now(),
       cached: false,
@@ -1289,7 +1406,7 @@ describe('applyGiftCardPosSync — reviewer fixes (#595)', () => {
     const state = makeFakeDb()
     await withVenues([venueRow()])
     mocks.fetchSwiftPosMembers.mockResolvedValue({
-      members: [{ memberNumber: 200, pointsBalance: 50 }],
+      members: [memberRow(200, 50)],
       fields: { pointsBalance: true },
       fetchedAt: Date.now(),
       cached: false,
@@ -1375,7 +1492,7 @@ describe('applyGiftCardPosSync — reviewer fixes (#595)', () => {
     })
     await withVenues([venueRow()])
     mocks.fetchSwiftPosMembers.mockResolvedValue({
-      members: [{ memberNumber: 200, pointsBalance: 80 }],
+      members: [memberRow(200, 80)],
       fields: { pointsBalance: true },
       fetchedAt: Date.now(),
       cached: false,
@@ -1540,6 +1657,161 @@ describe('applyGiftCardPosSync — reviewer fixes (#595)', () => {
     expect(outcome.run.error).toContain('STUCK GIFT-CARD ACTIVITY CURSOR')
     expect(state.states.get('v1').purchaseCursor).toBe('100')
     expect(state.states.get('v1').runningSince).toBeNull()
+  })
+})
+
+describe('applyGiftCardPosSync — membership scope (#603)', () => {
+  function scopeActivity() {
+    return activityHandler({
+      purchase: [
+        page([
+          vendorRow({ txn: '100', member: 200, purchase: 50 }),
+          vendorRow({ txn: '101', member: 3000, purchase: 50 }),
+          vendorRow({ txn: '102', member: 201, purchase: 50 }),
+          vendorRow({ txn: '103', member: 995, purchase: 50 }),
+        ]),
+      ],
+    })
+  }
+
+  async function configureScopedMembers() {
+    mocks.prisma.customerGroup.findFirst.mockResolvedValue(GIFT_CARD_GROUP)
+    mocks.fetchSwiftPosMembers.mockResolvedValue({
+      members: [
+        memberRow(200, 50),
+        memberRow(3000, 50, {
+          membershipType: 5,
+          membershipTypeDescription: 'EVENT ROOMS',
+          membershipGroup: 0,
+        }),
+        memberRow(201, 50, {
+          membershipGroup: 1,
+          membershipGroupDescription: 'RAYC',
+        }),
+      ],
+      fields: { accountBalance: true, pointsBalance: true },
+      fetchedAt: Date.now(),
+      cached: false,
+    })
+  }
+
+  it('only applies activity for mapped gift-card members and skips other types, groups and unknown numbers', async () => {
+    const state = makeFakeDb()
+    await withVenues([venueRow()])
+    await configureScopedMembers()
+    installVendor(scopeActivity())
+
+    const outcome = await applyGiftCardPosSync({
+      venueId: 'v1',
+      trigger: 'MANUAL',
+      now: NOW,
+    })
+    expect(outcome.ok).toBe(true)
+    if (!outcome.ok) return
+    expect(outcome.run).toMatchObject({
+      status: 'COMPLETE',
+      eventsTotal: 4,
+      applied: 1,
+      skipped: 3,
+      conflicts: 0,
+      unmapped: 0,
+    })
+    expect(mocks.prisma.customerGroup.findFirst).toHaveBeenCalledWith({
+      where: { venueId: 'v1', slug: 'gift-cards', deletedAt: null },
+      select: expect.objectContaining({ swiftPosGroupCode: true }),
+    })
+    expect(state.cards.map((card) => card.number)).toEqual(['200'])
+    expect(state.cards[0].history.map((h: any) => h.type)).toEqual(['POS_PURCHASE'])
+    expect(state.events).toHaveLength(4)
+    const byKey = new Map(state.events.map((event: any) => [event.externalKey, event]))
+    expect(byKey.get('purchase:100:1')).toMatchObject({
+      status: 'APPLIED',
+      cardNumber: '200',
+      giftCardId: state.cards[0].id,
+    })
+    for (const key of ['purchase:101:1', 'purchase:102:1', 'purchase:103:1']) {
+      expect(byKey.get(key)).toMatchObject({
+        status: 'SKIPPED',
+        reason: 'NOT_GIFT_CARD_MEMBER',
+        cardNumber: null,
+        giftCardId: null,
+      })
+    }
+  })
+
+  it('previews the same membership-scope skips and writes nothing', async () => {
+    const state = makeFakeDb()
+    await withVenues([venueRow()])
+    await configureScopedMembers()
+    installVendor(scopeActivity())
+
+    const outcome = await previewGiftCardPosSync({ venueId: 'v1', now: NOW, actor: 'BEA' })
+    expect(outcome.ok).toBe(true)
+    if (!outcome.ok) return
+    expect(outcome.preview.fetch).toMatchObject({
+      eventsTotal: 4,
+      applied: 1,
+      skipped: 3,
+      conflicts: 0,
+      unmapped: 0,
+    })
+    const applied = outcome.preview.sample.filter((sample) => sample.status === 'APPLIED')
+    expect(applied).toHaveLength(1)
+    expect(applied[0]).toMatchObject({ cardNumber: '200' })
+    const skipped = outcome.preview.sample.filter((sample) => sample.status === 'SKIPPED')
+    expect(skipped).toHaveLength(3)
+    expect(
+      skipped.every(
+        (sample) => sample.reason === 'NOT_GIFT_CARD_MEMBER' && sample.cardNumber === null,
+      ),
+    ).toBe(true)
+    expect(state.events).toHaveLength(0)
+    expect(state.cards).toHaveLength(0)
+    expect(state.runs).toHaveLength(0)
+    expect(state.states.size).toBe(0)
+  })
+
+  it('uses type-only scope when the GIFT CARDS mapping has no group code', async () => {
+    const state = makeFakeDb()
+    await withVenues([venueRow()])
+    mocks.prisma.customerGroup.findFirst.mockResolvedValue({
+      ...GIFT_CARD_GROUP,
+      swiftPosGroupCode: null,
+    })
+    mocks.fetchSwiftPosMembers.mockResolvedValue({
+      members: [
+        memberRow(200, 50, { membershipGroup: 1, membershipGroupDescription: 'RAYC' }),
+        memberRow(3000, 50, { membershipType: 5, membershipGroup: 0 }),
+      ],
+      fields: { accountBalance: true, pointsBalance: true },
+      fetchedAt: Date.now(),
+      cached: false,
+    })
+    installVendor(
+      activityHandler({
+        purchase: [
+          page([
+            vendorRow({ txn: '100', member: 200, purchase: 50 }),
+            vendorRow({ txn: '101', member: 3000, purchase: 50 }),
+          ]),
+        ],
+      }),
+    )
+
+    const outcome = await applyGiftCardPosSync({
+      venueId: 'v1',
+      trigger: 'MANUAL',
+      now: NOW,
+    })
+    expect(outcome.ok).toBe(true)
+    if (!outcome.ok) return
+    expect(outcome.run).toMatchObject({ applied: 1, skipped: 1, conflicts: 0 })
+    expect(state.cards.map((card) => card.number)).toEqual(['200'])
+    expect(state.events.find((event: any) => event.externalKey === 'purchase:101:1')).toMatchObject({
+      status: 'SKIPPED',
+      reason: 'NOT_GIFT_CARD_MEMBER',
+      giftCardId: null,
+    })
   })
 })
 
