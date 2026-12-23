@@ -67,9 +67,10 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     )
   }
 
-  // Cards linked to a live WooCommerce purchase: SwiftPOS controls the credit
-  // (Q1=B). Contact fields and notes stay editable, and VOID is allowed, but
-  // amount/status edits are blocked until the purchase is voided.
+  // Cards linked to any WooCommerce purchase row stay locked for their whole
+  // life (SwiftPOS controls the credit, Q1=B). Contact fields and notes stay
+  // editable and an explicit VOID remains allowed, but amount/status edits are
+  // blocked — including after the purchase/card is VOIDED or CANCELLED.
   const wooPurchase = await prisma.giftCardWooPurchase.findFirst({
     where: { venueId: scoped.venueId, giftCardId: card.id, deletedAt: null },
     select: { id: true, status: true },

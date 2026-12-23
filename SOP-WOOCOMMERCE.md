@@ -81,6 +81,14 @@ REST credentials.
 Gift-card orders push **directly from the plugin to the app** with the venue
 API key — no WooCommerce REST keys, no CONNECT, no webhooks.
 
+> **PDF resolution + legacy orders:** the public endpoint
+> (`/api/public/orders/[wooOrderId]/gift-card-pdf`) resolves a
+> `GiftCardWooPurchase` row **first**, and only falls back to a legacy
+> `WooOrder` link when no purchase row exists for that store order id. A
+> legacy order pushed after upgrade is therefore governed by its purchase row
+> (404 while PENDING/CANCELLED/VOIDED) even if an older card still points at
+> its `WooOrder` link.
+
 1. The plugin schedules a background push (~5 s, never blocks checkout) when
    an order is created, paid, changes status or is refunded, **only** when the
    order contains a gift-card line from the linked category and the category

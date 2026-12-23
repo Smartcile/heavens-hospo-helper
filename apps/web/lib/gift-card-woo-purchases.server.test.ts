@@ -36,10 +36,12 @@ vi.mock('./customer-memberships.server', () => ({
 
 import {
   enrichCardsWithWooState,
+  isWooPurchaseClaimStale,
   issueWooGiftCardPurchase,
   upsertWooGiftCardPurchase,
   voidWooGiftCardPurchase,
   WooPurchaseBusyError,
+  WOO_PURCHASE_ISSUE_CLAIM_TIMEOUT_MS,
 } from './gift-card-woo-purchases.server'
 
 const payload = (overrides: Partial<GiftCardWooOrderPayload> = {}): GiftCardWooOrderPayload => ({
@@ -372,15 +374,44 @@ describe('upsertWooGiftCardPurchase', () => {
   })
 
   it('throws a busy error instead of clobbering a PENDING row claimed by ISSUE', async () => {
+    const claimedAt = new Date('2026-12-23T01:00:00.000Z')
     setExisting({
       status: 'PENDING',
       paid: true,
-      issuedAt: new Date('2026-12-23T01:00:00.000Z'),
+      issuedAt: claimedAt,
     })
     await expect(
-      upsertWooGiftCardPurchase('v1', payload({ status: 'cancelled', refundedTotal: 100 })),
+      upsertWooGiftCardPurchase(
+        'v1',
+        payload({ status: 'cancelled', refundedTotal: 100 }),
+        new Date('2026-12-23T01:02:00.000Z'),
+      ),
     ).rejects.toBeInstanceOf(WooPurchaseBusyError)
     expect(mocks.prisma.giftCardWooPurchase.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('releases a stale abandoned ISSUE claim then applies a refund/cancel push', async () => {
+    const staleClaimAt = new Date('2026-12-23T01:00:00.000Z')
+    setExisting({ status: 'PENDING', paid: false, issuedAt: staleClaimAt })
+    const result = await upsertWooGiftCardPurchase(
+      'v1',
+      payload({ status: 'cancelled', refundedTotal: 100 }),
+      new Date('2026-12-23T01:10:00.000Z'),
+    )
+    expect(result.outcome).toBe('CANCELLED')
+    expect(mocks.prisma.giftCardWooPurchase.updateMany).toHaveBeenCalledTimes(2)
+    const release = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[0][0]
+    expect(release.where).toMatchObject({
+      status: 'PENDING',
+      paid: false,
+      giftCardId: null,
+      issuedAt: staleClaimAt,
+    })
+    expect(release.data).toEqual({ issuedAt: null })
+    const cancel = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[1][0]
+    expect(cancel.data).toMatchObject({ status: 'CANCELLED' })
+    expect(cancel.where).toMatchObject({ issuedAt: null })
+    expect(storeRow?.status).toBe('CANCELLED')
   })
 
   it('treats VOIDED as terminal (no writes on a late push)', async () => {
@@ -563,6 +594,73 @@ describe('issueWooGiftCardPurchase', () => {
     )
     expect(mocks.syncGiftCardMembership).toHaveBeenCalledWith('c1')
   })
+
+  it('releases the claim and voids the minted card when the link phase throws', async () => {
+    setExisting({ status: 'PENDING', paid: true, issuedAt: null })
+    let writeCalls = 0
+    mocks.prisma.giftCardWooPurchase.updateMany.mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => {
+        writeCalls += 1
+        if (writeCalls === 1) {
+          // Claim succeeds.
+          storeRow = { ...storeRow!, ...data }
+          return { count: 1 }
+        }
+        if (writeCalls === 2) {
+          // Link phase throws (e.g. transient DB failure).
+          throw new Error('db down during link')
+        }
+        storeRow = { ...storeRow!, ...data }
+        return { count: 1 }
+      },
+    )
+    mocks.prisma.giftCard.findFirst.mockResolvedValue(cardRow())
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const result = await issueWooGiftCardPurchase('v1', 'p1')
+    expect(result.status).toBe(500)
+    expect(result.body.error).toContain('ISSUE FAILED AFTER CARD MINTED')
+    expect(writeCalls).toBe(3) // claim, throwing link, release claim
+    const release = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[2][0]
+    expect(release.data).toEqual({ issuedAt: null })
+    expect(storeRow).toMatchObject({ status: 'PENDING', issuedAt: null, giftCardId: null })
+    expect(mocks.prisma.giftCard.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'c1', status: { in: ['ISSUED', 'SENT'] } }),
+        data: expect.objectContaining({ status: 'VOIDED' }),
+      }),
+    )
+    expect(mocks.syncGiftCardMembership).toHaveBeenCalledWith('c1')
+    spy.mockRestore()
+  })
+
+  it('reclaims a stale abandoned claim for ISSUE (release/reclaim instead of wedging)', async () => {
+    const staleClaimAt = new Date('2026-12-23T01:00:00.000Z')
+    setExisting({ status: 'PENDING', paid: true, issuedAt: staleClaimAt })
+    const result = await issueWooGiftCardPurchase('v1', 'p1', {
+      now: new Date('2026-12-23T01:10:00.000Z'),
+    })
+    expect(result.status).toBe(200)
+    const claim = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[0][0]
+    expect(claim.where).toMatchObject({ status: 'PENDING', paid: true, issuedAt: staleClaimAt })
+    expect(claim.data.issuedAt).toBeInstanceOf(Date)
+    expect(claim.data.issuedAt).not.toEqual(staleClaimAt)
+    expect(mocks.issuePremade).toHaveBeenCalledTimes(1)
+    expect(storeRow).toMatchObject({ status: 'ISSUED', giftCardId: 'c1' })
+  })
+
+  it('keeps a fresh in-flight claim busy (no reclaim, no draft consumed)', async () => {
+    const claimedAt = new Date('2026-12-23T01:00:00.000Z')
+    setExisting({ status: 'PENDING', paid: true, issuedAt: claimedAt })
+    const result = await issueWooGiftCardPurchase('v1', 'p1', {
+      now: new Date('2026-12-23T01:02:00.000Z'),
+    })
+    expect(result.status).toBe(409)
+    expect(result.body.error).toContain('PURCHASE IS BEING ISSUED — RETRY')
+    expect(mocks.prisma.giftCardWooPurchase.findFirst).toHaveBeenCalledTimes(2)
+    expect(mocks.prisma.giftCardWooPurchase.updateMany).not.toHaveBeenCalled()
+    expect(mocks.issuePremade).not.toHaveBeenCalled()
+  })
 })
 
 describe('voidWooGiftCardPurchase', () => {
@@ -649,16 +747,59 @@ describe('voidWooGiftCardPurchase', () => {
     expect(storeRow?.status).toBe('VOIDED')
   })
 
-  it('refuses to cancel a PENDING purchase claimed by an in-flight ISSUE', async () => {
+  it('refuses to cancel a PENDING purchase with a fresh in-flight ISSUE claim', async () => {
+    const claimedAt = new Date('2026-12-23T01:00:00.000Z')
     setExisting({
       status: 'PENDING',
       paid: true,
-      issuedAt: new Date('2026-12-23T01:00:00.000Z'),
+      issuedAt: claimedAt,
     })
-    const res = await voidWooGiftCardPurchase('v1', 'p1')
+    const res = await voidWooGiftCardPurchase('v1', 'p1', {
+      now: new Date('2026-12-23T01:02:00.000Z'),
+    })
     expect(res.status).toBe(409)
     expect(res.body.error).toContain('PURCHASE IS BEING ISSUED')
     expect(mocks.prisma.giftCardWooPurchase.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('cancels a PENDING purchase after releasing a stale abandoned ISSUE claim', async () => {
+    const staleClaimAt = new Date('2026-12-23T01:00:00.000Z')
+    setExisting({ status: 'PENDING', paid: false, issuedAt: staleClaimAt })
+    const res = await voidWooGiftCardPurchase('v1', 'p1', {
+      now: new Date('2026-12-23T01:10:00.000Z'),
+    })
+    expect(res.status).toBe(200)
+    expect(res.body.purchase).toMatchObject({ status: 'CANCELLED' })
+    expect(mocks.prisma.giftCardWooPurchase.updateMany).toHaveBeenCalledTimes(2)
+    const release = mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[0][0]
+    expect(release.where).toMatchObject({ status: 'PENDING', issuedAt: staleClaimAt })
+    expect(release.data).toEqual({ issuedAt: null })
+    expect(mocks.prisma.giftCardWooPurchase.updateMany.mock.calls[1][0].data).toMatchObject({
+      status: 'CANCELLED',
+    })
+    expect(storeRow?.status).toBe('CANCELLED')
+  })
+})
+
+describe('isWooPurchaseClaimStale', () => {
+  it('treats claims older than the named timeout as stale, recent/absent as live', () => {
+    const now = new Date('2026-12-23T02:00:00.000Z')
+    expect(isWooPurchaseClaimStale(null, now)).toBe(false)
+    expect(isWooPurchaseClaimStale(undefined, now)).toBe(false)
+    expect(
+      isWooPurchaseClaimStale(
+        new Date(now.getTime() - WOO_PURCHASE_ISSUE_CLAIM_TIMEOUT_MS),
+        now,
+      ),
+    ).toBe(false)
+    expect(
+      isWooPurchaseClaimStale(
+        new Date(now.getTime() - WOO_PURCHASE_ISSUE_CLAIM_TIMEOUT_MS - 1),
+        now,
+      ),
+    ).toBe(true)
+    expect(isWooPurchaseClaimStale('not-a-date', now)).toBe(true)
+    expect(WOO_PURCHASE_ISSUE_CLAIM_TIMEOUT_MS).toBe(5 * 60 * 1000)
   })
 })
 

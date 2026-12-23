@@ -120,8 +120,8 @@ describe('GET /api/public/orders/[wooOrderId]/gift-card-pdf', () => {
     expect(Buffer.from(await res.arrayBuffer()).toString()).toContain('%PDF')
   })
 
-  it.each(['REDEEMED', 'EXPIRED'])(
-    'never rewrites a %s card to SENT or repairs its status',
+  it.each(['SENT', 'REDEEMED', 'EXPIRED'])(
+    'never rewrites a %s card to SENT or repairs its status (persists pdfPath only)',
     async (status) => {
       mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue({
         id: 'p1',
@@ -139,6 +139,15 @@ describe('GET /api/public/orders/[wooOrderId]/gift-card-pdf', () => {
           ([call]) => call?.data?.status === 'ISSUED',
         ),
       ).toBe(false)
+      // The generated path is persisted without changing the status.
+      expect(
+        mocks.prisma.giftCard.updateMany.mock.calls.some(
+          ([call]) =>
+            call?.data?.pdfPath === '/tmp/generated.pdf' &&
+            call?.data?.status === undefined &&
+            call?.where?.status === status,
+        ),
+      ).toBe(true)
       // The SENT transition is guarded to DRAFT/ISSUED only.
       const sent = mocks.prisma.giftCard.updateMany.mock.calls.find(
         ([call]) => call?.data?.status === 'SENT',

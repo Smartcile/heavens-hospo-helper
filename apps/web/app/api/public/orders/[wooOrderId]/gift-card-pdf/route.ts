@@ -75,7 +75,7 @@ export async function GET(req: NextRequest, { params }: { params: { wooOrderId: 
     let pdfPath = card.pdfPath
     if (!pdfPath || !existsSync(pdfPath)) {
       pdfPath = await issueGiftCardPdf(card)
-      // Lazy repair is only allowed for DRAFT / ISSUED cards; never rewrite
+      // Lazy repair changes status only for DRAFT / ISSUED cards; never rewrite
       // SENT / REDEEMED / EXPIRED cards from the email-attachment fetch.
       if (card.status === 'DRAFT' || card.status === 'ISSUED') {
         await prisma.giftCard.updateMany({
@@ -87,8 +87,31 @@ export async function GET(req: NextRequest, { params }: { params: { wooOrderId: 
           },
           data: { pdfPath, status: 'ISSUED', issuedAt: card.issuedAt ?? now },
         })
-        card.pdfPath = pdfPath
+      } else if (card.status === 'SENT') {
+        // Persist the regenerated file path only (no status/issuedAt change)
+        // so subsequent fetches reuse the file instead of regenerating it.
+        await prisma.giftCard.updateMany({
+          where: {
+            id: card.id,
+            venueId: venue.id,
+            deletedAt: null,
+            status: 'SENT',
+          },
+          data: { pdfPath },
+        })
+      } else if (card.status === 'REDEEMED' || card.status === 'EXPIRED') {
+        // Keep the generated file path without touching the terminal status.
+        await prisma.giftCard.updateMany({
+          where: {
+            id: card.id,
+            venueId: venue.id,
+            deletedAt: null,
+            status: card.status,
+          },
+          data: { pdfPath },
+        })
       }
+      card.pdfPath = pdfPath
     }
   }
 

@@ -379,11 +379,6 @@ function GiftCardWooPurchasesPanelForVenue({
                     LINKED CARD MISSING OR DELETED
                   </span>
                 )}
-                {row.status === 'ISSUED' && !state?.blocked && row.card && (
-                  <span className="font-mono text-2xs uppercase text-grey-light">
-                    CARD VOIDED
-                  </span>
-                )}
               </div>
             </Panel>
           )

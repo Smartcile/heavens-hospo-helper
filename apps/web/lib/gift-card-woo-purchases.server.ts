@@ -4,10 +4,11 @@
 // Public push (idempotent upsert / refund-cancel), admin issue/void helpers,
 // and card enrichment with the derived Woo/SwiftPOS credit state. All balance
 // authority stays with SwiftPOS: issuing creates the card and its PDF with the
-// expected face value, but HHH blocks redeem/reset/replace/amount/status edits
-// until an admin voids the purchase, and the existing SwiftPOS activity sync
-// (untouched) records the POS snapshot that flips the derived state to
-// SWIFT_POS_CONFIRMED.
+// expected face value, and HHH actions (redeem/reset/replace/amount/status)
+// stay locked for any card linked to a purchase row — for the card's whole
+// life, including VOIDED/CANCELLED purchases (only explicit VOID/delete stays
+// available). The existing SwiftPOS activity sync (untouched) records the POS
+// snapshot that flips the derived state to SWIFT_POS_CONFIRMED.
 //
 // Every purchase transition is a conditional `updateMany` against the exact
 // state read (status + paid + giftCardId + issuedAt), so stale pushes/voids
@@ -48,6 +49,25 @@ export class WooPurchaseBusyError extends Error {
     super(message)
     this.name = 'WooPurchaseBusyError'
   }
+}
+
+/**
+ * A PENDING purchase's `issuedAt` marks an in-flight ISSUE claim. Claims older
+ * than this threshold are considered abandoned (process crash / unexpected
+ * failure) and may be released/reclaimed/cancelled instead of blocking forever.
+ * Five minutes is comfortably longer than PDF generation takes.
+ */
+export const WOO_PURCHASE_ISSUE_CLAIM_TIMEOUT_MS = 5 * 60 * 1000
+
+/** True when a PENDING purchase's ISSUE claim timestamp is stale/abandoned. */
+export function isWooPurchaseClaimStale(
+  issuedAt: Date | string | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (!issuedAt) return false
+  const claimedAt = issuedAt instanceof Date ? issuedAt : new Date(issuedAt)
+  if (Number.isNaN(claimedAt.getTime())) return true
+  return now.getTime() - claimedAt.getTime() > WOO_PURCHASE_ISSUE_CLAIM_TIMEOUT_MS
 }
 
 export type GiftCardWooUpsertOutcome =
@@ -92,6 +112,43 @@ async function releaseIssueClaim(
     })
   } catch {
     // Best-effort release; the claim still prevents a duplicate issue.
+  }
+}
+
+/**
+ * Defensive compensation after the claim was held: void a just-minted card so
+ * it cannot float unlinked/spendable. Best-effort (never throws); any failure
+ * is logged and the card remains inspectable/voidable in admin.
+ */
+async function compensateIssuedCard(
+  venueId: string,
+  issued: { id: string },
+  at: Date,
+  reason: string,
+): Promise<void> {
+  try {
+    const card = await prisma.giftCard.findFirst({
+      where: { id: issued.id, venueId, deletedAt: null },
+    })
+    if (!card) return
+    const history = appendHistoryEvent(
+      card.history as unknown as GiftCardHistoryEvent[],
+      'STATUS',
+      `ISSUED → VOIDED — ISSUE COMPENSATION — ${reason}`,
+      at,
+    )
+    await prisma.giftCard.updateMany({
+      where: {
+        id: card.id,
+        venueId,
+        deletedAt: null,
+        status: { in: ['ISSUED', 'SENT'] },
+      },
+      data: { status: 'VOIDED', history: jsonValue(history) },
+    })
+    await syncGiftCardMemberBestEffort(card.id)
+  } catch (error) {
+    console.error('Woo issue compensation failed (non-blocking):', error)
   }
 }
 
@@ -174,11 +231,33 @@ export async function upsertWooGiftCardPurchase(
     }
 
     // ISSUE holds a claim by temporarily stamping `issuedAt` on the PENDING
-    // row. Never transition a claimed row out from under it — re-read so a
-    // completed ISSUE is seen as ISSUED (and a refund then voids the card).
+    // row. Never transition a live claimed row out from under it — re-read so
+    // a completed ISSUE is seen as ISSUED and a stale/abandoned claim can be
+    // released and then transitioned normally.
     if (existing.status === 'PENDING' && existing.issuedAt && !existing.giftCardId) {
-      if (attempt < 2) continue
-      throw new WooPurchaseBusyError('PURCHASE IS BEING ISSUED — RETRY')
+      if (!isWooPurchaseClaimStale(existing.issuedAt, now)) {
+        if (attempt < 2) continue
+        throw new WooPurchaseBusyError('PURCHASE IS BEING ISSUED — RETRY')
+      }
+      const released = await prisma.giftCardWooPurchase.updateMany({
+        where: {
+          id: existing.id,
+          venueId,
+          status: 'PENDING',
+          deletedAt: null,
+          paid: existing.paid,
+          giftCardId: null,
+          issuedAt: existing.issuedAt,
+        },
+        data: { issuedAt: null },
+      })
+      if (released.count === 1) {
+        existing.issuedAt = null
+      } else if (attempt < 2) {
+        continue
+      } else {
+        throw new WooPurchaseBusyError('PURCHASE IS BEING ISSUED — RETRY')
+      }
     }
 
     // Conditional guard: every transition must match the exact state read.
@@ -363,12 +442,16 @@ export interface WooIssueResult {
  * The PENDING row is claimed FIRST (`issuedAt = claimAt`, conditional on
  * PENDING + paid + no link), so only one request can consume a draft and a
  * refund/cancel that won before the claim leaves the purchase cancelled with
- * no number consumed. The claim is released if `issuePremade` fails.
+ * no number consumed. Any failure after the claim (issuePremade or link) is
+ * caught, releases the claim and voids any card already minted. A claim older
+ * than `WOO_PURCHASE_ISSUE_CLAIM_TIMEOUT_MS` is abandoned and may be reclaimed.
  */
 export async function issueWooGiftCardPurchase(
   venueId: string,
   purchaseId: string,
+  opts: { now?: Date } = {},
 ): Promise<WooIssueResult> {
+  const clock = opts.now ?? new Date()
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const purchase = await prisma.giftCardWooPurchase.findFirst({
       where: { id: purchaseId, venueId, deletedAt: null },
@@ -409,13 +492,19 @@ export async function issueWooGiftCardPurchase(
     }
 
     if (purchase.issuedAt) {
-      // Another issue request holds the claim; re-read once to pick up a
-      // completed ISSUE, otherwise ask the caller to retry.
-      if (attempt === 0) continue
-      return { status: 409, body: { error: 'PURCHASE IS BEING ISSUED — RETRY' } }
+      // Another issue request holds a live claim; re-read once to pick up a
+      // completed ISSUE, otherwise ask the caller to retry. A stale claim is
+      // treated as abandoned and reclaimed below.
+      if (!isWooPurchaseClaimStale(purchase.issuedAt, clock)) {
+        if (attempt === 0) continue
+        return { status: 409, body: { error: 'PURCHASE IS BEING ISSUED — RETRY' } }
+      }
     }
 
     const claimAt = new Date()
+    const claimGuard = purchase.issuedAt
+      ? { issuedAt: purchase.issuedAt }
+      : { issuedAt: null }
     const claimed = await prisma.giftCardWooPurchase.updateMany({
       where: {
         id: purchase.id,
@@ -424,7 +513,7 @@ export async function issueWooGiftCardPurchase(
         paid: true,
         deletedAt: null,
         giftCardId: null,
-        issuedAt: null,
+        ...claimGuard,
       },
       data: { issuedAt: claimAt },
     })
@@ -437,7 +526,8 @@ export async function issueWooGiftCardPurchase(
     }
 
     const orderRef = purchaseOrderRef(purchase)
-    let issued: { id: string; number: string; amount: number; status: string }
+    let issued: { id: string; number: string; amount: number; status: string } | null = null
+    let linkedCard = false
     try {
       issued = await issuePremade(venueId, {
         amount,
@@ -446,83 +536,78 @@ export async function issueWooGiftCardPurchase(
         message: purchase.message,
         notes: `WOOCOMMERCE ORDER ${orderRef}`,
       })
+
+      const issuedAt = new Date()
+      const linked = await prisma.giftCardWooPurchase.updateMany({
+        where: {
+          id: purchase.id,
+          venueId,
+          status: 'PENDING',
+          paid: true,
+          deletedAt: null,
+          giftCardId: null,
+          issuedAt: claimAt,
+        },
+        data: { status: 'ISSUED', giftCardId: issued.id, issuedAt },
+      })
+      if (linked.count !== 1) {
+        // Defensive compensation (should not happen while the claim holds):
+        // release the claim and void the just-minted card so it cannot float
+        // unlinked/spendable.
+        await releaseIssueClaim(venueId, purchase.id, claimAt)
+        await compensateIssuedCard(venueId, issued, issuedAt, 'PURCHASE CHANGED WHILE ISSUING')
+        return {
+          status: 409,
+          body: { error: 'PURCHASE CHANGED WHILE ISSUING — CARD VOIDED; REFRESH AND TRY AGAIN' },
+        }
+      }
+      linkedCard = true
+
+      try {
+        await logGiftCardEvent(
+          issued.id,
+          'ISSUED',
+          `ISSUED FROM WOO PURCHASE — ORDER ${orderRef} — EXPECTED $${amount.toFixed(2)} — AWAITING SWIFT POS CREDIT — LOAD/REDEEM IN SWIFT POS`,
+        )
+      } catch (error) {
+        console.error('gift card issue history log failed (non-blocking):', error)
+      }
+
+      const [card, fresh] = await Promise.all([
+        prisma.giftCard.findFirst({ where: { id: issued.id, venueId, deletedAt: null } }),
+        prisma.giftCardWooPurchase.findFirst({ where: { id: purchase.id, venueId, deletedAt: null } }),
+      ])
+      return {
+        status: 200,
+        body: {
+          purchase: fresh ? summarizeGiftCardWooPurchase(fresh) : null,
+          card,
+        },
+      }
     } catch (error) {
+      // Any error after the claim (issuePremade, link update, reload) must
+      // release the claim and void a card already minted by issuePremade
+      // unless the link already succeeded (then the card stays issued).
       await releaseIssueClaim(venueId, purchase.id, claimAt)
+      if (issued && !linkedCard) {
+        await compensateIssuedCard(venueId, issued, new Date(), 'ISSUE FAILED AFTER CARD MINTED')
+        console.error('Woo gift-card issue failed after minting:', error)
+        return {
+          status: 500,
+          body: { error: 'ISSUE FAILED AFTER CARD MINTED — CARD VOIDED; REFRESH AND TRY AGAIN' },
+        }
+      }
+      if (linkedCard) {
+        console.error('Woo gift-card issued but reload failed:', error)
+        return {
+          status: 500,
+          body: { error: 'CARD ISSUED — REFRESH THE PURCHASE LIST' },
+        }
+      }
       return {
         status: 400,
         body: { error: (error as Error).message || 'ISSUE FAILED' },
       }
-    }
-
-    const issuedAt = new Date()
-    const linked = await prisma.giftCardWooPurchase.updateMany({
-      where: {
-        id: purchase.id,
-        venueId,
-        status: 'PENDING',
-        paid: true,
-        deletedAt: null,
-        giftCardId: null,
-        issuedAt: claimAt,
-      },
-      data: { status: 'ISSUED', giftCardId: issued.id, issuedAt },
-    })
-    if (linked.count !== 1) {
-      // Defensive compensation (should not happen while the claim holds):
-      // release the claim and void the just-minted card so it cannot float
-      // unlinked/spendable.
-      await releaseIssueClaim(venueId, purchase.id, claimAt)
-      try {
-        const card = await prisma.giftCard.findFirst({
-          where: { id: issued.id, venueId, deletedAt: null },
-        })
-        if (card) {
-          const history = appendHistoryEvent(
-            card.history as unknown as GiftCardHistoryEvent[],
-            'STATUS',
-            'ISSUED → VOIDED — ISSUE COMPENSATION — PURCHASE CHANGED WHILE ISSUING',
-            issuedAt,
-          )
-          await prisma.giftCard.updateMany({
-            where: {
-              id: card.id,
-              venueId,
-              deletedAt: null,
-              status: { in: ['ISSUED', 'SENT'] },
-            },
-            data: { status: 'VOIDED', history: jsonValue(history) },
-          })
-          await syncGiftCardMemberBestEffort(card.id)
-        }
-      } catch (error) {
-        console.error('Woo issue compensation failed (non-blocking):', error)
-      }
-      return {
-        status: 409,
-        body: { error: 'PURCHASE CHANGED WHILE ISSUING — CARD VOIDED; REFRESH AND TRY AGAIN' },
-      }
-    }
-
-    try {
-      await logGiftCardEvent(
-        issued.id,
-        'ISSUED',
-        `ISSUED FROM WOO PURCHASE — ORDER ${orderRef} — EXPECTED $${amount.toFixed(2)} — AWAITING SWIFT POS CREDIT — LOAD/REDEEM IN SWIFT POS`,
-      )
-    } catch (error) {
-      console.error('gift card issue history log failed (non-blocking):', error)
-    }
-
-    const [card, fresh] = await Promise.all([
-      prisma.giftCard.findFirst({ where: { id: issued.id, venueId, deletedAt: null } }),
-      prisma.giftCardWooPurchase.findFirst({ where: { id: purchase.id, venueId, deletedAt: null } }),
-    ])
-    return {
-      status: 200,
-      body: {
-        purchase: fresh ? summarizeGiftCardWooPurchase(fresh) : null,
-        card,
-      },
     }
   }
   return {
@@ -541,8 +626,9 @@ export async function issueWooGiftCardPurchase(
 export async function voidWooGiftCardPurchase(
   venueId: string,
   purchaseId: string,
-  opts: { actorName?: string | null } = {},
+  opts: { actorName?: string | null; now?: Date } = {},
 ): Promise<WooIssueResult> {
+  const clock = opts.now ?? new Date()
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const purchase = await prisma.giftCardWooPurchase.findFirst({
       where: { id: purchaseId, venueId, deletedAt: null },
@@ -564,12 +650,32 @@ export async function voidWooGiftCardPurchase(
       return { status: 409, body: { error: 'PURCHASE IS CANCELLED — NOTHING TO VOID' } }
     }
 
-    const now = new Date()
+    const now = clock
     if (purchase.status === 'PENDING') {
       if (purchase.issuedAt) {
-        // ISSUE claim in progress — re-read; never cancel out from under it.
-        if (attempt < 2) continue
-        return { status: 409, body: { error: 'PURCHASE IS BEING ISSUED — RETRY' } }
+        // A live ISSUE claim blocks cancel (re-read first in case ISSUE just
+        // finished). A stale/abandoned claim is released and the cancel
+        // proceeds; a live claim still returns 409 busy.
+        if (!isWooPurchaseClaimStale(purchase.issuedAt, clock)) {
+          if (attempt < 2) continue
+          return { status: 409, body: { error: 'PURCHASE IS BEING ISSUED — RETRY' } }
+        }
+        const released = await prisma.giftCardWooPurchase.updateMany({
+          where: {
+            id: purchase.id,
+            venueId,
+            status: 'PENDING',
+            deletedAt: null,
+            paid: purchase.paid,
+            giftCardId: null,
+            issuedAt: purchase.issuedAt,
+          },
+          data: { issuedAt: null },
+        })
+        if (released.count !== 1) {
+          if (attempt < 2) continue
+          return { status: 409, body: { error: 'PURCHASE IS BEING ISSUED — RETRY' } }
+        }
       }
       const res = await prisma.giftCardWooPurchase.updateMany({
         where: {
