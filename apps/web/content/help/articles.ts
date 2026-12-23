@@ -1017,9 +1017,9 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
     sortOrder: 420,
     bodyHtml: [
       '<h2>Gift Cards area: guides and Swift POS</h2>',
-      '<p>Open <strong>Performance - Gift Cards</strong> (<strong>/admin/gift-cards</strong>) for the gift-card list and the helper panels below it. Nothing in these panels writes to SwiftPOS.</p>',
+      '<p>Open <strong>Performance - Gift Cards</strong> (<strong>/admin/gift-cards</strong>) for the gift-card list and the remaining balance on each card row (the face value is shown beside it when redeemed). The top <strong>GIFT CARD GUIDES</strong>, <strong>SWIFT POS LINK</strong> and <strong>SWIFT POS RECONCILE</strong> buttons open those helper panels as popups, and <strong>GIFT CARD SETTINGS</strong> jumps to Settings - SWIFT POS. Nothing in these panels writes to SwiftPOS.</p>',
       '<h3>Attach guides to the Gift Cards area</h3>',
-      '<p>The <strong>GIFT CARD GUIDES</strong> panel shows the venue playbook guides attached to this page. You can attach several guides.</p>',
+      '<p>The <strong>GIFT CARD GUIDES</strong> popup shows the venue playbook guides attached to this page. You can attach several guides.</p>',
       '<ul>',
       '<li>Click <strong>+ ATTACH GUIDE</strong>, pick a guide from this venue and click <strong>ATTACH</strong>.</li>',
       '<li>Click <strong>OPEN</strong> on an attached guide to read it in the guide popup.</li>',
