@@ -2,11 +2,12 @@
 /**
  * Attaches gift card PDFs to WooCommerce order emails.
  *
- * When an order contains a product from the venue's GIFT CARDS category
- * (the category id is served by /api/public/config), the app auto-creates
- * and auto-issues the gift card on sync. This class fetches the generated
- * PDF(s) from the app and attaches them to the order emails — the customer
- * emails AND the admin new-order email.
+ * The venue links its WooCommerce GIFT CARDS category in the app
+ * (/admin/gift-cards → WOOCOMMERCE) and the category id is served by
+ * /api/public/config. When an order contains a product from that category,
+ * the staff-issued gift card PDF is fetched from the app and attached to the
+ * order emails — the customer emails AND the admin new-order email. With no
+ * category linked the plugin does no gift-card work at all.
  *
  * A fetch failure never blocks the email: it logs and sends without the
  * attachment, and a later email (completed order, invoice…) retries.
@@ -27,11 +28,10 @@ class Hospo_Ops_Gift_Cards {
 
 	/**
 	 * Backoff (seconds) between fetch attempts. The store's email usually
-	 * fires before or around the app's webhook — these delays ride out the
-	 * race (the app pulls the paid order and mints the card within seconds of
-	 * the webhook), and the app generates the PDF lazily when asked. Sleeps
-	 * only happen while the fetch is failing, so a successful first fetch
-	 * never delays the email.
+	 * fires around the staff-issued card; these delays ride out any brief
+	 * delay before the app has the card/PDF (the app generates the PDF lazily
+	 * when asked). Sleeps only happen while the fetch is failing, so a
+	 * successful first fetch never delays the email.
 	 */
 	const RETRY_DELAYS = array( 0, 2, 10, 30 );
 

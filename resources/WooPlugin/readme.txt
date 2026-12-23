@@ -4,7 +4,7 @@ Tags: woocommerce, booking, reservations, restaurant
 Requires at least: 6.0
 Tested up to: 6.6
 Requires PHP: 7.4
-Stable tag: 0.5.0
+Stable tag: 0.6.0
 License: GPL-2.0-or-later
 
 Dated ordering + table bookings for WooCommerce, driven by your HOSPO OPS venue.
@@ -25,13 +25,17 @@ Gutenberg block — all placeable anywhere in Divi.
 The app is the single source of truth: services, days, times, and cover
 capacities are all configured in HOSPO OPS and served to the plugin
 automatically. There is nothing to configure here beyond the app URL and
-API key.
+API key (generated in the app at **Settings → GENERAL → EXTERNAL API**).
 
-**One-click WooCommerce pairing:** click **CONNECT TO HOSPO OPS** and the
-plugin creates its own Read/Write REST API key, sends it to the app, and
-registers the order/product webhooks with the app's webhook secret — no
-copy/pasting consumer keys or hand-creating webhooks. Re-connecting rotates
-the key and secret; DISCONNECT revokes them.
+**Gift cards:** link the store's GIFT CARDS category in the app at **Gift
+Cards → WOOCOMMERCE** (category id + name). Products in that category get the
+optional gift-card message field at checkout and the gift-card PDF issued in
+the app is attached to order emails. With no category linked, the plugin does
+no gift-card work at all.
+
+The old two-way product/order sync and **one-click CONNECT/webhook pairing**
+were retired — the plugin never creates WooCommerce REST API keys or webhooks,
+and nothing is pulled from or pushed to the store.
 
 == Installation ==
 
@@ -39,17 +43,20 @@ the key and secret; DISCONNECT revokes them.
    upload via Plugins → Add New).
 2. Activate the plugin.
 3. Open **HOSPO OPS** in the admin menu.
-4. Enter your app URL and the API key from the app (Settings → WOOCOMMERCE →
+4. Enter your app URL and the API key from the app (Settings → GENERAL →
    EXTERNAL API).
 5. Click **TEST CONNECTION** — you should see your venue and its services.
-6. Click **CONNECT TO HOSPO OPS** — the REST API key and webhooks are
-   created and registered automatically.
+6. For gift cards, link the store's GIFT CARDS category in the app at
+   **Gift Cards → WOOCOMMERCE** (category id + name). Without a linked
+   category, gift-card checkout messages and order-email PDFs are off.
 
 == Usage ==
 
 **Checkout:** the "Dining details" section appears on the WooCommerce
 checkout page automatically once the app is connected and has active
-services.
+services. When the venue has linked a gift-card category, a cart containing a
+product from that category shows the optional **Gift card message** field and
+paid order emails attach the gift-card PDF issued in the app.
 
 **Booking-only widget:** drop the `[hospo_booking]` shortcode into any
 page (Divi Text/Code module, Theme Builder, etc.), or use the "HOSPO OPS
@@ -69,6 +76,16 @@ details to the order, and the booking-only widget creates free
 reservations in the app.
 
 == Changelog ==
+
+= 0.6.0 =
+* Removed the retired one-click CONNECT / DISCONNECT pairing and webhook
+  setup (those app routes were removed in HOSPO OPS #60).
+* Settings now point to **Settings → GENERAL → EXTERNAL API** for the venue
+  API key; the connection test also shows the linked gift-card category.
+* Gift-card checkout message and order-email PDF behaviour uses the gift-card
+  category linked in the app at **Gift Cards → WOOCOMMERCE** (served by
+  `/api/public/config`); with no category linked there is no gift-card
+  behaviour.
 
 = 0.5.0 =
 * One-click pairing: CONNECT creates a Read/Write WooCommerce REST API key,

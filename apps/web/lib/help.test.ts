@@ -112,6 +112,8 @@ describe('content pack', () => {
     const article = HELP_ARTICLES.find((a) => a.slug === 'gift-cards-admin')
     expect(article?.audience).toBe('ADMIN')
     expect(article?.bodyHtml).toContain('GIFT CARD GUIDES')
+    expect(article?.bodyHtml).toContain('WOOCOMMERCE')
+    expect(article?.bodyHtml).toContain('SAVE LINK')
     expect(article?.bodyHtml).toContain('IMPORT FINALISER NAMES')
     expect(article?.bodyHtml).toContain('SAVED (NOT IN SWIFTPOS LIST)')
     expect(article?.bodyHtml).toContain('SWIFT POS MISSING CARDS')
