@@ -53,8 +53,9 @@ describe('parseGiftCardWooOrderPayload', () => {
     })
     expect(payload.paidAt).toBeInstanceOf(Date)
     expect(payload.lines).toHaveLength(2)
-    expect(payload.lines[0]).toMatchObject({ productId: '11', variationId: '12', qty: 1, total: 100 })
+    expect(payload.lines[0]).toMatchObject({ productId: '11', variationId: '12', qty: 1, total: 100, customAmount: null })
     expect(payload.lines[1].variationId).toBeNull()
+    expect(payload.lines[1].customAmount).toBeNull()
   })
 
   it('accepts a string order id and string order number', () => {
@@ -72,6 +73,50 @@ describe('parseGiftCardWooOrderPayload', () => {
 
   it('sums mixed lines into one expected card amount', () => {
     expect(giftCardWooExpectedAmount([{ total: 50 }, { total: 25.55 }, { total: 0.45 }])).toBe(76)
+  })
+
+  it('parses an explicit custom amount per line (bounded) and keeps fixed lines null (#610)', () => {
+    const payload = parse({
+      lines: [
+        { name: 'Gift Card', qty: 1, total: 50, customAmount: 50 },
+        { name: 'Gift Card $100', qty: 1, total: 100 },
+        { name: 'Gift Card 2x $30', qty: 2, total: 60, customAmount: 30.004 },
+      ],
+    })
+    expect(payload.lines[0]).toMatchObject({ total: 50, customAmount: 50 })
+    expect(payload.lines[1]).toMatchObject({ total: 100, customAmount: null })
+    expect(payload.lines[2]).toMatchObject({ qty: 2, total: 60, customAmount: 30 })
+  })
+
+  it('sums a mixed fixed + custom-amount cart into one card', () => {
+    const payload = parse({
+      lines: [
+        { name: 'Gift Card $100', qty: 1, total: 100 },
+        { name: 'Custom Gift Card', qty: 1, total: 75, customAmount: 75 },
+      ],
+    })
+    expect(payload.expectedAmount).toBe(175)
+  })
+
+  it('rejects invalid custom amounts (zero, negative, non-finite, non-numeric, over the cap)', () => {
+    const badValues: unknown[] = [
+      0,
+      -10,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      '50',
+      true,
+      10000.01,
+    ]
+    for (const customAmount of badValues) {
+      expect(
+        parseGiftCardWooOrderPayload({
+          ...baseOrder,
+          lines: [{ name: 'Custom Gift Card', qty: 1, total: 50, customAmount }],
+        }).ok,
+      ).toBe(false)
+    }
+    expect(parse({ lines: [{ name: 'Custom Gift Card', qty: 1, total: 50, customAmount: 10000 }] }).lines[0].customAmount).toBe(10000)
   })
 
   it('rejects a non-object body, invalid order ids and missing status', () => {
@@ -262,7 +307,7 @@ describe('planGiftCardWooTransition', () => {
         paid: false,
         paidAt: null,
         lines: [
-          { productId: null, variationId: null, name: 'Gift Card', sku: null, qty: 1, unitPrice: 50, total: 50 },
+          { productId: null, variationId: null, name: 'Gift Card', sku: null, qty: 1, unitPrice: 50, total: 50, customAmount: null },
         ],
       }),
       now,

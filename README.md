@@ -1829,7 +1829,7 @@ credentials, creates webhooks, auto-seats store orders or pushes menu changes
 back to WooCommerce. The dormant `lib/woo-*` helpers and historical `WooOrder`
 rows remain for a future re-integration only.
 
-What still works with the WordPress plugin (`resources/WooPlugin`, v0.7.0+):
+What still works with the WordPress plugin (`resources/WooPlugin`, v0.8.0+):
 
 - **Gift-card category link** — `/admin/gift-cards` has a **WOOCOMMERCE** popup
   (top button, lazy-mounted like the other gift-card popups) to edit the
@@ -1873,6 +1873,21 @@ What still works with the WordPress plugin (`resources/WooPlugin`, v0.7.0+):
   `/api/public/orders/[wooOrderId]/gift-card-pdf` resolves purchase → linked
   card (404 while pending; legacy `WooOrder` fallback). Deploy: additive
   `prisma db push` only, no backfill.
+- **Custom-amount gift cards (#610, phase 3 of #605)** — a product in the
+  linked GIFT CARDS category can enable **Custom amount gift card** with
+  min/max/step in the plugin's product data panel (fixed denominations stay as
+  the variable product). Classic/Divi checkout shows a number field per
+  custom-amount line (`_hospo_custom_amount[<cart key>]`); the Blocks/Store API
+  checkout renders an additional amount field (`hospo-ops/gift-card-amount`)
+  backed by the `hospo-ops-custom-amount` Store API extension update callback.
+  The plugin validates blank/min/max/step server-side (and client-side), sets
+  the WooCommerce line price to the entered amount itself (never trusts a
+  posted price), stores `_hospo_gift_card_amount` on the order item and pushes
+  `customAmount` on the line snapshot. The app's strict payload parser
+  (`lib/gift-card-woo-purchases.ts`) validates `customAmount` as a bounded
+  positive amount and keeps it in the line snapshot (no new columns); the
+  expected card value remains the summed line totals (GST/tax included as the
+  order total), and mixed fixed + custom lines still combine into one card.
 - **Checkout + email PDFs** — the plugin reads `/api/public/config`. With a
   linked category, gift-card products show the optional gift-message field at
   checkout and the app-issued gift card PDF is attached to paid order emails

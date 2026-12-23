@@ -19,6 +19,8 @@
 
 	function dateKey(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
 
+	function money(v) { return '$' + Number(v).toFixed(2); }
+
 	function api(action, params) {
 		var url = new URL(window.HospoOps.ajaxUrl);
 		url.searchParams.set('action', action);
@@ -244,9 +246,105 @@
 		return true;
 	}
 
+	function setCustomAmountError(input, message) {
+		var wrap = input.closest('[data-hospo-custom-amount-wrap]') || input.parentNode;
+		var el = wrap ? wrap.querySelector('[data-hospo-custom-amount-error]') : null;
+		input.setCustomValidity(message || '');
+		if (el) {
+			el.textContent = message || '';
+			el.hidden = !message;
+		}
+		if (message) input.classList.add('is-invalid');
+		else input.classList.remove('is-invalid');
+	}
+
+	function validateCustomAmount(input) {
+		var min = parseFloat(input.getAttribute('data-min'));
+		var max = parseFloat(input.getAttribute('data-max'));
+		var step = parseFloat(input.getAttribute('data-step'));
+		var label = input.getAttribute('data-label') || 'gift card';
+		var raw = String(input.value == null ? '' : input.value).trim();
+		if (raw === '') return 'Please enter a gift card amount for ' + label + '.';
+		if (!/^\d+(\.\d{1,2})?$/.test(raw)) return 'Gift card amount for ' + label + ' must be a dollar amount (e.g. 50 or 50.00).';
+		var amount = Math.round(parseFloat(raw) * 100) / 100;
+		if (!(amount >= min) || amount > max) return 'Gift card amount for ' + label + ' must be between ' + money(min) + ' and ' + money(max) + '.';
+		if (step > 0) {
+			var steps = (amount - min) / step;
+			if (Math.abs(steps - Math.round(steps)) > 0.000001) {
+				return 'Gift card amount for ' + label + ' must be in steps of ' + money(step) + ' from ' + money(min) + '.';
+			}
+		}
+		return '';
+	}
+
+	function wireCustomAmountFields(root) {
+		var inputs = root.querySelectorAll('[data-hospo-custom-amount]');
+		if (!inputs.length) return;
+		var timer = null;
+		function refresh() {
+			if (window.jQuery) window.jQuery(document.body).trigger('update_checkout');
+		}
+		Array.prototype.forEach.call(inputs, function (input) {
+			input.addEventListener('input', function () {
+				var msg = validateCustomAmount(input);
+				setCustomAmountError(input, msg);
+				if (!msg) {
+					clearTimeout(timer);
+					timer = setTimeout(refresh, 500);
+				}
+			});
+			input.addEventListener('change', function () {
+				var msg = validateCustomAmount(input);
+				setCustomAmountError(input, msg);
+				if (!msg) {
+					clearTimeout(timer);
+					refresh();
+				}
+			});
+			input.addEventListener('blur', function () {
+				setCustomAmountError(input, validateCustomAmount(input));
+			});
+		});
+	}
+
+	// Classic checkout submits via the form (Woo AJAX/Divi shortcode): stop
+	// an invalid custom amount before any submit handler runs.
+	document.addEventListener('submit', function (event) {
+		var form = event.target;
+		if (!form || !form.querySelectorAll || !form.matches || !form.matches('form.checkout')) return;
+		var inputs = form.querySelectorAll('[data-hospo-custom-amount]');
+		if (!inputs.length) return;
+		var firstInvalid = null;
+		Array.prototype.forEach.call(inputs, function (input) {
+			var msg = validateCustomAmount(input);
+			setCustomAmountError(input, msg);
+			if (msg && !firstInvalid) firstInvalid = input;
+		});
+		if (firstInvalid) {
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			firstInvalid.focus();
+		}
+	}, true);
+
+	function ensureCheckoutRelocated(root) {
+		if (!root.hasAttribute('data-hospo-relocate')) return;
+		if (!relocateIntoForm(root)) {
+			var tries = 0;
+			var timer = setInterval(function () {
+				if (relocateIntoForm(root) || ++tries > 20) clearInterval(timer);
+			}, 250);
+		}
+	}
+
 	function wireCheckout(root) {
+		// Custom-amount gift cards work on both gift-card-only carts and
+		// dining carts (and the Divi module must relocate so the fields post).
+		ensureCheckoutRelocated(root);
+		wireCustomAmountFields(root);
+
 		// Gift-card-only carts render the message field without any booking
-		// controls — nothing to wire (a plain named textarea posts itself).
+		// controls — nothing else to wire (named fields post themselves).
 		if (root.hasAttribute('data-hospo-gift-only')) return;
 
 		var servicesEl = root.querySelector('[data-hospo-services]');
@@ -269,15 +367,6 @@
 		}
 		if (window.jQuery) {
 			window.jQuery(document.body).on('updated_checkout', function () { syncHidden(); });
-		}
-
-		// Relocate now, and keep trying — the form may render after us (Divi 5
-		// async/lazy layouts, or the module placed before the checkout module).
-		if (!relocateIntoForm(root)) {
-			var tries = 0;
-			var timer = setInterval(function () {
-				if (relocateIntoForm(root) || ++tries > 20) clearInterval(timer);
-			}, 250);
 		}
 
 		function syncHidden() {

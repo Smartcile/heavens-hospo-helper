@@ -113,14 +113,23 @@ class Hospo_Ops_Gift_Cards {
 			$product = $item->get_product();
 			$sku = $product && method_exists( $product, 'get_sku' ) ? (string) $product->get_sku() : '';
 			$name = function_exists( 'mb_substr' ) ? mb_substr( (string) $item->get_name(), 0, 200 ) : substr( (string) $item->get_name(), 0, 200 );
+			$custom_raw = $item->get_meta( '_hospo_gift_card_amount' );
+			$custom_amount = null;
+			if ( '' !== $custom_raw && null !== $custom_raw && is_numeric( $custom_raw ) ) {
+				$custom_amount = round( (float) $custom_raw, 2 );
+				if ( $custom_amount <= 0 ) {
+					$custom_amount = null;
+				}
+			}
 			$lines[] = array(
-				'productId'   => (string) $item->get_product_id(),
-				'variationId' => $item->get_variation_id() ? (string) $item->get_variation_id() : null,
-				'name'        => $name,
-				'sku'         => $sku !== '' ? (string) $sku : null,
-				'qty'         => $qty,
-				'unitPrice'   => round( $total / $qty, 2 ),
-				'total'       => $total,
+				'productId'    => (string) $item->get_product_id(),
+				'variationId'  => $item->get_variation_id() ? (string) $item->get_variation_id() : null,
+				'name'         => $name,
+				'sku'          => $sku !== '' ? (string) $sku : null,
+				'qty'          => $qty,
+				'unitPrice'    => round( $total / $qty, 2 ),
+				'total'        => $total,
+				'customAmount' => $custom_amount,
 			);
 		}
 		if ( empty( $lines ) ) {

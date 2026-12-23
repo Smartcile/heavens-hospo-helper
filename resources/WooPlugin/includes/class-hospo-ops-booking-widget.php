@@ -101,8 +101,9 @@ class Hospo_Ops_Booking_Widget {
 			'hospo-ops',
 			'HospoOps',
 			array(
-				'ajaxUrl' => admin_url( 'admin-ajax.php' ),
-				'nonce'   => wp_create_nonce( self::NONCE_ACTION ),
+				'ajaxUrl'      => admin_url( 'admin-ajax.php' ),
+				'nonce'        => wp_create_nonce( self::NONCE_ACTION ),
+				'customAmount' => Hospo_Ops_Custom_Amount::script_data(),
 			)
 		);
 	}

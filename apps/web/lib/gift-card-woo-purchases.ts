@@ -38,6 +38,13 @@ export interface GiftCardWooLine {
   qty: number
   unitPrice: number
   total: number
+  /**
+   * The customer-entered custom amount for a custom-amount gift-card line
+   * (#610), or null for a fixed denomination / variable-priced product. The
+   * line `total` is what the customer actually paid (incl. store tax rules);
+   * the explicit amount is kept in the line snapshot for audit/admin display.
+   */
+  customAmount: number | null
 }
 
 export interface GiftCardWooOrderPayload {
@@ -230,6 +237,21 @@ export function parseGiftCardWooOrderPayload(raw: unknown): GiftCardWooParseResu
       unitPrice = roundMoney(lineTotal / qty)
     }
 
+    // Explicit customer-entered custom amount (#610): optional per line and
+    // bounded like a card amount. Never required to equal the line total
+    // (store tax settings may add tax on top of the entered amount).
+    let customAmount: number | null = null
+    if (entry.customAmount !== undefined && entry.customAmount !== null) {
+      const parsedCustom = finiteNumber(entry.customAmount)
+      if (parsedCustom === null || parsedCustom <= 0 || parsedCustom > MAX_GIFT_CARD_AMOUNT) {
+        return {
+          ok: false,
+          error: `${label} CUSTOM AMOUNT MUST BE A POSITIVE NUMBER UP TO $${MAX_GIFT_CARD_AMOUNT}`,
+        }
+      }
+      customAmount = roundMoney(parsedCustom)
+    }
+
     lines.push({
       productId: productId.value,
       variationId: variationId.value,
@@ -238,6 +260,7 @@ export function parseGiftCardWooOrderPayload(raw: unknown): GiftCardWooParseResu
       qty,
       unitPrice,
       total: roundMoney(lineTotal),
+      customAmount,
     })
   }
 

@@ -57,7 +57,7 @@ const payload = (overrides: Partial<GiftCardWooOrderPayload> = {}): GiftCardWooO
   total: 100,
   refundedTotal: 0,
   lines: [
-    { productId: '11', variationId: null, name: 'Gift Card $100', sku: 'GIFT-100', qty: 1, unitPrice: 100, total: 100 },
+    { productId: '11', variationId: null, name: 'Gift Card $100', sku: 'GIFT-100', qty: 1, unitPrice: 100, total: 100, customAmount: null },
   ],
   expectedAmount: 100,
   ...overrides,

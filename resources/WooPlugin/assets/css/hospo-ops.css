@@ -330,3 +330,21 @@
 .hospo-ops-hidden-field {
 	display: none !important;
 }
+
+/* ── Custom-amount gift cards (#610) ── */
+
+.hospo-ops-custom-amount-field input[type="number"] {
+	max-width: 220px;
+}
+
+.hospo-ops-custom-amount-field .hospo-ops-error {
+	font-size: 12px;
+	color: #d93025;
+	margin: 0;
+}
+
+.hospo-ops-block-field-error {
+	font-size: 12px;
+	color: #d93025;
+	margin: 4px 0 0;
+}

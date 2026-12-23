@@ -202,7 +202,214 @@
 		refreshAll();
 	}
 
+	// ── Custom-amount gift cards (#610) ──────────────────────────────────
+
+	var customState = { input: null, timer: null, lastSent: null, pending: null, bypass: false, observer: null };
+
+	function customRules() {
+		var c = window.HospoOps && window.HospoOps.customAmount;
+		return c && c.enabled ? c : null;
+	}
+
+	function findCustomAmountInput() {
+		return findField('gift-card-amount') || document.querySelector('[data-hospo-custom-amount]');
+	}
+
+	function customValidate(input, rules) {
+		var min = parseFloat(rules.min);
+		var max = parseFloat(rules.max);
+		var step = parseFloat(rules.step);
+		var label = rules.label || 'gift card';
+		var raw = String(input.value == null ? '' : input.value).trim();
+		if (raw === '') return 'Please enter a gift card amount for ' + label + '.';
+		if (!/^\d+(\.\d{1,2})?$/.test(raw)) return 'Gift card amount for ' + label + ' must be a dollar amount (e.g. 50 or 50.00).';
+		var amount = Math.round(parseFloat(raw) * 100) / 100;
+		var money = function (v) { return '$' + Number(v).toFixed(2); };
+		if (!(amount >= min) || amount > max) return 'Gift card amount for ' + label + ' must be between ' + money(min) + ' and ' + money(max) + '.';
+		if (step > 0) {
+			var steps = (amount - min) / step;
+			if (Math.abs(steps - Math.round(steps)) > 0.000001) {
+				return 'Gift card amount for ' + label + ' must be in steps of ' + money(step) + ' from ' + money(min) + '.';
+			}
+		}
+		return '';
+	}
+
+	function showCustomAmountError(input, message) {
+		input.setCustomValidity(message || '');
+		var err = document.querySelector('[data-hospo-custom-amount-error]');
+		if (!err) {
+			err = document.createElement('div');
+			err.className = 'hospo-ops-block-field-error';
+			err.setAttribute('data-hospo-custom-amount-error', '');
+			var wrap = input.closest('.wc-block-components-text-input') || input.parentNode;
+			if (wrap && wrap.parentNode) wrap.parentNode.insertBefore(err, wrap.nextSibling);
+			else if (input.parentNode) input.parentNode.appendChild(err);
+		}
+		err.textContent = message || '';
+		err.hidden = !message;
+		if (message) input.setAttribute('aria-invalid', 'true');
+		else input.removeAttribute('aria-invalid');
+	}
+
+	function hideCustomAmountField(input) {
+		var wrap = input.closest('.wc-block-components-text-input') || input.closest('div') || input;
+		if (wrap && wrap !== document.body) wrap.style.display = 'none';
+	}
+
+	function syncCustomAmount() {
+		var rules = customRules();
+		var input = customState.input;
+		if (!rules || !input) return Promise.resolve(false);
+		var msg = customValidate(input, rules);
+		if (msg) {
+			showCustomAmountError(input, msg);
+			return Promise.resolve(false);
+		}
+		showCustomAmountError(input, '');
+		var value = String(input.value == null ? '' : input.value).trim();
+		if (value === customState.lastSent) return Promise.resolve(true);
+		if (customState.pending) {
+			return customState.pending.then(function (ok) {
+				if (!ok) return false;
+				var latest = customState.input ? String(customState.input.value == null ? '' : customState.input.value).trim() : '';
+				if (latest !== customState.lastSent) return syncCustomAmount();
+				return true;
+			});
+		}
+		var ec = window.wc && window.wc.blocksCheckout && window.wc.blocksCheckout.extensionCartUpdate;
+		if (!ec) {
+			customState.lastSent = value;
+			return Promise.resolve(true);
+		}
+		customState.pending = ec({ namespace: 'hospo-ops-custom-amount', data: { amount: value } })
+			.then(function () {
+				customState.lastSent = value;
+				customState.pending = null;
+				var latest = customState.input ? String(customState.input.value == null ? '' : customState.input.value).trim() : '';
+				if (latest !== value) {
+					clearTimeout(customState.timer);
+					customState.timer = setTimeout(syncCustomAmount, 200);
+				}
+				return true;
+			})
+			.catch(function (err) {
+				customState.pending = null;
+				var m = (err && (err.message || (err.data && err.data.message))) || 'Could not apply the gift card amount — try again.';
+				showCustomAmountError(input, m);
+				var processError = window.wc && window.wc.wcBlocksData && window.wc.wcBlocksData.processErrorResponse;
+				if (processError) {
+					try { processError(err); } catch (e) { /* ignore */ }
+				}
+				return false;
+			});
+		return customState.pending;
+	}
+
+	function bindCustomAmount() {
+		var rules = customRules();
+		var input = findCustomAmountInput();
+		if (!input) return;
+		if (!rules) {
+			hideCustomAmountField(input);
+			return;
+		}
+		if (customState.input === input) return;
+		customState.input = input;
+		customState.lastSent = null;
+		input.addEventListener('input', function () {
+			clearTimeout(customState.timer);
+			customState.timer = setTimeout(syncCustomAmount, 400);
+		});
+		input.addEventListener('change', function () {
+			clearTimeout(customState.timer);
+			syncCustomAmount();
+		});
+		input.addEventListener('blur', function () {
+			clearTimeout(customState.timer);
+			syncCustomAmount();
+		});
+		if (String(input.value == null ? '' : input.value).trim() !== '') syncCustomAmount();
+	}
+
+	function watchCustomAmount() {
+		bindCustomAmount();
+		if (customState.observer) return;
+		var root = document.querySelector('.wc-block-checkout') || document.body;
+		if (!root) return;
+		var scheduled = false;
+		customState.observer = new MutationObserver(function () {
+			if (scheduled) return;
+			scheduled = true;
+			setTimeout(function () {
+				scheduled = false;
+				var current = findCustomAmountInput();
+				if (!current) return;
+				if (!customRules()) {
+					hideCustomAmountField(current);
+					return;
+				}
+				if (current !== customState.input) {
+					customState.input = null;
+					bindCustomAmount();
+				}
+			}, 80);
+		});
+		customState.observer.observe(root, { childList: true, subtree: true });
+	}
+
+	function initCustomAmount() {
+		if (!customRules()) {
+			var field = findCustomAmountInput();
+			if (field) hideCustomAmountField(field);
+		}
+		watchCustomAmount();
+	}
+
+	// Do not let the Checkout block submit before a valid entered amount has
+	// been applied to the cart through the Store API extension callback.
+	document.addEventListener('click', function (event) {
+		var rules = customRules();
+		if (!rules) return;
+		var target = event.target;
+		var btn = target && target.closest ? target.closest('.wc-block-components-checkout-place-order-button') : null;
+		if (!btn) return;
+		if (customState.bypass) {
+			customState.bypass = false;
+			return;
+		}
+		var input = customState.input || findCustomAmountInput();
+		if (!input) return;
+		var msg = customValidate(input, rules);
+		if (msg) {
+			showCustomAmountError(input, msg);
+			event.preventDefault();
+			event.stopPropagation();
+			event.stopImmediatePropagation();
+			return;
+		}
+		var value = String(input.value == null ? '' : input.value).trim();
+		if (value !== customState.lastSent || customState.pending) {
+			event.preventDefault();
+			event.stopPropagation();
+			event.stopImmediatePropagation();
+			syncCustomAmount().then(function (ok) {
+				if (!ok) return;
+				var latest = String(input.value == null ? '' : input.value).trim();
+				if (latest !== customState.lastSent) return;
+				customState.bypass = true;
+				btn.click();
+			});
+		}
+	}, true);
+
 	loadConfig().then(function () {
 		bind();
 	}).catch(function () { /* not configured — fields stay empty */ });
+
+	if (document.readyState === 'loading') {
+		document.addEventListener('DOMContentLoaded', initCustomAmount);
+	} else {
+		initCustomAmount();
+	}
 })();
