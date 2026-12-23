@@ -97,6 +97,27 @@ describe('POST /api/public/woocommerce/gift-card-orders', () => {
     })
   })
 
+  it('carries an explicit custom amount through to the purchase payload (#610)', async () => {
+    const res = await POST(postReq({
+      ...validPayload,
+      lines: [
+        { name: 'Gift Card $100', qty: 1, unitPrice: 100, total: 100 },
+        { name: 'Custom Gift Card', qty: 1, unitPrice: 75, total: 75, customAmount: 75 },
+      ],
+    }))
+    expect(res.status).toBe(200)
+    const [, payload] = mocks.upsertWooGiftCardPurchase.mock.calls[0]
+    expect(payload.expectedAmount).toBe(175)
+    expect(payload.lines[1].customAmount).toBe(75)
+    expect(payload.lines[0].customAmount).toBeNull()
+
+    const bad = await POST(postReq({
+      ...validPayload,
+      lines: [{ name: 'Custom Gift Card', qty: 1, total: 75, customAmount: -5 }],
+    }))
+    expect(bad.status).toBe(422)
+  })
+
   it('is idempotent across duplicate retries (same helper receipt, no errors)', async () => {
     const first = await POST(postReq(validPayload))
     const second = await POST(postReq(validPayload))

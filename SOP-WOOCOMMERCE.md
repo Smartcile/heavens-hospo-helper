@@ -14,7 +14,7 @@
 > Everything below under the **RETIRED** headings is historical reference only —
 > do not follow those steps on current builds.
 
-## Current flow: gift-card-only plugin (v0.7.0+)
+## Current flow: gift-card-only plugin (v0.8.0+)
 
 The WordPress plugin (`resources/WooPlugin`) talks only to the HOSPO OPS app
 with a venue API key. It never writes to the store and holds no WooCommerce
@@ -41,7 +41,7 @@ REST credentials.
 
 ### 2. Configure the WordPress plugin
 
-1. Install/update the plugin from `resources/WooPlugin` (v0.7.0+).
+1. Install/update the plugin from `resources/WooPlugin` (v0.8.0+).
 2. In WordPress Admin open **HOSPO OPS** in the admin menu.
 3. Enter the **HOSPO OPS APP URL** and an **API KEY** generated in HOSPO OPS at
    **Settings → GENERAL → EXTERNAL API** for that venue (named e.g.
@@ -134,10 +134,84 @@ API key — no WooCommerce REST keys, no CONNECT, no webhooks.
    error message on the order, schedules a retry in 15 minutes, and the
    wp-admin order box shows **RETRY SYNC** / **SYNC NOW**. The plugin never
    blocks checkout or order status changes on the app being reachable.
-5. No custom-amount checkout field exists yet (phase 3, #610). Gift-card
-   products are detected by the linked category only.
+5. Gift-card products are detected by the linked category only. Products in
+   that category can optionally offer a **custom amount** (see section 5);
+   everything else in the category keeps its normal fixed price.
+6. **Custom-amount gift cards (#610, plugin v0.8.0+)** are documented in
+   section 5.
 
-**Manual staging checklist (plugin, v0.7.0).** No PHPUnit harness exists in
+### 5. Custom-amount gift cards (v0.8.0+)
+
+A product in the linked GIFT CARDS category can let the customer choose the
+card amount instead of a fixed price. **Fixed denominations stay as the
+variable product**; mixed fixed + custom lines in one order still combine into
+one card as before.
+
+1. **Per-product setting** — open the product in WordPress Admin → **Product
+   data → General** → tick **Custom amount gift card** and set **Minimum
+   amount ($)** / **Maximum amount ($)** / **Amount step ($)** (defaults
+   $10 / $500 / $1; bounded 0.01–10,000, max is raised to min if needed).
+   The setting only takes effect while the product is in the venue's linked
+   GIFT CARDS category — an unlinked category or a non-gift product behaves as
+   a normal WooCommerce product.
+2. **Checkout field**
+   - **Classic / Divi checkout:** the HOSPO OPS checkout section (auto or the
+     Divi module) shows a number field per custom-amount cart line, named
+     `_hospo_custom_amount[<cart item key>]`, prefilled with the product price
+     when that is a valid amount, otherwise the minimum. Set the product's
+     regular price to a sensible in-range value so the cart page also shows a
+     real default. The frontend script validates blank/min/max/step
+     immediately, blocks submit while invalid and triggers `update_checkout`
+     so the order review total updates.
+   - **WooCommerce Blocks / Store API checkout:** an additional checkout field
+     (`hospo-ops/gift-card-amount`, registered in the `order` location; one
+     amount field applied to every custom-amount line in the cart) syncs the
+     cart through the Store API extension update callback
+     (`hospo-ops-custom-amount`) so the block's totals update; the field is
+     hidden when the cart has no custom-amount gift cards.
+     - **Minimum WooCommerce version:** the Blocks custom-amount field uses the
+       additional checkout fields API (`location => 'order'`,
+       `woocommerce_validate_additional_field`) and requires **WooCommerce
+       8.9+** (the Store API update callback/extension field support exists
+       from ~8.6, full validation hooks from 8.7–8.9). On older WooCommerce
+       the Blocks custom-amount field is not registered — **classic/Divi
+       checkout still supports custom amounts**.
+     - **One-field limit on Blocks:** the Blocks checkout exposes a single
+       amount field, so if a cart has more than one custom-amount line the
+       same per-card amount applies to all of them (classic/Divi renders one
+       amount field per custom-amount line). Fixed denominations + one custom
+       line still combine into one card as usual.
+3. **Server-side validation + price** — the posted amount is validated against
+   the product's min/max/step (blank, non-dollar, out-of-range and off-step
+   values are rejected with a checkout error). A posted price is never
+   trusted: the plugin sets the WooCommerce line price to the validated
+   amount itself (`woocommerce_before_calculate_totals`), for classic checkout
+   and the Store API checkout alike. On Blocks/Store API checkout a missing,
+   blank or invalid amount **aborts the request** with a 400 validation error
+   from `woocommerce_store_api_checkout_update_customer_from_request` (on
+   released WooCommerce `validate_cart()` runs before that hook and optional
+   empty fields skip field validation, so the abort is what blocks a direct
+   checkout POST; it also recalculates totals after applying a submitted
+   amount so a tampered POST cannot leave the order priced at a stale amount).
+4. **Order meta + push payload** — the validated amount is saved on the order
+   line as `_hospo_gift_card_amount` and the purchase push line carries
+   `customAmount` alongside the existing line snapshot. The app's strict
+   parser validates `customAmount` as a bounded positive amount (≤ $10,000)
+   and keeps it in the line snapshot (no new database columns); the purchase's
+   expected card value remains the sum of the saved line totals — one card,
+   including mixed fixed + custom lines.
+5. **GST / tax** — the line total saved/pushed is the WooCommerce line total
+   including tax (`get_total() + get_total_tax()`), so the app's expected card
+   value follows the order total as before. If the store's prices are entered
+   tax-exclusive, the customer pays the entered amount plus tax and the card's
+   expected value is that gross line total; with tax-inclusive pricing the
+   card value equals the entered amount.
+6. **Refunds / cancellations** follow the #609 rules unchanged: full
+   refund/cancel before issue cancels the pending purchase (no number
+   consumed), after issue voids the linked card (credit removal is manual in
+   SwiftPOS), and partial refunds only flag the purchase for review.
+
+**Manual staging checklist (plugin, v0.8.0).** No PHPUnit harness exists in
 this repo — after deploying, on WordPress + WooCommerce:
 
 - [ ] Link the GIFT CARDS category in the app; TEST CONNECTION shows it.
@@ -159,6 +233,39 @@ this repo — after deploying, on WordPress + WooCommerce:
 - [ ] Disconnect/block the app URL temporarily → order still places; sync
       failure flag appears on the order; reconnect and **RETRY SYNC** clears
       it.
+- [ ] **Custom amount (classic + Divi):** enable **Custom amount gift card**
+      on a product in the linked GIFT CARDS category (e.g. min $10, max $500,
+      step $5). Add it to the cart → checkout shows the amount field prefilled
+      from the product price/minimum; blank / below-min / above-max / off-step
+      values are blocked client-side and server-side; a valid amount (e.g.
+      $75) updates the order review total and charges exactly that (plus any
+      tax per store settings); the order pushes a purchase with expected
+      amount $75 and `customAmount: 75` on the line; ISSUE creates the $75
+      card/PDF.
+- [ ] **Custom amount (Blocks/Store API):** on the block checkout the
+      additional gift-card amount field appears only for custom-amount carts;
+      entering an amount updates the block totals; blank/invalid values are
+      blocked by the server validation. Delete the custom-amount product from
+      the cart → the field no longer shows and normal checkouts are unaffected.
+- [ ] **Custom amount (Blocks blank/invalid bypass check):** on a custom-amount
+      cart, submit the Store API checkout (`POST /wp-json/wc/store/v1/checkout`
+      with the field empty/omitted, or with a below-min / above-max / off-step
+      value) → the request must be rejected with a 400 error naming the amount
+      problem; no order is created, the regular/product base price is not
+      charged, and no purchase is pushed. A valid value must charge and store
+      that exact amount even if the request's amount differs from a previously
+      synced cart value (totals and line meta agree). Requires WooCommerce 8.9+
+      for the Blocks custom-amount field; on older WooCommerce use classic/Divi
+      (verify the field does not render on Blocks there).
+- [ ] **Mixed fixed + custom cart:** add a fixed gift-card product + a
+      custom-amount product (e.g. $100 + $75) → one purchase, expected amount
+      $175, one card issued for the summed value; `customAmount` is set only on
+      the custom line.
+- [ ] **Unlinked category:** unlink the GIFT CARDS category in the app → the
+      custom-amount product no longer shows an amount field and charges its
+      normal product price (behaves as a plain WooCommerce product).
+- [ ] Refund/cancel a custom-amount order before issue → purchase CANCELLED;
+      refund after issue → card VOIDED; partial refund → warning only.
 - [ ] `php -l` every changed PHP file.
 
 ### What is retired

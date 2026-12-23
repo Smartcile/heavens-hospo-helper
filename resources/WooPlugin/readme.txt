@@ -4,7 +4,7 @@ Tags: woocommerce, booking, reservations, restaurant
 Requires at least: 6.0
 Tested up to: 6.6
 Requires PHP: 7.4
-Stable tag: 0.7.0
+Stable tag: 0.8.0
 License: GPL-2.0-or-later
 
 Dated ordering + table bookings for WooCommerce, driven by your HOSPO OPS venue.
@@ -38,6 +38,14 @@ and awaits SwiftPOS credit until the POS activity sync confirms the balance;
 refunds/cancellations cancel a pending purchase or void the issued card. The
 wp-admin order box shows the sync state with **SYNC NOW** / **RETRY SYNC**.
 With no category linked, the plugin does no gift-card work at all.
+
+**Custom-amount gift cards:** on a product in the linked GIFT CARDS category,
+open **Product data → General** and tick **Custom amount gift card** with a
+minimum, maximum and step. Checkout then collects the amount (classic/Divi
+checkout field or the WooCommerce Blocks checkout field) and the plugin sets
+the WooCommerce line price to the validated amount server-side — fixed
+denominations stay as the variable product. The explicit amount rides the
+pushed purchase line and mixed fixed + custom lines still sum into one card.
 
 The old two-way product/order sync and **one-click CONNECT/webhook pairing**
 were retired — the plugin never creates WooCommerce REST API keys or webhooks,
@@ -85,6 +93,21 @@ details to the order, and the booking-only widget creates free
 reservations in the app.
 
 == Changelog ==
+
+= 0.8.0 =
+* Custom-amount gift cards (#610): per-product **Custom amount gift card**
+  setting with min/max/step on products in the linked GIFT CARDS category.
+* Classic/Divi checkout shows an amount field per custom-amount line; WooCommerce
+  Blocks/Store API checkout shows the additional amount field and updates the
+  cart through the Store API extension callback (requires WooCommerce 8.9+ for
+  the Blocks additional checkout field/validation API; classic/Divi works on
+  older WooCommerce; Blocks has one amount field applied to every custom line).
+* Server-side validation of blank / min / max / step; a missing/blank/invalid
+  Blocks checkout amount aborts the Store API request (400) and submitted
+  totals are recalculated. The plugin sets the
+  WooCommerce line price to the validated amount (never trusts a posted price),
+  stores `_hospo_gift_card_amount` on the order item and pushes `customAmount`
+  on the purchase line. Mixed fixed + custom lines combine into one card.
 
 = 0.7.0 =
 * Gift-card purchase sync: orders containing the linked GIFT CARDS category

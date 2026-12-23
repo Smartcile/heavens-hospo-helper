@@ -97,7 +97,7 @@ class Hospo_Ops_Settings {
 			</form>
 
 			<p class="description" style="max-width: 640px;">
-				Gift cards: link the store's GIFT CARDS category in the app at <strong>Gift Cards &rarr; WOOCOMMERCE</strong> (category id + name). Without a linked category, gift-card checkout messages, purchase sync and order-email PDFs are off. Paid/unpaid/refunded gift-card orders push automatically to the app (Gift Cards &rarr; WOO PURCHASES) in the background; staff issue the card in the app and SwiftPOS controls the credit.
+				Gift cards: link the store's GIFT CARDS category in the app at <strong>Gift Cards &rarr; WOOCOMMERCE</strong> (category id + name). Without a linked category, gift-card checkout messages, purchase sync and order-email PDFs are off. Paid/unpaid/refunded gift-card orders push automatically to the app (Gift Cards &rarr; WOO PURCHASES) in the background; staff issue the card in the app and SwiftPOS controls the credit. Custom-amount gift cards: on a product in the linked category open <strong>Product data &rarr; General</strong> and tick <strong>Custom amount gift card</strong> with min/max/step — checkout then collects the amount and sets the line price to it (fixed denominations stay as the variable product).
 			</p>
 
 			<?php if ( $tested && $tested['ok'] && ! empty( $tested['config'] ) ) : ?>

@@ -163,6 +163,7 @@ class Hospo_Ops_Checkout {
 					<textarea id="hospo_gift_card_message" name="_hospo_gift_card_message" rows="2" maxlength="500" placeholder="A message for the gift card recipient..."></textarea>
 					<p class="hospo-ops-hint">Printed on the gift card PDF that comes with your order email.</p>
 				</div>
+				<?php echo Hospo_Ops_Custom_Amount::render_checkout_fields(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
 			</div>
 			<?php
 			return ob_get_clean();
@@ -199,6 +200,7 @@ class Hospo_Ops_Checkout {
 					<textarea id="hospo_gift_card_message" name="_hospo_gift_card_message" rows="2" maxlength="500" placeholder="A message for the gift card recipient..."></textarea>
 					<p class="hospo-ops-hint">Printed on the gift card PDF that comes with your order email.</p>
 				</div>
+				<?php echo Hospo_Ops_Custom_Amount::render_checkout_fields(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
 			<?php endif; ?>
 
 			<p class="hospo-ops-message" data-hospo-message hidden></p>
