@@ -23,6 +23,7 @@ vi.mock('./customer-memberships.server', () => ({
 const mocks = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
+    giftCardWooPurchase: { findFirst: vi.fn() },
     giftCard: {
       findFirst: vi.fn(),
       findMany: vi.fn(),
@@ -42,6 +43,7 @@ const currentYear = new Date().getUTCFullYear()
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.prisma.venue.findUnique.mockResolvedValue({ timezone: 'UTC' })
+  mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(null)
   mocks.prisma.giftCard.findFirst.mockResolvedValue(null)
   mocks.prisma.giftCard.findMany.mockResolvedValue([])
   mocks.prisma.giftCard.create.mockImplementation(async ({ data }: { data: { number: string } }) => ({

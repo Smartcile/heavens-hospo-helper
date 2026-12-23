@@ -57,6 +57,27 @@ class Hospo_Ops_API {
 	}
 
 	/**
+	 * POST /api/public/woocommerce/gift-card-orders — push a gift-card order
+	 * (paid / unpaid / status change / refund) to the app. Auth: venue API key.
+	 *
+	 * @param array $payload Validated order payload built by Hospo_Ops_Gift_Cards.
+	 * @return array|WP_Error
+	 */
+	public static function push_gift_card_order( $payload ) {
+		$url  = hospo_ops_app_url() . '/api/public/woocommerce/gift-card-orders';
+		$resp = wp_remote_post(
+			$url,
+			array(
+				'headers' => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
+				'timeout' => 15,
+				'body'    => wp_json_encode( $payload ),
+			)
+		);
+
+		return self::decode( $resp, __FUNCTION__ );
+	}
+
+	/**
 	 * GET /api/public/orders/{id}/gift-card-pdf — the venue's gift card
 	 * PDF(s) for a WooCommerce order, saved to a local file.
 	 *

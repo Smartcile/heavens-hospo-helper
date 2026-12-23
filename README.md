@@ -1829,7 +1829,7 @@ credentials, creates webhooks, auto-seats store orders or pushes menu changes
 back to WooCommerce. The dormant `lib/woo-*` helpers and historical `WooOrder`
 rows remain for a future re-integration only.
 
-What still works with the WordPress plugin (`resources/WooPlugin`, v0.6.0+):
+What still works with the WordPress plugin (`resources/WooPlugin`, v0.7.0+):
 
 - **Gift-card category link** — `/admin/gift-cards` has a **WOOCOMMERCE** popup
   (top button, lazy-mounted like the other gift-card popups) to edit the
@@ -1840,12 +1840,45 @@ What still works with the WordPress plugin (`resources/WooPlugin`, v0.6.0+):
   venue-locked, venue-scoped, positive whole-number id, name ≤ 100 chars;
   blank id unlinks and clears the name). `/api/public/config` serves it as
   `giftCardCategoryId` / `giftCardCategoryName`.
+- **WooCommerce purchases → pending issue (#609, phase 2 of #605)** — the
+  plugin pushes gift-card orders directly with the venue API key
+  (`POST /api/public/woocommerce/gift-card-orders`: strict bounded payload
+  validation, idempotent per `(venueId, wooOrderId)`, venue-scoped; nothing
+  written back to Woo). Additive `GiftCardWooPurchase` (`PENDING | ISSUED |
+  CANCELLED | VOIDED`, order refs, paid/paidAt, customer, message, summed
+  amount, line snapshot, refunded total, warning, `giftCardId?`, timestamps;
+  `@@unique([venueId, wooOrderId])`; no `WooOrder` stub and
+  `GiftCard.wooOrderId` untouched). The plugin schedules background pushes on
+  order created/paid/status change/refund (checkout never blocks), retries
+  failures and exposes SYNC NOW / RETRY SYNC on the wp-admin order box.
+  **Gift Cards → WOO PURCHASES** (top button popup; `GET
+  /api/admin/gift-cards/purchases`, `performance.giftcards.view`) lists
+  purchases with **ISSUE** (`POST .../[id]/issue`, `performance.giftcards.issue`,
+  paid only, idempotent; consumes the next premade card with the summed gift
+  amount/customer/message, links it and logs history) and **VOID** (`POST
+  .../[id]/void`, `performance.giftcards.redeem`; manager venue-locked).
+  **SwiftPOS controls the credit (Q1=B):** after ISSUE the card shows the
+  expected face value as `AWAITING SWIFT POS CREDIT` and is not spendable in
+  HHH — redeem/reset/replace and amount/status edits are blocked server-side
+  and hidden in the admin card list/modal and worker app. The existing
+  SwiftPOS activity sync recording `swiftPosBalanceSyncedAt` /
+  `swiftPosPointsBalance` flips the derived state to `SWIFT POS CONFIRMED`
+  (or `EXPECTED $X → SWIFT POS $Y (RECONCILED)` on drift; no new GiftCard
+  columns, no sync-engine edits); never credited stays awaiting until an
+  admin VOID. Refund/cancel before issue cancels the pending purchase; after
+  issue it voids the card (purchase `VOIDED` terminal, history notes SwiftPOS
+  credit removal; `REDEEMED`/`EXPIRED` cards left with a warning; partial
+  refunds only flag review). `/api/admin/gift-cards` exposes the purchase
+  order number (`wooOrderNumber`/`wooPurchase`/`wooCreditState`), and
+  `/api/public/orders/[wooOrderId]/gift-card-pdf` resolves purchase → linked
+  card (404 while pending; legacy `WooOrder` fallback). Deploy: additive
+  `prisma db push` only, no backfill.
 - **Checkout + email PDFs** — the plugin reads `/api/public/config`. With a
   linked category, gift-card products show the optional gift-message field at
   checkout and the app-issued gift card PDF is attached to paid order emails
   (plus the wp-admin order box **VIEW GIFT CARD PDF** / **RESEND GIFT CARD
-  EMAIL**). Unlinked category = no gift-card message, PDF attachment or admin
-  box; the plugin never guesses by SKU.
+  EMAIL**). Unlinked category = no gift-card message, purchase push, PDF
+  attachment or admin box; the plugin never guesses by SKU.
 - **Plugin settings** — enter the app URL + an API key from **Admin → Settings
   → GENERAL → EXTERNAL API** and TEST CONNECTION. CONNECT / DISCONNECT and
   webhook pairing are gone, and the plugin stores no WooCommerce credentials.

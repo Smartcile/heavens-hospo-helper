@@ -13,10 +13,15 @@ import { GiftCardPosMissingPanel } from '@/components/admin/GiftCardPosMissingPa
 import { GiftCardPosSyncPanel } from '@/components/admin/GiftCardPosSyncPanel'
 import { GiftCardGuidesPanel } from '@/components/admin/GiftCardGuidesPanel'
 import { GiftCardWooSettingsPanel } from '@/components/admin/GiftCardWooSettingsPanel'
+import { GiftCardWooPurchasesPanel } from '@/components/admin/GiftCardWooPurchasesPanel'
 import { PrintProfilesPanel } from '@/components/admin/PrintProfilesPanel'
 import { PdfDocumentView } from '@/components/ui/PdfDocumentView'
 import { giftCardCreateYears } from '@/lib/gift-card-numbers'
 import { remainingBalance } from '@/lib/gift-card-redemption'
+import type {
+  GiftCardWooCardState,
+  GiftCardWooPurchaseSummary,
+} from '@/lib/gift-card-woo-purchases'
 
 interface GiftCard {
   id: string
@@ -38,6 +43,9 @@ interface GiftCard {
   swiftPosReconciledAt?: string | null
   swiftPosReconciledSource?: string | null
   createdAt: string
+  // WooCommerce purchase link + derived SwiftPOS credit state (#609).
+  wooPurchase?: GiftCardWooPurchaseSummary | null
+  wooCreditState?: GiftCardWooCardState | null
 }
 
 interface GiftCardMapping {
@@ -65,7 +73,7 @@ const DATA_KEY_OPTIONS = [
 
 const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
 
-type GiftCardPopup = 'guides' | 'link' | 'reconcile' | 'woo'
+type GiftCardPopup = 'guides' | 'link' | 'reconcile' | 'woo' | 'purchases'
 
 const AMOUNT_FORMAT_OPTIONS = [
   { value: '2dp', label: '$50.00' },
@@ -638,6 +646,14 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
           >
             WOOCOMMERCE
           </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setOpenPopup('purchases')}
+            title="OPEN THE WOOCOMMERCE GIFT-CARD PURCHASES (ISSUE / VOID)"
+          >
+            WOO PURCHASES
+          </Button>
           <a
             href={SETTINGS_HREF}
             className="btn btn-sm btn-ghost"
@@ -892,6 +908,11 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
               {cards.map((c) => {
                 const remaining = remainingBalance(c)
                 const hasRedemptions = Number(c.redeemedAmount ?? 0) > 0
+                const wooState = c.wooCreditState ?? null
+                const wooActive =
+                  wooState !== null &&
+                  (wooState.creditState === 'AWAITING_SWIFT_POS_CREDIT' ||
+                    wooState.creditState === 'SWIFT_POS_CONFIRMED')
                 return (
                 <button
                   key={c.id}
@@ -921,9 +942,22 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
                             OF ${c.amount.toFixed(2)}
                           </span>
                         )}
-                        <span className={`font-mono text-xs border px-1.5 py-0.5 ${remaining === 0 ? 'border-warning text-warning' : 'border-danger text-danger'}`}>
-                          ${remaining.toFixed(2)} LEFT
-                        </span>
+                        {wooActive && wooState ? (
+                          <span
+                            className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${
+                              wooState.swiftPosConfirmed
+                                ? 'border-success text-success'
+                                : 'border-warning text-warning'
+                            }`}
+                            title={wooState.blocked ? 'SWIFTPOS CONTROLS THIS CARD — REDEEM IN SWIFT POS' : undefined}
+                          >
+                            {wooState.detail}
+                          </span>
+                        ) : (
+                          <span className={`font-mono text-xs border px-1.5 py-0.5 ${remaining === 0 ? 'border-warning text-warning' : 'border-danger text-danger'}`}>
+                            ${remaining.toFixed(2)} LEFT
+                          </span>
+                        )}
                       </span>
                     </span>
                     <span className="flex items-center justify-between mt-0.5">
@@ -977,6 +1011,9 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
             <GiftCardPosReconcilePanel venueId={venueId} onReconciled={refreshAll} bare />
           )}
           {openPopup === 'woo' && <GiftCardWooSettingsPanel venueId={venueId} bare />}
+          {openPopup === 'purchases' && (
+            <GiftCardWooPurchasesPanel venueId={venueId} bare onChanged={refreshAll} />
+          )}
         </div>
       </Modal>
 

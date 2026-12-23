@@ -5,6 +5,11 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import type { GiftCardHistoryEvent } from '@/lib/gift-card-history'
+import {
+  deriveGiftCardWooState,
+  summarizeGiftCardWooPurchase,
+} from '@/lib/gift-card-woo-purchases'
+import { findWooPurchaseByCardId } from '@/lib/gift-card-woo-purchases.server'
 
 /**
  * GET /api/admin/gift-cards/[id]/detail — the full picture for the card
@@ -26,6 +31,11 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
     where: { id: params.id, venueId, deletedAt: null },
   })
   if (!card) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  // WooCommerce purchase link + derived SwiftPOS credit state (#609).
+  const purchase = await findWooPurchaseByCardId(venueId, card.id)
+  const wooCreditState = purchase ? deriveGiftCardWooState(purchase, card) : null
+  const wooPurchase = purchase ? summarizeGiftCardWooPurchase(purchase) : null
 
   let order: Record<string, unknown> | null = null
   let logs: { id: string; direction: string; status: string; entity: string; message: string; createdAt: string }[] = []
@@ -79,6 +89,8 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
     card: {
       ...card,
       history: (card.history as unknown as GiftCardHistoryEvent[]) ?? [],
+      wooPurchase,
+      wooCreditState,
     },
     order,
     logs,

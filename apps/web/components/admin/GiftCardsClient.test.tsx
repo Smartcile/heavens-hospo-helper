@@ -29,7 +29,7 @@ const card = {
   createdAt: '2026-08-20T00:00:00Z',
 }
 
-function makeCard(overrides: Partial<typeof card> = {}) {
+function makeCard(overrides: Record<string, unknown> = {}) {
   return { ...card, ...overrides }
 }
 
@@ -1362,5 +1362,123 @@ describe('GiftCardsClient', () => {
     // Missing/null redeemedAmount is treated as zero.
     expect(screen.getByText('$25.00 LEFT')).toBeTruthy()
     expect(screen.queryByText('OF $25.00')).toBeNull()
+  })
+
+  it('shows the derived Woo/SwiftPOS credit state instead of $x LEFT on Woo-linked cards', async () => {
+    const awaiting = makeCard({
+      id: 'w1',
+      number: '20260010',
+      amount: 100,
+      status: 'ISSUED',
+      wooOrderNumber: '501',
+      wooCreditState: {
+        linked: true,
+        purchaseId: 'p1',
+        purchaseStatus: 'ISSUED',
+        blocked: true,
+        creditState: 'AWAITING_SWIFT_POS_CREDIT',
+        awaitingSwiftPosCredit: true,
+        swiftPosConfirmed: false,
+        expectedAmount: 100,
+        swiftPosBalance: null,
+        drift: false,
+        label: 'AWAITING SWIFT POS CREDIT',
+        badge: 'AWAITING SWIFT POS CREDIT',
+        detail: 'EXPECTED $100.00 — AWAITING SWIFT POS CREDIT — LOAD/REDEEM IN SWIFT POS',
+        orderNumber: '501',
+        orderRef: 'ORDER #501',
+        warning: null,
+      },
+    })
+    const confirmed = makeCard({
+      id: 'w2',
+      number: '20260011',
+      amount: 100,
+      status: 'SENT',
+      wooOrderNumber: '502',
+      wooCreditState: {
+        linked: true,
+        purchaseId: 'p2',
+        purchaseStatus: 'ISSUED',
+        blocked: true,
+        creditState: 'SWIFT_POS_CONFIRMED',
+        awaitingSwiftPosCredit: false,
+        swiftPosConfirmed: true,
+        expectedAmount: 100,
+        swiftPosBalance: 120,
+        drift: true,
+        label: 'SWIFT POS $120.00 (RECONCILED)',
+        badge: 'SWIFT POS CONFIRMED',
+        detail: 'EXPECTED $100.00 → SWIFT POS $120.00 (RECONCILED)',
+        orderNumber: '502',
+        orderRef: 'ORDER #502',
+        warning: null,
+      },
+    })
+    mockFetch({ '/api/admin/gift-cards?': [awaiting, confirmed], '/api/admin/gift-card-templates': [] })
+
+    render(<GiftCardsClient venueId="v1" defaultYear="2026" />)
+    await waitFor(() => expect(screen.getByTitle('OPEN 20260010')).toBeTruthy())
+    expect(
+      screen.getByText('EXPECTED $100.00 — AWAITING SWIFT POS CREDIT — LOAD/REDEEM IN SWIFT POS'),
+    ).toBeTruthy()
+    expect(screen.queryByText('$100.00 LEFT')).toBeNull()
+    expect(
+      screen.getByText('EXPECTED $100.00 → SWIFT POS $120.00 (RECONCILED)'),
+    ).toBeTruthy()
+    expect(screen.getByText('WOO #501')).toBeTruthy()
+  })
+
+  it('lazy-mounts the WOO PURCHASES popup and fetches purchases only when opened', async () => {
+    let purchaseGets = 0
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/admin/gift-cards/purchases?')) {
+        purchaseGets += 1
+        return mockResponse({
+          venueId: 'v1',
+          canIssue: true,
+          canVoid: true,
+          purchases: [
+            {
+              id: 'p1',
+              wooOrderId: '501',
+              orderNumber: '501',
+              status: 'PENDING',
+              paid: true,
+              paidAt: '2026-12-23T00:00:00.000Z',
+              customerName: 'LIAM HEAVEN',
+              customerEmail: 'liam@example.com',
+              message: null,
+              amount: 100,
+              refundedTotal: 0,
+              currency: 'NZD',
+              warning: null,
+              giftCardId: null,
+              issuedAt: null,
+              cancelledAt: null,
+              voidedAt: null,
+              createdAt: '2026-12-23T00:00:00.000Z',
+              updatedAt: '2026-12-23T00:00:00.000Z',
+              card: null,
+              wooCreditState: null,
+            },
+          ],
+        })
+      }
+      if (url.includes('/api/admin/gift-cards?') && !url.includes('next-number')) return mockResponse([card])
+      if (url.includes('next-number')) return mockResponse({ draft: null })
+      if (url.includes('gift-card-templates')) return mockResponse([])
+      return mockResponse({})
+    })
+
+    render(<GiftCardsClient venueId="v1" defaultYear="2026" />)
+    await screen.findByRole('heading', { name: 'GIFT CARDS' })
+    expect(purchaseGets).toBe(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'WOO PURCHASES' }))
+    expect(await screen.findByRole('heading', { name: 'WOO PURCHASES' })).toBeTruthy()
+    expect(await screen.findByText(/WOO ORDER #501/)).toBeTruthy()
+    expect(purchaseGets).toBe(1)
   })
 })

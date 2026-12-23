@@ -6,6 +6,10 @@ const mocks = vi.hoisted(() => ({
   guardAccess: vi.fn(),
   deleteGiftCards: vi.fn(),
   prisma: {
+    giftCardWooPurchase: {
+      findFirst: vi.fn(),
+      update: vi.fn(),
+    },
     giftCard: {
       findFirst: vi.fn(),
       update: vi.fn(),
@@ -19,7 +23,10 @@ vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
 vi.mock('@/lib/gift-cards', () => ({ deleteGiftCards: mocks.deleteGiftCards }))
 vi.mock('@/lib/customer-memberships.server', () => ({ syncGiftCardMembership: vi.fn() }))
 vi.mock('@/lib/gift-card-history', () => ({
-  appendHistoryEvent: vi.fn(),
+  appendHistoryEvent: vi.fn((history: unknown[], type: string, note: string) => [
+    ...history,
+    { at: '2026-12-23T00:00:00.000Z', type, note },
+  ]),
   logGiftCardEvent: vi.fn(),
   logOrderEvent: vi.fn(),
 }))
@@ -46,6 +53,8 @@ beforeEach(() => {
   mocks.getServerSession.mockResolvedValue(adminSession)
   mocks.guardAccess.mockResolvedValue(null)
   mocks.deleteGiftCards.mockResolvedValue({ deleted: 1, skipped: [] })
+  mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(null)
+  mocks.prisma.giftCard.update.mockResolvedValue({ id: 'c1' })
 })
 
 describe('DELETE /api/admin/gift-cards/[id]', () => {
@@ -118,5 +127,78 @@ describe('PUT /api/admin/gift-cards/[id]', () => {
     expect(res.status).toBe(409)
     expect((await res.json()).error).toContain('REDEEM IN SWIFT POS')
     expect(mocks.prisma.giftCard.update).not.toHaveBeenCalled()
+  })
+
+  function wooCard(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'c1',
+      number: '20260001',
+      customerName: 'LIAM',
+      customerEmail: null,
+      amount: 100,
+      message: 'Enjoy',
+      notes: null,
+      status: 'ISSUED',
+      history: [],
+      swiftPosReconciledAt: null,
+      swiftPosPointsBalance: null,
+      swiftPosBalanceSyncedAt: null,
+      ...overrides,
+    }
+  }
+
+  function putReq(body: unknown) {
+    return new NextRequest('http://localhost/api/admin/gift-cards/c1', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  }
+
+  it('blocks amount edits on a Woo-purchase-linked card awaiting SwiftPOS credit', async () => {
+    mocks.prisma.giftCard.findFirst.mockResolvedValue(wooCard())
+    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue({ id: 'p1', status: 'ISSUED' })
+    const res = await PUT(putReq({ amount: 150 }), params)
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('AWAITING SWIFT POS CREDIT')
+    expect(mocks.prisma.giftCard.update).not.toHaveBeenCalled()
+  })
+
+  it('blocks status edits (other than VOID) on a Woo-purchase-linked card', async () => {
+    mocks.prisma.giftCard.findFirst.mockResolvedValue(wooCard({ status: 'SENT' }))
+    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue({ id: 'p1', status: 'ISSUED' })
+    const res = await PUT(putReq({ status: 'REDEEMED' }), params)
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('CANNOT BE STATUS CHANGED')
+    expect(mocks.prisma.giftCard.update).not.toHaveBeenCalled()
+  })
+
+  it('still allows contact/message/notes edits and an unchanged amount on a Woo-linked card', async () => {
+    mocks.prisma.giftCard.findFirst.mockResolvedValue(wooCard())
+    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue({ id: 'p1', status: 'ISSUED' })
+    const res = await PUT(
+      putReq({ customerName: 'LIAM 2', notes: 'called', amount: 100 }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    const data = mocks.prisma.giftCard.update.mock.calls[0][0].data
+    expect(data.customerName).toBe('LIAM 2')
+    expect(data.notes).toBe('called')
+    expect(data.amount).toBeUndefined()
+    expect(data.status).toBeUndefined()
+  })
+
+  it('allows VOID on a Woo-linked card and marks the purchase VOIDED', async () => {
+    mocks.prisma.giftCard.findFirst.mockResolvedValue(wooCard())
+    mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue({ id: 'p1', status: 'ISSUED' })
+    const res = await PUT(putReq({ status: 'VOIDED' }), params)
+    expect(res.status).toBe(200)
+    const data = mocks.prisma.giftCard.update.mock.calls[0][0].data
+    expect(data.status).toBe('VOIDED')
+    expect(data.history.at(-1).note).toContain('WOO PURCHASE VOIDED')
+    expect(mocks.prisma.giftCardWooPurchase.update).toHaveBeenCalledWith({
+      where: { id: 'p1' },
+      data: expect.objectContaining({ status: 'VOIDED', voidedAt: expect.any(Date) }),
+    })
   })
 })

@@ -5,6 +5,7 @@ import { workerMayIssueGiftCards } from '@/lib/worker-gift-access'
 import { prisma } from '@hospo-ops/db'
 import { remainingBalance } from '@/lib/gift-card-redemption'
 import { GIFT_CARD_PHONE_SELECT } from '@/lib/gift-card-select'
+import { enrichCardsWithWooState } from '@/lib/gift-card-woo-purchases.server'
 
 /**
  * GET /api/worker/giftcards/[id] — the full card for the phone detail view:
@@ -26,5 +27,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   })
   if (!card) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  return NextResponse.json({ card, balance: remainingBalance(card) })
+  const [enriched] = await enrichCardsWithWooState(session!.venueId, [card])
+
+  return NextResponse.json({ card: enriched, balance: remainingBalance(card) })
 }

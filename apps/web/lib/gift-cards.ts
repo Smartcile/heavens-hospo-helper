@@ -18,6 +18,7 @@ import { syncGiftCardMembership } from './customer-memberships.server'
 import { roundMoney } from './gift-card-redemption'
 import { GIFT_CARD_POS_RECONCILE_MAX } from './gift-card-pos-reconcile'
 import { normaliseGiftCardPosMissingMemberNumbers } from './gift-card-pos-missing'
+import { wooCardLockError } from './gift-card-woo-purchases'
 
 async function syncGiftCardMemberBestEffort(cardId: string): Promise<void> {
   try {
@@ -288,6 +289,15 @@ export async function resetGiftCardToDraft(
     }
   }
 
+  // Cards issued from a WooCommerce purchase are controlled by SwiftPOS
+  // (Q1=B) until the purchase is voided — never reset/reuse in HHH.
+  const wooPurchase = await prisma.giftCardWooPurchase.findFirst({
+    where: { venueId, giftCardId: card.id, deletedAt: null },
+    select: { status: true },
+  })
+  const wooLock = wooCardLockError(card, wooPurchase, 'reset')
+  if (wooLock) return { ok: false, status: 409, error: wooLock }
+
   if (!['ISSUED', 'SENT', 'VOIDED'].includes(card.status)) {
     return {
       ok: false,
@@ -400,6 +410,16 @@ export async function replaceGiftCard(
       `CARD #${card.number} WAS USED IN SWIFT POS — REDEEM IN SWIFT POS; IT CANNOT BE REPLACED IN HHH`,
     )
   }
+
+  // Cards issued from a WooCommerce purchase are controlled by SwiftPOS
+  // (Q1=B) until the purchase is voided — never replace in HHH.
+  const wooPurchase = await prisma.giftCardWooPurchase.findFirst({
+    where: { venueId: card.venueId, giftCardId: card.id, deletedAt: null },
+    select: { status: true },
+  })
+  const wooLock = wooCardLockError(card, wooPurchase, 'replace')
+  if (wooLock) throw new Error(wooLock)
+
   if (!REPLACEABLE_STATUSES.includes(card.status)) {
     throw new Error(`Only ${REPLACEABLE_STATUSES.join('/')} cards can be replaced`)
   }

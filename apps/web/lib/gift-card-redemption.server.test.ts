@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { prisma } = vi.hoisted(() => ({
   prisma: {
+    giftCardWooPurchase: {
+      findFirst: vi.fn(),
+    },
     giftCard: {
       findFirst: vi.fn(),
       updateMany: vi.fn(),
@@ -35,6 +38,7 @@ function card(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   prisma.giftCard.findFirst.mockResolvedValue(card())
+  prisma.giftCardWooPurchase.findFirst.mockResolvedValue(null)
   prisma.giftCard.updateMany.mockResolvedValue({ count: 1 })
   prisma.giftCard.findUnique.mockImplementation(async () => card())
   prisma.$transaction.mockImplementation(async (fn: (tx: typeof prisma) => unknown) => fn(prisma))
@@ -157,5 +161,31 @@ describe('redeemGiftCard', () => {
     expect(result.body.error).toContain('REDEEM IN SWIFT POS')
     expect(prisma.giftCard.updateMany).not.toHaveBeenCalled()
     expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('refuses a Woo-purchase-linked card awaiting SwiftPOS credit without writing', async () => {
+    prisma.giftCardWooPurchase.findFirst.mockResolvedValue({ status: 'ISSUED' })
+    const result = await redeemGiftCard('v1', 'c1', 10, { now })
+    expect(result.status).toBe(409)
+    expect(result.body.error).toContain('AWAITING SWIFT POS CREDIT')
+    expect(result.body.error).toContain('LOAD/REDEEM IN SWIFT POS')
+    expect(prisma.giftCard.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('refuses a confirmed Woo-purchase-linked card (SwiftPOS remains authoritative)', async () => {
+    prisma.giftCardWooPurchase.findFirst.mockResolvedValue({ status: 'ISSUED' })
+    prisma.giftCard.findFirst.mockResolvedValue(card({ swiftPosPointsBalance: 50, swiftPosBalanceSyncedAt: new Date('2026-12-23T00:00:00.000Z') }))
+    const result = await redeemGiftCard('v1', 'c1', 10, { now })
+    expect(result.status).toBe(409)
+    expect(result.body.error).toContain('LINKED TO A WOOCOMMERCE PURCHASE')
+    expect(result.body.error).toContain('REDEEM IN SWIFT POS')
+    expect(prisma.giftCard.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('allows redeeming when the linked purchase was voided', async () => {
+    prisma.giftCardWooPurchase.findFirst.mockResolvedValue({ status: 'VOIDED' })
+    const result = await redeemGiftCard('v1', 'c1', 10, { now })
+    expect(result.status).toBe(200)
+    expect(prisma.giftCard.updateMany).toHaveBeenCalledTimes(1)
   })
 })

@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   prisma: {
+    giftCardWooPurchase: {
+      findFirst: vi.fn(),
+    },
     giftCard: {
       findFirst: vi.fn(),
       updateMany: vi.fn(),
@@ -41,6 +44,7 @@ function card(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.prisma.giftCard.findFirst.mockResolvedValue(card())
+  mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(null)
   mocks.prisma.giftCard.updateMany.mockResolvedValue({ count: 1 })
   mocks.prisma.giftCard.findUnique.mockResolvedValue(card({ status: 'DRAFT', amount: 0 }))
 })

@@ -243,4 +243,68 @@ describe('WorkerGiftCardsClient', () => {
     expect(screen.queryByRole('button', { name: 'FULL BALANCE' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'RESET TO DRAFT (REUSE NUMBER)' })).toBeNull()
   })
+
+  it('shows a Woo-linked card as AWAITING SWIFT POS CREDIT and hides redeem/reset', async () => {
+    const wooState = {
+      linked: true,
+      purchaseId: 'p1',
+      purchaseStatus: 'ISSUED',
+      blocked: true,
+      creditState: 'AWAITING_SWIFT_POS_CREDIT',
+      awaitingSwiftPosCredit: true,
+      swiftPosConfirmed: false,
+      expectedAmount: 50,
+      swiftPosBalance: null,
+      drift: false,
+      label: 'AWAITING SWIFT POS CREDIT',
+      badge: 'AWAITING SWIFT POS CREDIT',
+      detail: 'EXPECTED $50.00 — AWAITING SWIFT POS CREDIT — LOAD/REDEEM IN SWIFT POS',
+      orderNumber: '501',
+      orderRef: 'ORDER #501',
+      warning: null,
+    }
+    const wooCard = {
+      ...searchCard,
+      id: 'card-10',
+      number: '20260010',
+      wooCreditState: wooState,
+    }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && url.pathname === '/api/worker/giftcards' && url.searchParams.get('search')) {
+        return { ok: true, json: async () => ({ cards: [wooCard], canManage: true }) } as Response
+      }
+      if (method === 'GET' && url.pathname === '/api/worker/giftcards/card-10') {
+        return {
+          ok: true,
+          json: async () => ({
+            card: { ...wooCard, history: [] },
+            balance: 50,
+          }),
+        } as Response
+      }
+      return { ok: true, json: async () => moduleState } as Response
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<WorkerGiftCardsClient />)
+    await screen.findByText('GIFT CARDS')
+
+    fireEvent.change(screen.getByPlaceholderText('SEARCH NUMBER, NAME OR EMAIL'), {
+      target: { value: '2026' },
+    })
+    const result = await screen.findByText('20260010', {}, { timeout: 2000 })
+    expect(screen.getAllByText('AWAITING SWIFT POS CREDIT').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText('EXPECTED $50.00')).toBeTruthy()
+    fireEvent.click(result)
+
+    expect(await screen.findByText('EXPECTED FACE VALUE')).toBeTruthy()
+    expect(
+      screen.getAllByText('EXPECTED $50.00 — AWAITING SWIFT POS CREDIT — LOAD/REDEEM IN SWIFT POS').length,
+    ).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByRole('button', { name: 'REDEEM' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'FULL BALANCE' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'RESET TO DRAFT (REUSE NUMBER)' })).toBeNull()
+  })
 })

@@ -8,6 +8,7 @@ import { syncGiftCardMembership } from '@/lib/customer-memberships.server'
 import { deleteGiftCards } from '@/lib/gift-cards'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { wooCardLockError, wooPurchaseBlocksCard } from '@/lib/gift-card-woo-purchases'
 
 const STATUSES = ['DRAFT', 'ISSUED', 'SENT', 'REDEEMED', 'VOIDED', 'EXPIRED']
 
@@ -51,6 +52,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     select: {
       id: true, number: true, customerName: true, customerEmail: true, amount: true, message: true,
       notes: true, status: true, history: true, swiftPosReconciledAt: true,
+      swiftPosPointsBalance: true, swiftPosBalanceSyncedAt: true,
     },
   })
   if (!card) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -65,17 +67,44 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     )
   }
 
+  // Cards linked to a live WooCommerce purchase: SwiftPOS controls the credit
+  // (Q1=B). Contact fields and notes stay editable, and VOID is allowed, but
+  // amount/status edits are blocked until the purchase is voided.
+  const wooPurchase = await prisma.giftCardWooPurchase.findFirst({
+    where: { venueId: scoped.venueId, giftCardId: card.id, deletedAt: null },
+    select: { id: true, status: true },
+  })
+  const lockedWoo = wooPurchaseBlocksCard(wooPurchase, card.status) ? wooPurchase : null
+
   const { customerName, customerEmail, amount, message, notes, status } = await req.json()
 
   const data: Record<string, unknown> = {}
   if (customerName !== undefined) data.customerName = customerName || null
   if (customerEmail !== undefined) data.customerEmail = customerEmail || null
-  if (amount !== undefined) data.amount = amount
+  if (amount !== undefined) {
+    if (lockedWoo && Number(amount) !== card.amount) {
+      return NextResponse.json(
+        { error: wooCardLockError(card, wooPurchase, 'editAmount') ?? 'CARD AMOUNT IS LOCKED' },
+        { status: 409 },
+      )
+    }
+    if (!lockedWoo) data.amount = amount
+  }
   if (message !== undefined) data.message = message || null
   if (notes !== undefined) data.notes = notes || null
   if (status !== undefined) {
     if (!STATUSES.includes(status)) {
       return NextResponse.json({ error: `Invalid status "${status}"` }, { status: 400 })
+    }
+    if (lockedWoo && status !== card.status) {
+      const voidAllowed =
+        status === 'VOIDED' && (card.status === 'ISSUED' || card.status === 'SENT')
+      if (!voidAllowed) {
+        return NextResponse.json(
+          { error: wooCardLockError(card, wooPurchase, 'editStatus') ?? 'CARD STATUS IS LOCKED' },
+          { status: 409 },
+        )
+      }
     }
     data.status = status
   }
@@ -84,7 +113,11 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const history = (card.history as unknown as GiftCardHistoryEvent[]) ?? []
   const events: GiftCardHistoryEvent[] = []
   if (status && status !== card.status) {
-    events.push(...appendHistoryEvent(history, 'STATUS', `${card.status} → ${status}`))
+    const note =
+      lockedWoo && status === 'VOIDED'
+        ? `${card.status} → VOIDED — WOO PURCHASE VOIDED — REMOVE/ADJUST CREDIT IN SWIFT POS IF ALREADY LOADED`
+        : `${card.status} → ${status}`
+    events.push(...appendHistoryEvent(history, 'STATUS', note))
   }
   if (notes !== undefined && notes !== card.notes) {
     events.push(...appendHistoryEvent(history, 'NOTE', notes?.trim() ? `"${notes.trim()}"` : 'NOTE REMOVED'))
@@ -104,6 +137,17 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   }
 
   const updated = await prisma.giftCard.update({ where: { id: params.id }, data })
+
+  if (lockedWoo && status === 'VOIDED') {
+    try {
+      await prisma.giftCardWooPurchase.update({
+        where: { id: lockedWoo.id },
+        data: { status: 'VOIDED', voidedAt: new Date() },
+      })
+    } catch (error) {
+      console.error('Woo purchase void sync failed (non-blocking):', error)
+    }
+  }
 
   try {
     await syncGiftCardMembership(params.id)

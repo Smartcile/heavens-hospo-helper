@@ -16,6 +16,8 @@ export const GIFT_CARD_PHONE_SELECT = {
   pdfPath: true,
   swiftPosReconciledAt: true,
   swiftPosReconciledSource: true,
+  swiftPosPointsBalance: true,
+  swiftPosBalanceSyncedAt: true,
   createdAt: true,
   history: true,
 } as const
