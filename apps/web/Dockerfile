@@ -23,6 +23,9 @@ COPY . .
 RUN cd packages/db && npx prisma generate
 
 ENV NEXT_TELEMETRY_DISABLED=1
+# The Next type-check phase needs more than Node's default ~4 GB old-space
+# heap on the current tree. Builder stage only; the runner does not build.
+ENV NODE_OPTIONS=--max-old-space-size=8192
 RUN --mount=type=cache,target=/app/apps/web/.next/cache \
     cd apps/web && npm run build
 

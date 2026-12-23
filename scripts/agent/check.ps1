@@ -63,9 +63,22 @@ try {
     if (Test-Path -LiteralPath $versionPath) {
       $versionBefore = Get-Content -LiteralPath $versionPath -Raw
     }
+    # The Next build needs more than Node's default ~4 GB old-space heap.
+    $nodeOptionsBefore = $env:NODE_OPTIONS
+    $heapOption = '--max-old-space-size=8192'
+    if ([string]::IsNullOrEmpty($nodeOptionsBefore)) {
+      $env:NODE_OPTIONS = $heapOption
+    } else {
+      $env:NODE_OPTIONS = "$nodeOptionsBefore $heapOption"
+    }
     try {
       Invoke-Step 'Build' @('run', 'build')
     } finally {
+      if ([string]::IsNullOrEmpty($nodeOptionsBefore)) {
+        Remove-Item Env:NODE_OPTIONS -ErrorAction SilentlyContinue
+      } else {
+        $env:NODE_OPTIONS = $nodeOptionsBefore
+      }
       if ($null -ne $versionBefore) {
         Set-Content -LiteralPath $versionPath -Value $versionBefore -NoNewline
       }
