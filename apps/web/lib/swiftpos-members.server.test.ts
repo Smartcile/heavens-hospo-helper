@@ -107,6 +107,7 @@ const GROUP_ROW = {
   swiftPosStatusActive: 1,
   swiftPosTypeRemoved: 9,
   swiftPosStatusRemoved: 0,
+  swiftPosGroupCode: null,
 }
 
 beforeEach(() => {
@@ -185,6 +186,7 @@ describe('loadGiftCardPosLinkReport (#540 Phase 1)', () => {
     expect(mocks.prisma.customerGroup.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { venueId: 'v1', slug: 'gift-cards', deletedAt: null },
+        select: expect.objectContaining({ swiftPosGroupCode: true }),
       }),
     )
 
@@ -503,6 +505,7 @@ describe('loadGiftCardPosLinkReport (#540 Phase 1)', () => {
       statusActive: 1,
       typeRemoved: 9,
       statusRemoved: 0,
+      groupCode: null,
     })
     expect(
       giftCardPosLinkMapping({
@@ -510,8 +513,18 @@ describe('loadGiftCardPosLinkReport (#540 Phase 1)', () => {
         swiftPosStatusActive: 2,
         swiftPosTypeRemoved: 8,
         swiftPosStatusRemoved: 5,
+        swiftPosGroupCode: 3,
       }),
-    ).toEqual({ typeActive: 7, statusActive: 2, typeRemoved: 8, statusRemoved: 5 })
+    ).toEqual({
+      typeActive: 7,
+      statusActive: 2,
+      typeRemoved: 8,
+      statusRemoved: 5,
+      groupCode: 3,
+    })
+    expect(
+      giftCardPosLinkMapping({ ...GROUP_ROW, swiftPosGroupCode: 0 }).groupCode,
+    ).toBe(0)
 
     mocks.prisma.customerGroup.findFirst.mockResolvedValue({
       ...GROUP_ROW,
@@ -675,6 +688,39 @@ describe('linkGiftCardPosMember / unlinkGiftCardPosMember (#579)', () => {
     expect(mocks.prisma.giftCard.update).not.toHaveBeenCalled()
   })
 
+  it('rejects a mapped gift-card type outside the configured membership group (422)', async () => {
+    mocks.prisma.giftCard.findFirst.mockResolvedValue(LIVE_CARD)
+    mocks.prisma.giftCard.findMany.mockResolvedValue([])
+    mocks.prisma.customerMembership.findMany.mockResolvedValue([])
+    mocks.prisma.customerGroup.findFirst.mockResolvedValue({
+      ...GROUP_ROW,
+      swiftPosTypeActive: 3,
+      swiftPosGroupCode: 0,
+    })
+    resetSwiftPosRouteCaches()
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(
+        jsonResponse([
+          { ...RAW_MEMBER, memberNumber: 20260009, membershipType: 3, membershipGroup: 1 },
+        ]),
+      ),
+    ) as unknown as typeof fetch
+
+    const result = await linkGiftCardPosMember({
+      venueId: 'v1',
+      cardId: 'gc-1',
+      memberNumber: '20260009',
+    })
+
+    expect(result).toMatchObject({ ok: false, status: 422 })
+    if (!result.ok) {
+      expect(result.error).toContain('NOT A GIFT CARDS MEMBER')
+      expect(result.error).toContain('GROUP 1')
+      expect(result.error).toContain('OUTSIDE THE MAPPED GROUP')
+    }
+    expect(mocks.prisma.giftCard.update).not.toHaveBeenCalled()
+  })
+
   it('links a mapped gift-card member, appends POS_LINK history and never writes to SwiftPOS', async () => {
     mocks.prisma.giftCard.findFirst.mockResolvedValue(LIVE_CARD)
     mocks.prisma.giftCard.findMany.mockResolvedValue([])
@@ -806,6 +852,33 @@ describe('searchSwiftPosGiftCardMembers (#579)', () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit?]
     expect(url).toBe('http://swift-v1:5080/api/members')
     expect(String(init?.method ?? 'GET').toUpperCase()).toBe('GET')
+  })
+
+  it('excludes out-of-scope membership groups from the gift-card picker', async () => {
+    mocks.prisma.customerGroup.findFirst.mockResolvedValue({
+      ...GROUP_ROW,
+      swiftPosGroupCode: 0,
+    })
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(
+        jsonResponse([
+          { ...RAW_MEMBER, memberNumber: 20260001, membershipGroup: 0 },
+          { ...RAW_MEMBER, memberNumber: 20240001, membershipGroup: 1 },
+          { ...RAW_MEMBER, memberNumber: 20260002, membershipGroup: null },
+        ]),
+      ),
+    ) as unknown as typeof fetch
+
+    const result = await searchSwiftPosGiftCardMembers({ venueId: 'v1' })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.members.map((m) => m.memberNumber)).toEqual([20260001])
+    expect(mocks.prisma.customerGroup.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ swiftPosGroupCode: true }),
+      }),
+    )
   })
 
   it('maps a missing venue (404) and a disconnected venue (400)', async () => {

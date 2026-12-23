@@ -58,6 +58,41 @@ describe('customer-groups', () => {
     })
     expect(mapping.typeActive).toBe(4)
     expect(mapping.exportEncoding).toBe('UTF8')
+    expect(mapping.groupCode).toBeNull()
+  })
+
+  it('parses the SwiftPOS group code scope (blank/null, 0, valid and invalid values)', () => {
+    expect(normaliseSwiftPosMapping({ swiftPosGroupCode: 0 }).groupCode).toBe(0)
+    expect(normaliseSwiftPosMapping({ swiftPosGroupCode: ' 0 ' }).groupCode).toBe(0)
+    expect(normaliseSwiftPosMapping({ swiftPosGroupCode: 2 }).groupCode).toBe(2)
+    expect(normaliseSwiftPosMapping({ swiftPosGroupCode: '12' }).groupCode).toBe(12)
+    expect(normaliseSwiftPosMapping({ swiftPosGroupCode: '' }).groupCode).toBeNull()
+    expect(normaliseSwiftPosMapping({ swiftPosGroupCode: '   ' }).groupCode).toBeNull()
+    expect(normaliseSwiftPosMapping({ swiftPosGroupCode: null }).groupCode).toBeNull()
+    for (const invalid of ['abc', '-1', 1.5, -2, Number.NaN, 3_000_000_000, true, {}]) {
+      expect(normaliseSwiftPosMapping({ swiftPosGroupCode: invalid }).groupCode).toBeNull()
+    }
+  })
+
+  it('preserves an existing mapping when the SwiftPOS fields are omitted on update', () => {
+    const existing = {
+      typeActive: 4,
+      statusActive: 2,
+      typeRemoved: 10,
+      statusRemoved: 5,
+      exportEncoding: 'UTF8',
+      groupCode: 0,
+    }
+    expect(normaliseSwiftPosMapping({ name: 'GIFT CARDS' }, existing)).toEqual(existing)
+    // Exported encoding omitted also keeps the existing value.
+    expect(normaliseSwiftPosMapping({ swiftPosGroupCode: 3 }, existing)).toEqual({
+      ...existing,
+      groupCode: 3,
+    })
+    const group = normaliseGroupInput({ name: 'Gift Cards', kind: 'GIFT_CARD' }, existing)
+    expect(group.ok).toBe(true)
+    if (!group.ok) return
+    expect(group.value.mapping).toEqual(existing)
   })
 
   it('renders the area labels', () => {

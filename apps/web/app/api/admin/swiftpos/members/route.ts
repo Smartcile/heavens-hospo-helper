@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { normaliseSwiftPosMapping } from '@/lib/customer-groups'
+import { normaliseSwiftPosMapping, swiftPosMappingFromGroup } from '@/lib/customer-groups'
 import { customerGroupInclude, customerGroupView } from '@/lib/customer-groups.server'
 
 export async function GET(req: NextRequest) {
@@ -41,7 +41,7 @@ export async function PUT(req: NextRequest) {
   })
   if (!group) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  const mapping = normaliseSwiftPosMapping(body)
+  const mapping = normaliseSwiftPosMapping(body, swiftPosMappingFromGroup(group))
   const updated = await prisma.customerGroup.update({
     where: { id: group.id },
     data: {
@@ -49,6 +49,7 @@ export async function PUT(req: NextRequest) {
       swiftPosStatusActive: mapping.statusActive,
       swiftPosTypeRemoved: mapping.typeRemoved,
       swiftPosStatusRemoved: mapping.statusRemoved,
+      swiftPosGroupCode: mapping.groupCode,
       exportEncoding: mapping.exportEncoding,
     },
     include: customerGroupInclude,

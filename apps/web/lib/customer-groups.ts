@@ -33,6 +33,8 @@ export interface SwiftPosMemberMapping {
   typeRemoved: number
   statusRemoved: number
   exportEncoding: string
+  /** SwiftPOS Membership_Group scope; null = all groups. */
+  groupCode: number | null
 }
 
 export const DEFAULT_SWIFTPOS_MEMBER_MAPPING: SwiftPosMemberMapping = {
@@ -41,6 +43,7 @@ export const DEFAULT_SWIFTPOS_MEMBER_MAPPING: SwiftPosMemberMapping = {
   typeRemoved: 9,
   statusRemoved: 0,
   exportEncoding: 'UTF8_BOM',
+  groupCode: null,
 }
 
 export interface CustomerGroupInput {
@@ -57,6 +60,7 @@ export interface CustomerGroupInput {
   swiftPosStatusActive?: unknown
   swiftPosTypeRemoved?: unknown
   swiftPosStatusRemoved?: unknown
+  swiftPosGroupCode?: unknown
   exportEncoding?: unknown
 }
 
@@ -107,19 +111,72 @@ function intOr(value: unknown, fallback: number): number {
   return Number.isFinite(n) && Number.isInteger(n) && n >= 0 && n <= 999 ? n : fallback
 }
 
-export function normaliseSwiftPosMapping(input: CustomerGroupInput): SwiftPosMemberMapping {
+/** SwiftPOS `Membership_Group` is a SQL int; blank/null clears the scope. */
+export function normaliseSwiftPosGroupCode(value: unknown): number | null {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'string') {
+    const text = value.trim()
+    if (!text || !/^\d+$/.test(text)) return null
+    const parsed = Number(text)
+    return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 2_147_483_647 ? parsed : null
+  }
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && value >= 0 && value <= 2_147_483_647 ? value : null
+  }
+  return null
+}
+
+/**
+ * Normalise a SwiftPOS mapping. When an existing mapping is passed, omitted
+ * fields keep the saved values (e.g. a Customer Databases save omits the
+ * SwiftPOS fields); without one, defaults apply as before. Invalid non-blank
+ * codes normalise tolerantly like the other mapping codes (group code -> null).
+ */
+export function normaliseSwiftPosMapping(
+  input: CustomerGroupInput,
+  existing?: SwiftPosMemberMapping | null,
+): SwiftPosMemberMapping {
+  const fallback = existing ?? DEFAULT_SWIFTPOS_MEMBER_MAPPING
+  const rawEncoding =
+    input.exportEncoding === undefined ? fallback.exportEncoding : input.exportEncoding
   return {
-    typeActive: intOr(input.swiftPosTypeActive, DEFAULT_SWIFTPOS_MEMBER_MAPPING.typeActive),
-    statusActive: intOr(input.swiftPosStatusActive, DEFAULT_SWIFTPOS_MEMBER_MAPPING.statusActive),
-    typeRemoved: intOr(input.swiftPosTypeRemoved, DEFAULT_SWIFTPOS_MEMBER_MAPPING.typeRemoved),
-    statusRemoved: intOr(input.swiftPosStatusRemoved, DEFAULT_SWIFTPOS_MEMBER_MAPPING.statusRemoved),
-    exportEncoding: String(input.exportEncoding ?? DEFAULT_SWIFTPOS_MEMBER_MAPPING.exportEncoding)
-      .trim()
-      .toUpperCase() === 'UTF8' ? 'UTF8' : 'UTF8_BOM',
+    typeActive: intOr(input.swiftPosTypeActive, fallback.typeActive),
+    statusActive: intOr(input.swiftPosStatusActive, fallback.statusActive),
+    typeRemoved: intOr(input.swiftPosTypeRemoved, fallback.typeRemoved),
+    statusRemoved: intOr(input.swiftPosStatusRemoved, fallback.statusRemoved),
+    exportEncoding: String(rawEncoding ?? fallback.exportEncoding).trim().toUpperCase() === 'UTF8'
+      ? 'UTF8'
+      : 'UTF8_BOM',
+    groupCode:
+      input.swiftPosGroupCode === undefined
+        ? fallback.groupCode
+        : normaliseSwiftPosGroupCode(input.swiftPosGroupCode),
   }
 }
 
-export function normaliseGroupInput(input: CustomerGroupInput): NormaliseGroupResult {
+/** Saved SwiftPOS mapping fields from a CustomerGroup row, for form/edit fallbacks. */
+export function swiftPosMappingFromGroup(group: {
+  swiftPosTypeActive: number
+  swiftPosStatusActive: number
+  swiftPosTypeRemoved: number
+  swiftPosStatusRemoved: number
+  exportEncoding: string
+  swiftPosGroupCode?: number | null
+}): SwiftPosMemberMapping {
+  return {
+    typeActive: group.swiftPosTypeActive,
+    statusActive: group.swiftPosStatusActive,
+    typeRemoved: group.swiftPosTypeRemoved,
+    statusRemoved: group.swiftPosStatusRemoved,
+    exportEncoding: group.exportEncoding,
+    groupCode: group.swiftPosGroupCode ?? null,
+  }
+}
+
+export function normaliseGroupInput(
+  input: CustomerGroupInput,
+  existingMapping?: SwiftPosMemberMapping | null,
+): NormaliseGroupResult {
   const name = String(input.name ?? '').trim().toUpperCase().replace(/\s+/g, ' ')
   if (!name) return { ok: false, error: 'NAME IS REQUIRED' }
 
@@ -150,7 +207,7 @@ export function normaliseGroupInput(input: CustomerGroupInput): NormaliseGroupRe
       sortOrder: Number.isFinite(Number(input.sortOrder)) ? Math.trunc(Number(input.sortOrder)) : 0,
       areas,
       parkingTypeId,
-      mapping: normaliseSwiftPosMapping(input),
+      mapping: normaliseSwiftPosMapping(input, existingMapping),
     },
   }
 }

@@ -48,7 +48,9 @@ import { appendHistoryEvent, type GiftCardHistoryEvent } from '@/lib/gift-card-h
 import {
   GIFT_CARD_POS_LINK_CARD_LIMIT,
   buildGiftCardPosLinkReport,
+  isGiftCardMember,
   isGiftCardMemberType,
+  matchesGiftCardGroup,
   parseSwiftPosMemberNumber,
   type GiftCardPosLinkCardInput,
   type GiftCardPosLinkConnectionState,
@@ -121,11 +123,12 @@ export interface GiftCardGroupMappingRow {
   swiftPosStatusActive: number
   swiftPosTypeRemoved: number
   swiftPosStatusRemoved: number
+  swiftPosGroupCode: number | null
 }
 
 /**
- * The GIFT CARDS group's editable SwiftPOS type/status mapping; falls back to
- * the defaults when the venue has no gift-card group yet.
+ * The GIFT CARDS group's editable SwiftPOS type/status/group mapping; falls
+ * back to the defaults when the venue has no gift-card group yet.
  */
 export function giftCardPosLinkMapping(
   group: GiftCardGroupMappingRow | null | undefined,
@@ -135,6 +138,7 @@ export function giftCardPosLinkMapping(
     statusActive: group?.swiftPosStatusActive ?? DEFAULT_SWIFTPOS_MEMBER_MAPPING.statusActive,
     typeRemoved: group?.swiftPosTypeRemoved ?? DEFAULT_SWIFTPOS_MEMBER_MAPPING.typeRemoved,
     statusRemoved: group?.swiftPosStatusRemoved ?? DEFAULT_SWIFTPOS_MEMBER_MAPPING.statusRemoved,
+    groupCode: group?.swiftPosGroupCode ?? null,
   }
 }
 
@@ -353,6 +357,7 @@ export async function loadGiftCardPosLinkReport(
         swiftPosStatusActive: true,
         swiftPosTypeRemoved: true,
         swiftPosStatusRemoved: true,
+        swiftPosGroupCode: true,
       },
     }),
   ])
@@ -446,6 +451,7 @@ const GIFT_CARD_MAPPING_SELECT = {
   swiftPosStatusActive: true,
   swiftPosTypeRemoved: true,
   swiftPosStatusRemoved: true,
+  swiftPosGroupCode: true,
 } as const
 
 interface PosLinkClaimCard {
@@ -582,6 +588,13 @@ export async function linkGiftCardPosMember(
       error: `SWIFT POS MEMBER #${memberNumber} IS NOT A GIFT CARDS MEMBER — ONLY MAPPED GIFT CARD TYPES CAN BE LINKED`,
     }
   }
+  if (!matchesGiftCardGroup(member.membershipGroup, mapping)) {
+    return {
+      ok: false,
+      status: 422,
+      error: `SWIFT POS MEMBER #${memberNumber} IS NOT A GIFT CARDS MEMBER — MEMBERSHIP GROUP ${member.membershipGroup ?? 'UNKNOWN'} IS OUTSIDE THE MAPPED GROUP`,
+    }
+  }
 
   const history = appendHistoryEvent(
     card.history as unknown as GiftCardHistoryEvent[],
@@ -711,7 +724,7 @@ export async function searchSwiftPosGiftCardMembers(
   const q = String(input.query ?? '').trim().toLowerCase()
   const matches = loaded.read.members
     .filter((member) => {
-      if (!isGiftCardMemberType(member.membershipType, mapping)) return false
+      if (!isGiftCardMember(member, mapping)) return false
       if (!q) return true
       return (
         String(member.memberNumber).includes(q) ||

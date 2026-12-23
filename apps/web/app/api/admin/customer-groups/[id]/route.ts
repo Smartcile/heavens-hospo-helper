@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { normaliseGroupInput } from '@/lib/customer-groups'
+import { normaliseGroupInput, swiftPosMappingFromGroup } from '@/lib/customer-groups'
 import {
   customerGroupInclude,
   customerGroupView,
@@ -45,7 +45,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const existing = await findGroup(scoped.venueId, params.id)
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  const parsed = normaliseGroupInput(body)
+  const parsed = normaliseGroupInput(body, swiftPosMappingFromGroup(existing))
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
   const value = parsed.value
 
@@ -77,6 +77,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       swiftPosStatusActive: value.mapping.statusActive,
       swiftPosTypeRemoved: value.mapping.typeRemoved,
       swiftPosStatusRemoved: value.mapping.statusRemoved,
+      swiftPosGroupCode: value.mapping.groupCode,
       exportEncoding: value.mapping.exportEncoding,
       areas: {
         deleteMany: {},

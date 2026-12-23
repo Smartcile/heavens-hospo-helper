@@ -117,9 +117,12 @@ called.
 > expected-vs-actual type/status codes, scoped counters and a REFRESH action.
 > Gift-card-type POS counters use the GIFT CARDS group's mapped types (`POS
 > MEMBERS (ALL TYPES)`, `POS GIFT CARDS`, `POS GIFT CARDS MATCHED`, `POS GIFT
-> CARDS NOT IN HHH`, `OTHER POS MEMBERS`); the mapped gift-card-type POS
-> members not in HHH are listed read-only and can be created from **SWIFT POS
-> MISSING CARDS** below (#568 Phase 4).
+> CARDS NOT IN HHH`, `OTHER POS MEMBERS`) and, when the group has a GROUP CODE
+> scope set (#599), only members in that `Membership_Group`; the mapped
+> gift-card-type POS members not in HHH are listed read-only and can be created
+> from **SWIFT POS MISSING CARDS** below (#568 Phase 4). Scope also applies to
+> card-number auto-matching, the manual-link picker and manual LINK validation
+> (422 out of scope) — see the MEMBERS mapping section.
 > DRAFT cards are expected to carry the active codes (matching the #553 CSV
 > export), so a DRAFT member with `4/1` is not flagged; a real type/status code
 > difference (e.g. `4/0` on a DRAFT) is flagged inline. A manager with
@@ -1592,10 +1595,28 @@ filtering, and a saved code missing from the live list is appended as
   unreachable, all four fields stay number inputs with one clear notice and
   saving keeps working. Lookups load independently of the group list, so a
   lookup failure never hides the databases or blocks saving.
-- **No schema/export change:** `CustomerGroup.swiftPos*` columns,
-  `normaliseSwiftPosMapping`, the PUT validation (0–999 integer) and the
-  exported CSV format are unchanged. Saved mappings are never auto-corrected
-  or rewritten.
+- **GROUP CODE scope (#599):** each database card includes a numeric **GROUP
+  CODE** field (`blank = all groups`; `0` is a valid SwiftPOS `Membership_Group`
+  code and is never treated as falsy) saved as `swiftPosGroupCode` on
+  `PUT /api/admin/swiftpos/members` and surfaced as `mapping.groupCode` on
+  customer-group / swiftpos-members responses. Additive nullable
+  `CustomerGroup.swiftPosGroupCode` (`prisma db push` only, no backfill); existing
+  rows read NULL = unscoped. Blank/null clears the scope; an invalid non-blank
+  code normalises tolerantly to null (unscoped), matching the other mapping
+  codes. A Customers -> Customer Databases save omits the SwiftPOS fields and
+  keeps the existing mapping + group code; `normaliseSwiftPosMapping` takes an
+  optional existing-mapping fallback and `customer-groups/[id]` PUT passes it.
+  When a scope is set, gift-card membership requires a mapped `Membership_Type`
+  AND that exact `Membership_Group` (null/unknown group fails closed): report
+  counters, `posGiftCardsNotInHhh` (hence MISSING CARDS and RECONCILE
+  previews), card-number auto-matching (manual links included), the POS member
+  picker and manual LINK validation (422 when out of scope). In-scope members
+  with the wrong type/status still resolve and flag category/status mismatch.
+  Setup after deploy: Settings -> SWIFT POS -> MEMBERS, set the GIFT CARDS
+  database GROUP CODE = 0 (group 1 is the RAYC member database, 20240001-20240100).
+- **Schema/export:** the #550 lookups added no schema change and the SwiftPOS
+  CSV export format is unchanged; #599 added the nullable `swiftPosGroupCode`
+  column above. Saved mappings are never auto-corrected or rewritten.
 
 ### Gift-card mapping editor + lookups — Settings → SWIFT POS → GIFT CARDS (#568 Phase 2)
 
@@ -2142,7 +2163,10 @@ On the HHH node and on the venue NUC:
   `4 / 1 / 4 / 0` saves unchanged (a saved code absent from the live list
   appears as `SAVED (NOT IN SWIFTPOS LIST)`). On an older build
   (`NOT_AVAILABLE`), disconnected venue or auth failure all four fields are
-  number inputs with the clear notice and saving still works.
+  number inputs with the clear notice and saving still works. GROUP CODE shows
+  blank when unscoped and keeps a saved `0`; setting it to `0` scopes gift-card
+  counters/auto-match/picker/manual link to group 0 and excludes group 1 (RAYC)
+  members.
 - SALES with **two locations selected** → the report shows `BY LOCATION /
   TERMINAL`, merged totals, `CALLS` and `COMPLETE`. Pick a range wider than 31
   days → the `WIDE RANGE` warning. Select enough values to exceed 16

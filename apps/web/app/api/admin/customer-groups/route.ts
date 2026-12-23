@@ -67,6 +67,7 @@ export async function POST(req: NextRequest) {
     swiftPosStatusActive: value.mapping.statusActive,
     swiftPosTypeRemoved: value.mapping.typeRemoved,
     swiftPosStatusRemoved: value.mapping.statusRemoved,
+    swiftPosGroupCode: value.mapping.groupCode,
     exportEncoding: value.mapping.exportEncoding,
     deletedAt: null,
   }

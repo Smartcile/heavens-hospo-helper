@@ -110,6 +110,18 @@ describe('POST /api/admin/customer-groups', () => {
     )
   })
 
+  it('persists an explicit SwiftPOS group code scope on create', async () => {
+    const res = await POST(
+      postReq({ name: 'Gift Cards', kind: 'GIFT_CARD', swiftPosGroupCode: 0 }),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.customerGroup.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ swiftPosGroupCode: 0 }),
+      }),
+    )
+  })
+
   it('links a parking type and syncs the group into it', async () => {
     const res = await POST(postReq({ name: 'Yacht Club', parkingTypeId: 'p1' }))
     expect(res.status).toBe(201)

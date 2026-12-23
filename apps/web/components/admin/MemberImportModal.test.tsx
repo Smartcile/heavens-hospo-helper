@@ -74,7 +74,7 @@ const group = {
   areas: ['CUSTOMERS'],
   parkingTypeId: null,
   parkingTypeName: null,
-  mapping: { typeActive: 3, statusActive: 1, typeRemoved: 9, statusRemoved: 0, exportEncoding: 'UTF8_BOM' },
+  mapping: { typeActive: 3, statusActive: 1, typeRemoved: 9, statusRemoved: 0, exportEncoding: 'UTF8_BOM', groupCode: null },
   memberCount: 1,
   createdAt: '',
   updatedAt: '',
