@@ -12,6 +12,7 @@ import { GiftCardPosReconcilePanel } from '@/components/admin/GiftCardPosReconci
 import { GiftCardPosMissingPanel } from '@/components/admin/GiftCardPosMissingPanel'
 import { GiftCardPosSyncPanel } from '@/components/admin/GiftCardPosSyncPanel'
 import { GiftCardGuidesPanel } from '@/components/admin/GiftCardGuidesPanel'
+import { GiftCardWooSettingsPanel } from '@/components/admin/GiftCardWooSettingsPanel'
 import { PrintProfilesPanel } from '@/components/admin/PrintProfilesPanel'
 import { PdfDocumentView } from '@/components/ui/PdfDocumentView'
 import { giftCardCreateYears } from '@/lib/gift-card-numbers'
@@ -64,7 +65,7 @@ const DATA_KEY_OPTIONS = [
 
 const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
 
-type GiftCardPopup = 'guides' | 'link' | 'reconcile'
+type GiftCardPopup = 'guides' | 'link' | 'reconcile' | 'woo'
 
 const AMOUNT_FORMAT_OPTIONS = [
   { value: '2dp', label: '$50.00' },
@@ -629,6 +630,14 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
           >
             SWIFT POS RECONCILE
           </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setOpenPopup('woo')}
+            title="OPEN THE WOOCOMMERCE GIFT-CARD CATEGORY LINK"
+          >
+            WOOCOMMERCE
+          </Button>
           <a
             href={SETTINGS_HREF}
             className="btn btn-sm btn-ghost"
@@ -967,6 +976,7 @@ export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string
           {openPopup === 'reconcile' && (
             <GiftCardPosReconcilePanel venueId={venueId} onReconciled={refreshAll} bare />
           )}
+          {openPopup === 'woo' && <GiftCardWooSettingsPanel venueId={venueId} bare />}
         </div>
       </Modal>
 

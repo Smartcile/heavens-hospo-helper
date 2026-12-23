@@ -1198,6 +1198,59 @@ describe('GiftCardsClient', () => {
     expect(calls.posLink).toBe(1)
   })
 
+  it('lazy-mounts the WooCommerce category link popup and saves via PUT', async () => {
+    let wooGets = 0
+    let wooPuts = 0
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/api/admin/gift-cards/woo-settings')) {
+        if (init?.method === 'PUT') {
+          wooPuts += 1
+          const body = JSON.parse(String(init.body))
+          return mockResponse({
+            venueId: 'v1',
+            giftCardCategoryId: body.giftCardCategoryId,
+            giftCardCategoryName: body.giftCardCategoryName,
+            canEdit: true,
+          })
+        }
+        wooGets += 1
+        return mockResponse({
+          venueId: 'v1',
+          giftCardCategoryId: '42',
+          giftCardCategoryName: 'GIFT CARDS',
+          canEdit: true,
+        })
+      }
+      if (url.includes('/api/admin/gift-cards?') && !url.includes('next-number')) {
+        return mockResponse([card])
+      }
+      if (url.includes('next-number')) return mockResponse({ draft: null })
+      if (url.includes('gift-card-templates')) return mockResponse([])
+      return mockResponse({})
+    })
+
+    render(<GiftCardsClient venueId="v1" defaultYear="2026" />)
+    await screen.findByRole('heading', { name: 'GIFT CARDS' })
+    await waitFor(() => expect(screen.getByTitle('OPEN 20260001')).toBeTruthy())
+
+    expect(screen.queryByRole('heading', { name: 'WOOCOMMERCE' })).toBeNull()
+    expect(wooGets).toBe(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'WOOCOMMERCE' }))
+    expect(await screen.findByRole('heading', { name: 'WOOCOMMERCE' })).toBeTruthy()
+    expect(await screen.findByText('LINKED: GIFT CARDS')).toBeTruthy()
+    expect(wooGets).toBe(1)
+
+    fireEvent.change(screen.getByLabelText('CATEGORY NAME'), {
+      target: { value: 'GIFT VOUCHERS' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE LINK' }))
+
+    await waitFor(() => expect(wooPuts).toBe(1))
+    expect(await screen.findByText('LINKED: GIFT VOUCHERS')).toBeTruthy()
+  })
+
   it('closes the popup on CLOSE, overlay click and Escape, and ignores clicks on panel controls', async () => {
     let posLinkCalls = 0
     vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {

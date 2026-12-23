@@ -1821,56 +1821,40 @@ for plain compose). Everything else is derived automatically.
 
 ---
 
-## WOOCOMMERCE SYNC (OPTIONAL)
+## WOOCOMMERCE (GIFT CARDS ONLY)
 
-HOSPO OPS syncs two-way with a WooCommerce store — orders and products flow in
-via webhooks (instant) and a built-in REST API pull (product + order, every 15 min),
-product/order-status changes push back automatically. **No host crontab
-or OS access is needed**, so this works the same on Portainer, plain compose,
-or any managed container platform.
+The old two-way WooCommerce product/order sync was **retired in #60 Phase 0** —
+HOSPO OPS no longer pulls products or orders from a store, stores Woo REST
+credentials, creates webhooks, auto-seats store orders or pushes menu changes
+back to WooCommerce. The dormant `lib/woo-*` helpers and historical `WooOrder`
+rows remain for a future re-integration only.
 
-Pairing is **one click**: install the HOSPO OPS WordPress plugin, paste the
-app URL + API key, and press **CONNECT** — the plugin creates its own Read/Write
-REST API key and registers the webhooks for you. The app shows the store as
-`MANAGED BY PLUGIN` (read-only, with a manual override) and re-connecting
-rotates the credentials.
+What still works with the WordPress plugin (`resources/WooPlugin`, v0.6.0+):
 
-- Setup guide: [`SOP-WOOCOMMERCE.md`](SOP-WOOCOMMERCE.md)
-- Live sync monitor: **Admin → Setup & Config → Settings → SYNC** (`/admin/settings?tab=sync`) — every pull, push,
-  and webhook is logged there with errors in red, plus manual PULL PRODUCTS / PULL ORDERS / PUSH buttons.
-- Order field mapping: **Admin → Settings → WooCommerce → ORDER FIELD MAPPING** —
-  tells HOSPO OPS which WooCommerce custom fields hold the service date, time slot,
-  party size and allergy note. Needed before the Orders page can group by day.
-- Kitchen view: workers access **Menu → KITCHEN** (`/w/kitchen`) for today's orders
-  grouped by table with dietary badges. Each dish has **COOK / READY / SERVED**
-  buttons, the header counts outstanding/ready/served, and a dish waiting too long
-  shows **WAITING n M** in amber.
-
-### Orders
-
-**Admin → OPS HUB → ORDERS** is a day view with four ways of reading the same data,
-switchable on the fly:
-
-| View | Shows |
-|------|-------|
-| SERVICE | Orders by time slot, with covers per slot |
-| KITCHEN | Allergy alerts first, then dish totals and a category rollup |
-| FOH | Grouped by table |
-| PRODUCTION | Flat pick list with tick boxes |
-
-Filter by progress, payment or allergy and save the combination as a named view.
-Orders can be raised by hand (**+ NEW ORDER**) for phone and walk-in business —
-these stay local and are never pushed to WooCommerce.
-
-**Payments are always taken in WooCommerce.** HOSPO OPS records what was paid,
-how, and when, but never handles money itself.
-
-**Admin → OPS HUB → MENU & SERVICES → MENUS & CATEGORIES** defines what can be ordered — e.g. a Friday Night Bistro menu
-and an Event Catering menu, each with a guest-count range and per-item minimum
-and maximum quantities. Menus can also set optional weekly serving days and
-hours (venue-local; no overnight windows) — outside those windows a manual order
-for the menu is blocked, events/BEOs only warn, and menus with no windows stay
-always available.
+- **Gift-card category link** — `/admin/gift-cards` has a **WOOCOMMERCE** popup
+  (top button, lazy-mounted like the other gift-card popups) to edit the
+  venue's store category by hand: numeric category id + display name
+  (`Venue.giftCardWooCategoryId` / `giftCardWooCategoryName`; no WooCommerce
+  REST calls). `GET/PUT /api/admin/gift-cards/woo-settings` (guards
+  `performance.giftcards.view` / `performance.giftcards.issue`, manager
+  venue-locked, venue-scoped, positive whole-number id, name ≤ 100 chars;
+  blank id unlinks and clears the name). `/api/public/config` serves it as
+  `giftCardCategoryId` / `giftCardCategoryName`.
+- **Checkout + email PDFs** — the plugin reads `/api/public/config`. With a
+  linked category, gift-card products show the optional gift-message field at
+  checkout and the app-issued gift card PDF is attached to paid order emails
+  (plus the wp-admin order box **VIEW GIFT CARD PDF** / **RESEND GIFT CARD
+  EMAIL**). Unlinked category = no gift-card message, PDF attachment or admin
+  box; the plugin never guesses by SKU.
+- **Plugin settings** — enter the app URL + an API key from **Admin → Settings
+  → GENERAL → EXTERNAL API** and TEST CONNECTION. CONNECT / DISCONNECT and
+  webhook pairing are gone, and the plugin stores no WooCommerce credentials.
+- **Booking widget / checkout dining details** — the plugin's
+  `[hospo_booking]` widget and dated-order checkout helpers remain, though
+  store orders are no longer imported into HOSPO OPS. The local Orders page is
+  still available for hand-raised orders; nothing syncs with a store.
+- Setup guide: [`SOP-WOOCOMMERCE.md`](SOP-WOOCOMMERCE.md) (marks the retired
+  sync vs the current gift-card-only flow).
 
 ---
 
@@ -1890,7 +1874,6 @@ If you expose the app through a Cloudflare Tunnel:
    - `/w/*` — worker PIN login + task view
    - `/api/worker/*` — worker API
    - `/api/upload/*` — task photos
-   - `/api/webhooks/*` — WooCommerce webhooks (HMAC-verified by the app itself)
    - `/api/cron/*` — only if you use an external scheduler (bearer-token protected)
 
    Keep `/admin/*` and `/api/admin/*` behind Access for an extra auth layer if

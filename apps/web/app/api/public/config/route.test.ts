@@ -176,4 +176,38 @@ describe('GET /api/public/config attached service menus (#471)', () => {
     expect(res.status).toBe(401)
     expect(prisma.service.findMany).not.toHaveBeenCalled()
   })
+
+  it('serves the venue gift-card category link for the WordPress plugin (#608)', async () => {
+    prisma.venue.findUnique.mockResolvedValue({
+      giftCardWooCategoryId: '42',
+      giftCardWooCategoryName: 'GIFT CARDS',
+    })
+    prisma.service.findMany.mockResolvedValue([])
+
+    const res = await GET(
+      new NextRequest('http://localhost/api/public/config', {
+        headers: { Authorization: 'Bearer ho_test' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.giftCardCategoryId).toBe('42')
+    expect(body.giftCardCategoryName).toBe('GIFT CARDS')
+  })
+
+  it('serves null gift-card fields when the venue has no category linked (#608)', async () => {
+    prisma.service.findMany.mockResolvedValue([])
+
+    const res = await GET(
+      new NextRequest('http://localhost/api/public/config', {
+        headers: { Authorization: 'Bearer ho_test' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.giftCardCategoryId).toBeNull()
+    expect(body.giftCardCategoryName).toBeNull()
+  })
 })

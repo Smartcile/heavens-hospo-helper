@@ -2,7 +2,90 @@
 
 ---
 
-## How the sync works (overview)
+## Status: WooCommerce sync is retired — gift cards only
+
+> **RETIRED:** HOSPO OPS no longer syncs products, menus, orders, customers or
+> auto-seating with WooCommerce (#60 Phase 0). The old app endpoints and screens
+> for WooCommerce settings, CONNECT pairing, webhooks, product/order pull and
+> push, the sync dashboard, pending-payment orders and the variable gift-card
+> product editor were removed. The WordPress plugin no longer creates
+> WooCommerce REST API keys or webhooks.
+>
+> Everything below under the **RETIRED** headings is historical reference only —
+> do not follow those steps on current builds.
+
+## Current flow: gift-card-only plugin (v0.6.0+)
+
+The WordPress plugin (`resources/WooPlugin`) talks only to the HOSPO OPS app
+with a venue API key. It never writes to the store and holds no WooCommerce
+REST credentials.
+
+### 1. Link the store's gift-card category in HOSPO OPS
+
+1. In **WooCommerce → Products → Categories**, find the category that holds
+   the store's gift-card products. Copy its numeric **category id** (it is in
+   the edit URL) and its **name**.
+2. In HOSPO OPS open **Admin → Gift Cards** (`/admin/gift-cards`) and click the
+   top **WOOCOMMERCE** button.
+3. Enter the **GIFT CARD CATEGORY ID** and **CATEGORY NAME** by hand and click
+   **SAVE LINK**. No WooCommerce connection is used.
+   - The route is `GET/PUT /api/admin/gift-cards/woo-settings`; listing needs
+     `performance.giftcards.view`, saving needs `performance.giftcards.issue`.
+     Managers are locked to their active venue; ADMINs must pick a venue
+     (`ALL VENUES` is refused). The id must be a positive whole number and the
+     name is trimmed (max 100 characters).
+   - **Leave the id blank and save to unlink** — the name is cleared too.
+4. `/api/public/config` serves the stored link to the plugin as
+   `giftCardCategoryId` / `giftCardCategoryName` (the `Venue.giftCardWooCategoryId`
+   / `giftCardWooCategoryName` columns).
+
+### 2. Configure the WordPress plugin
+
+1. Install/update the plugin from `resources/WooPlugin` (v0.6.0+).
+2. In WordPress Admin open **HOSPO OPS** in the admin menu.
+3. Enter the **HOSPO OPS APP URL** and an **API KEY** generated in HOSPO OPS at
+   **Settings → GENERAL → EXTERNAL API** for that venue (named e.g.
+   `WEBSITE PLUGIN`; shown once). Click **SAVE**.
+4. Click **TEST CONNECTION** — it fetches `/api/public/config`, shows the venue
+   and its active services, and now also shows the linked gift-card category
+   (`NOT LINKED` when none is set).
+5. There is no CONNECT / DISCONNECT button and no webhook setup any more.
+
+### 3. How gift cards behave on the store
+
+- **Linked category:** a cart containing a product from that category shows
+  the optional **Gift card message** field at checkout (saved on the order as
+  `_hospo_gift_card_message`).
+- **Order emails:** issue the card in HOSPO OPS (**Admin → Gift Cards** with the
+  customer details, amount and message). The customer and admin new-order
+  emails for a paid store order then attach the card's PDF fetched from the app
+  (`/api/public/orders/<orderId>/gift-card-pdf`).
+- **Order edit screen:** a paid order in the linked category shows a **GIFT
+  CARD** box with **VIEW GIFT CARD PDF** and **RESEND GIFT CARD EMAIL** (the
+  resend is the same flow used after a card is replaced in the app). An unpaid
+  order says the PDF is issued once payment is confirmed.
+- **Unlinked category:** no checkout gift-message field, no PDF attachment, no
+  admin gift box and no resend. The plugin never guesses by SKU or product
+  name.
+- **Dining details / booking widget:** the checkout dining-details fields and
+  booking-only widget (`[hospo_booking]`) are unchanged; note that the app no
+  longer imports those store orders because order sync is retired.
+
+### What is retired
+
+Two-way product/order sync, CONNECT pairing, webhooks
+(`/api/public/woocommerce/connect`, `/api/webhooks/woocommerce`), the sync
+dashboard, order field mapping, scheduled sync endpoints, pending-payment
+orders, the variable gift-card product editor, and auto-seating. HOSPO OPS
+never writes products, prices, statuses or customers back to WooCommerce.
+
+---
+
+## RETIRED — How the old sync worked (historical reference)
+
+> **RETIRED (#60 Phase 0).** The table and notes below describe the removed
+> two-way integration. No current build pulls or pushes products/orders, logs
+> sync events or accepts WooCommerce webhooks.
 
 | Flow | Mechanism | Speed |
 |------|-----------|-------|
@@ -51,9 +134,14 @@ platform (Portainer, Railway, Render, Fly.io, etc.).
 
 ---
 
-## Phase 1: Pair the store (one click)
+## RETIRED — Phase 1: Pair the store (one click)
 
-The WordPress plugin does the whole WooCommerce side for you — no REST keys to
+> **RETIRED.** CONNECT / DISCONNECT and the plugin's REST key + webhook
+> creation were removed in #60 Phase 0 / plugin 0.6.0. For current setup see
+> **Current flow** above (app URL + API key from Settings → GENERAL → EXTERNAL
+> API; link the gift-card category at Gift Cards → WOOCOMMERCE).
+
+The WordPress plugin did the whole WooCommerce side for you — no REST keys to
 copy, no webhooks to hand-create.
 
 1. In the app, generate an API key for the venue: **Settings → WOOCOMMERCE →
@@ -85,7 +173,7 @@ its next connect.
 
 ---
 
-## Phase 2: Order Field Mapping (required for the Orders page)
+## RETIRED — Phase 2: Order Field Mapping (required for the Orders page)
 
 The date an order is **for**, its time slot, party size and any allergy note
 arrive as custom fields (`meta_data`) on the WooCommerce order. The key depends
@@ -131,7 +219,7 @@ plugin's own documentation for its meta key.
 
 ---
 
-## Phase 3: Webhooks (automatic)
+## RETIRED — Phase 3: Webhooks (automatic)
 
 CONNECT in Phase 1 creates all four webhooks with the app-issued secret —
 nothing to do here. For reference, they are:
@@ -154,7 +242,7 @@ plugin page shows each webhook's status and failure count.
 
 ---
 
-## Phase 4: Scheduling (built-in — nothing to do)
+## RETIRED — Phase 4: Scheduling (built-in — nothing to do)
 
 The app container runs its own internal scheduler:
 
@@ -186,7 +274,7 @@ EventBridge, etc.):
 
 ---
 
-## Phase 5: Verify Setup (use the SYNC dashboard)
+## RETIRED — Phase 5: Verify Setup (use the SYNC dashboard)
 
 Open **HOSPO OPS → Setup & Config → Settings → SYNC** (`/admin/settings?tab=sync`). The activity feed auto-refreshes
 every 10 seconds and shows every pull, push, and webhook — errors in red.
@@ -218,7 +306,7 @@ every 10 seconds and shows every pull, push, and webhook — errors in red.
 
 ---
 
-## Updating an Existing Deployment (pre two-way-sync versions)
+## RETIRED — Updating an Existing Deployment (pre two-way-sync versions)
 
 Already running HOSPO OPS with the old WooCommerce integration (daily cron +
 order webhook only)? Follow these steps to upgrade. Your existing integration
@@ -280,7 +368,7 @@ and a product pull appears in the feed within ~15 seconds of startup.
 
 ---
 
-## Troubleshooting
+## RETIRED — Troubleshooting (old two-way sync)
 
 | Issue | Check |
 |-------|-------|
@@ -307,7 +395,7 @@ and a product pull appears in the feed within ~15 seconds of startup.
 
 ---
 
-## Auto-Seating (Optional)
+## RETIRED — Auto-Seating (Optional)
 
 When a WooCommerce order includes `partySize` and `fulfillmentDate` in its `meta_data`:
 
@@ -319,7 +407,7 @@ When a WooCommerce order includes `partySize` and `fulfillmentDate` in its `meta
 
 ---
 
-## Manual fallback (pre-0.5.0 plugins)
+## RETIRED — Manual fallback (pre-0.5.0 plugins)
 
 Only needed if you can't update the WordPress plugin. Updating is strongly
 preferred — the current plugin adopts these webhooks and keys on its next

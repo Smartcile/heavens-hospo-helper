@@ -1017,7 +1017,7 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
     sortOrder: 420,
     bodyHtml: [
       '<h2>Gift Cards area: guides and Swift POS</h2>',
-      '<p>Open <strong>Performance - Gift Cards</strong> (<strong>/admin/gift-cards</strong>) for the gift-card list and the remaining balance on each card row (the face value is shown beside it when redeemed). The top <strong>GIFT CARD GUIDES</strong>, <strong>SWIFT POS LINK</strong> and <strong>SWIFT POS RECONCILE</strong> buttons open those helper panels as popups, and <strong>GIFT CARD SETTINGS</strong> jumps to Settings - SWIFT POS. Nothing in these panels writes to SwiftPOS.</p>',
+      '<p>Open <strong>Performance - Gift Cards</strong> (<strong>/admin/gift-cards</strong>) for the gift-card list and the remaining balance on each card row (the face value is shown beside it when redeemed). The top <strong>GIFT CARD GUIDES</strong>, <strong>SWIFT POS LINK</strong>, <strong>SWIFT POS RECONCILE</strong> and <strong>WOOCOMMERCE</strong> buttons open those helper panels as popups, and <strong>GIFT CARD SETTINGS</strong> jumps to Settings - SWIFT POS. The <strong>WOOCOMMERCE</strong> popup links the store&rsquo;s gift-card category by hand (numeric category id + name, saved with <strong>SAVE LINK</strong>; leave the id blank to unlink) — the WordPress plugin reads it for checkout gift messages and order-email gift-card PDFs. Nothing in these panels writes to SwiftPOS.</p>',
       '<h3>Attach guides to the Gift Cards area</h3>',
       '<p>The <strong>GIFT CARD GUIDES</strong> popup shows the venue playbook guides attached to this page. You can attach several guides.</p>',
       '<ul>',
