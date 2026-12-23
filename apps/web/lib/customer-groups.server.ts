@@ -5,6 +5,7 @@ import {
   GIFT_CARD_GROUP_NAME,
   GIFT_CARD_GROUP_SLUG,
   DEFAULT_SWIFTPOS_MEMBER_MAPPING,
+  swiftPosMappingFromGroup,
 } from './customer-groups'
 
 export const customerGroupInclude = {
@@ -31,13 +32,7 @@ export function customerGroupView(group: CustomerGroupWithAreas) {
     areas: group.areas.map((a) => a.area),
     parkingTypeId: group.parkingTypeId,
     parkingTypeName: group.parkingType?.name ?? null,
-    mapping: {
-      typeActive: group.swiftPosTypeActive,
-      statusActive: group.swiftPosStatusActive,
-      typeRemoved: group.swiftPosTypeRemoved,
-      statusRemoved: group.swiftPosStatusRemoved,
-      exportEncoding: group.exportEncoding,
-    },
+    mapping: swiftPosMappingFromGroup(group),
     memberCount: group._count.memberships,
     createdAt: group.createdAt,
     updatedAt: group.updatedAt,
@@ -138,6 +133,7 @@ export async function ensureGiftCardGroup(venueId: string): Promise<string> {
       swiftPosStatusActive: DEFAULT_SWIFTPOS_MEMBER_MAPPING.statusActive,
       swiftPosTypeRemoved: DEFAULT_SWIFTPOS_MEMBER_MAPPING.typeRemoved,
       swiftPosStatusRemoved: DEFAULT_SWIFTPOS_MEMBER_MAPPING.statusRemoved,
+      swiftPosGroupCode: DEFAULT_SWIFTPOS_MEMBER_MAPPING.groupCode,
       exportEncoding: DEFAULT_SWIFTPOS_MEMBER_MAPPING.exportEncoding,
       areas: { create: GIFT_CARD_GROUP_AREAS.map((area) => ({ area })) },
     },

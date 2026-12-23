@@ -282,6 +282,8 @@ export interface GiftCardPosLinkMapping {
   typeRemoved: number
   statusActive: number
   statusRemoved: number
+  /** SwiftPOS Membership_Group scope; null/undefined = all groups. 0 is valid. */
+  groupCode?: number | null
 }
 
 export interface GiftCardPosLinkMembership {
@@ -419,6 +421,35 @@ export function isGiftCardMemberType(
   return membershipType === mapping.typeActive || membershipType === mapping.typeRemoved
 }
 
+/**
+ * Whether a member's `Membership_Group` is inside the GIFT CARDS group's
+ * mapped group scope (#599). Unscoped mappings accept every group; a scoped
+ * mapping requires an exact match, so null/unknown groups fail closed. `0` is
+ * a valid group code and is never treated as falsy.
+ */
+export function matchesGiftCardGroup(
+  membershipGroup: number | null | undefined,
+  mapping: GiftCardPosLinkMapping | null | undefined,
+): boolean {
+  const scope = mapping?.groupCode
+  if (scope === null || scope === undefined) return true
+  return typeof membershipGroup === 'number' && membershipGroup === scope
+}
+
+/**
+ * A gift-card POS member matches both a mapped gift-card `Membership_Type`
+ * (active or removed) and the mapped `Membership_Group` scope (#599).
+ */
+export function isGiftCardMember(
+  member: Pick<SwiftPosMember, 'membershipType' | 'membershipGroup'>,
+  mapping: GiftCardPosLinkMapping | null | undefined,
+): boolean {
+  return (
+    isGiftCardMemberType(member.membershipType, mapping) &&
+    matchesGiftCardGroup(member.membershipGroup, mapping)
+  )
+}
+
 function expectedCodesBasis(status: string, activeCard: boolean): string {
   if (status === 'DRAFT') return 'DRAFT'
   if (activeCard) return status
@@ -494,7 +525,12 @@ export function buildGiftCardPosLinkReport(
       continue
     }
 
-    const candidates = targetNumber !== null ? (membersByNumber.get(targetNumber) ?? []) : []
+    const candidates =
+      targetNumber !== null
+        ? (membersByNumber.get(targetNumber) ?? []).filter((member) =>
+            matchesGiftCardGroup(member.membershipGroup, mapping),
+          )
+        : []
     if (candidates.length > 1) {
       cards.push({
         ...base,
@@ -569,9 +605,7 @@ export function buildGiftCardPosLinkReport(
   const posGiftCardsNotInHhh: SwiftPosMember[] = []
   if (connected) {
     for (const [memberNumber, list] of membersByNumber) {
-      const giftCardMember = list.find((member) =>
-        isGiftCardMemberType(member.membershipType, mapping),
-      )
+      const giftCardMember = list.find((member) => isGiftCardMember(member, mapping))
       if (!giftCardMember) continue
       posGiftCardMembers += 1
       if (matchedPosNumbers.has(memberNumber)) posGiftCardMembersMatched += 1

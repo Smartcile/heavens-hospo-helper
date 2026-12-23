@@ -22,6 +22,14 @@ interface MappingDraft {
   typeRemoved: string
   statusRemoved: string
   exportEncoding: string
+  groupCode: string
+}
+
+function groupCodeFromDraft(value: string): number | null {
+  const text = value.trim()
+  if (!text) return null
+  const parsed = Number(text)
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null
 }
 
 interface MemberLookupView {
@@ -39,6 +47,7 @@ function draftFrom(group: CustomerGroupRow): MappingDraft {
     typeRemoved: String(group.mapping.typeRemoved),
     statusRemoved: String(group.mapping.statusRemoved),
     exportEncoding: group.mapping.exportEncoding,
+    groupCode: group.mapping.groupCode == null ? '' : String(group.mapping.groupCode),
   }
 }
 
@@ -146,6 +155,7 @@ export function SwiftPosMembersPanel({ venueId }: { venueId: string }) {
           swiftPosStatusActive: Number(draft.statusActive),
           swiftPosTypeRemoved: Number(draft.typeRemoved),
           swiftPosStatusRemoved: Number(draft.statusRemoved),
+          swiftPosGroupCode: groupCodeFromDraft(draft.groupCode),
           exportEncoding: draft.exportEncoding,
         }),
       })
@@ -243,7 +253,7 @@ export function SwiftPosMembersPanel({ venueId }: { venueId: string }) {
                   </Button>
                 </div>
 
-                <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+                <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
                   {typesAvailable ? (
                     <Select
                       label="ACTIVE TYPE"
@@ -304,6 +314,15 @@ export function SwiftPosMembersPanel({ venueId }: { venueId: string }) {
                       onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, statusRemoved: e.target.value } })}
                     />
                   )}
+                  <Input
+                    label="GROUP CODE"
+                    aria-label="GROUP CODE"
+                    type="number"
+                    min={0}
+                    placeholder="ALL GROUPS"
+                    value={draft.groupCode}
+                    onChange={(e) => setDrafts({ ...drafts, [group.id]: { ...draft, groupCode: e.target.value } })}
+                  />
                   <Select
                     label="ENCODING"
                     value={draft.exportEncoding}
@@ -314,6 +333,10 @@ export function SwiftPosMembersPanel({ venueId }: { venueId: string }) {
                     ]}
                   />
                 </div>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  GROUP CODE IS THE SWIFTPOS MEMBERSHIP_GROUP SCOPE — BLANK = ALL GROUPS, 0 IS A
+                  VALID CODE (GIFT CARDS).
+                </p>
               </div>
             )
           })}

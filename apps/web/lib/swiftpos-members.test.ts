@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildGiftCardPosLinkReport,
+  isGiftCardMember,
   isGiftCardMemberType,
+  matchesGiftCardGroup,
   parseSwiftPosMemberNumber,
   parseSwiftPosMembers,
   parseSwiftPosMembersPayload,
@@ -904,5 +906,168 @@ describe('buildGiftCardPosLinkReport', () => {
       balanceFieldPresent: false,
       pointsFieldPresent: false,
     })
+  })
+})
+
+describe('gift-card membership group scope (#599)', () => {
+  const SCOPED = {
+    typeActive: 4,
+    typeRemoved: 4,
+    statusActive: 1,
+    statusRemoved: 0,
+    groupCode: 0,
+  }
+
+  it('matches the mapped gift-card group (0 is valid) and fails closed when scoped', () => {
+    expect(matchesGiftCardGroup(0, SCOPED)).toBe(true)
+    expect(matchesGiftCardGroup(1, SCOPED)).toBe(false)
+    expect(matchesGiftCardGroup(null, SCOPED)).toBe(false)
+    expect(matchesGiftCardGroup(undefined, SCOPED)).toBe(false)
+
+    const unscoped = { ...SCOPED, groupCode: null }
+    expect(matchesGiftCardGroup(0, unscoped)).toBe(true)
+    expect(matchesGiftCardGroup(1, unscoped)).toBe(true)
+    expect(matchesGiftCardGroup(null, unscoped)).toBe(true)
+    expect(matchesGiftCardGroup(null, null)).toBe(true)
+
+    expect(isGiftCardMember({ membershipType: 4, membershipGroup: 0 }, SCOPED)).toBe(true)
+    expect(isGiftCardMember({ membershipType: 4, membershipGroup: 1 }, SCOPED)).toBe(false)
+    expect(isGiftCardMember({ membershipType: 4, membershipGroup: null }, SCOPED)).toBe(false)
+    expect(isGiftCardMember({ membershipType: 7, membershipGroup: 0 }, SCOPED)).toBe(false)
+    expect(isGiftCardMember({ membershipType: null, membershipGroup: 0 }, SCOPED)).toBe(false)
+    expect(isGiftCardMember({ membershipType: 4, membershipGroup: 1 }, unscoped)).toBe(true)
+    expect(isGiftCardMember({ membershipType: 4, membershipGroup: null }, unscoped)).toBe(true)
+    expect(isGiftCardMember({ membershipType: 4, membershipGroup: 0 }, null)).toBe(false)
+  })
+
+  it('scopes the POS gift-card counters/list and excludes out-of-scope groups', () => {
+    const result = buildGiftCardPosLinkReport({
+      cards: [card({ number: '20260001' })],
+      members: [
+        member({ memberNumber: 20260001, membershipType: 4, membershipGroup: 0, membershipStatus: 1 }),
+        member({ memberNumber: 20260002, membershipType: 4, membershipGroup: 0, membershipStatus: 1 }),
+        member({ memberNumber: 20260003, membershipType: 4, membershipGroup: 1, membershipStatus: 1 }),
+        member({ memberNumber: 20240001, membershipType: 4, membershipGroup: 1, membershipStatus: 1 }),
+        member({ memberNumber: 20260004, membershipType: 7, membershipGroup: 0, membershipStatus: 1 }),
+        member({ memberNumber: 20260005, membershipType: 4, membershipGroup: null, membershipStatus: 1 }),
+      ],
+      mapping: SCOPED,
+    })
+
+    expect(result.summary).toMatchObject({
+      posMembers: 6,
+      posMembersMatched: 1,
+      posMembersUnmatched: 5,
+      posGiftCardMembers: 2,
+      posGiftCardMembersMatched: 1,
+      posGiftCardMembersNotInHhh: 1,
+      otherPosMembers: 4,
+      categoryMismatch: 0,
+      statusMismatch: 0,
+    })
+    expect(result.posGiftCardsNotInHhh.map((m) => m.memberNumber)).toEqual([20260002])
+    expect(result.cards[0]).toMatchObject({
+      linkState: 'LINKED',
+      member: { memberNumber: 20260001 },
+      category: { group: { code: 0 } },
+    })
+  })
+
+  it('never auto-matches an out-of-scope member by card number', () => {
+    const outOfScope = buildGiftCardPosLinkReport({
+      cards: [card({ number: '20260001' })],
+      members: [
+        member({
+          memberNumber: 20260001,
+          membershipType: 4,
+          membershipGroup: 1,
+          membershipStatus: 1,
+        }),
+      ],
+      mapping: SCOPED,
+    })
+    expect(outOfScope.cards[0]).toMatchObject({
+      linkState: 'NOT_IN_SWIFT_POS',
+      member: null,
+      category: null,
+    })
+    expect(outOfScope.summary).toMatchObject({
+      matched: 0,
+      posMembersMatched: 0,
+      posGiftCardMembers: 0,
+      otherPosMembers: 1,
+    })
+    expect(outOfScope.posGiftCardsNotInHhh).toEqual([])
+
+    // A same-number out-of-scope row is ignored, so the in-scope member links.
+    const mixed = buildGiftCardPosLinkReport({
+      cards: [card({ number: '20260001' })],
+      members: [
+        member({ memberNumber: 20260001, membershipType: 4, membershipGroup: 1, membershipStatus: 1 }),
+        member({ memberNumber: 20260001, membershipType: 4, membershipGroup: 0, membershipStatus: 1 }),
+      ],
+      mapping: SCOPED,
+    })
+    expect(mixed.cards[0]).toMatchObject({
+      linkState: 'LINKED',
+      ambiguous: false,
+      member: { memberNumber: 20260001, membershipGroup: 0 },
+    })
+    expect(mixed.summary.ambiguous).toBe(0)
+  })
+
+  it('still resolves in-scope members with the wrong type or status and flags mismatches', () => {
+    const result = buildGiftCardPosLinkReport({
+      cards: [card({ number: '20260001', status: 'ISSUED' })],
+      members: [
+        member({
+          memberNumber: 20260001,
+          membershipType: 7,
+          membershipGroup: 0,
+          membershipStatus: 0,
+          membershipTypeDescription: 'STAFF',
+        }),
+      ],
+      mapping: SCOPED,
+    })
+
+    expect(result.cards[0]).toMatchObject({
+      linkState: 'LINKED',
+      member: { memberNumber: 20260001, membershipGroup: 0 },
+      categoryMismatch: true,
+      statusMismatch: true,
+      expectedType: 4,
+      expectedStatus: 1,
+    })
+    expect(result.summary).toMatchObject({
+      matched: 1,
+      categoryMismatch: 1,
+      statusMismatch: 1,
+      posGiftCardMembers: 0,
+      otherPosMembers: 1,
+    })
+  })
+
+  it('keeps existing behaviour when no group scope is configured', () => {
+    const unscoped = { ...SCOPED, groupCode: null }
+    const result = buildGiftCardPosLinkReport({
+      cards: [card({ number: '20260001' })],
+      members: [
+        member({ memberNumber: 20260001, membershipType: 4, membershipGroup: 1, membershipStatus: 1 }),
+        member({ memberNumber: 20260002, membershipType: 4, membershipGroup: 1, membershipStatus: 1 }),
+      ],
+      mapping: unscoped,
+    })
+    expect(result.cards[0]).toMatchObject({
+      linkState: 'LINKED',
+      member: { memberNumber: 20260001, membershipGroup: 1 },
+    })
+    expect(result.summary).toMatchObject({
+      posGiftCardMembers: 2,
+      posGiftCardMembersMatched: 1,
+      posGiftCardMembersNotInHhh: 1,
+      otherPosMembers: 0,
+    })
+    expect(result.posGiftCardsNotInHhh.map((m) => m.memberNumber)).toEqual([20260002])
   })
 })

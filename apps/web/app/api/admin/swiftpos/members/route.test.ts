@@ -33,6 +33,7 @@ const group = {
   swiftPosStatusActive: 1,
   swiftPosTypeRemoved: 9,
   swiftPosStatusRemoved: 0,
+  swiftPosGroupCode: null,
   exportEncoding: 'UTF8_BOM',
 }
 
@@ -56,7 +57,7 @@ describe('GET /api/admin/swiftpos/members', () => {
 })
 
 describe('PUT /api/admin/swiftpos/members', () => {
-  it('saves the active/removed mapping', async () => {
+  it('saves the active/removed mapping and group code', async () => {
     const res = await PUT(
       putReq({
         venueId: 'v1',
@@ -65,6 +66,7 @@ describe('PUT /api/admin/swiftpos/members', () => {
         swiftPosStatusActive: 1,
         swiftPosTypeRemoved: 10,
         swiftPosStatusRemoved: 0,
+        swiftPosGroupCode: 0,
         exportEncoding: 'UTF8',
       }),
     )
@@ -74,6 +76,32 @@ describe('PUT /api/admin/swiftpos/members', () => {
         data: expect.objectContaining({
           swiftPosTypeActive: 4,
           swiftPosTypeRemoved: 10,
+          swiftPosGroupCode: 0,
+          exportEncoding: 'UTF8',
+        }),
+      }),
+    )
+  })
+
+  it('clears the group code to null when blank and preserves omitted mapping fields', async () => {
+    prisma.customerGroup.findFirst.mockResolvedValue({
+      ...group,
+      swiftPosTypeActive: 4,
+      swiftPosGroupCode: 2,
+      exportEncoding: 'UTF8',
+    })
+    const res = await PUT(
+      putReq({ venueId: 'v1', groupId: 'g1', swiftPosGroupCode: null }),
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.customerGroup.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          swiftPosTypeActive: 4,
+          swiftPosStatusActive: 1,
+          swiftPosTypeRemoved: 9,
+          swiftPosStatusRemoved: 0,
+          swiftPosGroupCode: null,
           exportEncoding: 'UTF8',
         }),
       }),

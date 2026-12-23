@@ -17,6 +17,7 @@ export interface CustomerGroupRow {
     typeRemoved: number
     statusRemoved: number
     exportEncoding: string
+    groupCode: number | null
   }
   memberCount: number
   createdAt: string

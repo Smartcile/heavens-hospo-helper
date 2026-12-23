@@ -5637,6 +5637,9 @@ model CustomerGroup {
   swiftPosTypeRemoved   Int    @default(9)
   swiftPosStatusRemoved Int    @default(0)
   exportEncoding        String @default("UTF8_BOM")
+  // Optional SwiftPOS Membership_Group scope for gift-card matching (#599):
+  // null = all groups; 0 is a valid group code (GIFT CARDS, group 1 = RAYC).
+  swiftPosGroupCode     Int?
   // Optional parking link. When set, this group feeds the parking type's
   // member list; the kiosk still reads the existing Member table.
   parkingTypeId String? @unique
