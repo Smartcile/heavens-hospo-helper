@@ -1878,10 +1878,15 @@ What still works with the WordPress plugin (`resources/WooPlugin`, v0.8.0+):
   min/max/step in the plugin's product data panel (fixed denominations stay as
   the variable product). Classic/Divi checkout shows a number field per
   custom-amount line (`_hospo_custom_amount[<cart key>]`); the Blocks/Store API
-  checkout renders an additional amount field (`hospo-ops/gift-card-amount`)
-  backed by the `hospo-ops-custom-amount` Store API extension update callback.
-  The plugin validates blank/min/max/step server-side (and client-side), sets
-  the WooCommerce line price to the entered amount itself (never trusts a
+  checkout renders an additional amount field (`hospo-ops/gift-card-amount`,
+  one field applied to every custom-amount line; requires WooCommerce 8.9+ for
+  the Blocks additional checkout fields/validation API — older WooCommerce
+  falls back to classic/Divi only) backed by the `hospo-ops-custom-amount`
+  Store API extension update callback. The plugin validates
+  blank/min/max/step server-side (and client-side) — Blocks checkout aborts a
+  missing/blank/invalid amount with a Store API 400 error and recalculates
+  totals for submitted values so a tampered POST cannot leave a stale price —
+  sets the WooCommerce line price to the entered amount itself (never trusts a
   posted price), stores `_hospo_gift_card_amount` on the order item and pushes
   `customAmount` on the line snapshot. The app's strict payload parser
   (`lib/gift-card-woo-purchases.ts`) validates `customAmount` as a bounded

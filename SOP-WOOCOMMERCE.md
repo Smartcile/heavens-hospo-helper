@@ -165,16 +165,34 @@ one card as before.
      so the order review total updates.
    - **WooCommerce Blocks / Store API checkout:** an additional checkout field
      (`hospo-ops/gift-card-amount`, registered in the `order` location; one
-     amount applied per custom-amount line) syncs the cart through the Store
-     API extension update callback (`hospo-ops-custom-amount`) so the block's
-     totals update; the field is hidden when the cart has no custom-amount
-     gift cards.
+     amount field applied to every custom-amount line in the cart) syncs the
+     cart through the Store API extension update callback
+     (`hospo-ops-custom-amount`) so the block's totals update; the field is
+     hidden when the cart has no custom-amount gift cards.
+     - **Minimum WooCommerce version:** the Blocks custom-amount field uses the
+       additional checkout fields API (`location => 'order'`,
+       `woocommerce_validate_additional_field`) and requires **WooCommerce
+       8.9+** (the Store API update callback/extension field support exists
+       from ~8.6, full validation hooks from 8.7–8.9). On older WooCommerce
+       the Blocks custom-amount field is not registered — **classic/Divi
+       checkout still supports custom amounts**.
+     - **One-field limit on Blocks:** the Blocks checkout exposes a single
+       amount field, so if a cart has more than one custom-amount line the
+       same per-card amount applies to all of them (classic/Divi renders one
+       amount field per custom-amount line). Fixed denominations + one custom
+       line still combine into one card as usual.
 3. **Server-side validation + price** — the posted amount is validated against
    the product's min/max/step (blank, non-dollar, out-of-range and off-step
    values are rejected with a checkout error). A posted price is never
    trusted: the plugin sets the WooCommerce line price to the validated
    amount itself (`woocommerce_before_calculate_totals`), for classic checkout
-   and the Store API checkout alike.
+   and the Store API checkout alike. On Blocks/Store API checkout a missing,
+   blank or invalid amount **aborts the request** with a 400 validation error
+   from `woocommerce_store_api_checkout_update_customer_from_request` (on
+   released WooCommerce `validate_cart()` runs before that hook and optional
+   empty fields skip field validation, so the abort is what blocks a direct
+   checkout POST; it also recalculates totals after applying a submitted
+   amount so a tampered POST cannot leave the order priced at a stale amount).
 4. **Order meta + push payload** — the validated amount is saved on the order
    line as `_hospo_gift_card_amount` and the purchase push line carries
    `customAmount` alongside the existing line snapshot. The app's strict
@@ -229,6 +247,16 @@ this repo — after deploying, on WordPress + WooCommerce:
       entering an amount updates the block totals; blank/invalid values are
       blocked by the server validation. Delete the custom-amount product from
       the cart → the field no longer shows and normal checkouts are unaffected.
+- [ ] **Custom amount (Blocks blank/invalid bypass check):** on a custom-amount
+      cart, submit the Store API checkout (`POST /wp-json/wc/store/v1/checkout`
+      with the field empty/omitted, or with a below-min / above-max / off-step
+      value) → the request must be rejected with a 400 error naming the amount
+      problem; no order is created, the regular/product base price is not
+      charged, and no purchase is pushed. A valid value must charge and store
+      that exact amount even if the request's amount differs from a previously
+      synced cart value (totals and line meta agree). Requires WooCommerce 8.9+
+      for the Blocks custom-amount field; on older WooCommerce use classic/Divi
+      (verify the field does not render on Blocks there).
 - [ ] **Mixed fixed + custom cart:** add a fixed gift-card product + a
       custom-amount product (e.g. $100 + $75) → one purchase, expected amount
       $175, one card issued for the summed value; `customAmount` is set only on

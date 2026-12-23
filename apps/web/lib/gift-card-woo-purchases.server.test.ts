@@ -158,6 +158,27 @@ describe('upsertWooGiftCardPurchase', () => {
     expect(data.lines).toHaveLength(1)
   })
 
+  it('persists customAmount inside the purchase lines JSON snapshot (#610)', async () => {
+    const result = await upsertWooGiftCardPurchase(
+      'v1',
+      payload({
+        total: 175,
+        expectedAmount: 175,
+        lines: [
+          { productId: '11', variationId: null, name: 'Gift Card $100', sku: 'GIFT-100', qty: 1, unitPrice: 100, total: 100, customAmount: null },
+          { productId: '12', variationId: null, name: 'Custom Gift Card', sku: 'GIFT-CUSTOM', qty: 1, unitPrice: 75, total: 75, customAmount: 75 },
+        ],
+      }),
+    )
+    expect(result.outcome).toBe('CREATED')
+    const data = mocks.prisma.giftCardWooPurchase.create.mock.calls[0][0].data
+    expect(data.amount).toBe(175)
+    expect(data.lines).toEqual([
+      expect.objectContaining({ name: 'Gift Card $100', customAmount: null }),
+      expect.objectContaining({ name: 'Custom Gift Card', customAmount: 75 }),
+    ])
+  })
+
   it('is idempotent — replaying the same push updates the one row, never duplicates', async () => {
     setExisting({ status: 'PENDING', paid: true })
     const result = await upsertWooGiftCardPurchase('v1', payload())

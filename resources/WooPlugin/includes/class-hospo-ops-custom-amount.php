@@ -44,9 +44,6 @@ class Hospo_Ops_Custom_Amount {
 	const DEFAULT_MAX  = 500;
 	const DEFAULT_STEP = 1;
 
-	/** Request-scoped Blocks checkout error (produced before cart validation). */
-	private static $blocks_checkout_error = null;
-
 	public static function init() {
 		// Product data panel: allow custom amount + min/max/step.
 		add_action( 'woocommerce_product_options_general_product_data', array( __CLASS__, 'render_product_fields' ) );
@@ -802,8 +799,11 @@ class Hospo_Ops_Custom_Amount {
 
 	/**
 	 * Store API cart validation: a stored custom amount must still be valid
-	 * (e.g. product rules changed or a tampered session), and a checkout
-	 * request that failed to provide one is blocked with the error message.
+	 * (e.g. product rules changed or a tampered session). Used on cart reads
+	 * and checkout; checkout requests with a missing/invalid submitted or
+	 * stored amount are aborted in `store_api_apply_request()` because
+	 * WooCommerce runs `validate_cart()` before that hook on released
+	 * versions, so this action cannot block an optional-empty field on its own.
 	 */
 	public static function store_api_cart_errors( $errors, $cart ) {
 		if ( ! is_object( $cart ) || ! method_exists( $cart, 'get_cart' ) ) {
@@ -821,13 +821,46 @@ class Hospo_Ops_Custom_Amount {
 				}
 			}
 		}
-		if ( null !== self::$blocks_checkout_error && is_object( $errors ) && method_exists( $errors, 'add' ) ) {
-			$existing = method_exists( $errors, 'get_error_messages' ) ? $errors->get_error_messages() : array();
-			if ( ! in_array( self::$blocks_checkout_error, $existing, true ) ) {
-				$errors->add( 'hospo_ops_custom_amount_required', self::$blocks_checkout_error );
+	}
+
+	/** Clear the validated custom amounts stored on all custom cart lines. */
+	private static function clear_stored_cart_amounts( $cart ) {
+		if ( ! is_object( $cart ) || ! isset( $cart->cart_contents ) || ! is_array( $cart->cart_contents ) ) {
+			return;
+		}
+		foreach ( $cart->cart_contents as $key => $item ) {
+			if ( self::cart_item_rules( $item ) ) {
+				unset( $cart->cart_contents[ $key ][ self::CART_KEY ] );
 			}
 		}
-		self::$blocks_checkout_error = null;
+		if ( method_exists( $cart, 'set_session' ) ) {
+			$cart->set_session();
+		}
+	}
+
+	/**
+	 * Abort a Store API checkout request with a validation error. Throwing the
+	 * Store API RouteException from `woocommerce_store_api_checkout_update_customer_from_request`
+	 * reliably stops order creation before payment on every supported
+	 * WooCommerce version (no reliance on a later cart-validation pass).
+	 */
+	private static function abort_store_api_checkout( $message ) {
+		$message = (string) $message;
+		if ( class_exists( 'Automattic\WooCommerce\StoreApi\Exceptions\RouteException' ) ) {
+			throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException(
+				'hospo_ops_custom_amount_invalid',
+				$message,
+				400
+			);
+		}
+		if ( class_exists( 'Automattic\WooCommerce\Blocks\StoreApi\Exceptions\RouteException' ) ) {
+			throw new \Automattic\WooCommerce\Blocks\StoreApi\Exceptions\RouteException(
+				'hospo_ops_custom_amount_invalid',
+				$message,
+				400
+			);
+		}
+		throw new \RuntimeException( $message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
 	}
 
 	/**
@@ -848,10 +881,15 @@ class Hospo_Ops_Custom_Amount {
 	}
 
 	/**
-	 * Store API checkout request: apply the submitted Blocks field value to
-	 * the custom-amount cart lines BEFORE WooCommerce recalculates totals.
-	 * Invalid/blank values clear the stored amount and keep an error message
-	 * that `store_api_cart_errors` turns into a checkout-blocking error.
+	 * Store API checkout request: validate + apply the submitted Blocks field
+	 * value to the custom-amount cart lines BEFORE order creation. Released
+	 * WooCommerce runs `validate_cart()` (`woocommerce_store_api_cart_errors`)
+	 * before this hook, and `validate_callback` skips optional empty fields —
+	 * so any missing/blank/invalid amount aborts the request here with a Store
+	 * API RouteException (400) instead of relying on a later validation pass.
+	 * Valid values are stored, totals are recalculated (so a tampered POST
+	 * cannot leave the order priced with a stale amount), and the line meta
+	 * later follows the same effective amount.
 	 */
 	public static function store_api_apply_request( $customer, $request ) {
 		if ( ! function_exists( 'WC' ) || ! isset( WC()->cart ) || ! WC()->cart || WC()->cart->is_empty() ) {
@@ -862,52 +900,45 @@ class Hospo_Ops_Custom_Amount {
 			return;
 		}
 		$raw = self::blocks_field_from_request( $request );
-		if ( null === $raw ) {
-			// No Blocks field in the request — require the extension-updated cart value.
+
+		if ( null !== $raw ) {
+			$valid = array();
 			foreach ( $cart->get_cart() as $key => $item ) {
 				$rules = self::cart_item_rules( $item );
 				if ( ! $rules ) {
 					continue;
 				}
-				if ( ! isset( $cart->cart_contents[ $key ][ self::CART_KEY ] ) || '' === $cart->cart_contents[ $key ][ self::CART_KEY ] ) {
-					self::$blocks_checkout_error = sprintf( 'Please enter a gift card amount for %s.', self::item_name( $item ) );
-					break;
+				$check = self::validate_amount( $raw, $rules, self::item_name( $item ) );
+				if ( ! $check['ok'] ) {
+					self::clear_stored_cart_amounts( $cart );
+					self::abort_store_api_checkout( $check['error'] );
 				}
+				$valid[ $key ] = $check['amount'];
+			}
+			foreach ( $valid as $key => $amount ) {
+				$cart->cart_contents[ $key ][ self::CART_KEY ] = $amount;
+			}
+			$cart->set_session();
+			if ( method_exists( $cart, 'calculate_totals' ) ) {
+				$cart->calculate_totals();
 			}
 			return;
 		}
 
-		$valid  = array();
-		$failed = null;
+		// Field omitted from the request (optional empty field or a draft flow):
+		// every custom-amount line must still have a valid stored amount.
 		foreach ( $cart->get_cart() as $key => $item ) {
 			$rules = self::cart_item_rules( $item );
 			if ( ! $rules ) {
 				continue;
 			}
-			$check = self::validate_amount( $raw, $rules, self::item_name( $item ) );
+			$stored = isset( $cart->cart_contents[ $key ][ self::CART_KEY ] ) ? $cart->cart_contents[ $key ][ self::CART_KEY ] : null;
+			$check  = self::validate_amount( $stored, $rules, self::item_name( $item ) );
 			if ( ! $check['ok'] ) {
-				$failed = $check['error'];
-				break;
+				self::clear_stored_cart_amounts( $cart );
+				self::abort_store_api_checkout( $check['error'] );
 			}
-			$valid[ $key ] = $check['amount'];
 		}
-
-		if ( null !== $failed ) {
-			foreach ( $cart->get_cart() as $key => $item ) {
-				if ( self::cart_item_rules( $item ) ) {
-					unset( $cart->cart_contents[ $key ][ self::CART_KEY ] );
-				}
-			}
-			self::$blocks_checkout_error = $failed;
-			$cart->set_session();
-			return;
-		}
-
-		foreach ( $valid as $key => $amount ) {
-			$cart->cart_contents[ $key ][ self::CART_KEY ] = $amount;
-		}
-		self::$blocks_checkout_error = null;
-		$cart->set_session();
 	}
 
 	/**
@@ -939,20 +970,39 @@ class Hospo_Ops_Custom_Amount {
 
 	/**
 	 * Persist `_hospo_gift_card_amount` on the Blocks order's custom-amount
-	 * line items (the line price itself was set by `apply_cart_prices()`
-	 * from the validated cart amount before totals were calculated).
+	 * line items (the line price was set by `apply_cart_prices()` from the
+	 * validated cart amount before totals were calculated). When the request
+	 * omits the field, fall back to the stored cart amount matched to each
+	 * order line by product + variation id (never an arbitrary other line).
 	 */
 	public static function store_api_save_order_item_meta( $order, $request ) {
 		if ( ! is_object( $order ) || ! method_exists( $order, 'get_items' ) ) {
 			return;
 		}
 		$raw = self::blocks_field_from_request( $request );
-		$stored = array();
+		$stored_by_line = array();
+		$stored_all     = array();
 		if ( function_exists( 'WC' ) && isset( WC()->cart ) && WC()->cart ) {
-			foreach ( WC()->cart->get_cart() as $key => $item ) {
-				if ( self::cart_item_rules( $item ) && isset( WC()->cart->cart_contents[ $key ][ self::CART_KEY ] ) && '' !== WC()->cart->cart_contents[ $key ][ self::CART_KEY ] ) {
-					$stored[] = WC()->cart->cart_contents[ $key ][ self::CART_KEY ];
+			foreach ( WC()->cart->get_cart() as $key => $cart_item ) {
+				$rules = self::cart_item_rules( $cart_item );
+				if ( ! $rules ) {
+					continue;
 				}
+				if ( ! isset( WC()->cart->cart_contents[ $key ][ self::CART_KEY ] ) || '' === WC()->cart->cart_contents[ $key ][ self::CART_KEY ] ) {
+					continue;
+				}
+				$check = self::validate_amount( WC()->cart->cart_contents[ $key ][ self::CART_KEY ], $rules, self::item_name( $cart_item ) );
+				if ( ! $check['ok'] ) {
+					continue;
+				}
+				$pid = isset( $cart_item['product_id'] ) ? (int) $cart_item['product_id'] : 0;
+				$vid = isset( $cart_item['variation_id'] ) ? (int) $cart_item['variation_id'] : 0;
+				$line_key = $pid . ':' . $vid;
+				if ( ! isset( $stored_by_line[ $line_key ] ) ) {
+					$stored_by_line[ $line_key ] = array();
+				}
+				$stored_by_line[ $line_key ][] = $check['amount'];
+				$stored_all[]                  = $check['amount'];
 			}
 		}
 		foreach ( $order->get_items() as $item ) {
@@ -973,11 +1023,22 @@ class Hospo_Ops_Custom_Amount {
 				}
 			}
 			if ( null === $amount ) {
-				foreach ( $stored as $candidate ) {
-					$check = self::validate_amount( $candidate, $rules, $name );
+				$pid = method_exists( $item, 'get_product_id' ) ? (int) $item->get_product_id() : 0;
+				$vid = method_exists( $item, 'get_variation_id' ) ? (int) $item->get_variation_id() : 0;
+				$line_key = $pid . ':' . $vid;
+				if ( isset( $stored_by_line[ $line_key ] ) ) {
+					foreach ( $stored_by_line[ $line_key ] as $candidate ) {
+						$check = self::validate_amount( $candidate, $rules, $name );
+						if ( $check['ok'] ) {
+							$amount = $check['amount'];
+							break;
+						}
+					}
+				} elseif ( 1 === count( $stored_all ) ) {
+					// One custom-amount cart line and one order line whose ids did not match.
+					$check = self::validate_amount( $stored_all[0], $rules, $name );
 					if ( $check['ok'] ) {
 						$amount = $check['amount'];
-						break;
 					}
 				}
 			}

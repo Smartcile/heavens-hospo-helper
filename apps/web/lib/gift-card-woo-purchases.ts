@@ -240,16 +240,24 @@ export function parseGiftCardWooOrderPayload(raw: unknown): GiftCardWooParseResu
     // Explicit customer-entered custom amount (#610): optional per line and
     // bounded like a card amount. Never required to equal the line total
     // (store tax settings may add tax on top of the entered amount).
+    // Validate the rounded amount so sub-cent values cannot round down to $0.
     let customAmount: number | null = null
     if (entry.customAmount !== undefined && entry.customAmount !== null) {
       const parsedCustom = finiteNumber(entry.customAmount)
-      if (parsedCustom === null || parsedCustom <= 0 || parsedCustom > MAX_GIFT_CARD_AMOUNT) {
+      if (parsedCustom === null) {
         return {
           ok: false,
           error: `${label} CUSTOM AMOUNT MUST BE A POSITIVE NUMBER UP TO $${MAX_GIFT_CARD_AMOUNT}`,
         }
       }
-      customAmount = roundMoney(parsedCustom)
+      const roundedCustom = roundMoney(parsedCustom)
+      if (roundedCustom <= 0 || roundedCustom > MAX_GIFT_CARD_AMOUNT) {
+        return {
+          ok: false,
+          error: `${label} CUSTOM AMOUNT MUST BE A POSITIVE NUMBER UP TO $${MAX_GIFT_CARD_AMOUNT}`,
+        }
+      }
+      customAmount = roundedCustom
     }
 
     lines.push({

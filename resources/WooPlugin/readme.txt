@@ -99,8 +99,12 @@ reservations in the app.
   setting with min/max/step on products in the linked GIFT CARDS category.
 * Classic/Divi checkout shows an amount field per custom-amount line; WooCommerce
   Blocks/Store API checkout shows the additional amount field and updates the
-  cart through the Store API extension callback.
-* Server-side validation of blank / min / max / step; the plugin sets the
+  cart through the Store API extension callback (requires WooCommerce 8.9+ for
+  the Blocks additional checkout field/validation API; classic/Divi works on
+  older WooCommerce; Blocks has one amount field applied to every custom line).
+* Server-side validation of blank / min / max / step; a missing/blank/invalid
+  Blocks checkout amount aborts the Store API request (400) and submitted
+  totals are recalculated. The plugin sets the
   WooCommerce line price to the validated amount (never trusts a posted price),
   stores `_hospo_gift_card_amount` on the order item and pushes `customAmount`
   on the purchase line. Mixed fixed + custom lines combine into one card.

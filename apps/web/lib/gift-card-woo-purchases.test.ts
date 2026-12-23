@@ -98,10 +98,12 @@ describe('parseGiftCardWooOrderPayload', () => {
     expect(payload.expectedAmount).toBe(175)
   })
 
-  it('rejects invalid custom amounts (zero, negative, non-finite, non-numeric, over the cap)', () => {
+  it('rejects invalid custom amounts (zero, negative, non-finite, non-numeric, rounds to zero, over the cap)', () => {
     const badValues: unknown[] = [
       0,
       -10,
+      0.004,
+      -0.004,
       Number.NaN,
       Number.POSITIVE_INFINITY,
       '50',
@@ -116,6 +118,7 @@ describe('parseGiftCardWooOrderPayload', () => {
         }).ok,
       ).toBe(false)
     }
+    expect(parse({ lines: [{ name: 'Custom Gift Card', qty: 1, total: 50, customAmount: 0.005 }] }).lines[0].customAmount).toBe(0.01)
     expect(parse({ lines: [{ name: 'Custom Gift Card', qty: 1, total: 50, customAmount: 10000 }] }).lines[0].customAmount).toBe(10000)
   })
 
