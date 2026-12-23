@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   prisma: {
+    giftCardWooPurchase: {
+      findFirst: vi.fn(),
+    },
     giftCard: {
       findFirst: vi.fn(),
       updateMany: vi.fn(),
@@ -41,6 +44,7 @@ function card(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.prisma.giftCard.findFirst.mockResolvedValue(card())
+  mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(null)
   mocks.prisma.giftCard.updateMany.mockResolvedValue({ count: 1 })
   mocks.prisma.giftCard.findUnique.mockResolvedValue(card({ status: 'DRAFT', amount: 0 }))
 })
@@ -120,5 +124,32 @@ describe('resetGiftCardToDraft', () => {
     expect(mocks.prisma.giftCard.updateMany.mock.calls[0][0].where).toMatchObject({
       swiftPosReconciledAt: null,
     })
+  })
+
+  it('clears stale SwiftPOS snapshot/reconcile fields so a reused card cannot derive POS confirmation', async () => {
+    await resetGiftCardToDraft('v1', 'c1')
+    expect(mocks.prisma.giftCard.updateMany.mock.calls[0][0].data).toMatchObject({
+      swiftPosPointsBalance: null,
+      swiftPosBalanceSyncedAt: null,
+      swiftPosReconciledAt: null,
+      swiftPosReconciledSource: null,
+      swiftPosReconciledBy: null,
+    })
+  })
+
+  it('refuses to reset a card linked to ANY Woo purchase (ISSUED, VOIDED or CANCELLED)', async () => {
+    for (const status of ['ISSUED', 'VOIDED', 'CANCELLED']) {
+      mocks.prisma.giftCard.updateMany.mockClear()
+      mocks.prisma.giftCard.findFirst.mockResolvedValue(
+        card({ status: status === 'ISSUED' ? 'ISSUED' : 'VOIDED' }),
+      )
+      mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue({ status })
+      const result = await resetGiftCardToDraft('v1', 'c1')
+      expect(result).toMatchObject({ ok: false, status: 409 })
+      expect(result.ok ? '' : result.error).toMatch(
+        /AWAITING SWIFT POS CREDIT|LINKED TO A .* WOOCOMMERCE PURCHASE/,
+      )
+      expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
+    }
   })
 })

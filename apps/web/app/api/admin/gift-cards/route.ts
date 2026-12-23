@@ -7,6 +7,7 @@ import { giftCardSortValue } from '@/lib/gift-card-numbers'
 import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { enrichCardsWithWooState } from '@/lib/gift-card-woo-purchases.server'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -44,11 +45,20 @@ export async function GET(req: NextRequest) {
   // Numeric order: newest year-series number first (e.g. 20260018 → 20260001).
   cards.sort((a, b) => giftCardSortValue(b.number) - giftCardSortValue(a.number))
 
-  // Flat `wooOrderNumber` for the list UI; the nested wooOrder stays for
-  // anything else that wants it.
-  const flat = cards.map((c) => ({
+  // Attach the linked WooCommerce purchase (when any) + its derived SwiftPOS
+  // credit state. Legacy cards keep their WooOrder link untouched.
+  const enriched = await enrichCardsWithWooState(scoped.venueId, cards)
+
+  // Flat `wooOrderNumber` for the list UI (legacy WooOrder first, then the
+  // purchase's store order number); the nested wooOrder stays for anything
+  // else that wants it.
+  const flat = enriched.map((c) => ({
     ...c,
-    wooOrderNumber: (c.wooOrder as { orderNumber: string | null } | null)?.orderNumber ?? null,
+    wooOrderNumber:
+      (c.wooOrder as { orderNumber: string | null } | null)?.orderNumber ??
+      c.wooPurchase?.orderNumber ??
+      c.wooPurchase?.wooOrderId ??
+      null,
   }))
 
   return NextResponse.json(flat)

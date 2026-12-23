@@ -6,6 +6,9 @@ const mocks = vi.hoisted(() => ({
   guardAccess: vi.fn(),
   premadeCards: vi.fn(),
   prisma: {
+    giftCardWooPurchase: {
+      findMany: vi.fn(),
+    },
     giftCard: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -45,6 +48,7 @@ beforeEach(() => {
   mocks.guardAccess.mockResolvedValue(null)
   mocks.premadeCards.mockResolvedValue(['20260001'])
   mocks.prisma.giftCard.findMany.mockResolvedValue([])
+  mocks.prisma.giftCardWooPurchase.findMany.mockResolvedValue([])
   mocks.prisma.giftCard.findFirst.mockResolvedValue({ id: 'c1', number: '20260001' })
 })
 
@@ -93,6 +97,68 @@ describe('GET /api/admin/gift-cards', () => {
     const res = await GET(getReq('http://localhost/api/admin/gift-cards?venueId=v3'))
     expect(res.status).toBe(403)
     expect(mocks.prisma.giftCard.findMany).not.toHaveBeenCalled()
+  })
+
+  it('exposes the linked Woo purchase order number and derived credit state', async () => {
+    mocks.prisma.giftCard.findMany.mockResolvedValue([
+      {
+        id: 'c1',
+        number: '20260001',
+        status: 'ISSUED',
+        amount: 100,
+        redeemedAmount: 0,
+        customerName: 'LIAM',
+        customerEmail: null,
+        message: null,
+        notes: null,
+        pdfPath: null,
+        wooOrderId: null,
+        wooOrder: null,
+        history: [],
+        swiftPosReconciledAt: null,
+        swiftPosReconciledSource: null,
+        createdAt: new Date('2026-12-23T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-23T00:00:00.000Z'),
+      },
+    ])
+    mocks.prisma.giftCardWooPurchase.findMany.mockResolvedValue([
+      {
+        id: 'p1',
+        venueId: 'v1',
+        wooOrderId: '501',
+        orderNumber: '501',
+        status: 'ISSUED',
+        paid: true,
+        paidAt: new Date('2026-12-23T00:00:00.000Z'),
+        customerName: 'LIAM',
+        customerEmail: null,
+        message: null,
+        amount: 100,
+        refundedTotal: 0,
+        currency: 'NZD',
+        lines: [],
+        warning: null,
+        giftCardId: 'c1',
+        issuedAt: new Date('2026-12-23T00:00:00.000Z'),
+        cancelledAt: null,
+        voidedAt: null,
+        createdAt: new Date('2026-12-23T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-23T00:00:00.000Z'),
+        deletedAt: null,
+      },
+    ])
+
+    const res = await GET(getReq('http://localhost/api/admin/gift-cards?venueId=v1'))
+    expect(res.status).toBe(200)
+    const rows = await res.json()
+    expect(rows[0].wooOrderNumber).toBe('501')
+    expect(rows[0].wooPurchase).toMatchObject({ id: 'p1', status: 'ISSUED', orderNumber: '501' })
+    expect(rows[0].wooCreditState).toMatchObject({
+      creditState: 'AWAITING_SWIFT_POS_CREDIT',
+      awaitingSwiftPosCredit: true,
+      blocked: true,
+      expectedAmount: 100,
+    })
   })
 })
 

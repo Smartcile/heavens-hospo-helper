@@ -7,6 +7,9 @@ const mocks = vi.hoisted(() => ({
     giftCard: {
       findMany: vi.fn(),
     },
+    giftCardWooPurchase: {
+      findMany: vi.fn(),
+    },
   },
   getWorkerSession: vi.fn(),
   workerMayIssueGiftCards: vi.fn(),
@@ -49,6 +52,7 @@ beforeEach(() => {
   mocks.workerMayIssueGiftCards.mockResolvedValue(true)
   mocks.workerMayManageGiftCards.mockResolvedValue(false)
   mocks.prisma.giftCard.findMany.mockResolvedValue(rows)
+  mocks.prisma.giftCardWooPurchase.findMany.mockResolvedValue([])
   mocks.nextPremadeNumber.mockResolvedValue(null)
   mocks.currentVenueYear.mockResolvedValue(2026)
   mocks.logGiftCardEvent.mockResolvedValue(undefined)

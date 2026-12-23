@@ -590,6 +590,9 @@ model Venue {
   giftCardPosEvents    GiftCardPosEvent[]
   giftCardPosSyncState GiftCardPosSyncState?
   giftCardPosSyncRuns  GiftCardPosSyncRun[]
+  // WooCommerce gift-card purchases pushed by the WordPress plugin (#609):
+  // pending until staff issue a premade card, then awaiting SwiftPOS credit.
+  giftCardWooPurchases GiftCardWooPurchase[]
   externalRefreshMinutes Int       @default(0) // 0 = manual refresh only
   lastExternalSyncAt     DateTime? // last successful calendar import
   // Roster availability cut-off: staff cannot add/edit availability on dates
@@ -5866,10 +5869,63 @@ model GiftCard {
   replaces   GiftCard?  @relation("GiftCardReplacement", fields: [replacesId], references: [id])
   replacedBy GiftCard[] @relation("GiftCardReplacement")
   reviewRequests ReviewRequest[]
+  // WooCommerce purchase that caused this card to be issued (#609).
+  wooPurchase GiftCardWooPurchase?
 
   @@index([venueId])
   @@unique([venueId, number])
   @@index([status])
+}
+
+// ── WOOCOMMERCE GIFT-CARD PURCHASES (#609, phase 2 of #605) ──────────────
+// One row per paid/unpaid store order linked to the venue's GIFT CARDS
+// category. The plugin pushes the order directly with the venue API key
+// (`POST /api/public/woocommerce/gift-card-orders`); the order id is the
+// STORE's numeric id, never a local WooOrder row — the new flow leaves
+// `GiftCard.wooOrderId` (FK to WooOrder) untouched and links through
+// `giftCardId` instead. Staff issue a premade card from the admin WOO
+// PURCHASES panel when paid; the card keeps its expected face value but is
+// not spendable in HHH until the read-only SwiftPOS activity sync records a
+// balance snapshot on it (`swiftPosBalanceSyncedAt` / `swiftPosPointsBalance`
+// — derived, no extra GiftCard columns). Refund/cancel before issue ->
+// CANCELLED (no number consumed); after issue -> the card is VOIDED; VOIDED
+// is terminal. Additive: prisma db push only, no backfill.
+enum GiftCardWooPurchaseStatus {
+  PENDING
+  ISSUED
+  CANCELLED
+  VOIDED
+}
+
+model GiftCardWooPurchase {
+  id            String                     @id @default(uuid())
+  venueId       String
+  wooOrderId    String // store order id (string form of the WooCommerce order id)
+  orderNumber   String? // store order reference/number shown when linked
+  status        GiftCardWooPurchaseStatus @default(PENDING)
+  paid          Boolean                    @default(false)
+  paidAt        DateTime?
+  customerName  String?
+  customerEmail String?
+  message       String?
+  amount        Float                      @default(0) // expected face value = summed gift lines
+  refundedTotal Float                      @default(0)
+  currency      String?
+  lines         Json                       @default("[]") // snapshot of the gift-card order lines
+  warning       String? // partial refund / refund-after-REDEEMED review flag
+  giftCardId    String?                    @unique
+  issuedAt      DateTime?
+  cancelledAt   DateTime?
+  voidedAt      DateTime?
+  createdAt     DateTime                   @default(now())
+  updatedAt     DateTime                   @updatedAt
+  deletedAt     DateTime?
+
+  venue    Venue     @relation(fields: [venueId], references: [id])
+  giftCard GiftCard? @relation(fields: [giftCardId], references: [id])
+
+  @@unique([venueId, wooOrderId])
+  @@index([venueId, status])
 }
 
 // ── SWIFTPOS GIFT-CARD ACTIVITY SYNC (#568 Phase 3, #595) ─────────────────

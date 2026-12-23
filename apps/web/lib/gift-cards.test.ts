@@ -23,6 +23,7 @@ vi.mock('./customer-memberships.server', () => ({
 const mocks = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
+    giftCardWooPurchase: { findFirst: vi.fn() },
     giftCard: {
       findFirst: vi.fn(),
       findMany: vi.fn(),
@@ -42,6 +43,7 @@ const currentYear = new Date().getUTCFullYear()
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.prisma.venue.findUnique.mockResolvedValue({ timezone: 'UTC' })
+  mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue(null)
   mocks.prisma.giftCard.findFirst.mockResolvedValue(null)
   mocks.prisma.giftCard.findMany.mockResolvedValue([])
   mocks.prisma.giftCard.create.mockImplementation(async ({ data }: { data: { number: string } }) => ({
@@ -343,6 +345,29 @@ describe('next-year DRAFTs wait and premaking continues the current series (#581
     )
     expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
     expect(mocks.prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('replaceGiftCard refuses a Woo-purchase-linked card (including VOIDED/CANCELLED)', async () => {
+    for (const status of ['ISSUED', 'VOIDED', 'CANCELLED']) {
+      mocks.prisma.giftCard.updateMany.mockClear()
+      mocks.prisma.$transaction.mockClear()
+      mocks.prisma.giftCard.findFirst.mockResolvedValue({
+        id: 'c1',
+        venueId: 'v1',
+        number: '20260001',
+        status: 'ISSUED',
+        amount: 50,
+        replacesId: null,
+        swiftPosReconciledAt: null,
+        history: [],
+      })
+      mocks.prisma.giftCardWooPurchase.findFirst.mockResolvedValue({ status })
+      await expect(replaceGiftCard('c1', { reason: 'wrong name' })).rejects.toThrow(
+        /AWAITING SWIFT POS CREDIT|LINKED TO A .* WOOCOMMERCE PURCHASE/,
+      )
+      expect(mocks.prisma.giftCard.updateMany).not.toHaveBeenCalled()
+      expect(mocks.prisma.$transaction).not.toHaveBeenCalled()
+    }
   })
 })
 

@@ -7,6 +7,9 @@ const mocks = vi.hoisted(() => ({
     giftCard: {
       findFirst: vi.fn(),
     },
+    giftCardWooPurchase: {
+      findMany: vi.fn(),
+    },
   },
   getWorkerSession: vi.fn(),
   workerMayIssueGiftCards: vi.fn(),
@@ -46,6 +49,7 @@ beforeEach(() => {
   mocks.getWorkerSession.mockResolvedValue({ staffId: 'st1', venueId: 'v1', role: 'STAFF' })
   mocks.workerMayIssueGiftCards.mockResolvedValue(true)
   mocks.prisma.giftCard.findFirst.mockResolvedValue(card)
+  mocks.prisma.giftCardWooPurchase.findMany.mockResolvedValue([])
 })
 
 describe('GET /api/worker/giftcards/[id]', () => {
@@ -78,5 +82,56 @@ describe('GET /api/worker/giftcards/[id]', () => {
     mocks.prisma.giftCard.findFirst.mockResolvedValue(null)
     const res = await GET(req, { params: { id: 'other' } })
     expect(res.status).toBe(404)
+  })
+
+  it('attaches the derived Woo purchase credit state (awaiting SwiftPOS credit)', async () => {
+    mocks.prisma.giftCardWooPurchase.findMany.mockResolvedValue([
+      {
+        id: 'p1',
+        status: 'ISSUED',
+        wooOrderId: '501',
+        orderNumber: '501',
+        amount: 50,
+        paid: true,
+        giftCardId: 'c1',
+      },
+    ])
+    const res = await GET(req, params)
+    const body = await res.json()
+    expect(body.card.wooPurchase).toMatchObject({ id: 'p1', orderNumber: '501' })
+    expect(body.card.wooCreditState).toMatchObject({
+      creditState: 'AWAITING_SWIFT_POS_CREDIT',
+      awaitingSwiftPosCredit: true,
+      blocked: true,
+      expectedAmount: 50,
+    })
+  })
+
+  it('derives SWIFT_POS_CONFIRMED once the existing sync recorded a POS snapshot', async () => {
+    mocks.prisma.giftCard.findFirst.mockResolvedValue({
+      ...card,
+      redeemedAmount: 0,
+      swiftPosPointsBalance: 50,
+      swiftPosBalanceSyncedAt: '2026-12-23T00:00:00.000Z',
+    })
+    mocks.prisma.giftCardWooPurchase.findMany.mockResolvedValue([
+      {
+        id: 'p1',
+        status: 'ISSUED',
+        wooOrderId: '501',
+        orderNumber: '501',
+        amount: 50,
+        paid: true,
+        giftCardId: 'c1',
+      },
+    ])
+    const res = await GET(req, params)
+    const body = await res.json()
+    expect(body.card.wooCreditState).toMatchObject({
+      creditState: 'SWIFT_POS_CONFIRMED',
+      swiftPosConfirmed: true,
+      blocked: true,
+      drift: false,
+    })
   })
 })

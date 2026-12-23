@@ -12,6 +12,7 @@ import {
 import { giftCardSortValue } from '@/lib/gift-card-numbers'
 import { MAX_GIFT_CARD_AMOUNT } from '@/lib/gift-card-redemption'
 import { logGiftCardEvent } from '@/lib/gift-card-history'
+import { enrichCardsWithWooState } from '@/lib/gift-card-woo-purchases.server'
 
 // ── Worker gift cards ────────────────────────────────────────────────────
 // Floor staff (granted PERFORMANCE → GIFT CARDS → ISSUE) can sell a physical
@@ -37,6 +38,8 @@ const LIST_SELECT = {
   redeemedAt: true,
   swiftPosReconciledAt: true,
   swiftPosReconciledSource: true,
+  swiftPosPointsBalance: true,
+  swiftPosBalanceSyncedAt: true,
   createdAt: true,
 } as const
 
@@ -83,9 +86,10 @@ export async function GET(req: NextRequest) {
       take: 100,
     })
     cards.sort((a, b) => giftCardSortValue(b.number) - giftCardSortValue(a.number))
+    const enriched = await enrichCardsWithWooState(venueId, cards)
 
     return NextResponse.json({
-      cards,
+      cards: enriched,
       canManage: await workerMayManageGiftCards(session),
     })
   }

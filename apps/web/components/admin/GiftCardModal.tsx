@@ -8,6 +8,10 @@ import { PdfCanvasViewer } from '@/components/ui/PdfCanvasViewer'
 import { PdfDocumentView } from '@/components/ui/PdfDocumentView'
 import { remainingBalance } from '@/lib/gift-card-redemption'
 import { formatDateTime } from '@/lib/utils'
+import type {
+  GiftCardWooCardState,
+  GiftCardWooPurchaseSummary,
+} from '@/lib/gift-card-woo-purchases'
 
 // Gift card popup: click any card in the list. Left = the card itself (edit
 // details, status actions, private notes, PDF/email); right = the
@@ -84,6 +88,8 @@ interface CardDetail {
     createdAt: string
     updatedAt?: string | null
     history: HistoryEvent[]
+    wooPurchase?: GiftCardWooPurchaseSummary | null
+    wooCreditState?: GiftCardWooCardState | null
   }
   order: CardOrder | null
   logs: SyncFeedEntry[]
@@ -212,6 +218,16 @@ export function GiftCardModal({
   // Reconciled as already used in SwiftPOS (#581) — read-only in HHH until
   // #568 Phase 3: no local redeem, reset, replace or status jump.
   const reconciled = Boolean(card?.swiftPosReconciledAt)
+  // WooCommerce-purchase-linked cards (#609): SwiftPOS controls the credit.
+  // Contacts/notes stay editable and VOID stays available; redeem, reset,
+  // replace and amount/status edits are blocked (server enforces too).
+  const wooState = card?.wooCreditState ?? null
+  const wooPurchase = card?.wooPurchase ?? null
+  const wooBlocked = Boolean(wooState?.blocked)
+  const wooActive =
+    wooState !== null &&
+    (wooState.creditState === 'AWAITING_SWIFT_POS_CREDIT' ||
+      wooState.creditState === 'SWIFT_POS_CONFIRMED')
 
   async function saveDetails() {
     if (!card) return
@@ -496,6 +512,19 @@ export function GiftCardModal({
                 USED IN SWIFT POS
               </span>
             )}
+            {wooState && (
+              <span
+                className={`font-mono text-xs uppercase border px-1.5 py-0.5 ${
+                  wooState.swiftPosConfirmed
+                    ? 'border-success text-success'
+                    : wooState.awaitingSwiftPosCredit
+                      ? 'border-warning text-warning'
+                      : 'border-grey-mid text-grey-light'
+                }`}
+              >
+                {wooState.badge}
+              </span>
+            )}
             {order && (
               <span className="font-mono text-xs uppercase text-info border border-info/50 px-1.5 py-0.5">WOO ORDER #{order.orderNumber ?? order.wooOrderId}</span>
             )}
@@ -520,7 +549,15 @@ export function GiftCardModal({
                 </div>
                 <div>
                   <label className="font-mono text-xs uppercase text-grey-light block mb-1">AMOUNT ($)</label>
-                  <Input type="number" value={draft.amount} onChange={(e) => setDraft({ ...draft, amount: e.target.value })} placeholder="0.00" className="text-right" disabled={reconciled} />
+                  <Input
+                    type="number"
+                    value={draft.amount}
+                    onChange={(e) => setDraft({ ...draft, amount: e.target.value })}
+                    placeholder="0.00"
+                    className="text-right"
+                    disabled={reconciled || wooBlocked}
+                    title={wooBlocked ? 'SWIFT POS CONTROLS THE CREDIT — AMOUNT IS LOCKED IN HHH' : undefined}
+                  />
                 </div>
                 <div>
                   <label className="font-mono text-xs uppercase text-grey-light block mb-1">MESSAGE</label>
@@ -531,9 +568,41 @@ export function GiftCardModal({
               {card && (
                 <div className="border-t border-grey-mid pt-3 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs uppercase text-grey-light">REMAINING BALANCE</span>
-                    <span className="font-mono text-sm text-white">${remainingBalance(card).toFixed(2)}</span>
+                    <span className="font-mono text-xs uppercase text-grey-light">
+                      {wooState?.awaitingSwiftPosCredit ? 'EXPECTED FACE VALUE' : 'REMAINING BALANCE'}
+                    </span>
+                    <span className="font-mono text-sm text-white">
+                      ${(wooState?.awaitingSwiftPosCredit ? Number(wooState.expectedAmount) : remainingBalance(card)).toFixed(2)}
+                    </span>
                   </div>
+                  {wooState && (
+                    <div
+                      className={`border px-2 py-1.5 space-y-1 ${
+                        wooState.swiftPosConfirmed ? 'border-success' : 'border-warning'
+                      }`}
+                    >
+                      <p
+                        className={`font-mono text-xs uppercase ${
+                          wooState.swiftPosConfirmed ? 'text-success' : 'text-warning'
+                        }`}
+                      >
+                        {wooState.detail}
+                      </p>
+                      {wooActive && (
+                        <p className="font-mono text-2xs uppercase text-grey-light">
+                          {wooState.awaitingSwiftPosCredit
+                            ? 'LOAD / REDEEM THE CREDIT IN SWIFT POS — THE CARD IS NOT SPENDABLE IN HHH.'
+                            : 'SWIFT POS CONFIRMED THE BALANCE — REDEEM IN SWIFT POS.'}
+                          {wooBlocked
+                            ? ' HHH REDEEM, RESET, REPLACE AND AMOUNT/STATUS EDITS ARE BLOCKED; CONTACT FIELDS, NOTES AND VOID REMAIN AVAILABLE.'
+                            : ''}
+                        </p>
+                      )}
+                      {wooState.warning && (
+                        <p className="font-mono text-2xs uppercase text-warning">{wooState.warning}</p>
+                      )}
+                    </div>
+                  )}
                   {reconciled && (
                     <div className="border border-warning px-2 py-1.5 space-y-1">
                       <p className="font-mono text-xs uppercase text-warning">USED IN SWIFT POS — READ-ONLY IN HHH</p>
@@ -542,7 +611,7 @@ export function GiftCardModal({
                       </p>
                     </div>
                   )}
-                  {(card.status === 'ISSUED' || card.status === 'SENT') && !reconciled && (
+                  {(card.status === 'ISSUED' || card.status === 'SENT') && !reconciled && !wooBlocked && (
                     <div className="flex items-end gap-2">
                       <div className="flex-1">
                         <label className="font-mono text-xs uppercase text-grey-light block mb-1">
@@ -617,7 +686,7 @@ export function GiftCardModal({
                 )}
                 {card?.pdfPath && !reconciled && (
                   <>
-                    {(card.status === 'ISSUED' || card.status === 'SENT') && (
+                    {!wooBlocked && (card.status === 'ISSUED' || card.status === 'SENT') && (
                       <Button
                         size="sm"
                         variant="ghost"
@@ -631,18 +700,18 @@ export function GiftCardModal({
                     <Button size="sm" variant="ghost" onClick={() => { setError(''); setSendOpen(true) }}>SEND EMAIL</Button>
                   </>
                 )}
-                {(card?.status === 'ISSUED' || card?.status === 'SENT') && !reconciled && (
+                {(card?.status === 'ISSUED' || card?.status === 'SENT') && !reconciled && !wooBlocked && (
                   <Button size="sm" variant="ghost" onClick={() => redeemCard(remainingBalance(card))} disabled={saving}>
                     REDEEM FULL BALANCE
                   </Button>
                 )}
-                {(card?.status === 'ISSUED' || card?.status === 'SENT') && !reconciled && (
+                {(card?.status === 'ISSUED' || card?.status === 'SENT') && !reconciled && !wooBlocked && (
                   <Button size="sm" variant="ghost" onClick={openReplace} disabled={saving}>REPLACE CARD</Button>
                 )}
                 {(card?.status === 'DRAFT' || card?.status === 'ISSUED' || card?.status === 'SENT') && !reconciled && (
                   <Button size="sm" variant="danger" onClick={() => setStatus('VOIDED')} disabled={saving}>VOID</Button>
                 )}
-                {(card?.status === 'ISSUED' || card?.status === 'SENT' || card?.status === 'VOIDED') && !reconciled && (
+                {(card?.status === 'ISSUED' || card?.status === 'SENT' || card?.status === 'VOIDED') && !reconciled && !wooBlocked && (
                   <Button size="sm" variant="ghost" onClick={resetCard} disabled={saving}>RESET</Button>
                 )}
                 {(card?.status === 'DRAFT' || card?.status === 'VOIDED') && !reconciled && (
@@ -668,8 +737,8 @@ export function GiftCardModal({
               />
             </Panel>
 
-            {/* Status jump — hidden for SwiftPOS-reconciled cards (read-only) */}
-            {!reconciled && (
+            {/* Status jump — hidden for SwiftPOS-reconciled and Woo-linked cards */}
+            {!reconciled && !wooBlocked && (
               <Panel padding="md" variant="outline">
                 <p className="font-mono text-xs uppercase text-grey-light tracking-wider">STATUS — SET DIRECTLY</p>
                 <div className="flex items-center gap-1 flex-wrap">
@@ -693,8 +762,35 @@ export function GiftCardModal({
 
             <Panel padding="md" variant="outline" className="space-y-2">
               <p className="font-mono text-xs uppercase text-grey-light tracking-wider">WOOCOMMERCE ORDER</p>
-              {!card?.wooOrderId && !order && (
+              {!card?.wooOrderId && !order && !wooPurchase && (
                 <p className="font-mono text-xs text-grey-light uppercase">NO LINKED ORDER — INTERNAL CARD (CREATED IN THE APP)</p>
+              )}
+              {wooPurchase && (
+                <>
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+                    <DetailRow label="WOO PURCHASE" value={`#${wooPurchase.orderNumber ?? wooPurchase.wooOrderId}`} />
+                    <DetailRow label="STORE ORDER" value={`#${wooPurchase.wooOrderId}`} />
+                    <DetailRow label="PURCHASE STATUS" value={wooPurchase.status} />
+                    <DetailRow label="PAID" value={wooPurchase.paid ? fmt(wooPurchase.paidAt) : 'NO'} />
+                    <DetailRow label="EXPECTED" value={`$${Number(wooPurchase.amount).toFixed(2)}`} />
+                    {wooPurchase.refundedTotal > 0 && (
+                      <DetailRow label="REFUNDED" value={`$${Number(wooPurchase.refundedTotal).toFixed(2)}`} />
+                    )}
+                    <DetailRow label="CUSTOMER" value={wooPurchase.customerName ?? '—'} />
+                    <DetailRow label="CONTACT" value={wooPurchase.customerEmail ?? '—'} />
+                    {wooPurchase.message && (
+                      <DetailRow label="MESSAGE" value={wooPurchase.message} />
+                    )}
+                  </div>
+                  {wooState && (
+                    <p className={`font-mono text-2xs uppercase border-t border-grey-mid pt-2 ${wooState.swiftPosConfirmed ? 'text-success' : wooState.awaitingSwiftPosCredit ? 'text-warning' : 'text-grey-light'}`}>
+                      {wooState.detail}
+                    </p>
+                  )}
+                  {wooPurchase.warning && (
+                    <p className="font-mono text-2xs uppercase text-warning">{wooPurchase.warning}</p>
+                  )}
+                </>
               )}
               {card?.wooOrderId && !order && (
                 <p className="font-mono text-xs text-warning uppercase">ORDER NOT FOUND — THE LINKED STORE ORDER IS MISSING OR DELETED</p>

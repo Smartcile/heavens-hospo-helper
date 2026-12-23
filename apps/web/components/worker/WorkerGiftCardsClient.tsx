@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/Input'
 import { GiftCardPdfView } from '@/components/worker/GiftCardPdfView'
 import { remainingBalance } from '@/lib/gift-card-redemption'
 import { formatDateDMY, localDayKey } from '@/lib/date-nav'
+import type { GiftCardWooCardState } from '@/lib/gift-card-woo-purchases'
 
 // Worker gift cards — a phone-first workflow for the floor:
 //   1. Look up ANY card by number, customer name or email
@@ -29,6 +30,8 @@ interface CardSummary {
   redeemedAt: string | null
   swiftPosReconciledAt?: string | null
   swiftPosReconciledSource?: string | null
+  /** Derived WooCommerce purchase credit state (#609); null for normal cards. */
+  wooCreditState?: GiftCardWooCardState | null
   createdAt: string
 }
 
@@ -342,9 +345,18 @@ export function WorkerGiftCardsClient() {
   if (selected) {
     const balance = remainingBalance(selected)
     const reconciled = Boolean(selected.swiftPosReconciledAt)
-    const canRedeem = (selected.status === 'ISSUED' || selected.status === 'SENT') && !reconciled
+    const wooState = selected.wooCreditState ?? null
+    const wooBlocked = Boolean(wooState?.blocked)
+    const wooActive =
+      wooState !== null &&
+      (wooState.creditState === 'AWAITING_SWIFT_POS_CREDIT' ||
+        wooState.creditState === 'SWIFT_POS_CONFIRMED')
+    const canRedeem = (selected.status === 'ISSUED' || selected.status === 'SENT') && !reconciled && !wooBlocked
     const canReset =
-      state.canManage && ['ISSUED', 'SENT', 'VOIDED'].includes(selected.status) && !reconciled
+      state.canManage &&
+      ['ISSUED', 'SENT', 'VOIDED'].includes(selected.status) &&
+      !reconciled &&
+      !wooBlocked
     const history = [...(selected.history ?? [])].sort((a, b) => (a.at < b.at ? 1 : -1))
     return (
       <div className="min-h-screen bg-black px-4 pt-4 pb-28">
@@ -363,10 +375,42 @@ export function WorkerGiftCardsClient() {
                 {selected.status}
               </span>
             </div>
-            <p className="font-mono text-xs uppercase text-grey-light">REMAINING BALANCE</p>
-            <p className="font-mono text-4xl text-white">{money(balance)}</p>
-            <p className="font-mono text-xs text-grey-light">OF {money(selected.amount)} · REDEEMED {money(selected.redeemedAmount ?? 0)}</p>
+            {wooState && (
+              <span
+                className={`inline-block font-mono text-2xs uppercase border px-1.5 py-0.5 ${
+                  wooState.swiftPosConfirmed
+                    ? 'border-success text-success'
+                    : wooState.awaitingSwiftPosCredit
+                      ? 'border-warning text-warning'
+                      : 'border-grey-mid text-grey-light'
+                }`}
+              >
+                {wooState.badge}
+              </span>
+            )}
+            <p className="font-mono text-xs uppercase text-grey-light">
+              {wooState?.awaitingSwiftPosCredit ? 'EXPECTED FACE VALUE' : 'REMAINING BALANCE'}
+            </p>
+            <p className="font-mono text-4xl text-white">
+              {wooState?.awaitingSwiftPosCredit ? money(wooState.expectedAmount) : money(balance)}
+            </p>
+            <p className="font-mono text-xs text-grey-light">
+              OF {money(selected.amount)} · REDEEMED {money(selected.redeemedAmount ?? 0)}
+            </p>
           </div>
+
+          {wooState && wooActive && (
+            <div className={`border p-4 space-y-1 ${wooState.swiftPosConfirmed ? 'border-success' : 'border-warning'}`}>
+              <p className={`font-mono text-xs uppercase tracking-wider ${wooState.swiftPosConfirmed ? 'text-success' : 'text-warning'}`}>
+                {wooState.detail}
+              </p>
+              <p className="font-mono text-xs text-grey-light leading-relaxed">
+                {wooState.awaitingSwiftPosCredit
+                  ? 'SWIFT POS CONTROLS THE CREDIT — LOAD / REDEEM IN SWIFT POS. REDEEM IS HIDDEN IN HHH.'
+                  : 'SWIFT POS CONFIRMED THE BALANCE — REDEEM IN SWIFT POS. REDEEM IS HIDDEN IN HHH.'}
+              </p>
+            </div>
+          )}
 
           <div className="border border-grey-mid p-4 space-y-2">
             <p className="font-mono text-xs uppercase text-grey-light tracking-wider">CARD DETAILS</p>
@@ -507,7 +551,13 @@ export function WorkerGiftCardsClient() {
           )}
           {results.length > 0 && (
             <div className="divide-y divide-grey-mid border border-grey-mid">
-              {results.map((c) => (
+              {results.map((c) => {
+                const wooState = c.wooCreditState ?? null
+                const showedWoo =
+                  wooState !== null &&
+                  (wooState.creditState === 'AWAITING_SWIFT_POS_CREDIT' ||
+                    wooState.creditState === 'SWIFT_POS_CONFIRMED')
+                return (
                 <button
                   key={c.id}
                   onClick={() => openCard(c.id)}
@@ -521,6 +571,17 @@ export function WorkerGiftCardsClient() {
                           USED IN SWIFT POS
                         </span>
                       )}
+                      {showedWoo && wooState && (
+                        <span
+                          className={`font-mono text-2xs uppercase border px-1 py-0.5 ${
+                            wooState.swiftPosConfirmed
+                              ? 'border-success text-success'
+                              : 'border-warning text-warning'
+                          }`}
+                        >
+                          {wooState.awaitingSwiftPosCredit ? 'AWAITING SWIFT POS CREDIT' : 'SWIFT POS CONFIRMED'}
+                        </span>
+                      )}
                       <span className={`font-mono text-xs uppercase border px-1.5 py-0.5 ${STATUS_CLASSES[c.status] ?? 'text-grey-light border-grey-mid'}`}>
                         {c.status}
                       </span>
@@ -528,10 +589,15 @@ export function WorkerGiftCardsClient() {
                   </span>
                   <span className="flex items-center justify-between gap-2">
                     <span className="font-sans text-xs text-grey-light truncate">{c.customerName || c.customerEmail || 'NO CUSTOMER'}</span>
-                    <span className="font-mono text-xs text-white shrink-0">{money(remainingBalance(c))}</span>
+                    <span className="font-mono text-xs text-white shrink-0">
+                      {showedWoo && wooState?.awaitingSwiftPosCredit
+                        ? `EXPECTED ${money(wooState.expectedAmount)}`
+                        : money(remainingBalance(c))}
+                    </span>
                   </span>
                 </button>
-              ))}
+                )
+              })}
             </div>
           )}
         </div>

@@ -14,7 +14,7 @@
 > Everything below under the **RETIRED** headings is historical reference only —
 > do not follow those steps on current builds.
 
-## Current flow: gift-card-only plugin (v0.6.0+)
+## Current flow: gift-card-only plugin (v0.7.0+)
 
 The WordPress plugin (`resources/WooPlugin`) talks only to the HOSPO OPS app
 with a venue API key. It never writes to the store and holds no WooCommerce
@@ -41,7 +41,7 @@ REST credentials.
 
 ### 2. Configure the WordPress plugin
 
-1. Install/update the plugin from `resources/WooPlugin` (v0.6.0+).
+1. Install/update the plugin from `resources/WooPlugin` (v0.7.0+).
 2. In WordPress Admin open **HOSPO OPS** in the admin menu.
 3. Enter the **HOSPO OPS APP URL** and an **API KEY** generated in HOSPO OPS at
    **Settings → GENERAL → EXTERNAL API** for that venue (named e.g.
@@ -56,20 +56,110 @@ REST credentials.
 - **Linked category:** a cart containing a product from that category shows
   the optional **Gift card message** field at checkout (saved on the order as
   `_hospo_gift_card_message`).
-- **Order emails:** issue the card in HOSPO OPS (**Admin → Gift Cards** with the
-  customer details, amount and message). The customer and admin new-order
-  emails for a paid store order then attach the card's PDF fetched from the app
-  (`/api/public/orders/<orderId>/gift-card-pdf`).
+- **Order emails:** issue the card in HOSPO OPS from the pushed purchase
+  (**Admin → Gift Cards → WOO PURCHASES → ISSUE**, on a PAID purchase with the
+  customer details, summed amount and message already filled in). The customer
+  and admin new-order emails for a paid store order then attach the card's PDF
+  fetched from the app (`/api/public/orders/<orderId>/gift-card-pdf`). While the
+  purchase is still pending the endpoint returns 404, so the email sends
+  without a PDF; resending after ISSUE attaches it.
 - **Order edit screen:** a paid order in the linked category shows a **GIFT
-  CARD** box with **VIEW GIFT CARD PDF** and **RESEND GIFT CARD EMAIL** (the
-  resend is the same flow used after a card is replaced in the app). An unpaid
-  order says the PDF is issued once payment is confirmed.
-- **Unlinked category:** no checkout gift-message field, no PDF attachment, no
-  admin gift box and no resend. The plugin never guesses by SKU or product
-  name.
+  CARD** box with **VIEW GIFT CARD PDF**, **RESEND GIFT CARD EMAIL** and
+  **SYNC NOW / RETRY SYNC** (the resend is the same flow used after a card is
+  replaced in the app). An unpaid order says the PDF is issued once payment is
+  confirmed and the card is issued in the app. The box also shows the last
+  sync status/error.
+- **Unlinked category:** no checkout gift-message field, no purchase push, no
+  PDF attachment, no admin gift box and no resend. The plugin never guesses by
+  SKU or product name.
 - **Dining details / booking widget:** the checkout dining-details fields and
   booking-only widget (`[hospo_booking]`) are unchanged; note that the app no
   longer imports those store orders because order sync is retired.
+
+### 4. WooCommerce gift-card purchases (v0.7.0+)
+
+Gift-card orders push **directly from the plugin to the app** with the venue
+API key — no WooCommerce REST keys, no CONNECT, no webhooks.
+
+> **PDF resolution + legacy orders:** the public endpoint
+> (`/api/public/orders/[wooOrderId]/gift-card-pdf`) resolves a
+> `GiftCardWooPurchase` row **first**, and only falls back to a legacy
+> `WooOrder` link when no purchase row exists for that store order id. A
+> legacy order pushed after upgrade is therefore governed by its purchase row
+> (404 while PENDING/CANCELLED/VOIDED) even if an older card still points at
+> its `WooOrder` link.
+
+1. The plugin schedules a background push (~5 s, never blocks checkout) when
+   an order is created, paid, changes status or is refunded, **only** when the
+   order contains a gift-card line from the linked category and the category
+   is linked. It pushes
+   `POST /api/public/woocommerce/gift-card-orders` with the store order id,
+   status, paid/paidAt, customer name/email, gift-card message, order total,
+   refunded total and a snapshot of the gift-card lines.
+2. The app strictly validates and caps the payload and idempotently records
+   one `GiftCardWooPurchase` per `(venueId, wooOrderId)`:
+   - `PENDING` (paid or unpaid) — shows in **Gift Cards → WOO PURCHASES**
+     (top **WOO PURCHASES** button popup) as `PAID — READY TO ISSUE` or
+     `UNPAID`.
+   - **ISSUE** (needs `performance.giftcards.issue`, paid only) consumes the
+     next premade card via `issuePremade` with the summed gift-line amount,
+     customer and message, links it to the purchase and logs history. No
+     `WooOrder` stub is created and `GiftCard.wooOrderId` stays null; the
+     admin card list still shows the purchase order number (`WOO #...`).
+   - **SwiftPOS controls the credit (Q1=B).** After ISSUE the card shows its
+     expected face value and **AWAITING SWIFT POS CREDIT** — it is not
+     spendable in HHH: redeem/reset/replace and amount/status edits are
+     blocked server-side (admin + worker), and the card list/modal/worker UI
+     show the badge and hide redeem. Staff load/redeem the credit in SwiftPOS
+     against the card number. Once the existing SwiftPOS gift-card activity
+     sync records a POS balance snapshot on the card
+     (`swiftPosBalanceSyncedAt` / `swiftPosPointsBalance`), the derived state
+     flips to **SWIFT POS CONFIRMED** (or `EXPECTED $X → SWIFT POS $Y
+     (RECONCILED)` on balance drift). No `GiftCard` columns were added for
+     this and the sync engine is unchanged.
+   - **VOID** (needs `performance.giftcards.redeem`): manually voids the card
+     (number retired, history keeps `REMOVE/ADJUST CREDIT IN SWIFT POS IF
+     ALREADY LOADED`); a pending purchase is cancelled without consuming a
+     number. Never credited stays awaiting until voided.
+3. **Refund / cancel** from the store:
+   - full refund or `cancelled` / `refunded` / `failed` status before issue →
+     purchase `CANCELLED` (no number consumed); a later PAID push can revive
+     it to `PENDING`;
+   - after issue → the linked card is set `VOIDED`, the purchase `VOIDED`
+     (terminal) and history is logged; a card already `REDEEMED`/`EXPIRED`
+     is left untouched with a warning for manual review;
+   - partial refunds only record `refundedTotal` and flag the purchase for
+     review (never auto-void).
+4. **Retry:** a failed push sets `_hospo_gift_card_sync_needs_retry` and an
+   error message on the order, schedules a retry in 15 minutes, and the
+   wp-admin order box shows **RETRY SYNC** / **SYNC NOW**. The plugin never
+   blocks checkout or order status changes on the app being reachable.
+5. No custom-amount checkout field exists yet (phase 3, #610). Gift-card
+   products are detected by the linked category only.
+
+**Manual staging checklist (plugin, v0.7.0).** No PHPUnit harness exists in
+this repo — after deploying, on WordPress + WooCommerce:
+
+- [ ] Link the GIFT CARDS category in the app; TEST CONNECTION shows it.
+- [ ] Place and pay a fixed-denomination gift-card order → within seconds
+      **WOO PURCHASES** shows `PAID — READY TO ISSUE` with the expected
+      amount/customer/message; checkout was not delayed.
+- [ ] Unpaid order (e.g. COD/bank transfer) → `UNPAID`; ISSUE is disabled.
+      Mark paid → push flips it to paid.
+- [ ] ISSUE → card issued with expected amount, `AWAITING SWIFT POS CREDIT`;
+      admin card list shows `WOO #<order>`; paid order email attaches the PDF
+      (and the order box **VIEW GIFT CARD PDF** works). RESEND works.
+- [ ] Load credit in SwiftPOS for the card number → run the SwiftPOS
+      activity sync → card flips to `SWIFT POS CONFIRMED` (or reconciled
+      drift); worker card view shows the badge and no redeem controls.
+- [ ] Cancel/refund before issue → `CANCELLED` (no number consumed). Refund
+      after issue → card `VOIDED`; order emails no longer attach a PDF.
+      Partial refund → warning flag only. Refund a REDEEMED card → left
+      unchanged with warning.
+- [ ] Disconnect/block the app URL temporarily → order still places; sync
+      failure flag appears on the order; reconnect and **RETRY SYNC** clears
+      it.
+- [ ] `php -l` every changed PHP file.
 
 ### What is retired
 

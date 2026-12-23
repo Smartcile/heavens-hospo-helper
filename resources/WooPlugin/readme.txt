@@ -4,7 +4,7 @@ Tags: woocommerce, booking, reservations, restaurant
 Requires at least: 6.0
 Tested up to: 6.6
 Requires PHP: 7.4
-Stable tag: 0.6.0
+Stable tag: 0.7.0
 License: GPL-2.0-or-later
 
 Dated ordering + table bookings for WooCommerce, driven by your HOSPO OPS venue.
@@ -29,9 +29,15 @@ API key (generated in the app at **Settings → GENERAL → EXTERNAL API**).
 
 **Gift cards:** link the store's GIFT CARDS category in the app at **Gift
 Cards → WOOCOMMERCE** (category id + name). Products in that category get the
-optional gift-card message field at checkout and the gift-card PDF issued in
-the app is attached to order emails. With no category linked, the plugin does
-no gift-card work at all.
+optional gift-card message field at checkout. Gift-card orders push to the app
+in the background (order created / paid / status change / refund) and appear
+under **Gift Cards → WOO PURCHASES** as pending purchases — staff issue the
+premade card once the order is paid, and the issued PDF is attached to order
+emails. SwiftPOS controls the credit: the card shows its expected face value
+and awaits SwiftPOS credit until the POS activity sync confirms the balance;
+refunds/cancellations cancel a pending purchase or void the issued card. The
+wp-admin order box shows the sync state with **SYNC NOW** / **RETRY SYNC**.
+With no category linked, the plugin does no gift-card work at all.
 
 The old two-way product/order sync and **one-click CONNECT/webhook pairing**
 were retired — the plugin never creates WooCommerce REST API keys or webhooks,
@@ -55,8 +61,11 @@ and nothing is pulled from or pushed to the store.
 **Checkout:** the "Dining details" section appears on the WooCommerce
 checkout page automatically once the app is connected and has active
 services. When the venue has linked a gift-card category, a cart containing a
-product from that category shows the optional **Gift card message** field and
-paid order emails attach the gift-card PDF issued in the app.
+product from that category shows the optional **Gift card message** field.
+Gift-card orders push to the app in the background as pending purchases;
+staff issue the card in the app (Gift Cards → WOO PURCHASES), paid order
+emails attach the issued PDF, and the wp-admin order box shows the sync state
+with **SYNC NOW** / **RETRY SYNC**.
 
 **Booking-only widget:** drop the `[hospo_booking]` shortcode into any
 page (Divi Text/Code module, Theme Builder, etc.), or use the "HOSPO OPS
@@ -76,6 +85,18 @@ details to the order, and the booking-only widget creates free
 reservations in the app.
 
 == Changelog ==
+
+= 0.7.0 =
+* Gift-card purchase sync: orders containing the linked GIFT CARDS category
+  push to the app in the background on order created / paid / status change /
+  refund (`POST /api/public/woocommerce/gift-card-orders`) as pending
+  purchases; checkout never waits on the app.
+* Admin order box shows sync state with SYNC NOW / RETRY SYNC; failed pushes
+  keep a retry flag and schedule a retry.
+* Issued cards are linked to the purchase in the app (expected face amount,
+  awaiting SwiftPOS credit); refunds/cancellations cancel a pending purchase or
+  void the issued card. Paid order emails still attach the app-issued PDF.
+* No full custom-amount option yet (phase 3).
 
 = 0.6.0 =
 * Removed the retired one-click CONNECT / DISCONNECT pairing and webhook

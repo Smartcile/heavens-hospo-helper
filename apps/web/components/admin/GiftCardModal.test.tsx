@@ -229,6 +229,121 @@ describe('GiftCardModal replacement', () => {
     expect(screen.getByText('PAYMENT CONFIRMED IN THE APP — GIFT CARD #20260004 ISSUED')).toBeTruthy()
     expect(screen.getByText('PAYMENT CONFIRMED')).toBeTruthy()
   })
+
+  it('blocks HHH redeem/replace/reset and status edits on a Woo purchase card but keeps VOID + contact edits', async () => {
+    const wooDetail = {
+      ...cardDetail,
+      card: {
+        ...cardDetail.card,
+        wooPurchase: {
+          id: 'p1',
+          wooOrderId: '501',
+          orderNumber: '501',
+          status: 'ISSUED',
+          paid: true,
+          paidAt: '2026-12-23T00:00:00.000Z',
+          customerName: 'Liam Heaven',
+          customerEmail: 'buyer@example.com',
+          message: 'Enjoy!',
+          amount: 50,
+          refundedTotal: 0,
+          currency: 'NZD',
+          lines: [],
+          warning: null,
+          giftCardId: 'card-1',
+          issuedAt: '2026-12-23T00:00:00.000Z',
+          cancelledAt: null,
+          voidedAt: null,
+          createdAt: '2026-12-23T00:00:00.000Z',
+          updatedAt: '2026-12-23T00:00:00.000Z',
+        },
+        wooCreditState: {
+          linked: true,
+          purchaseId: 'p1',
+          purchaseStatus: 'ISSUED',
+          blocked: true,
+          creditState: 'AWAITING_SWIFT_POS_CREDIT',
+          awaitingSwiftPosCredit: true,
+          swiftPosConfirmed: false,
+          expectedAmount: 50,
+          swiftPosBalance: null,
+          drift: false,
+          label: 'AWAITING SWIFT POS CREDIT',
+          badge: 'AWAITING SWIFT POS CREDIT',
+          detail: 'EXPECTED $50.00 — AWAITING SWIFT POS CREDIT — LOAD/REDEEM IN SWIFT POS',
+          orderNumber: '501',
+          orderRef: 'ORDER #501',
+          warning: null,
+        },
+      },
+    }
+    mocks.fetch.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/detail')) {
+        return { ok: true, json: async () => wooDetail } as Response
+      }
+      return { ok: true, json: async () => ({}) } as Response
+    })
+
+    render(<GiftCardModal cardId="card-1" onClose={() => {}} onChanged={() => {}} />)
+
+    expect(await screen.findByText('AWAITING SWIFT POS CREDIT')).toBeTruthy()
+    expect(
+      screen.getAllByText('EXPECTED $50.00 — AWAITING SWIFT POS CREDIT — LOAD/REDEEM IN SWIFT POS').length,
+    ).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByRole('button', { name: 'REDEEM FULL BALANCE' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'REPLACE CARD' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'RESET' })).toBeNull()
+    expect(screen.queryByText('STATUS — SET DIRECTLY')).toBeNull()
+    expect(screen.getByRole('button', { name: 'VOID' })).toBeTruthy()
+    expect((screen.getByPlaceholderText('0.00') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByPlaceholderText('CUSTOMER NAME') as HTMLInputElement).disabled).toBe(false)
+  })
+
+  it('keeps a VOIDED Woo-linked card locked after refund (no RESET/status, DELETE allowed)', async () => {
+    const voidedWooDetail = {
+      ...cardDetail,
+      card: {
+        ...cardDetail.card,
+        status: 'VOIDED',
+        wooPurchase: null,
+        wooCreditState: {
+          linked: true,
+          purchaseId: 'p1',
+          purchaseStatus: 'VOIDED',
+          blocked: true,
+          creditState: 'VOIDED',
+          awaitingSwiftPosCredit: false,
+          swiftPosConfirmed: false,
+          expectedAmount: 50,
+          swiftPosBalance: null,
+          drift: false,
+          label: 'VOIDED',
+          badge: 'VOIDED',
+          detail: 'VOIDED — WOO REFUND/CANCEL — ORDER #501 — LOCKED IN HHH',
+          orderNumber: '501',
+          orderRef: 'ORDER #501',
+          warning: null,
+        },
+      },
+    }
+    mocks.fetch.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/detail')) {
+        return { ok: true, json: async () => voidedWooDetail } as Response
+      }
+      return { ok: true, json: async () => ({}) } as Response
+    })
+
+    render(<GiftCardModal cardId="card-1" onClose={() => {}} onChanged={() => {}} />)
+
+    expect(await screen.findByRole('button', { name: 'DELETE' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'RESET' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'REDEEM FULL BALANCE' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'REPLACE CARD' })).toBeNull()
+    expect(screen.queryByText('STATUS — SET DIRECTLY')).toBeNull()
+    expect((screen.getByPlaceholderText('0.00') as HTMLInputElement).disabled).toBe(true)
+  })
 })
 
 describe('GiftCardModal UPDATE PDF', () => {

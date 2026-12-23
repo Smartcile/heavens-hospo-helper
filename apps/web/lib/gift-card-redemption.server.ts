@@ -9,6 +9,7 @@ import {
   roundMoney,
   validateRedemption,
 } from './gift-card-redemption'
+import { wooCardLockError } from './gift-card-woo-purchases'
 
 export interface RedeemResult {
   status: number
@@ -41,6 +42,16 @@ export async function redeemGiftCard(
     where: { id: cardId, venueId, deletedAt: null },
   })
   if (!card) return { status: 404, body: { error: 'Not found' } }
+
+  // Cards issued from a WooCommerce purchase are controlled by SwiftPOS
+  // (Q1=B): never redeem locally — the card is awaiting POS credit until the
+  // activity sync confirms a balance, and stays SwiftPOS-only after that.
+  const wooPurchase = await prisma.giftCardWooPurchase.findFirst({
+    where: { venueId, giftCardId: card.id, deletedAt: null },
+    select: { status: true },
+  })
+  const wooLock = wooCardLockError(card, wooPurchase, 'redeem')
+  if (wooLock) return { status: 409, body: { error: wooLock } }
 
   // Reconciled SwiftPOS-used cards are read-only in HHH until #568 Phase 3 —
   // never redeem locally (the POS keeps the value) and never stamp EXPIRED.
