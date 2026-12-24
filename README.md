@@ -1415,13 +1415,26 @@ shared composer modal from the Customer drawer, BEO event builder and feedback
 detail. Optional public-review progress only: this app never posts to Google or
 any review platform.
 
+At the top of the REQUESTS tab, a read-only **REVIEW KIT** (#616) quick-share
+surface shows the venue's Google review URL as a server-rendered QR on a white
+card with **DISPLAY LARGE** (full-screen scannable QR modal), **DOWNLOAD PNG**
+(`<venue>-google-review-qr.png`) and **COPY LINK**, plus a copyable neutral
+email template (subject/body built from the venue name + review URL with
+**COPY SUBJECT** / **COPY BODY**). It never creates or sends a tracked
+`ReviewRequest`; an aggregate view shows a select-single-venue notice and a
+venue with no Google review URL links to Settings → GENERAL → REVIEW REQUESTS.
+Route: `GET /api/admin/feedback/review-request-qr?venueId=` (guard
+`feedback.requests.view`, single venue only: 400 aggregate, 404 missing venue,
+422 blank URL; returns `{ venueId, url, qrDataUrl }`; no writes).
+
 Routes (all venue-scoped; MANAGER locked to active venue, ADMIN aggregate reads
 are read-only for writes): `GET/POST /api/admin/feedback/review-request-templates`,
 `GET/PUT/DELETE .../review-request-templates/[id]`,
 `GET/POST /api/admin/feedback/review-requests`, `GET/PATCH/DELETE
 .../review-requests/[id]` (a conditional claim guards concurrent explicit
 voucher issuance), `POST .../review-requests/[id]/send`,
-`GET/POST/DELETE /api/admin/feedback/review-request-opt-outs`; `GET
+`GET/POST/DELETE /api/admin/feedback/review-request-opt-outs`, `GET
+/api/admin/feedback/review-request-qr`; `GET
 /api/admin/feedback` also returns `permissions.canViewRequests` /
 `canManageRequests` (the page computes these server-side too so a
 requests-only manager still sees the REQUESTS tab, with a clear

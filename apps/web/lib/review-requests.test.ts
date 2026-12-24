@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_REVIEW_REQUEST_BODY,
   DEFAULT_REVIEW_REQUEST_SUBJECT,
+  REVIEW_KIT_EMAIL_BODY,
+  REVIEW_KIT_EMAIL_SUBJECT,
   REVIEW_REQUEST_COOLDOWN_DEFAULT_DAYS,
   allowedReviewRequestTransitions,
+  buildReviewKitEmailCopy,
   canTransitionReviewRequest,
   checkReviewRequestSuppression,
   defaultReviewRequestCopy,
@@ -62,6 +65,23 @@ describe('review request merge fields', () => {
     expect(copy.body).toBe(DEFAULT_REVIEW_REQUEST_BODY)
     expect(copy.body).toContain('{{review_url}}')
     expect(copy.subject).toContain('{{venue_name}}')
+    expect(checkReviewRequestCopy(copy).ok).toBe(true)
+    expect(validateReviewRequestMergeFields(copy)).toEqual({ ok: true, unknownFields: [] })
+  })
+
+  it('builds the neutral review kit email copy with venue name and review URL', () => {
+    const copy = buildReviewKitEmailCopy({
+      venueName: 'Harbour',
+      reviewUrl: 'https://g.page/r/harbour',
+    })
+    expect(REVIEW_KIT_EMAIL_SUBJECT).toBe('Thank you for visiting {{venue_name}}')
+    expect(REVIEW_KIT_EMAIL_BODY).toContain('{{venue_name}}')
+    expect(REVIEW_KIT_EMAIL_BODY).toContain('{{review_url}}')
+    expect(copy.subject).toBe('Thank you for visiting Harbour')
+    expect(copy.body).toContain('Harbour')
+    expect(copy.body).toContain('https://g.page/r/harbour')
+    expect(copy.body).not.toMatch(/\{\{/)
+    expect(copy.subject).not.toMatch(/\{\{/)
     expect(checkReviewRequestCopy(copy).ok).toBe(true)
     expect(validateReviewRequestMergeFields(copy)).toEqual({ ok: true, unknownFields: [] })
   })

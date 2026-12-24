@@ -86,6 +86,27 @@ export function defaultReviewRequestCopy(): { subject: string; body: string } {
   return { subject: DEFAULT_REVIEW_REQUEST_SUBJECT, body: DEFAULT_REVIEW_REQUEST_BODY }
 }
 
+// ─── Review kit quick-share copy (#616) ────────────────────────────────────
+
+export const REVIEW_KIT_EMAIL_SUBJECT = DEFAULT_REVIEW_REQUEST_SUBJECT
+export const REVIEW_KIT_EMAIL_BODY =
+  'Hi there, thank you for visiting {{venue_name}}. If you have a moment, we would appreciate hearing about your experience: {{review_url}}. Thank you, {{venue_name}}.'
+
+/**
+ * Neutral quick-share email copy for the read-only Review Kit panel (#616).
+ * Uses the same allowlisted merge fields and compliance rules as templates —
+ * no review gating or incentive-conditional wording.
+ */
+export function buildReviewKitEmailCopy(input: {
+  venueName?: string | null
+  reviewUrl?: string | null
+}): { subject: string; body: string } {
+  return renderReviewRequestCopy(
+    { subject: REVIEW_KIT_EMAIL_SUBJECT, body: REVIEW_KIT_EMAIL_BODY },
+    { venueName: input.venueName ?? '', reviewUrl: input.reviewUrl ?? '' },
+  )
+}
+
 // ─── Merge fields ───────────────────────────────────────────────────────────
 
 export const REVIEW_REQUEST_MERGE_FIELDS = [

@@ -20,6 +20,7 @@ import {
   ReviewRequestTrendChart,
 } from '@/components/admin/ReviewRequestCharts'
 import { ReviewRequestTemplatesPanel } from '@/components/admin/ReviewRequestTemplatesPanel'
+import { ReviewRequestKitPanel } from '@/components/admin/ReviewRequestKitPanel'
 
 interface RequestsResponse {
   venueId: string | null
@@ -283,6 +284,13 @@ export function ReviewRequestsPanel({
         </p>
       ) : (
         <>
+          <ReviewRequestKitPanel
+            venueId={venueId}
+            venueName={venueName}
+            googleReviewUrl={venue?.googleReviewUrl ?? null}
+            loading={loading}
+          />
+
           {report && report.hasData && (
             <Panel padding="lg" className="space-y-4" data-testid="review-request-progress">
               <div>
