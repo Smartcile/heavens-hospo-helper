@@ -94,6 +94,13 @@ function installFetch(options: {
     if (url.startsWith('/api/admin/feedback/review-request-templates?') && method === 'GET') {
       return json({ venueId: 'v1', templates: [], permissions: { canManage } })
     }
+    if (url.startsWith('/api/admin/feedback/review-request-qr?') && method === 'GET') {
+      return json({
+        venueId: 'v1',
+        url: 'https://g.page/r/harbour',
+        qrDataUrl: 'data:image/png;base64,AAAA',
+      })
+    }
     if (url === '/api/admin/feedback/review-requests/r1' && method === 'PATCH') {
       return json({ request: { ...REQUEST, status: 'DECLINED' } })
     }
@@ -190,15 +197,31 @@ describe('ReviewRequestsPanel', () => {
   })
 
   it('is read-only in the aggregate view and without the manage grant', async () => {
-    installFetch({ canManage: false })
+    const calls = installFetch({ canManage: false })
     const { unmount } = render(<ReviewRequestsPanel venueId="all" />)
     await screen.findByTestId('review-request-row-r1')
     expect(screen.getAllByText(/SELECT A SINGLE VENUE/).length).toBeGreaterThan(0)
+    expect(screen.getByTestId('review-kit-select-venue')).toBeTruthy()
+    expect(
+      calls.some((call) => call.url.startsWith('/api/admin/feedback/review-request-qr')),
+    ).toBe(false)
     expect(screen.queryByRole('button', { name: '+ NEW REQUEST' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'MARK DECLINED' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'REMOVE' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'ADD OPT-OUT' })).toBeNull()
     unmount()
+  })
+
+  it('mounts the read-only review kit and loads the venue QR', async () => {
+    const calls = installFetch()
+    render(<ReviewRequestsPanel venueId="v1" venues={[{ id: 'v1', name: 'Harbour' }]} />)
+    const kit = await screen.findByTestId('review-request-kit-panel')
+    expect(kit.textContent).toContain('REVIEW KIT')
+    expect(await screen.findByAltText('GOOGLE REVIEW QR CODE FOR Harbour')).toBeTruthy()
+    expect(
+      calls.some((call) => call.url === '/api/admin/feedback/review-request-qr?venueId=v1'),
+    ).toBe(true)
+    expect(kit.textContent).toContain('Thank you for visiting Harbour')
   })
 
   it('does not offer a manual bare-recipient composer (only qualifying records can be used)', async () => {

@@ -579,6 +579,13 @@ describe('FeedbackClient (inbox)', () => {
       if (url.startsWith('/api/admin/feedback/review-request-templates?')) {
         return json({ venueId: 'v1', templates: [], permissions: { canManage: true } })
       }
+      if (url.startsWith('/api/admin/feedback/review-request-qr?')) {
+        return json({
+          venueId: 'v1',
+          url: 'https://g.page/r/x',
+          qrDataUrl: 'data:image/png;base64,AAAA',
+        })
+      }
       if (url.startsWith('/api/admin/feedback?')) {
         return json(
           inboxPayload(makeItem(), {
@@ -630,6 +637,13 @@ describe('FeedbackClient (inbox)', () => {
       }
       if (url.startsWith('/api/admin/feedback/review-request-templates?')) {
         return json({ venueId: 'v1', templates: [], permissions: { canManage: true } })
+      }
+      if (url.startsWith('/api/admin/feedback/review-request-qr?')) {
+        return json({
+          venueId: 'v1',
+          url: 'https://g.page/r/x',
+          qrDataUrl: 'data:image/png;base64,AAAA',
+        })
       }
       if (url.startsWith('/api/admin/feedback?')) {
         return json({ error: 'Forbidden' }, 403)
