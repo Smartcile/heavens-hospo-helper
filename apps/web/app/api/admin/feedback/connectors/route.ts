@@ -106,8 +106,6 @@ export async function PUT(req: NextRequest) {
   }
   const source = sourceRaw
   const isEnabled = body.isEnabled === true
-  const checked = validateConnectorSettings(source, body.url, isEnabled)
-  if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 })
 
   const scoped = requireScopedVenueId(
     session,
@@ -120,6 +118,19 @@ export async function PUT(req: NextRequest) {
   const existing = await prisma.feedbackConnector.findUnique({
     where: { venueId_source: { venueId, source } },
   })
+  // A connected + mapped Google Business Profile API can run without a public
+  // URL; the URL stays visible as the public-page fallback.
+  const allowEmptyUrlWhenEnabled =
+    source === 'GOOGLE' &&
+    Boolean(
+      existing &&
+        existing.googleApiEnabled === true &&
+        existing.googleLocationId &&
+        (existing.googleConnectedAt || existing.googleAccessToken || existing.googleRefreshToken),
+    )
+  const checked = validateConnectorSettings(source, body.url, isEnabled, allowEmptyUrlWhenEnabled)
+  if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 })
+
   const previousUrl = existing ? connectorConfigUrl(existing.config) : null
   const urlChanged = (previousUrl ?? '') !== (checked.url ?? '')
   const data = {

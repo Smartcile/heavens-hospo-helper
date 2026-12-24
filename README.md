@@ -1320,40 +1320,97 @@ copy-paste LLM prompt (with a tolerant answer parser, newest-first sample capped
 without any backend model call.
 
 The **SOURCES** tab (inside Feedback, same `feedback.inbox.import` grant) configures
-scheduled, credential-free auto-import connectors per venue for **DishCult**,
-**Google** and **TripAdvisor** (all disabled by default — paste the public profile
-URL and ENABLE). A prominent notice warns that these public pages/endpoints are
-unofficial and may break or be blocked at any time; a block, bot/consent page or
-layout change is recorded as an explicit `BLOCKED`/`LAYOUT` error, never as a
-silent zero-review sync, and existing feedback is never deleted or overwritten.
-Each connector shows its profile URL, ENABLE/SAVE, manual **SYNC NOW**, last
-sync/error/next retry, result counts and recent sync runs. **ResDiary stays
-CSV-only** until API access and the `Answer1`–`Answer10` field mapping are
-confirmed. Sync is insert-only: new reviews are keyed exactly like CSV imports
-(external id, else a deterministic hash), existing keys (including soft-deleted
-rows) are skipped, triage/notes/history/links are never touched, customers are
-never auto-linked, and items without a recognised date, or with neither review text
-nor a valid rating, are skipped with a warning (no date is invented). Rating-only
-reviews import with an empty body. Only HTTPS URLs on each source's host
-allowlist are fetched (redirects re-validated, credentials/ports/localhost/IPs
-rejected), one sequential GET per connector per run with a ~12s timeout, ~2 MB
-body cap, `Retry-After`/exponential failure backoff (1h/6h/24h/3d cap) and a
+scheduled auto-import connectors per venue for **DishCult**, **Google** and
+**TripAdvisor** (all disabled by default — paste the public profile URL and ENABLE).
+**Google** now has an official **Google Business Profile API** path (stable v4.9
+Reviews API, endpoint/version isolated in `lib/feedback-google-api.ts` so the
+v1alpha replacement can be added later) alongside the public-page fallback and CSV
+import. When the venue's Google connection is API-enabled, mapped to one
+account/location and has a decryptable token, sync runs the API path; otherwise the
+existing public Maps page path is untouched. Connect via **CONNECT GOOGLE** in the
+Google card (OAuth 2.0 with `https://www.googleapis.com/auth/business.manage`,
+`access_type=offline`, `prompt=consent`); tokens are stored only as AES-256-GCM
+encrypted envelopes (`PARKING_SECRET_KEY`/`NEXTAUTH_SECRET`) and are never logged,
+rendered or returned by any API/URL. After connecting, **LOAD LOCATIONS** lists the
+accounts/locations and the admin explicitly saves one location per venue, an
+optional `SYNC FROM` date (`YYYY-MM-DD`), and the API-enabled toggle; disconnecting
+clears tokens/mapping best-effort revokes at Google and never deletes `FeedbackItem`
+rows or the public URL fallback. Connection statuses: `NOT CONNECTED`, `CONNECTED`,
+`NEEDS RECONNECT`, `API NOT APPROVED / DENIED`, `LOCATION NOT FOUND`, `DISABLED`.
+Saving the API settings only stores the mapping/date/API toggle — the source still
+needs its existing ENABLE + SAVE to run scheduled or manual sync (the card shows a
+warning hint when the API is configured but the source is disabled).
+
+**Google Cloud setup:** create/select a Cloud project → enable the Business Profile
+APIs used (My Business Account Management, My Business Business Information and the
+v4 Reviews/My Business API) → configure the OAuth consent screen with the
+`business.manage` scope (internal/test users until verified) → create a Web OAuth
+client with the exact callback URL `<APP_URL>/api/admin/feedback/google/callback`
+(or `GOOGLE_OAUTH_REDIRECT_URI`) → request **Basic API Access** for the project
+(quota is 0 QPM until Google approves it; 300 QPM once approved). Set
+`GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in the deployment env.
+Each sync is incremental and newest-first: it requests `pageSize=50`, stops as soon
+as a page reaches a previously stored/synced review id or a review before
+`googleSyncFromDate`, and keeps a bounded page cap (10 pages/run) as a safety
+backstop, so a quiet day costs about one reviews request (plus a token refresh only
+when expired). Pages are persisted page-by-page with a persisted backlog cursor
+(`googleBackfillPageToken` / `googleBackfillSkip` /
+`googleBackfillStopAfterPage`): when the 100-created row budget, the page cap or a
+request-budget interruption leaves reviews unprocessed, the next run resumes from
+the cursor (ignoring known-id stops until the backlog is exhausted or
+`googleSyncFromDate` is reached), then clears it and returns to newest-first
+incremental sync so new reviews are picked up afterwards. A hard per-venue request budget is enforced before **every**
+server-side Google HTTP call (token exchange/refresh/revoke, accounts/locations and
+every reviews page) using UTC day/month counters persisted on `FeedbackConnector`:
+`GOOGLE_REVIEWS_DAILY_REQUEST_LIMIT` (default 100) and
+`GOOGLE_REVIEWS_MONTHLY_REQUEST_LIMIT` (default 1000); blank/invalid values fall
+back to defaults. Requests are sequential and paced ~1s apart. On a cap hit no
+further Google calls are made: the connector records
+`REQUEST LIMIT REACHED - DAILY/MONTHLY GOOGLE API BUDGET (used/limit)`, zero result
+counts, `nextAttemptAt` at the next UTC day/month rollover and a `SyncLog` row with
+`errorCode: BUDGET`; manual SYNC NOW/`force` never bypasses the budget. The Google
+card shows `API REQUESTS TODAY x/y · THIS MONTH y/y` plus the connection/error
+status. Rating-only API/CSV reviews import with an empty body (`body: ''`, same
+`GOOGLE:ext:<reviewId>` key); only reviews with neither rating nor comment are
+skipped. API errors map to clear statuses (`NOT AUTHORISED - RECONNECT GOOGLE`,
+`API ACCESS DENIED - CHECK BASIC API ACCESS APPROVAL`, `LOCATION NOT FOUND -
+REMAP`, `Retry-After`/5xx backoff). Replies, upstream edits/deletions and public
+review writes remain out of scope (insert-only).
+
+A prominent notice warns that the public pages/endpoints are unofficial and may break
+or be blocked at any time; a block, bot/consent page or layout change is recorded as
+an explicit `BLOCKED`/`LAYOUT` error, never as a silent zero-review sync, and
+existing feedback is never deleted or overwritten. Each connector shows its profile
+URL, ENABLE/SAVE, manual **SYNC NOW**, last sync/error/next retry, result counts and
+recent sync runs. **ResDiary stays CSV-only** until API access and the
+`Answer1`–`Answer10` field mapping are confirmed. Sync is insert-only: new reviews
+are keyed exactly like CSV imports (external id, else a deterministic hash),
+existing keys (including soft-deleted rows) are skipped, triage/notes/history/links
+are never touched, customers are never auto-linked, and items without a recognised
+date, or with neither review text nor a valid rating, are skipped with a warning
+(no date is invented). Rating-only reviews import with an empty body. Public source
+URLs are HTTPS-only on each source's host allowlist (redirects re-validated,
+credentials/ports/localhost/IPs rejected), one sequential GET per connector per run
+with a ~12s timeout and ~2 MB body cap; the Google API path uses bounded/paced
+requests and the request budget above. Both paths share `Retry-After`/exponential
+failure backoff (1h/6h/24h/3d cap; budget hits jump to the next budget window) and a
 single-flight connector claim. The internal cron runs the job daily at 09:00
 (`DEFAULT_TIMEZONE`, once per venue/source/day via `nextAttemptAt`); with
 `INTERNAL_CRON=false` call `GET /api/cron/feedback` with
-`Authorization: Bearer $CRON_SECRET` (optional `?force=1` bypasses the schedule
-and cooldown only; disabled connectors never run). Sync runs are logged as
-`SyncLog` rows (`direction: PULL`, `entity: FEEDBACK`, status `SUCCESS`/`ERROR`/
-`SKIPPED`, counts only — no raw HTML or review PII). No credentials/OAuth tokens
-are stored in Phase 1 (only public source URLs).
+`Authorization: Bearer $CRON_SECRET` (optional `?force=1` bypasses the schedule and
+cooldown only — never the Google request budget; disabled connectors never run).
+Sync runs are logged as `SyncLog` rows (`direction: PULL`, `entity: FEEDBACK`,
+status `SUCCESS`/`ERROR`/`SKIPPED`, counts/error codes only — no raw HTML, review
+PII or tokens).
 
 Permissions: `feedback.inbox.view`, `feedback.inbox.triage`,
 `feedback.inbox.import`, `feedback.inbox.respond`. Restricted managers need the
 grant at their active venue; the server locks every manager to that venue and
 validates each linked target belongs to it. Deploy is additive: `prisma db push`
 creates the `FeedbackItem` and `FeedbackConnector` tables, the feedback enums and
-the `SyncEntity.FEEDBACK` value; no backfill is required. The existing
-staff `FollowUp` system is unchanged.
+the `SyncEntity.FEEDBACK` value; #617 adds nullable connection/budget/cursor columns on
+`FeedbackConnector` with defaults (`google*` fields) — no backfill is required. The
+existing staff `FollowUp` system is unchanged.
 
 ## CUSTOMER FEEDBACK — REVIEW REQUESTS, TEMPLATES & HISTORY (#537)
 
@@ -1824,6 +1881,11 @@ for plain compose). Everything else is derived automatically.
 | `WORKER_SESSION_EXPIRY_MINUTES` | No | `15` | Fallback worker idle timeout when a venue leaves its WORKER SESSION setting blank/0 |
 | `INTERNAL_CRON` | No | `true` | Built-in scheduler (daily expiry scan, SwiftPOS + parking health checks, daily iVvy sync at 06:00, daily SwiftPOS staff snapshot at 07:00, daily feedback source sync at 09:00, per-venue SwiftPOS sales pull and gift-card activity sync at each venue's pull time, hourly weather sync for venues with a saved location). Set `false` to use an external scheduler instead (`/api/cron/weather`, `/api/cron/ivvy`, `/api/cron/swiftpos-staff`, `/api/cron/feedback`, `/api/cron/swiftpos-sales` and `/api/cron/swiftpos-gift-cards` cover weather, iVvy, the clerk snapshot, feedback connectors, the sales pull and the gift-card activity sync) |
 | `CRON_SECRET` | No | — | Bearer token for the `/api/cron/*` endpoints — only needed for external schedulers or manual triggers |
+| `GOOGLE_OAUTH_CLIENT_ID` | No | — | Google Cloud Web OAuth client id for the feedback SOURCES Google Business Profile reviews connection (#617). Optional — CSV import and public URL fallback work without it |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | No | — | Matching OAuth client secret (deployment-level; required to connect/refresh Google reviews). Never returned or logged |
+| `GOOGLE_OAUTH_REDIRECT_URI` | No | `<APP_URL>/api/admin/feedback/google/callback` | Optional explicit OAuth callback URL override; must exactly match the Google Cloud authorised redirect URI |
+| `GOOGLE_REVIEWS_DAILY_REQUEST_LIMIT` | No | `100` | Per-venue hard cap on server-side Google API requests per UTC day (token exchange/refresh/revoke, accounts/locations, reviews pages; blank/invalid falls back to default) |
+| `GOOGLE_REVIEWS_MONTHLY_REQUEST_LIMIT` | No | `1000` | Per-venue hard cap on server-side Google API requests per UTC month (blank/invalid falls back to default) |
 | `AUTOMATION_SECRET_BROKER` | No | `none` | `none` disables the supplier-document automation secret broker. `vaultwarden` resolves portal logins from the optional Vaultwarden stack (`docker-compose.vaultwarden.yml`). Fails closed |
 | `VAULTWARDEN_URL` | No | — | URL the app uses to reach the Vaultwarden vault (private TLS hostname or `http://<instance>-vaultwarden:80`). Must be http(s) |
 | `BW_CLIENTID` | No | — | Personal API key **client id** of the dedicated vault machine account |
