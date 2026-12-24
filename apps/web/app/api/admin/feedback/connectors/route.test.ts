@@ -346,8 +346,10 @@ describe('PUT /api/admin/feedback/connectors', () => {
 
 describe('GET /api/admin/feedback/connectors — Google API view (#617)', () => {
   it('exposes non-secret Google connection + budget fields and never tokens', async () => {
-    const today = new Date().toISOString().slice(0, 10)
-    const month = today.slice(0, 7)
+    const today = '2026-12-21'
+    const month = '2026-12'
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-21T12:00:00.000Z'))
     process.env.GOOGLE_REVIEWS_DAILY_REQUEST_LIMIT = '80'
     process.env.GOOGLE_REVIEWS_MONTHLY_REQUEST_LIMIT = '900'
     try {
@@ -401,6 +403,7 @@ describe('GET /api/admin/feedback/connectors — Google API view (#617)', () => 
     } finally {
       delete process.env.GOOGLE_REVIEWS_DAILY_REQUEST_LIMIT
       delete process.env.GOOGLE_REVIEWS_MONTHLY_REQUEST_LIMIT
+      vi.useRealTimers()
     }
   })
 })

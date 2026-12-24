@@ -1,18 +1,24 @@
-// Scheduled feedback source sync engine (#539). Prisma/network — never import
-// from a client component.
+// Scheduled feedback source sync engine (#539, Google API path #617).
+// Prisma/network — never import from a client component.
 //
 // Guardrails:
-//  - Plain GET only, HTTPS + per-source host allowlist (validated again on
-//    every redirect), no credentials, no browser automation.
-//  - One request per connector per run, sequential (no parallel fan-out), ~12s
-//    timeout, ~2 MB body cap, no in-run retries.
+//  - Public URL sources: plain GET only, HTTPS + per-source host allowlist
+//    (validated again on every redirect), no credentials, no browser
+//    automation, one sequential GET per connector per run, ~12s timeout,
+//    ~2 MB body cap, no in-run retries.
+//  - Google Business Profile API path: paced sequential reviews pages
+//    (pageSize=50), hard per-venue UTC request budget before every HTTP call
+//    (token refresh/401 refresh/retry included), newest-first incremental stop
+//    and a persisted backlog cursor so the 100-created/page/request caps can
+//    catch up across runs without re-walking already stored reviews.
 //  - A conditional connector claim (`lastAttemptAt` compare-and-set) stops two
 //    instances/ticks from double-fetching.
 //  - Insert-only: existing FeedbackItem rows (including soft-deleted ones) are
 //    skipped; triage/notes/history/links are never overwritten and deleted rows
 //    are never revived. Upstream failures never touch existing feedback.
-//  - Failures record connector ERROR + exponential backoff (or Retry-After) and
-//    a SyncLog row with counts/error code only (no raw HTML or review PII).
+//  - Failures record connector ERROR + exponential backoff (or Retry-After/
+//    next budget window) and a SyncLog row with counts/error code only (no raw
+//    HTML, review PII or tokens).
 
 import { prisma, type Prisma } from '@hospo-ops/db'
 import { logSync } from '@/lib/sync-log'
@@ -35,9 +41,10 @@ import type { FeedbackAdapter, FeedbackAdapterErrorCode, NormalisedReview } from
 import { dishcultAdapter } from '@/lib/feedback-dishcult'
 import { googleAdapter } from '@/lib/feedback-google'
 import { tripadvisorAdapter } from '@/lib/feedback-tripadvisor'
-import { dayKeyToDate, detectFeedbackRisk } from '@/lib/feedback'
+import { dayKeyToDate, detectFeedbackRisk, feedbackDayKey } from '@/lib/feedback'
 import { normaliseImportKey } from '@/lib/import/similarity'
 import {
+  entryIsBeforeGoogleSyncFromDate,
   googleConnectorView,
   isGoogleApiSyncCandidate,
   type GoogleBudgetBlock,
@@ -45,8 +52,10 @@ import {
 } from '@/lib/feedback-google-api'
 import {
   createGooglePacingState,
+  googleBackfillCursorData,
   hasDecryptableGoogleToken,
   syncGoogleApiIncremental,
+  type GooglePageProcessContext,
 } from '@/lib/feedback-google-api.server'
 
 export const FEEDBACK_SYNC_MAX_ITEMS = 100
@@ -139,6 +148,9 @@ export interface ConnectorRowLike {
   googleRequestDayCount?: number | null
   googleRequestMonthKey?: string | null
   googleRequestMonthCount?: number | null
+  googleBackfillPageToken?: string | null
+  googleBackfillSkip?: number | null
+  googleBackfillStopAfterPage?: boolean | null
 }
 
 interface ConnectorWithVenue extends ConnectorRowLike {
@@ -476,6 +488,7 @@ async function recordFailure(args: {
   counts?: ConnectorSyncCounts
   retryAfterMs?: number | null
   budget?: GoogleBudgetBlock | null
+  extraData?: Record<string, unknown>
 }): Promise<FeedbackConnectorSyncResult> {
   const counts = args.counts ?? { fetched: 0, created: 0, skipped: 0, warnings: 0 }
   const failures = Math.max(0, args.connector.consecutiveFailures) + 1
@@ -496,6 +509,7 @@ async function recordFailure(args: {
       lastResult: counts as unknown as Prisma.InputJsonValue,
       consecutiveFailures: failures,
       nextAttemptAt,
+      ...(args.extraData ?? {}),
     },
   })
 
@@ -595,12 +609,92 @@ interface PersistReviewsResult {
   warnings: string[]
 }
 
+interface PersistReviewState {
+  existingKeys: ReadonlySet<string>
+  seenKeys: Set<string>
+  created: number
+  skipped: number
+  maxNew: number
+}
+
+function reviewKeyWouldBeNew(
+  review: NormalisedReview,
+  state: Pick<PersistReviewState, 'existingKeys' | 'seenKeys'>,
+): boolean {
+  const key = review.idempotencyKey
+  if (!key) return false
+  const normalised = normaliseImportKey(key)
+  return !state.existingKeys.has(normalised) && !state.seenKeys.has(normalised)
+}
+
 /**
- * Shared insert-only loop for both the public-page scraper and the Google
- * Business Profile API path: existing/soft-deleted keys and in-run duplicates
- * are skipped, the 100-new-rows cap defers the rest, and triage/notes/links on
+ * Shared insert-only core for the public-page scraper and the Google Business
+ * Profile API path: existing/soft-deleted keys and in-run duplicates are
+ * skipped, the 100-new-rows cap defers the rest, and triage/notes/links on
  * existing rows are never overwritten.
  */
+async function persistOneSyncedReview(args: {
+  connector: ConnectorRowLike
+  source: FeedbackConnectorSource
+  now: Date
+  review: NormalisedReview
+  state: PersistReviewState
+}): Promise<'created' | 'skipped' | 'deferred'> {
+  const { connector, source, now, review, state } = args
+  const key = review.idempotencyKey
+  const normalised = normaliseImportKey(key)
+  if (!key || state.existingKeys.has(normalised) || state.seenKeys.has(normalised)) {
+    state.skipped += 1
+    return 'skipped'
+  }
+  if (state.created >= state.maxNew) return 'deferred'
+  state.seenKeys.add(normalised)
+  const risk = detectFeedbackRisk(review.body)
+  const payload = capRawPayload(review.raw)
+  try {
+    await prisma.feedbackItem.create({
+      data: {
+        venueId: connector.venueId,
+        source,
+        externalId: review.externalId,
+        idempotencyKey: key,
+        authorLabel: review.authorLabel,
+        authorEmail: null,
+        authorPhone: null,
+        rating: review.rating,
+        ratingScale: review.ratingScale,
+        ...(review.subscores
+          ? { subscores: review.subscores as unknown as Prisma.InputJsonValue }
+          : {}),
+        body: review.body,
+        receivedAt: dayKeyToDate(review.receivedDay),
+        serviceDate: review.serviceDate ? dayKeyToDate(review.serviceDate) : null,
+        sourceUrl: review.sourceUrl,
+        ...(payload ? { payload: payload as unknown as Prisma.InputJsonValue } : {}),
+        status: 'NEW',
+        riskFlag: risk.riskFlag,
+        riskReason: risk.riskReason,
+        history: [
+          {
+            at: now.toISOString(),
+            type: 'IMPORTED',
+            byName: 'AUTO SYNC',
+            note: `AUTO-IMPORTED FROM ${source} SYNC`,
+          },
+        ],
+      },
+    })
+    state.created += 1
+    return 'created'
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      state.skipped += 1
+      return 'skipped'
+    }
+    throw error
+  }
+}
+
 async function persistSyncedReviews(args: {
   connector: ConnectorRowLike
   source: FeedbackConnectorSource
@@ -609,69 +703,25 @@ async function persistSyncedReviews(args: {
   existingKeys: ReadonlySet<string>
 }): Promise<PersistReviewsResult> {
   const { connector, source, now, reviews, existingKeys } = args
-  const seenKeys = new Set<string>()
+  const state: PersistReviewState = {
+    existingKeys,
+    seenKeys: new Set<string>(),
+    created: 0,
+    skipped: 0,
+    maxNew: FEEDBACK_SYNC_MAX_ITEMS,
+  }
   const warnings: string[] = []
-  let created = 0
-  let skipped = 0
   let deferred = 0
 
   for (const review of reviews) {
-    const key = review.idempotencyKey
-    const normalised = normaliseImportKey(key)
-    if (!key || existingKeys.has(normalised) || seenKeys.has(normalised)) {
-      skipped += 1
-      continue
-    }
-    // The per-run cap applies to NEW rows: skips/de-dupes never consume it,
-    // so a stable page with >100 reviews can catch up across runs.
-    if (created >= FEEDBACK_SYNC_MAX_ITEMS) {
-      deferred += 1
-      continue
-    }
-    seenKeys.add(normalised)
-    const risk = detectFeedbackRisk(review.body)
-    const payload = capRawPayload(review.raw)
-    try {
-      await prisma.feedbackItem.create({
-        data: {
-          venueId: connector.venueId,
-          source,
-          externalId: review.externalId,
-          idempotencyKey: key,
-          authorLabel: review.authorLabel,
-          authorEmail: null,
-          authorPhone: null,
-          rating: review.rating,
-          ratingScale: review.ratingScale,
-          ...(review.subscores
-            ? { subscores: review.subscores as unknown as Prisma.InputJsonValue }
-            : {}),
-          body: review.body,
-          receivedAt: dayKeyToDate(review.receivedDay),
-          serviceDate: review.serviceDate ? dayKeyToDate(review.serviceDate) : null,
-          sourceUrl: review.sourceUrl,
-          ...(payload ? { payload: payload as unknown as Prisma.InputJsonValue } : {}),
-          status: 'NEW',
-          riskFlag: risk.riskFlag,
-          riskReason: risk.riskReason,
-          history: [
-            {
-              at: now.toISOString(),
-              type: 'IMPORTED',
-              byName: 'AUTO SYNC',
-              note: `AUTO-IMPORTED FROM ${source} SYNC`,
-            },
-          ],
-        },
-      })
-      created += 1
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        skipped += 1
-        continue
-      }
-      throw error
-    }
+    const outcome = await persistOneSyncedReview({
+      connector,
+      source,
+      now,
+      review,
+      state,
+    })
+    if (outcome === 'deferred') deferred += 1
   }
 
   if (deferred > 0) {
@@ -679,7 +729,7 @@ async function persistSyncedReviews(args: {
       `ROW CAP - ONLY THE FIRST ${FEEDBACK_SYNC_MAX_ITEMS} NEW REVIEWS CREATED; ${deferred} DEFERRED TO THE NEXT RUN`,
     )
   }
-  return { created, skipped, deferred, warnings }
+  return { created: state.created, skipped: state.skipped, deferred, warnings }
 }
 
 export async function syncFeedbackConnector(
@@ -716,6 +766,7 @@ export async function syncFeedbackConnector(
     let createdTotal = 0
     let skippedTotal = 0
     let warnings: string[] = []
+    let googleCursorUpdate: Record<string, unknown> | null = null
 
     if (source === 'GOOGLE' && isGoogleApiSyncCandidate(connector)) {
       // Google Business Profile API path (#617): only when the venue's
@@ -730,6 +781,54 @@ export async function syncFeedbackConnector(
         })
       }
       const existingKeys = await loadExistingFeedbackKeys(connector.venueId)
+      const persistState: PersistReviewState = {
+        existingKeys,
+        seenKeys: new Set<string>(),
+        created: 0,
+        skipped: 0,
+        maxNew: FEEDBACK_SYNC_MAX_ITEMS,
+      }
+      const pageWarnings: string[] = []
+      const syncFromDateKey = connector.googleSyncFromDate
+        ? feedbackDayKey(connector.googleSyncFromDate) || null
+        : null
+      let fetchedCount = 0
+      let skippedOutOfRange = 0
+      const handlePage = async (context: GooglePageProcessContext) => {
+        const { entries, startIndex, syncFromDateKey: pageCutoff } = context
+        const slice = entries.slice(startIndex)
+        fetchedCount += slice.reduce((sum, entry) => sum + (entry.review ? 1 : 0), 0)
+        let capHitIndex: number | null = null
+        for (let index = startIndex; index < entries.length; index += 1) {
+          const entry = entries[index]
+          if (!entry || entry.review === null) {
+            if (entry) pageWarnings.push(...entry.warnings)
+            continue
+          }
+          pageWarnings.push(...entry.warnings)
+          if (entryIsBeforeGoogleSyncFromDate(entry, pageCutoff)) {
+            skippedOutOfRange += 1
+            continue
+          }
+          const newKey = reviewKeyWouldBeNew(entry.review, persistState)
+          if (newKey && persistState.created >= persistState.maxNew) {
+            capHitIndex = index
+            break
+          }
+          const outcome = await persistOneSyncedReview({
+            connector,
+            source,
+            now,
+            review: entry.review,
+            state: persistState,
+          })
+          if (outcome === 'deferred') {
+            capHitIndex = index
+            break
+          }
+        }
+        return { capHitIndex, capReached: persistState.created >= persistState.maxNew }
+      }
       const outcome = await syncGoogleApiIncremental({
         row: connector,
         existingKeys,
@@ -741,8 +840,10 @@ export async function syncFeedbackConnector(
           maxBytes,
           sleep: options.sleep,
         },
+        processPage: handlePage,
       })
       if (!outcome.ok) {
+        googleCursorUpdate = googleBackfillCursorData(outcome.cursor)
         return await recordFailure({
           connector,
           source,
@@ -751,19 +852,24 @@ export async function syncFeedbackConnector(
           error: outcome.failure.error,
           retryAfterMs: outcome.failure.retryAfterMs,
           budget: outcome.failure.budget,
+          extraData: googleCursorUpdate,
         })
       }
-      const insert = await persistSyncedReviews({
-        connector,
-        source,
-        now,
-        reviews: outcome.reviews,
-        existingKeys,
-      })
-      warnings = [...outcome.warnings, ...insert.warnings]
-      fetchedTotal = outcome.fetched
-      createdTotal = insert.created
-      skippedTotal = outcome.skippedOutOfRange + insert.skipped
+      googleCursorUpdate = googleBackfillCursorData(outcome.cursor)
+      warnings = [...pageWarnings, ...outcome.warnings]
+      if (outcome.rowCapHit) {
+        warnings.push(
+          `ROW CAP - ONLY THE FIRST ${FEEDBACK_SYNC_MAX_ITEMS} NEW REVIEWS CREATED; REMAINING REVIEWS RESUME ON THE NEXT RUN`,
+        )
+      }
+      if (skippedOutOfRange > 0 && syncFromDateKey) {
+        warnings.push(
+          `SYNC FROM DATE - ${skippedOutOfRange} REVIEW(S) BEFORE ${syncFromDateKey} SKIPPED`,
+        )
+      }
+      fetchedTotal = fetchedCount
+      createdTotal = persistState.created
+      skippedTotal = skippedOutOfRange + persistState.skipped
     } else {
       const urlRaw = connectorConfigUrl(connector.config) ?? ''
       const checkedUrl = validateConnectorUrl(source, urlRaw)
@@ -854,6 +960,7 @@ export async function syncFeedbackConnector(
         lastResult: counts as unknown as Prisma.InputJsonValue,
         consecutiveFailures: 0,
         nextAttemptAt,
+        ...(googleCursorUpdate ?? {}),
       },
     })
 

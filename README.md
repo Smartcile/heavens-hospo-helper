@@ -1337,6 +1337,9 @@ optional `SYNC FROM` date (`YYYY-MM-DD`), and the API-enabled toggle; disconnect
 clears tokens/mapping best-effort revokes at Google and never deletes `FeedbackItem`
 rows or the public URL fallback. Connection statuses: `NOT CONNECTED`, `CONNECTED`,
 `NEEDS RECONNECT`, `API NOT APPROVED / DENIED`, `LOCATION NOT FOUND`, `DISABLED`.
+Saving the API settings only stores the mapping/date/API toggle — the source still
+needs its existing ENABLE + SAVE to run scheduled or manual sync (the card shows a
+warning hint when the API is configured but the source is disabled).
 
 **Google Cloud setup:** create/select a Cloud project → enable the Business Profile
 APIs used (My Business Account Management, My Business Business Information and the
@@ -1350,7 +1353,13 @@ Each sync is incremental and newest-first: it requests `pageSize=50`, stops as s
 as a page reaches a previously stored/synced review id or a review before
 `googleSyncFromDate`, and keeps a bounded page cap (10 pages/run) as a safety
 backstop, so a quiet day costs about one reviews request (plus a token refresh only
-when expired). A hard per-venue request budget is enforced before **every**
+when expired). Pages are persisted page-by-page with a persisted backlog cursor
+(`googleBackfillPageToken` / `googleBackfillSkip` /
+`googleBackfillStopAfterPage`): when the 100-created row budget, the page cap or a
+request-budget interruption leaves reviews unprocessed, the next run resumes from
+the cursor (ignoring known-id stops until the backlog is exhausted or
+`googleSyncFromDate` is reached), then clears it and returns to newest-first
+incremental sync so new reviews are picked up afterwards. A hard per-venue request budget is enforced before **every**
 server-side Google HTTP call (token exchange/refresh/revoke, accounts/locations and
 every reviews page) using UTC day/month counters persisted on `FeedbackConnector`:
 `GOOGLE_REVIEWS_DAILY_REQUEST_LIMIT` (default 100) and
@@ -1399,7 +1408,7 @@ Permissions: `feedback.inbox.view`, `feedback.inbox.triage`,
 grant at their active venue; the server locks every manager to that venue and
 validates each linked target belongs to it. Deploy is additive: `prisma db push`
 creates the `FeedbackItem` and `FeedbackConnector` tables, the feedback enums and
-the `SyncEntity.FEEDBACK` value; #617 adds nullable connection/budget columns on
+the `SyncEntity.FEEDBACK` value; #617 adds nullable connection/budget/cursor columns on
 `FeedbackConnector` with defaults (`google*` fields) — no backfill is required. The
 existing staff `FollowUp` system is unchanged.
 

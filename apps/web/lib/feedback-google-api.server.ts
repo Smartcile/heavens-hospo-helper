@@ -22,7 +22,7 @@ import {
   parseRetryAfterMs,
   type ConnectorSyncCounts,
 } from '@/lib/feedback-connectors'
-import type { FeedbackAdapterErrorCode, NormalisedReview } from '@/lib/feedback-adapter'
+import type { FeedbackAdapterErrorCode } from '@/lib/feedback-adapter'
 import { feedbackDayKey } from '@/lib/feedback'
 import {
   GOOGLE_ACCOUNTS_MAX_PAGES,
@@ -44,6 +44,7 @@ import {
   googleReviewsApiUrl,
   googleReviewsDailyLimit,
   googleReviewsMonthlyLimit,
+  googleBudgetWindows,
   googleScopeIncludesBusinessManage,
   parseGoogleAccounts,
   parseGoogleLocations,
@@ -53,6 +54,7 @@ import {
   shouldStopGooglePaging,
   type GoogleAccountOption,
   type GoogleApiFailure,
+  type GoogleApiReviewEntry,
   type GoogleBudgetBlock,
   type GoogleBudgetFields,
   type GoogleEnv,
@@ -198,7 +200,53 @@ export async function reserveGoogleRequest(args: {
       }
     }
   }
-  throw new Error('GOOGLE REQUEST BUDGET RESERVATION CONFLICT - TRY AGAIN')
+  // CAS retries exhausted (overlapping manual/cron calls): return a
+  // structured budget failure so callers stop cleanly instead of throwing.
+  const latest = await prisma.feedbackConnector.findUnique({
+    where: { id: args.connectorId },
+    select: {
+      id: true,
+      googleRequestDayKey: true,
+      googleRequestDayCount: true,
+      googleRequestMonthKey: true,
+      googleRequestMonthCount: true,
+    },
+  })
+  if (latest) {
+    const latestEval = evaluateGoogleBudget({
+      fields: latest as GoogleBudgetFields,
+      now: args.now,
+      dailyLimit,
+      monthlyLimit,
+    })
+    if (!latestEval.allowed && latestEval.block) {
+      return { ok: false, block: latestEval.block }
+    }
+    const { dayKey } = googleBudgetWindows(args.now)
+    return {
+      ok: false,
+      block: {
+        scope: 'DAILY',
+        windowKey: dayKey,
+        used: latestEval.dayCount,
+        limit: dailyLimit,
+        nextWindowStart: new Date(args.now.getTime() + 60_000),
+        error: `REQUEST LIMIT REACHED - GOOGLE API BUDGET RESERVATION BUSY (${latestEval.dayCount}/${dailyLimit})`,
+      },
+    }
+  }
+  const { dayKey } = googleBudgetWindows(args.now)
+  return {
+    ok: false,
+    block: {
+      scope: 'DAILY',
+      windowKey: dayKey,
+      used: 0,
+      limit: dailyLimit,
+      nextWindowStart: new Date(args.now.getTime() + 60_000),
+      error: `REQUEST LIMIT REACHED - GOOGLE API BUDGET RESERVATION BUSY (0/${dailyLimit})`,
+    },
+  }
 }
 
 // ─── Bounded fetch wrapper ──────────────────────────────────────────────────
@@ -207,10 +255,15 @@ export type GoogleApiFetchResult =
   | { ok: true; status: number; text: string; budget: GoogleBudgetUsage }
   | GoogleApiFetchFailure
 
+type ReadBodyResult =
+  | { ok: true; text: string }
+  | { ok: false; reason: 'too_large' | 'aborted' | 'read_error' }
+
 async function readBodyTextCapped(
   res: Response,
   maxBytes: number,
-): Promise<{ ok: true; text: string } | { ok: false }> {
+  signal?: AbortSignal,
+): Promise<ReadBodyResult> {
   const body = (res as unknown as {
     body?: {
       getReader?: () => {
@@ -237,21 +290,29 @@ async function readBodyTextCapped(
             } catch {
               // Ignore cancel errors.
             }
-            return { ok: false }
+            return { ok: false, reason: 'too_large' }
           }
           text += decoder.decode(value, { stream: true })
         }
       }
       text += decoder.decode()
       return { ok: true, text }
-    } catch {
-      return { ok: false }
+    } catch (error) {
+      const name = error && typeof error === 'object' ? (error as { name?: string }).name : ''
+      if (name === 'AbortError' || signal?.aborted) return { ok: false, reason: 'aborted' }
+      return { ok: false, reason: 'read_error' }
     }
   }
-  const text = await res.text()
-  const bytes = new TextEncoder().encode(text).byteLength
-  if (bytes > maxBytes) return { ok: false }
-  return { ok: true, text }
+  try {
+    const text = await res.text()
+    const bytes = new TextEncoder().encode(text).byteLength
+    if (bytes > maxBytes) return { ok: false, reason: 'too_large' }
+    return { ok: true, text }
+  } catch (error) {
+    const name = error && typeof error === 'object' ? (error as { name?: string }).name : ''
+    if (name === 'AbortError' || signal?.aborted) return { ok: false, reason: 'aborted' }
+    return { ok: false, reason: 'read_error' }
+  }
 }
 
 async function discardResponseBody(res: Response): Promise<void> {
@@ -390,10 +451,16 @@ export async function googleApiFetch(args: {
       await discardResponseBody(res)
       return failure('TOO_LARGE', 'TOO_LARGE - GOOGLE API RESPONSE EXCEEDS THE SIZE LIMIT')
     }
-    const read = await readBodyTextCapped(res, maxBytes)
+    const read = await readBodyTextCapped(res, maxBytes, controller.signal)
     if (!read.ok) {
       await discardResponseBody(res)
-      return failure('TOO_LARGE', 'TOO_LARGE - GOOGLE API RESPONSE EXCEEDS THE SIZE LIMIT')
+      if (read.reason === 'too_large') {
+        return failure('TOO_LARGE', 'TOO_LARGE - GOOGLE API RESPONSE EXCEEDS THE SIZE LIMIT')
+      }
+      if (read.reason === 'aborted') {
+        return failure('TIMEOUT', 'TIMEOUT - GOOGLE API DID NOT RESPOND IN TIME')
+      }
+      return failure('NETWORK', 'NETWORK - GOOGLE API RESPONSE READ FAILED')
     }
     return { ok: true, status, text: read.text, budget: reserved.budget }
   } finally {
@@ -412,7 +479,11 @@ export interface GoogleOAuthStatePayload {
 }
 
 function stateSecret(env: GoogleEnv = process.env): string {
-  return env.NEXTAUTH_SECRET?.trim() || 'hospo-ops-google-oauth-state-dev'
+  const secret = env.NEXTAUTH_SECRET?.trim()
+  if (!secret) {
+    throw new Error('NEXTAUTH_SECRET is required to sign Google OAuth state')
+  }
+  return secret
 }
 
 function signStatePayload(encoded: string, secret: string): string {
@@ -536,6 +607,19 @@ async function requestGoogleTokens(args: {
   })
   if (!result.ok) {
     if (result.code === 'BUDGET') return { ok: false, failure: result }
+    // 429/5xx/network/timeouts stay retryable failures with their Retry-After
+    // intact; only 400/401 or explicit OAuth grant errors mean reconnect.
+    if (
+      result.status === 429 ||
+      (typeof result.status === 'number' && result.status >= 500) ||
+      result.code === 'TIMEOUT' ||
+      result.code === 'NETWORK' ||
+      result.code === 'TOO_LARGE' ||
+      result.code === 'REDIRECT' ||
+      result.code === 'PARSE'
+    ) {
+      return { ok: false, failure: result }
+    }
     const oauthError = result.oauthError ?? null
     if (oauthError === 'invalid_client') {
       return {
@@ -549,7 +633,7 @@ async function requestGoogleTokens(args: {
     if (
       result.status === 400 ||
       result.status === 401 ||
-      oauthError ||
+      oauthError === 'invalid_grant' ||
       result.code === 'AUTH'
     ) {
       return {
@@ -871,27 +955,80 @@ export async function listGoogleAccountsAndLocations(args: {
 
 // ─── Incremental review paging ──────────────────────────────────────────────
 
+export interface GoogleBackfillCursorState {
+  pageToken: string | null
+  skip: number
+  stopAfterPage: boolean
+}
+
+export function googleBackfillCursorActive(
+  cursor: GoogleBackfillCursorState | null | undefined,
+): boolean {
+  if (!cursor) return false
+  return cursor.pageToken !== null || cursor.skip > 0 || cursor.stopAfterPage
+}
+
+export function googleBackfillCursorData(
+  cursor: GoogleBackfillCursorState | null | undefined,
+): {
+  googleBackfillPageToken: string | null
+  googleBackfillSkip: number
+  googleBackfillStopAfterPage: boolean
+} {
+  return {
+    googleBackfillPageToken: cursor?.pageToken ?? null,
+    googleBackfillSkip: Math.max(0, Math.floor(cursor?.skip ?? 0)),
+    googleBackfillStopAfterPage: cursor?.stopAfterPage === true,
+  }
+}
+
 export interface GoogleIncrementalSyncRow extends GoogleTokenRowLike {
   googleAccountId?: string | null
   googleLocationId?: string | null
   googleSyncFromDate?: Date | string | null
+  googleBackfillPageToken?: string | null
+  googleBackfillSkip?: number | null
+  googleBackfillStopAfterPage?: boolean | null
 }
+
+export interface GooglePageProcessContext {
+  entries: GoogleApiReviewEntry[]
+  startIndex: number
+  syncFromDateKey: string | null
+}
+
+export interface GooglePageProcessResult {
+  /** Raw index of the first new review deferred because the created cap hit. */
+  capHitIndex: number | null
+  /** True once the run has consumed its new-review budget. */
+  capReached: boolean
+}
+
+export type GooglePageProcessor = (
+  context: GooglePageProcessContext,
+) => Promise<GooglePageProcessResult>
 
 export type GoogleIncrementalSyncResult =
   | {
       ok: true
-      reviews: NormalisedReview[]
-      fetched: number
-      skippedOutOfRange: number
-      warnings: string[]
+      cursor: GoogleBackfillCursorState | null
       pagesFetched: number
+      rowCapHit: boolean
+      warnings: string[]
     }
-  | { ok: false; failure: GoogleApiFetchFailure }
+  | {
+      ok: false
+      failure: GoogleApiFetchFailure
+      cursor: GoogleBackfillCursorState | null
+    }
 
 /**
- * Walk reviews.list newest-first with pageSize=50, stopping as soon as a page
- * is empty, contains a previously stored/seen review id, or reaches a review
- * before `googleSyncFromDate`. A bounded page cap is only a safety backstop.
+ * Walk reviews.list newest-first with pageSize=50. The caller persists each
+ * page through `processPage` and the returned cursor (`pageToken` + raw entry
+ * `skip` + `stopAfterPage`) lets the next run resume a backlog after the
+ * 100-created cap or a page/request cap. Resumed cursor runs ignore known-id
+ * stops until the backlog is exhausted or `googleSyncFromDate` is reached,
+ * then clear the cursor and return to normal newest-first incremental sync.
  */
 export async function syncGoogleApiIncremental(args: {
   row: GoogleIncrementalSyncRow
@@ -899,13 +1036,24 @@ export async function syncGoogleApiIncremental(args: {
   now: Date
   runtime?: GoogleRuntime
   pacing?: GooglePacingState
+  processPage: GooglePageProcessor
 }): Promise<GoogleIncrementalSyncResult> {
   const runtime = args.runtime ?? {}
   const pacing = args.pacing ?? createGooglePacingState()
+  const initialCursor: GoogleBackfillCursorState = {
+    pageToken: args.row.googleBackfillPageToken ?? null,
+    skip: Math.max(0, Math.floor(args.row.googleBackfillSkip ?? 0)),
+    stopAfterPage: args.row.googleBackfillStopAfterPage === true,
+  }
+  const backlogAtStart = googleBackfillCursorActive(initialCursor)
   const accountId = parseGoogleResourceId(args.row.googleAccountId, 'accounts')
   const locationId = parseGoogleResourceId(args.row.googleLocationId, 'locations')
   if (!accountId || !locationId) {
-    return { ok: false, failure: failure('CONFIG', 'CONFIG - GOOGLE LOCATION IS NOT MAPPED') }
+    return {
+      ok: false,
+      failure: failure('CONFIG', 'CONFIG - GOOGLE LOCATION IS NOT MAPPED'),
+      cursor: backlogAtStart ? initialCursor : null,
+    }
   }
   const tokenState = await ensureGoogleAccessToken({
     row: args.row,
@@ -913,24 +1061,46 @@ export async function syncGoogleApiIncremental(args: {
     runtime,
     pacing,
   })
-  if (!tokenState.ok) return { ok: false, failure: tokenState.failure }
+  if (!tokenState.ok) {
+    return {
+      ok: false,
+      failure: tokenState.failure,
+      cursor: backlogAtStart ? initialCursor : null,
+    }
+  }
   let accessToken = tokenState.accessToken
   let refreshedOn401 = false
 
   const syncFromDateKey = args.row.googleSyncFromDate
     ? feedbackDayKey(args.row.googleSyncFromDate) || null
     : null
-  const seenKeys = new Set<string>()
-  const reviews: NormalisedReview[] = []
+  const seenEntryKeys = new Set<string>()
   const warnings: string[] = []
-  let fetched = 0
-  let skippedOutOfRange = 0
   let pagesFetched = 0
-  let pageToken: string | null = null
-  let pageCapHit = false
+  let rowCapHit = false
+  let requestPageToken: string | null = backlogAtStart ? initialCursor.pageToken : null
+  let requestSkip = backlogAtStart ? initialCursor.skip : 0
+  let stopAfterPageMode = backlogAtStart ? initialCursor.stopAfterPage : false
 
-  for (let pageIndex = 0; pageIndex < GOOGLE_REVIEWS_MAX_PAGES; pageIndex += 1) {
-    const url = googleReviewsApiUrl({ accountId, locationId, pageToken })
+  const failureCursorForCurrentPage = (): GoogleBackfillCursorState | null => {
+    if (
+      backlogAtStart ||
+      pagesFetched > 0 ||
+      requestSkip > 0 ||
+      requestPageToken !== null ||
+      stopAfterPageMode
+    ) {
+      return {
+        pageToken: requestPageToken,
+        skip: requestSkip,
+        stopAfterPage: stopAfterPageMode,
+      }
+    }
+    return null
+  }
+
+  while (pagesFetched < GOOGLE_REVIEWS_MAX_PAGES) {
+    const url = googleReviewsApiUrl({ accountId, locationId, pageToken: requestPageToken })
     let result = await googleApiFetch({
       connectorId: args.row.id,
       url,
@@ -952,7 +1122,13 @@ export async function syncGoogleApiIncremental(args: {
         pacing,
         forceRefresh: true,
       })
-      if (!refreshed.ok) return { ok: false, failure: refreshed.failure }
+      if (!refreshed.ok) {
+        return {
+          ok: false,
+          failure: refreshed.failure,
+          cursor: failureCursorForCurrentPage(),
+        }
+      }
       accessToken = refreshed.accessToken
       result = await googleApiFetch({
         connectorId: args.row.id,
@@ -967,60 +1143,101 @@ export async function syncGoogleApiIncremental(args: {
         pacing,
       })
     }
-    if (!result.ok) return { ok: false, failure: result }
+    if (!result.ok) {
+      return { ok: false, failure: result, cursor: failureCursorForCurrentPage() }
+    }
 
     const parsedJson = parseJsonText(result.text)
-    if (!parsedJson.ok) return { ok: false, failure: failure('PARSE', parsedJson.error) }
+    if (!parsedJson.ok) {
+      return {
+        ok: false,
+        failure: failure('PARSE', parsedJson.error),
+        cursor: failureCursorForCurrentPage(),
+      }
+    }
     const parsedPage = parseGoogleReviewsPage(parsedJson.value)
-    if (!parsedPage.ok) return { ok: false, failure: failure('PARSE', parsedPage.error) }
+    if (!parsedPage.ok) {
+      return {
+        ok: false,
+        failure: failure('PARSE', parsedPage.error),
+        cursor: failureCursorForCurrentPage(),
+      }
+    }
     const page: GoogleReviewsPage = parsedPage.page
     pagesFetched += 1
+    const slice = page.entries.slice(requestSkip)
+    const pageBelowCutoff = slice.some((entry) =>
+      entryIsBeforeGoogleSyncFromDate(entry, syncFromDateKey),
+    )
+    const pageStopKnown = !backlogAtStart
+      ? shouldStopGooglePaging({
+          entries: slice,
+          existingKeys: args.existingKeys,
+          seenKeys: seenEntryKeys,
+          syncFromDateKey,
+        })
+      : false
+    const stopAfterThisPage =
+      stopAfterPageMode || pageStopKnown || pageBelowCutoff || slice.length === 0
 
-    const stop = shouldStopGooglePaging({
+    const processResult = await args.processPage({
       entries: page.entries,
-      existingKeys: args.existingKeys,
-      seenKeys,
+      startIndex: requestSkip,
       syncFromDateKey,
     })
-    warnings.push(...page.warnings)
-    for (const entry of page.entries) {
-      if (!entry.review) continue
-      fetched += 1
-      if (entryIsBeforeGoogleSyncFromDate(entry, syncFromDateKey)) {
-        skippedOutOfRange += 1
-        continue
-      }
-      reviews.push(entry.review)
-    }
-    for (const entry of page.entries) {
-      for (const key of entryKeysForStop(entry)) seenKeys.add(key)
+    for (const entry of page.entries.slice(requestSkip)) {
+      for (const key of entryKeysForStop(entry)) seenEntryKeys.add(key)
     }
 
-    if (stop) break
+    if (processResult.capHitIndex !== null) {
+      rowCapHit = true
+      return {
+        ok: true,
+        cursor: {
+          pageToken: requestPageToken,
+          skip: processResult.capHitIndex,
+          stopAfterPage: stopAfterThisPage,
+        },
+        pagesFetched,
+        rowCapHit,
+        warnings,
+      }
+    }
+    if (stopAfterThisPage) {
+      return { ok: true, cursor: null, pagesFetched, rowCapHit, warnings }
+    }
     const next = page.nextPageToken
     if (!next) {
-      pageToken = null
-      break
+      return { ok: true, cursor: null, pagesFetched, rowCapHit, warnings }
     }
-    pageToken = next
-    if (pageIndex === GOOGLE_REVIEWS_MAX_PAGES - 1) {
-      pageCapHit = true
-      break
+    if (pagesFetched >= GOOGLE_REVIEWS_MAX_PAGES) {
+      warnings.push(
+        `PAGE CAP - ONLY THE FIRST ${GOOGLE_REVIEWS_MAX_PAGES} REVIEW PAGES WERE FETCHED; REMAINING REVIEWS RESUME ON THE NEXT RUN`,
+      )
+      return {
+        ok: true,
+        cursor: { pageToken: next, skip: 0, stopAfterPage: false },
+        pagesFetched,
+        rowCapHit: rowCapHit || processResult.capReached,
+        warnings,
+      }
     }
+    if (processResult.capReached) {
+      rowCapHit = true
+      return {
+        ok: true,
+        cursor: { pageToken: next, skip: 0, stopAfterPage: false },
+        pagesFetched,
+        rowCapHit,
+        warnings,
+      }
+    }
+    requestPageToken = next
+    requestSkip = 0
+    stopAfterPageMode = false
   }
 
-  if (skippedOutOfRange > 0 && syncFromDateKey) {
-    warnings.push(
-      `SYNC FROM DATE - ${skippedOutOfRange} REVIEW(S) BEFORE ${syncFromDateKey} SKIPPED`,
-    )
-  }
-  if (pageCapHit) {
-    warnings.push(
-      `PAGE CAP - ONLY THE FIRST ${GOOGLE_REVIEWS_MAX_PAGES} REVIEW PAGES WERE FETCHED; REMAINING REVIEWS SYNC ON LATER RUNS`,
-    )
-  }
-
-  return { ok: true, reviews, fetched, skippedOutOfRange, warnings, pagesFetched }
+  return { ok: true, cursor: null, pagesFetched, rowCapHit, warnings }
 }
 
 // ─── Route/engine failure recording ─────────────────────────────────────────

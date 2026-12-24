@@ -28,6 +28,8 @@ import {
   ensureGoogleAccessToken,
   exchangeGoogleAuthCode,
   googleApiFetch,
+  googleBackfillCursorActive,
+  googleBackfillCursorData,
   listGoogleAccountsAndLocations,
   recordGoogleConnectorFailure,
   reserveGoogleRequest,
@@ -226,6 +228,32 @@ describe('reserveGoogleRequest (atomic per-venue UTC budget)', () => {
     })
     expect(blocked).toMatchObject({ ok: false, block: { limit: 2, error: expect.stringContaining('(2/2)') } })
   })
+
+  it('returns a structured budget failure instead of throwing after CAS retries exhaust', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue({
+      id: 'c1',
+      googleRequestDayKey: '2026-12-21',
+      googleRequestDayCount: 1,
+      googleRequestMonthKey: '2026-12',
+      googleRequestMonthCount: 5,
+    })
+    mocks.prisma.feedbackConnector.updateMany.mockResolvedValue({ count: 0 })
+    const result = await reserveGoogleRequest({ connectorId: 'c1', now: NOW })
+    expect(result).toMatchObject({
+      ok: false,
+      block: {
+        scope: 'DAILY',
+        windowKey: '2026-12-21',
+        used: 1,
+        limit: 100,
+        error: expect.stringContaining('REQUEST LIMIT REACHED'),
+      },
+    })
+    if (!result.ok) {
+      expect(result.block.nextWindowStart.toISOString()).toBe('2026-12-21T20:01:00.000Z')
+    }
+    expect(mocks.prisma.feedbackConnector.updateMany).toHaveBeenCalledTimes(5)
+  })
 })
 
 describe('googleApiFetch (budget before every request + pacing)', () => {
@@ -345,6 +373,34 @@ describe('googleApiFetch (budget before every request + pacing)', () => {
     })
     expect(result).toMatchObject({ ok: false, code: 'TOO_LARGE' })
   })
+
+  it('classifies an abort during body reading as TIMEOUT (not TOO_LARGE)', async () => {
+    const abortingResponse = {
+      status: 200,
+      ok: true,
+      headers: new Headers(),
+      body: {
+        getReader: () => ({
+          read: async () => {
+            throw Object.assign(new Error('aborted while reading'), { name: 'AbortError' })
+          },
+          cancel: async () => {},
+        }),
+      },
+    } as unknown as Response
+    const result = await googleApiFetch({
+      connectorId: 'c1',
+      url: 'https://mybusiness.googleapis.com/v4/accounts',
+      now: NOW,
+      pacing: createGooglePacingState(),
+      runtime: {
+        fetchImpl: vi.fn(async () => abortingResponse),
+        sleep: vi.fn(async () => {}),
+      },
+    })
+    expect(result).toMatchObject({ ok: false, code: 'TIMEOUT' })
+    expect(result).toMatchObject({ error: expect.stringContaining('TIMEOUT') })
+  })
 })
 
 describe('Google tokens — refresh, exchange, revoke', () => {
@@ -448,6 +504,54 @@ describe('Google tokens — refresh, exchange, revoke', () => {
       failure: { code: 'AUTH', error: 'NOT AUTHORISED - RECONNECT GOOGLE', needsReconnect: true },
     })
     expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('keeps 429/5xx token endpoint failures retryable instead of AUTH reconnect', async () => {
+    const rateLimitedFetch = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify({ error: 'rate_limit_exceeded' }), {
+          status: 429,
+          headers: { 'retry-after': '120', 'content-type': 'application/json' },
+        }),
+    )
+    const limited = await ensureGoogleAccessToken({
+      row: {
+        id: 'c1',
+        googleRefreshToken: encryptSecret('refresh-1'),
+        googleTokenExpiresAt: new Date('2026-12-21T19:00:00Z'),
+      },
+      now: NOW,
+      runtime: { fetchImpl: rateLimitedFetch, sleep: vi.fn(async () => {}) },
+    })
+    expect(limited).toMatchObject({
+      ok: false,
+      failure: { code: 'HTTP', retryAfterMs: 120_000 },
+    })
+    if (!limited.ok) {
+      expect(limited.failure.needsReconnect).toBeUndefined()
+      expect(limited.failure.error).not.toContain('RECONNECT')
+    }
+
+    const serverErrorFetch = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify({ error: 'backend_error' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        }),
+    )
+    const serverError = await ensureGoogleAccessToken({
+      row: {
+        id: 'c1',
+        googleRefreshToken: encryptSecret('refresh-1'),
+        googleTokenExpiresAt: new Date('2026-12-21T19:00:00Z'),
+      },
+      now: NOW,
+      runtime: { fetchImpl: serverErrorFetch, sleep: vi.fn(async () => {}) },
+    })
+    expect(serverError).toMatchObject({
+      ok: false,
+      failure: { code: 'HTTP', error: 'HTTP 503 - SOURCE ERROR' },
+    })
   })
 
   it('blocks a token refresh at the request budget with zero HTTP calls', async () => {
@@ -614,6 +718,41 @@ describe('OAuth signed state', () => {
     })
     expect(verifyGoogleOAuthState('', NOW)).toEqual({ ok: false, reason: 'missing' })
     expect(verifyGoogleOAuthState('nope', NOW)).toEqual({ ok: false, reason: 'malformed' })
+  })
+
+  it('fails closed when NEXTAUTH_SECRET is missing', () => {
+    expect(() =>
+      signGoogleOAuthState({
+        venueId: 'v1',
+        userId: 'u1',
+        nonce: 'nonce',
+        now: NOW,
+        env: {},
+      }),
+    ).toThrow(/NEXTAUTH_SECRET/)
+    expect(() => verifyGoogleOAuthState('state.sig', NOW, {})).toThrow(/NEXTAUTH_SECRET/)
+  })
+})
+
+describe('Google backlog cursor helpers', () => {
+  it('detects active cursors and serialises cleared cursor fields', () => {
+    expect(googleBackfillCursorActive(null)).toBe(false)
+    expect(googleBackfillCursorActive({ pageToken: null, skip: 0, stopAfterPage: false })).toBe(false)
+    expect(googleBackfillCursorActive({ pageToken: null, skip: 5, stopAfterPage: false })).toBe(true)
+    expect(googleBackfillCursorActive({ pageToken: 'tok', skip: 0, stopAfterPage: false })).toBe(true)
+    expect(googleBackfillCursorActive({ pageToken: null, skip: 0, stopAfterPage: true })).toBe(true)
+    expect(googleBackfillCursorData(null)).toEqual({
+      googleBackfillPageToken: null,
+      googleBackfillSkip: 0,
+      googleBackfillStopAfterPage: false,
+    })
+    expect(
+      googleBackfillCursorData({ pageToken: 'tok', skip: 10, stopAfterPage: true }),
+    ).toEqual({
+      googleBackfillPageToken: 'tok',
+      googleBackfillSkip: 10,
+      googleBackfillStopAfterPage: true,
+    })
   })
 })
 

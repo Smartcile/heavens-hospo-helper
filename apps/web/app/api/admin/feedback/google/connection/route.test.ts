@@ -184,6 +184,9 @@ describe('PUT /api/admin/feedback/google/connection', () => {
       lastStatus: null,
       consecutiveFailures: 0,
       nextAttemptAt: null,
+      googleBackfillPageToken: null,
+      googleBackfillSkip: 0,
+      googleBackfillStopAfterPage: false,
     })
     expect(call.data).not.toHaveProperty('config')
     expect(call.data).not.toHaveProperty('isEnabled')
@@ -209,6 +212,35 @@ describe('PUT /api/admin/feedback/google/connection', () => {
     })
     expect(JSON.stringify(body)).not.toContain('old-access-token')
     expect(JSON.stringify(body)).not.toContain('old-refresh-token')
+  })
+
+  it('clears stale locationName and backlog cursor when the mapped location changes without a name', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(
+      existingRow({
+        googleBackfillPageToken: 'tok-stale',
+        googleBackfillSkip: 5,
+        googleBackfillStopAfterPage: true,
+      }),
+    )
+    const res = await PUT(
+      putReq({
+        venueId: 'v1',
+        accountId: '999',
+        locationId: '888',
+        apiEnabled: true,
+      }),
+    )
+    expect(res.status).toBe(200)
+    const data = mocks.prisma.feedbackConnector.update.mock.calls[0][0].data
+    expect(data).toMatchObject({
+      googleAccountId: '999',
+      googleLocationId: '888',
+      googleLocationName: null,
+      googleApiEnabled: true,
+      googleBackfillPageToken: null,
+      googleBackfillSkip: 0,
+      googleBackfillStopAfterPage: false,
+    })
   })
 
   it('clears syncFromDate, preserves omitted apiEnabled/locationName and keeps failures when mapping is unchanged', async () => {
@@ -278,11 +310,15 @@ describe('DELETE /api/admin/feedback/google/connection', () => {
       googleLocationId: null,
       googleLocationName: null,
       googleApiEnabled: false,
+      googleBackfillPageToken: null,
+      googleBackfillSkip: 0,
+      googleBackfillStopAfterPage: false,
       lastError: null,
       lastStatus: null,
       consecutiveFailures: 0,
       nextAttemptAt: null,
     })
+    expect(data).not.toHaveProperty('googleRequestDayCount')
     expect(data).not.toHaveProperty('config')
     expect(data).not.toHaveProperty('isEnabled')
     expect(data).not.toHaveProperty('deletedAt')

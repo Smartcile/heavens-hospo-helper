@@ -639,6 +639,9 @@ describe('syncFeedbackConnector — Google Business Profile API path (#617)', ()
     googleRequestDayCount: 0,
     googleRequestMonthKey: null as string | null,
     googleRequestMonthCount: 0,
+    googleBackfillPageToken: null as string | null,
+    googleBackfillSkip: 0,
+    googleBackfillStopAfterPage: false,
     ...overrides,
   })
 
@@ -1261,5 +1264,159 @@ describe('syncFeedbackConnector — Google Business Profile API path (#617)', ()
     })
     expect(incomplete.status).toBe('SUCCESS')
     expect(String(incompleteFetch.mock.calls[0][0])).toBe(GOOGLE_PAGE_URL)
+  })
+
+  it('resumes a locked backlog across runs (page + mid-page offset) and returns to one-request quiet days', async () => {
+    const makeReviews = (start: number, count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        googleReview(`rev-${String(start + index).padStart(3, '0')}`),
+      )
+    const pages: Record<string, unknown> = {
+      '': { reviews: makeReviews(1, 30), nextPageToken: 'tok-2' },
+      'tok-2': { reviews: makeReviews(31, 30), nextPageToken: 'tok-3' },
+      'tok-3': { reviews: makeReviews(61, 30), nextPageToken: 'tok-4' },
+      'tok-4': { reviews: makeReviews(91, 30) },
+    }
+    const storedKeys: string[] = []
+    let row: Record<string, unknown> = apiRow()
+    mocks.prisma.feedbackConnector.findUnique.mockImplementation(async () => ({ ...row }))
+    mocks.prisma.feedbackConnector.update.mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => {
+        row = { ...row, ...data }
+        return { ...row }
+      },
+    )
+    mocks.prisma.feedbackConnector.updateMany.mockResolvedValue({ count: 1 })
+    mocks.prisma.feedbackItem.findMany.mockImplementation(async () =>
+      storedKeys.map((key) => ({ idempotencyKey: key })),
+    )
+    mocks.prisma.feedbackItem.create.mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => {
+        storedKeys.push(String(data.idempotencyKey))
+        return { id: `f-${storedKeys.length}`, ...data }
+      },
+    )
+    const calls: string[] = []
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const token = new URL(String(input)).searchParams.get('pageToken') ?? ''
+      calls.push(token)
+      return googleApiJson(pages[token])
+    })
+    const sleep = vi.fn(async () => {})
+
+    // Run 1: 4 pages of 30 reviews; the 100-created cap hits mid page 4.
+    const run1 = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      fetchImpl,
+      sleep,
+    })
+    expect(run1).toMatchObject({ status: 'SUCCESS', fetched: 120, created: 100, skipped: 0 })
+    expect(run1.warnings).toBe(1)
+    expect(calls).toEqual(['', 'tok-2', 'tok-3', 'tok-4'])
+    expect(storedKeys).toHaveLength(100)
+    expect(row.googleBackfillPageToken).toBe('tok-4')
+    expect(row.googleBackfillSkip).toBe(10)
+    expect(row.googleBackfillStopAfterPage).toBe(false)
+    // Final update persisted the continuation cursor and one row-cap warning.
+    const logDetail = (mocks.logSync.mock.calls[0][0] as { detail: { warnings: number } }).detail
+    expect(logDetail.warnings).toBe(1)
+
+    // Run 2: resume page 4 at raw entry offset 10 and finish the backlog.
+    calls.length = 0
+    const run2 = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      force: true,
+      fetchImpl,
+      sleep,
+    })
+    expect(run2).toMatchObject({ status: 'SUCCESS', created: 20, warnings: 0 })
+    expect(calls).toEqual(['tok-4'])
+    expect(storedKeys).toHaveLength(120)
+    expect(new Set(storedKeys).size).toBe(120)
+    expect(row.googleBackfillPageToken).toBeNull()
+    expect(row.googleBackfillSkip).toBe(0)
+    expect(row.googleBackfillStopAfterPage).toBe(false)
+
+    // Run 3: quiet day after catch-up — newest page is all known → 1 request.
+    fetchImpl.mockClear()
+    calls.length = 0
+    const run3 = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      force: true,
+      fetchImpl,
+      sleep,
+    })
+    expect(run3).toMatchObject({ status: 'SUCCESS', created: 0 })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual([''])
+  })
+
+  it('persists a stop-after-page boundary when the created cap hits mid stop page and stops after the page resumes', async () => {
+    const makeReviews = (start: number, count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        googleReview(`rev-${String(start + index).padStart(3, '0')}`),
+      )
+    // 30 skipped placeholders? Use 105 reviews on one page with an existing key at index 0:
+    // page 1 has known rev-known + 104 new; cap hits after 100 new at raw index 101.
+    const pageReviews = [
+      googleReview('rev-known'),
+      ...makeReviews(1, 104),
+    ]
+    let row: Record<string, unknown> = apiRow({
+      googleSyncFromDate: null,
+    })
+    mocks.prisma.feedbackConnector.findUnique.mockImplementation(async () => ({ ...row }))
+    mocks.prisma.feedbackConnector.update.mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => {
+        row = { ...row, ...data }
+        return { ...row }
+      },
+    )
+    mocks.prisma.feedbackConnector.updateMany.mockResolvedValue({ count: 1 })
+    const stored = new Set<string>(['GOOGLE:EXT:REV-KNOWN'])
+    mocks.prisma.feedbackItem.findMany.mockImplementation(async () =>
+      [...stored].map((key) => ({ idempotencyKey: key.toLowerCase() })),
+    )
+    mocks.prisma.feedbackItem.create.mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => {
+        stored.add(String(data.idempotencyKey).toUpperCase())
+        return { id: `f-${stored.size}`, ...data }
+      },
+    )
+    const fetchImpl = vi.fn(async () =>
+      googleApiJson({ reviews: pageReviews, nextPageToken: 'page-2' }),
+    )
+    const sleep = vi.fn(async () => {})
+
+    const run1 = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      force: true,
+      fetchImpl,
+      sleep,
+    })
+    expect(run1).toMatchObject({ status: 'SUCCESS', created: 100 })
+    // Known id triggered stop-after-page; cap hit mid-page so cursor keeps that.
+    expect(row.googleBackfillPageToken).toBeNull()
+    expect(row.googleBackfillSkip).toBe(101)
+    expect(row.googleBackfillStopAfterPage).toBe(true)
+
+    // Run 2 resumes the remaining 4 new entries, then stops (does not fetch page-2).
+    fetchImpl.mockClear()
+    const run2 = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      force: true,
+      fetchImpl,
+      sleep,
+    })
+    expect(run2).toMatchObject({ status: 'SUCCESS', created: 4, skipped: 0 })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(row.googleBackfillPageToken).toBeNull()
+    expect(row.googleBackfillSkip).toBe(0)
+    expect(row.googleBackfillStopAfterPage).toBe(false)
   })
 })

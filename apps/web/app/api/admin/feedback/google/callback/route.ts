@@ -42,11 +42,13 @@ function redirectFeedback(
   req: NextRequest,
   result: 'connected' | 'error',
   reason?: string,
+  venueId?: string | null,
 ): NextResponse {
   const url = new URL('/admin/feedback', req.nextUrl.origin)
   url.searchParams.set('tab', 'sources')
   url.searchParams.set('google', result)
   if (reason) url.searchParams.set('reason', safeReason(reason))
+  if (venueId) url.searchParams.set('venueId', venueId)
   const res = NextResponse.redirect(url)
   clearNonce(res)
   return res
@@ -61,7 +63,13 @@ export async function GET(req: NextRequest) {
   const params = req.nextUrl.searchParams
   const oauthError = params.get('error')
   if (oauthError) {
-    return redirectFeedback(req, 'error', safeReason(oauthError))
+    const maybeState = verifyGoogleOAuthState(params.get('state'), new Date())
+    return redirectFeedback(
+      req,
+      'error',
+      safeReason(oauthError),
+      maybeState.ok ? maybeState.payload.venueId : null,
+    )
   }
 
   const stateRaw = params.get('state')
@@ -73,13 +81,13 @@ export async function GET(req: NextRequest) {
 
   const nonceCookie = req.cookies.get(GOOGLE_OAUTH_NONCE_COOKIE)?.value ?? null
   if (!nonceCookie || nonceCookie !== state.nonce) {
-    return redirectFeedback(req, 'error', 'invalid_nonce')
+    return redirectFeedback(req, 'error', 'invalid_nonce', state.venueId)
   }
   if (state.userId !== session.user.id) {
-    return redirectFeedback(req, 'error', 'session_mismatch')
+    return redirectFeedback(req, 'error', 'session_mismatch', state.venueId)
   }
   if (!sessionCanAccessVenue(session, state.venueId)) {
-    return redirectFeedback(req, 'error', 'venue_forbidden')
+    return redirectFeedback(req, 'error', 'venue_forbidden', state.venueId)
   }
   const allowedAtVenue = await canAccessAtVenue(
     session,
@@ -87,14 +95,14 @@ export async function GET(req: NextRequest) {
     'feedback.inbox.import',
   )
   if (!allowedAtVenue) {
-    return redirectFeedback(req, 'error', 'venue_forbidden')
+    return redirectFeedback(req, 'error', 'venue_forbidden', state.venueId)
   }
 
   const code = params.get('code')?.trim()
-  if (!code) return redirectFeedback(req, 'error', 'missing_code')
+  if (!code) return redirectFeedback(req, 'error', 'missing_code', state.venueId)
 
   const config = googleOAuthConfig(process.env, req.nextUrl.origin)
-  if (!config) return redirectFeedback(req, 'error', 'oauth_not_configured')
+  if (!config) return redirectFeedback(req, 'error', 'oauth_not_configured', state.venueId)
 
   const now = new Date()
   let connector: { id: string; consecutiveFailures?: number | null } | null = null
@@ -102,12 +110,16 @@ export async function GET(req: NextRequest) {
     connector = await prisma.feedbackConnector.upsert({
       where: { venueId_source: { venueId: state.venueId, source: 'GOOGLE' } },
       create: { venueId: state.venueId, source: 'GOOGLE' },
-      update: {},
+      // Explicitly revive a soft-deleted GOOGLE row rather than storing fresh
+      // tokens onto an invisible deleted connector.
+      update: { deletedAt: null },
     })
   } catch {
-    return redirectFeedback(req, 'error', 'connector_unavailable')
+    return redirectFeedback(req, 'error', 'connector_unavailable', state.venueId)
   }
-  if (!connector) return redirectFeedback(req, 'error', 'connector_unavailable')
+  if (!connector) {
+    return redirectFeedback(req, 'error', 'connector_unavailable', state.venueId)
+  }
 
   const exchange = await exchangeGoogleAuthCode({
     connectorId: connector.id,
@@ -126,11 +138,13 @@ export async function GET(req: NextRequest) {
       now,
       failure: exchange.failure,
     })
-    if (exchange.failure.budget) return redirectFeedback(req, 'error', 'request_limit_reached')
-    if (exchange.failure.code === 'CONFIG') {
-      return redirectFeedback(req, 'error', 'oauth_not_configured')
+    if (exchange.failure.budget) {
+      return redirectFeedback(req, 'error', 'request_limit_reached', state.venueId)
     }
-    return redirectFeedback(req, 'error', 'token_exchange_failed')
+    if (exchange.failure.code === 'CONFIG') {
+      return redirectFeedback(req, 'error', 'oauth_not_configured', state.venueId)
+    }
+    return redirectFeedback(req, 'error', 'token_exchange_failed', state.venueId)
   }
 
   const tokens = exchange.tokens
@@ -143,6 +157,7 @@ export async function GET(req: NextRequest) {
         : {}),
       googleTokenExpiresAt: new Date(now.getTime() + tokens.expiresInSeconds * 1000),
       googleConnectedAt: now,
+      deletedAt: null,
       lastStatus: null,
       lastError: null,
       consecutiveFailures: 0,
@@ -150,5 +165,5 @@ export async function GET(req: NextRequest) {
     },
   })
 
-  return redirectFeedback(req, 'connected')
+  return redirectFeedback(req, 'connected', undefined, state.venueId)
 }

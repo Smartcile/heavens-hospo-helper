@@ -72,6 +72,7 @@ function redirectParams(res: Response) {
     google: url.searchParams.get('google'),
     reason: url.searchParams.get('reason'),
     tab: url.searchParams.get('tab'),
+    venueId: url.searchParams.get('venueId'),
     rawLocation: String(res.headers.get('location') ?? ''),
   }
 }
@@ -138,11 +139,21 @@ describe('GET /api/admin/feedback/google/callback', () => {
       tab: 'sources',
       google: 'error',
       reason: 'access_denied',
+      venueId: null,
     })
     const setCookie = res.headers.get('set-cookie') ?? ''
     expect(setCookie).toContain(`${GOOGLE_OAUTH_NONCE_COOKIE}=;`)
     expect(setCookie).toMatch(/Max-Age=0/i)
     expect(mocks.exchangeGoogleAuthCode).not.toHaveBeenCalled()
+
+    const withState = await GET(
+      callbackReq({ error: 'access_denied', state: stateFor({ venueId: 'v2' }) }),
+    )
+    expect(redirectParams(withState)).toMatchObject({
+      google: 'error',
+      reason: 'access_denied',
+      venueId: 'v2',
+    })
   })
 
   it('rejects missing/expired/tampered state, nonce mismatch, session mismatch and venue access', async () => {
@@ -212,6 +223,7 @@ describe('GET /api/admin/feedback/google/callback', () => {
       tab: 'sources',
       google: 'connected',
       reason: null,
+      venueId: 'v1',
     })
     expect(redirectParams(res).rawLocation).not.toContain('access-token-1')
     expect(redirectParams(res).rawLocation).not.toContain('refresh-token-1')
@@ -219,6 +231,7 @@ describe('GET /api/admin/feedback/google/callback', () => {
       expect.objectContaining({
         where: { venueId_source: { venueId: 'v1', source: 'GOOGLE' } },
         create: { venueId: 'v1', source: 'GOOGLE' },
+        update: { deletedAt: null },
       }),
     )
     expect(mocks.exchangeGoogleAuthCode).toHaveBeenCalledWith(
@@ -246,6 +259,7 @@ describe('GET /api/admin/feedback/google/callback', () => {
       lastError: null,
       consecutiveFailures: 0,
       nextAttemptAt: null,
+      deletedAt: null,
     })
   })
 
@@ -267,7 +281,10 @@ describe('GET /api/admin/feedback/google/callback', () => {
       failure: { ok: false, code: 'AUTH', error: 'NOT AUTHORISED - RECONNECT GOOGLE (invalid_grant)' },
     })
     const auth = await GET(callbackReq({ code: 'code-1', state: stateFor() }))
-    expect(redirectParams(auth).reason).toBe('token_exchange_failed')
+    expect(redirectParams(auth)).toMatchObject({
+      reason: 'token_exchange_failed',
+      venueId: 'v1',
+    })
     expect(redirectParams(auth).rawLocation).not.toContain('NOT AUTHORISED')
     expect(mocks.recordGoogleConnectorFailure).toHaveBeenCalledWith(
       expect.objectContaining({

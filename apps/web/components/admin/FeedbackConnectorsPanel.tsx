@@ -5,7 +5,7 @@
 // recent SyncLog FEEDBACK runs. RESDIARY is a CSV-only note. Writes are guarded
 // server-side by feedback.inbox.import and venue scope.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Panel } from '@/components/ui/Panel'
@@ -132,6 +132,19 @@ export function FeedbackConnectorsPanel({
   venues: { id: string; name: string }[]
   role: string
 }) {
+  interface GoogleCallbackInfo {
+    google: 'connected' | 'error'
+    reason: string | null
+    venueId: string | null
+  }
+  const [googleCallback] = useState<GoogleCallbackInfo | null>(() => {
+    if (typeof window === 'undefined') return null
+    const params = new URLSearchParams(window.location.search)
+    const google = params.get('google')
+    if (google !== 'connected' && google !== 'error') return null
+    return { google, reason: params.get('reason'), venueId: params.get('venueId') }
+  })
+  const googleCallbackApplied = useRef(false)
   const initialVenue = venueId || venues[0]?.id || ''
   const [selectedVenue, setSelectedVenue] = useState(initialVenue)
   const [cards, setCards] = useState<Record<FeedbackConnectorSource, ConnectorCardState>>(emptyCards)
@@ -156,9 +169,10 @@ export function FeedbackConnectorsPanel({
     if (venueId) setSelectedVenue(venueId)
   }, [venueId])
 
-  const load = useCallback(async (venue: string) => {
+  const load = useCallback(async (venue: string, options?: { silent?: boolean }) => {
+    const silent = options?.silent === true
     if (!venue) {
-      setLoading(false)
+      if (!silent) setLoading(false)
       setCards(emptyCards())
       setRecentRuns([])
       setCardMessages({})
@@ -166,7 +180,7 @@ export function FeedbackConnectorsPanel({
       setError('SELECT A VENUE TO CONFIGURE SOURCES')
       return
     }
-    setLoading(true)
+    if (!silent) setLoading(true)
     setError('')
     try {
       const res = await fetch(`/api/admin/feedback/connectors?venueId=${encodeURIComponent(venue)}`)
@@ -197,7 +211,7 @@ export function FeedbackConnectorsPanel({
       setCards(emptyCards())
       setRecentRuns([])
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }, [])
 
@@ -219,15 +233,24 @@ export function FeedbackConnectorsPanel({
   }, [load, selectedVenue])
 
   useEffect(() => {
-    // OAuth callback returns to /admin/feedback?tab=sources&google=... — surface
-    // only the status/reason code, never tokens.
-    if (typeof window === 'undefined') return
-    const params = new URLSearchParams(window.location.search)
-    const result = params.get('google')
-    if (result === 'connected') {
+    // OAuth callback returns to /admin/feedback?tab=sources&google=...&venueId=
+    // (status/reason codes only, never tokens). Switch to the selected venue
+    // first, then surface the result after the venue-change reset.
+    if (!googleCallback || googleCallbackApplied.current) return
+    const targetVenue = googleCallback.venueId
+    if (
+      targetVenue &&
+      targetVenue !== selectedVenue &&
+      venues.some((venue) => venue.id === targetVenue)
+    ) {
+      setSelectedVenue(targetVenue)
+      return
+    }
+    googleCallbackApplied.current = true
+    if (googleCallback.google === 'connected') {
       setGoogleNotice('GOOGLE CONNECTED - LOAD LOCATIONS, PICK ONE AND SAVE API SETTINGS.')
-    } else if (result === 'error') {
-      const reason = (params.get('reason') || 'oauth_error')
+    } else {
+      const reason = (googleCallback.reason || 'oauth_error')
         .replace(/[^a-z0-9]+/gi, ' ')
         .trim()
         .toUpperCase()
@@ -236,7 +259,7 @@ export function FeedbackConnectorsPanel({
         GOOGLE: `GOOGLE CONNECTION FAILED - ${reason || 'OAUTH ERROR'}`,
       }))
     }
-  }, [])
+  }, [googleCallback, selectedVenue, venues])
 
   function updateCard(source: FeedbackConnectorSource, patch: Partial<ConnectorCardState>) {
     setCards((prev) => ({ ...prev, [source]: { ...prev[source], ...patch } }))
@@ -323,6 +346,7 @@ export function FeedbackConnectorsPanel({
           ...prev,
           GOOGLE: data.error ?? 'COULD NOT LOAD GOOGLE LOCATIONS',
         }))
+        await load(selectedVenue, { silent: true })
         return
       }
       const list = Array.isArray(data.locations) ? data.locations : []
@@ -335,6 +359,9 @@ export function FeedbackConnectorsPanel({
           GOOGLE: `LOADED ${list.length} GOOGLE LOCATION${list.length === 1 ? '' : 'S'}`,
         }))
       }
+      // The request consumed budget/refreshed tokens; reload the non-secret
+      // connection + usage view so the card reflects the new counters/status.
+      await load(selectedVenue, { silent: true })
     } catch {
       setCardErrors((prev) => ({ ...prev, GOOGLE: 'COULD NOT CONNECT - TRY AGAIN' }))
     } finally {
@@ -632,6 +659,15 @@ export function FeedbackConnectorsPanel({
                       PUBLIC URL IS THE FALLBACK WHEN API SYNC IS OFF OR NOT CONNECTED. CSV IMPORT
                       REMAINS RELIABLE.
                     </p>
+                    {googleView.connected && googleView.apiEnabled && !card.isEnabled && (
+                      <p
+                        data-testid="feedback-google-enable-hint"
+                        className="font-mono text-2xs uppercase text-warning"
+                      >
+                        GOOGLE API IS CONFIGURED BUT THIS SOURCE IS DISABLED - TICK ENABLE + SAVE
+                        ABOVE TO RUN SYNC.
+                      </p>
+                    )}
                     {googleNotice && (
                       <p
                         data-testid="feedback-google-notice"

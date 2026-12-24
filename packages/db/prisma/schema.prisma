@@ -7867,8 +7867,10 @@ model FeedbackItem {
 
 // Per-venue scheduled feedback source connector (#539). One row per venue +
 // auto-importable source (DISHCULT | GOOGLE | TRIPADVISOR; RESDIARY stays
-// CSV-only). Phase 1 stores only public source URLs in `config` — no
-// credentials or OAuth tokens. Additive: db push creates the table; no backfill.
+// CSV-only). `config` stores the public source URL fallback; the GOOGLE row
+// also stores the #617 Business Profile API connection (encrypted tokens,
+// mapping, request budget) and backlog cursor fields below. Additive: db push
+// creates/updates the table; no backfill.
 model FeedbackConnector {
   id                  String         @id @default(uuid())
   venueId             String
@@ -7901,6 +7903,14 @@ model FeedbackConnector {
   googleRequestDayCount  Int            @default(0)
   googleRequestMonthKey  String?
   googleRequestMonthCount Int           @default(0)
+  // Backlog continuation cursor for the Google API path (#617): resume from
+  // this request page token, skipping the first N raw entries when the
+  // 100-created row budget (or a request-budget interruption) stopped a run.
+  // `stopAfterPage` preserves an incremental stop boundary when a page was
+  // only partially persisted. Cleared once the backlog is exhausted.
+  googleBackfillPageToken    String?
+  googleBackfillSkip         Int            @default(0)
+  googleBackfillStopAfterPage Boolean       @default(false)
   createdAt           DateTime       @default(now())
   updatedAt           DateTime       @updatedAt
   deletedAt           DateTime?

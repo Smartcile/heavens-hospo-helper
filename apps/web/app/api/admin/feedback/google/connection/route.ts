@@ -90,16 +90,22 @@ export async function PUT(req: NextRequest) {
     )
   }
 
-  const locationName =
+  const mappingChanged =
+    existing.googleAccountId !== accountId || existing.googleLocationId !== locationId
+  const providedLocationName =
     typeof body.locationName === 'string'
       ? cleanFeedbackLine(body.locationName, 200) || null
-      : existing.googleLocationName ?? null
+      : undefined
+  const locationName =
+    providedLocationName !== undefined
+      ? providedLocationName
+      : mappingChanged
+        ? null
+        : existing.googleLocationName ?? null
   const apiEnabled =
     typeof body.apiEnabled === 'boolean'
       ? body.apiEnabled
       : existing.googleApiEnabled === true
-  const mappingChanged =
-    existing.googleAccountId !== accountId || existing.googleLocationId !== locationId
 
   const data: Record<string, unknown> = {
     googleAccountId: accountId,
@@ -113,6 +119,9 @@ export async function PUT(req: NextRequest) {
           lastStatus: null,
           consecutiveFailures: 0,
           nextAttemptAt: null,
+          googleBackfillPageToken: null,
+          googleBackfillSkip: 0,
+          googleBackfillStopAfterPage: false,
         }
       : {}),
   }
@@ -173,6 +182,9 @@ export async function DELETE(req: NextRequest) {
       googleLocationId: null,
       googleLocationName: null,
       googleApiEnabled: false,
+      googleBackfillPageToken: null,
+      googleBackfillSkip: 0,
+      googleBackfillStopAfterPage: false,
       lastError: null,
       lastStatus: null,
       consecutiveFailures: 0,

@@ -417,17 +417,21 @@ describe('FeedbackConnectorsPanel — Google Business Profile API (#617)', () =>
     expect(within(google).getByText(/NOT AUTHORISED - RECONNECT GOOGLE/)).toBeTruthy()
   })
 
-  it('loads locations and saves the explicit mapping/date/API toggle via PUT', async () => {
+  it('loads locations (refreshing usage/status) and saves the explicit mapping/date/API toggle via PUT', async () => {
+    let connectorLoads = 0
     const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
       const method = init?.method ?? 'GET'
       if (url.startsWith('/api/admin/feedback/connectors?') && method === 'GET') {
+        connectorLoads += 1
         return json(
           payloadWithGoogle({
             ...CONNECTED_GOOGLE,
             apiEnabled: false,
             syncFromDate: null,
             status: 'DISABLED',
+            requestDayCount: connectorLoads === 1 ? 4 : 5,
+            requestMonthCount: connectorLoads === 1 ? 30 : 31,
           }),
         )
       }
@@ -464,6 +468,8 @@ describe('FeedbackConnectorsPanel — Google Business Profile API (#617)', () =>
               locationId: '789',
               locationName: 'Other Spot',
               syncFromDate: '2026-12-01',
+              requestDayCount: 6,
+              requestMonthCount: 32,
             },
           }),
         })
@@ -473,8 +479,17 @@ describe('FeedbackConnectorsPanel — Google Business Profile API (#617)', () =>
 
     render(<FeedbackConnectorsPanel venueId="v1" venues={VENUES} role="ADMIN" />)
     const google = await screen.findByTestId('feedback-connector-GOOGLE')
+    expect(within(google).getByTestId('feedback-google-budget').textContent).toBe(
+      'API REQUESTS TODAY 4/100 · THIS MONTH 30/1000',
+    )
     fireEvent.click(within(google).getByRole('button', { name: 'LOAD LOCATIONS' }))
     const select = await within(google).findByLabelText('GOOGLE LOCATION')
+    await waitFor(() => {
+      expect(within(google).getByTestId('feedback-google-budget').textContent).toBe(
+        'API REQUESTS TODAY 5/100 · THIS MONTH 31/1000',
+      )
+    })
+    expect(connectorLoads).toBe(2)
     fireEvent.change(select, { target: { value: '101:789' } })
     fireEvent.change(within(google).getByLabelText('GOOGLE SYNC FROM DATE'), {
       target: { value: '2026-12-01' },
@@ -500,10 +515,10 @@ describe('FeedbackConnectorsPanel — Google Business Profile API (#617)', () =>
     })
     await waitFor(() => {
       expect(
-        (within(screen.getByTestId('feedback-connector-GOOGLE')).getByTestId(
+        within(screen.getByTestId('feedback-connector-GOOGLE')).getByTestId(
           'feedback-google-budget',
-        ).textContent),
-      ).toBe('API REQUESTS TODAY 4/100 · THIS MONTH 30/1000')
+        ).textContent,
+      ).toBe('API REQUESTS TODAY 6/100 · THIS MONTH 32/1000')
     })
   })
 
@@ -601,5 +616,46 @@ describe('FeedbackConnectorsPanel — Google Business Profile API (#617)', () =>
         'GOOGLE CONNECTED',
       )
     })
+  })
+
+  it('switches to the callback venueId so the SOURCES panel opens on the connected venue', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/admin/feedback?tab=sources&google=connected&venueId=v2',
+    )
+    const fetchMock = vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(async (input) =>
+        json(payloadWithGoogle({}, { source: 'GOOGLE' }), 200),
+      )
+    render(<FeedbackConnectorsPanel venueId="v1" venues={VENUES} role="ADMIN" />)
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some((call) =>
+          String(call[0]).includes('/api/admin/feedback/connectors?venueId=v2'),
+        ),
+      ).toBe(true)
+    })
+    await waitFor(() => {
+      expect((screen.getByLabelText('SOURCES VENUE') as HTMLSelectElement).value).toBe('v2')
+      expect(screen.getByTestId('feedback-google-notice').textContent).toContain(
+        'GOOGLE CONNECTED',
+      )
+    })
+  })
+
+  it('hints that a configured API still needs ENABLE + SAVE on a disabled source', async () => {
+    vi.spyOn(global, 'fetch').mockResolvedValue(
+      json(
+        payloadWithGoogle(CONNECTED_GOOGLE, {
+          isEnabled: false,
+        }),
+      ),
+    )
+    render(<FeedbackConnectorsPanel venueId="v1" venues={VENUES} role="ADMIN" />)
+    const google = await screen.findByTestId('feedback-connector-GOOGLE')
+    const hint = within(google).getByTestId('feedback-google-enable-hint')
+    expect(hint.textContent).toContain('ENABLE + SAVE')
   })
 })
