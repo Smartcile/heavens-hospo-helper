@@ -3,6 +3,7 @@ import { parseTripAdvisorPage } from './feedback-tripadvisor'
 import {
   TRIPADVISOR_BLOCKED_FIXTURE,
   TRIPADVISOR_HTML_FIXTURE,
+  TRIPADVISOR_HTML_RATING_ONLY_FIXTURE,
   TRIPADVISOR_JSONLD_10_POINT_FIXTURE,
   TRIPADVISOR_JSONLD_5_POINT_FIXTURE,
   TRIPADVISOR_LAYOUT_FIXTURE,
@@ -38,6 +39,22 @@ describe('TripAdvisor adapter', () => {
     })
     expect(result.warnings).toHaveLength(1)
     expect(result.warnings[0]).toContain('DATE IS MISSING')
+  })
+
+  it('imports a rating-only review card with an empty body', () => {
+    const result = parse(TRIPADVISOR_HTML_RATING_ONLY_FIXTURE)
+    expect(result.status).toBe('OK')
+    expect(result.reviews).toHaveLength(1)
+    expect(result.reviews[0]).toMatchObject({
+      externalId: 'ta-star',
+      authorLabel: 'Star Reviewer',
+      rating: 4.5,
+      ratingScale: 5,
+      receivedDay: '2026-12-10',
+      body: '',
+      idempotencyKey: 'TRIPADVISOR:ext:ta-star',
+    })
+    expect(result.warnings).toEqual([])
   })
 
   it('keeps a 10-point JSON-LD rating on scale 10 (never blends with 5-point)', () => {

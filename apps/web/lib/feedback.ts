@@ -12,6 +12,8 @@ import { normaliseEmail } from '@/lib/customer-match'
 
 export const FEEDBACK_MAX_BODY = 20_000
 export const FEEDBACK_MAX_ROWS = 500
+/** Shown for imported reviews that carry a valid rating but no written text. */
+export const FEEDBACK_RATING_ONLY_PLACEHOLDER = 'RATING ONLY - NO REVIEW TEXT'
 
 export const FEEDBACK_SOURCES = [
   'MANUAL',

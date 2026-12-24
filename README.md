@@ -1288,8 +1288,10 @@ an overall rating (the average of the five dimensions to 1 dp) with the other fo
 dimensions stored as subscores, and the visit date is read from `Visit Date/Time`.
 CSV imports are idempotent (re-importing the same file skips existing rows, including
 soft-deleted ones — preview and commit derive the same normalised key); unknown
-ratings are left blank with a warning, and rows without a recognised date or review
-text are skipped rather than inventing values. Email capture shows the subject,
+ratings are left blank with a warning, and rows without a recognised date are
+skipped rather than inventing values. A row with a valid rating but no review text
+imports as rating-only (shown as `RATING ONLY - NO REVIEW TEXT`); a row with
+neither text nor rating is skipped. Email capture shows the subject,
 sender and Date header; when the Date header is missing or not recognised the
 received date is left blank and must be picked before saving (never defaulted to
 today), and the email subject is scanned for risk wording alongside the body.
@@ -1330,8 +1332,9 @@ CSV-only** until API access and the `Answer1`–`Answer10` field mapping are
 confirmed. Sync is insert-only: new reviews are keyed exactly like CSV imports
 (external id, else a deterministic hash), existing keys (including soft-deleted
 rows) are skipped, triage/notes/history/links are never touched, customers are
-never auto-linked, and items without a recognised date or review text are skipped
-with a warning (no date is invented). Only HTTPS URLs on each source's host
+never auto-linked, and items without a recognised date, or with neither review text
+nor a valid rating, are skipped with a warning (no date is invented). Rating-only
+reviews import with an empty body. Only HTTPS URLs on each source's host
 allowlist are fetched (redirects re-validated, credentials/ports/localhost/IPs
 rejected), one sequential GET per connector per run with a ~12s timeout, ~2 MB
 body cap, `Retry-After`/exponential failure backoff (1h/6h/24h/3d cap) and a

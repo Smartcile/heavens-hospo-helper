@@ -180,8 +180,9 @@ export async function POST(req: NextRequest) {
           const def = feedbackCsvPreset(typeof v.preset === 'string' ? v.preset : 'GENERIC')
 
           const bodyText = cleanFeedbackText(v.body, FEEDBACK_MAX_BODY * 2)
-          if (!bodyText) {
-            skip('FEEDBACK SKIPPED - REVIEW TEXT IS REQUIRED')
+          const ratingResult = parseImportRating(v.rating, v.ratingScale, def.defaultScale)
+          if (!bodyText && ratingResult.rating == null) {
+            skip('FEEDBACK SKIPPED - REVIEW TEXT OR RATING IS REQUIRED')
             continue
           }
           if (bodyText.length > FEEDBACK_MAX_BODY) {
@@ -200,7 +201,6 @@ export async function POST(req: NextRequest) {
             continue
           }
 
-          const ratingResult = parseImportRating(v.rating, v.ratingScale, def.defaultScale)
           if (ratingResult.warning) warn(`ROW ${index + 1}: ${ratingResult.warning}`)
 
           const subscores = parseFeedbackSubscores(v.subscores)

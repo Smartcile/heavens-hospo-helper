@@ -171,6 +171,75 @@ describe('FeedbackImportModal', () => {
     })
   })
 
+  it('previews and commits a rating-only CSV row with an empty body', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.startsWith('/api/admin/feedback/import?') && method === 'GET') {
+        return json({ venueId: 'v1', items: [], existing: [], presets: [] })
+      }
+      if (url === '/api/admin/feedback/import' && method === 'POST') {
+        return json({ created: 1, updated: 0, revived: 0, skipped: 0, warnings: [] }, 201)
+      }
+      return json({}, 404)
+    })
+
+    render(
+      <FeedbackImportModal
+        isOpen
+        onClose={() => {}}
+        venueId="v1"
+        venues={[{ id: 'v1', name: 'Demo' }]}
+        onImported={() => {}}
+      />,
+    )
+    await waitFor(() =>
+      expect(String(fetchMock.mock.calls[0][0])).toBe('/api/admin/feedback/import?venueId=v1'),
+    )
+
+    const csv = [
+      'Reviewer Name,Star Rating,Review Text,Review Date,Review URL,Review ID',
+      'Star Only,4,,2026-12-02,https://maps.example/r/2,g-star',
+    ].join('\n')
+    fireEvent.change(screen.getByLabelText('CSV TEXT'), { target: { value: csv } })
+    fireEvent.click(screen.getByRole('button', { name: 'PREVIEW' }))
+
+    expect(await screen.findByText('Star Only · 4/5')).toBeTruthy()
+    const row = screen.getByTestId('feedback-import-row-feedback-1')
+    expect(row.textContent).toContain('NEW')
+    expect(row.textContent).toContain('RATING ONLY - NO REVIEW TEXT')
+    expect(row.textContent).not.toContain('EMPTY REVIEW')
+    expect(row.textContent).not.toContain('ERROR')
+    expect(screen.queryByTestId('feedback-import-warnings')).toBeNull()
+    expect(screen.getByRole('img', { name: '4 out of 5 stars' })).toBeTruthy()
+    const checkbox = screen.getByRole('checkbox', { name: 'INCLUDE feedback-1' }) as HTMLInputElement
+    expect(checkbox.checked).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'IMPORT SELECTED' }))
+    await screen.findByTestId('feedback-import-summary')
+    const postCall = fetchMock.mock.calls.find(
+      (call) => String(call[0]) === '/api/admin/feedback/import' && (call[1] as RequestInit).method === 'POST',
+    )
+    expect(postCall).toBeTruthy()
+    const requestBody = JSON.parse(String((postCall![1] as RequestInit).body)) as {
+      rows: { action: string; values: Record<string, unknown> }[]
+    }
+    expect(requestBody.rows).toHaveLength(1)
+    expect(requestBody.rows[0]).toMatchObject({
+      action: 'CREATE',
+      values: {
+        source: 'GOOGLE',
+        preset: 'GOOGLE',
+        authorLabel: 'Star Only',
+        rating: 4,
+        ratingScale: 5,
+        receivedAt: '2026-12-02',
+        externalId: 'g-star',
+        body: '',
+      },
+    })
+  })
+
   it('blocks an empty or unreadable CSV before previewing', async () => {
     vi.spyOn(global, 'fetch').mockImplementation(async () => json({ venueId: 'v1', existing: [] }))
     render(

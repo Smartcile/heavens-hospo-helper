@@ -664,7 +664,7 @@ export interface BuildReviewResult {
   warnings: string[]
 }
 
-/** Clean, validate and key one extracted review. Missing date/text skips it. */
+/** Clean, validate and key one extracted review. Missing date or both text and rating skips it. */
 export function buildReview(input: BuildReviewInput): BuildReviewResult {
   const warnings: string[] = []
   const externalId = cleanFeedbackLine(input.externalId, 200) || null
@@ -675,8 +675,15 @@ export function buildReview(input: BuildReviewInput): BuildReviewResult {
   if (title && !bodyText.toLowerCase().includes(title.toLowerCase())) {
     bodyText = bodyText ? `${title}\n${bodyText}` : title
   }
-  if (!bodyText) {
-    return { review: null, warnings: ['REVIEW TEXT IS EMPTY - SKIPPED'] }
+
+  const defaultScale = input.ratingScale != null && Number.isFinite(input.ratingScale) ? input.ratingScale : 5
+  const parsedRating = parseFeedbackRating(input.rating, defaultScale)
+  if (parsedRating.warning) warnings.push(parsedRating.warning)
+  const rating = parsedRating.rating
+  const ratingScale = parsedRating.scale ?? defaultScale
+
+  if (!bodyText && rating == null) {
+    return { review: null, warnings: [...warnings, 'NO REVIEW TEXT OR RATING - SKIPPED'] }
   }
   if (bodyText.length > FEEDBACK_MAX_BODY) {
     bodyText = bodyText.slice(0, FEEDBACK_MAX_BODY)
@@ -695,12 +702,6 @@ export function buildReview(input: BuildReviewInput): BuildReviewResult {
       warnings: [`REVIEW DATE "${String(dateRaw).slice(0, 40)}" IS NOT RECOGNISED - SKIPPED`],
     }
   }
-
-  const defaultScale = input.ratingScale != null && Number.isFinite(input.ratingScale) ? input.ratingScale : 5
-  const parsedRating = parseFeedbackRating(input.rating, defaultScale)
-  if (parsedRating.warning) warnings.push(parsedRating.warning)
-  const rating = parsedRating.rating
-  const ratingScale = parsedRating.scale ?? defaultScale
 
   let serviceDay: string | null = null
   if (input.serviceDate != null && String(input.serviceDate).trim() !== '') {

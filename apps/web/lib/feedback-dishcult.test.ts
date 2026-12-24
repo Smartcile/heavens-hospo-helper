@@ -45,14 +45,23 @@ describe('DishCult adapter', () => {
     })
   })
 
-  it('skips reviews with a missing date or empty text and reports warnings', () => {
+  it('skips reviews with a missing date or no text/rating and imports rating-only reviews', () => {
     const result = parse(DISHCULT_JSON_MISSING_FIELDS_FIXTURE)
     expect(result.status).toBe('OK')
-    expect(result.reviews).toHaveLength(1)
-    expect(result.reviews[0].externalId).toBe('dc-ok')
+    expect(result.reviews).toHaveLength(2)
+    expect(result.reviews[0]).toMatchObject({
+      externalId: 'dc-empty',
+      authorLabel: 'Empty',
+      rating: 5,
+      ratingScale: 5,
+      receivedDay: '2026-12-01',
+      body: '',
+      idempotencyKey: 'DISHCULT:ext:dc-empty',
+    })
+    expect(result.reviews[1].externalId).toBe('dc-ok')
     expect(result.warnings).toHaveLength(2)
     expect(result.warnings.some((w) => w.includes('DATE IS MISSING'))).toBe(true)
-    expect(result.warnings.some((w) => w.includes('TEXT IS EMPTY'))).toBe(true)
+    expect(result.warnings.some((w) => w.includes('NO REVIEW TEXT OR RATING - SKIPPED'))).toBe(true)
   })
 
   it('falls back to a deterministic hash key when the source has no review id', () => {

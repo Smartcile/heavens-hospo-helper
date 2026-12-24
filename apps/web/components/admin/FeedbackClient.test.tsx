@@ -199,6 +199,44 @@ describe('FeedbackClient (inbox)', () => {
     expect(within(unratedRow).queryByRole('img')).toBeNull()
   })
 
+  it('shows a placeholder and keeps the rating/stars for a rating-only inbox row', async () => {
+    const ratingOnly = makeItem({
+      id: 'f-rating-only',
+      body: '',
+      rating: 4,
+      ratingScale: 5,
+      riskFlag: false,
+      riskReason: null,
+    })
+    vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback?')) return json(inboxPayload(ratingOnly))
+      return json({}, 404)
+    })
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="ADMIN"
+        initialTab="inbox"
+      />,
+    )
+
+    const row = await screen.findByTestId('feedback-row-f-rating-only')
+    expect(within(row).getByText('RATING ONLY - NO REVIEW TEXT')).toBeTruthy()
+    expect(within(row).getByText('4/5')).toBeTruthy()
+    expect(within(row).getByText('2026-12-01')).toBeTruthy()
+    const stars = within(row).getByRole('img', { name: '4 out of 5 stars' })
+    expect(Array.from(stars.querySelectorAll('[data-star]')).map((slot) => slot.getAttribute('data-star'))).toEqual([
+      'full',
+      'full',
+      'full',
+      'full',
+      'empty',
+    ])
+  })
+
   it('offers scale-aware rating filter options and sends rating plus scale', async () => {
     const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
       const url = String(input)

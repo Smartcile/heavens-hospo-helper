@@ -3,6 +3,7 @@ import { parseGooglePage } from './feedback-google'
 import {
   GOOGLE_CONSENT_FIXTURE,
   GOOGLE_HTML_FIXTURE,
+  GOOGLE_HTML_RATING_ONLY_FIXTURE,
   GOOGLE_JSONLD_FIXTURE,
   GOOGLE_JS_SHELL_FIXTURE,
   GOOGLE_PAGE_URL,
@@ -37,6 +38,22 @@ describe('Google adapter', () => {
     expect(result.warnings).toHaveLength(1)
     expect(result.warnings[0]).toContain('2 weeks ago')
     expect(result.warnings[0]).toContain('NOT RECOGNISED')
+  })
+
+  it('imports a rating-only review card with an empty body and skips one with neither', () => {
+    const result = parse(GOOGLE_HTML_RATING_ONLY_FIXTURE)
+    expect(result.status).toBe('OK')
+    expect(result.reviews).toHaveLength(1)
+    expect(result.reviews[0]).toMatchObject({
+      externalId: 'ChdR100',
+      authorLabel: 'Star Only',
+      rating: 4,
+      ratingScale: 5,
+      receivedDay: '2026-12-10',
+      body: '',
+      idempotencyKey: 'GOOGLE:ext:ChdR100',
+    })
+    expect(result.warnings).toEqual(['NO REVIEW TEXT OR RATING - SKIPPED'])
   })
 
   it('parses JSON-LD reviews including fractional and slash-scale ratings', () => {

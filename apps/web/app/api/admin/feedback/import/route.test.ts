@@ -177,6 +177,7 @@ describe('POST /api/admin/feedback/import', () => {
           { action: 'CREATE', values: values({ receivedAt: '' }) },
           { action: 'CREATE', values: values({ receivedAt: 'sometime last week' }) },
           { action: 'CREATE', values: values({ body: '   ' }) },
+          { action: 'CREATE', values: values({ authorLabel: 'Nothing', body: '', rating: null }) },
           {
             action: 'CREATE',
             values: values({
@@ -193,11 +194,11 @@ describe('POST /api/admin/feedback/import', () => {
 
     expect(res.status).toBe(201)
     const summary = await res.json()
-    expect(summary.created).toBe(3)
+    expect(summary.created).toBe(4)
     expect(summary.skipped).toBe(6)
     expect(summary.updated).toBe(0)
     expect(summary.revived).toBe(0)
-    expect(prisma.feedbackItem.create).toHaveBeenCalledTimes(3)
+    expect(prisma.feedbackItem.create).toHaveBeenCalledTimes(4)
 
     const first = prisma.feedbackItem.create.mock.calls[0][0].data
     expect(first).toMatchObject({
@@ -226,18 +227,78 @@ describe('POST /api/admin/feedback/import', () => {
     expect(second.rating).toBeNull()
     expect(second.ratingScale).toBe(5)
 
-    const third = prisma.feedbackItem.create.mock.calls[2][0].data
-    expect(third.authorEmail).toBeNull()
-    expect(third.sourceUrl).toBeNull()
+    const ratingOnly = prisma.feedbackItem.create.mock.calls[2][0].data
+    expect(ratingOnly).toMatchObject({
+      authorLabel: 'Jane',
+      rating: 5,
+      ratingScale: 5,
+      body: '',
+      riskFlag: false,
+      riskReason: null,
+    })
+
+    const fourth = prisma.feedbackItem.create.mock.calls[3][0].data
+    expect(fourth.authorEmail).toBeNull()
+    expect(fourth.sourceUrl).toBeNull()
 
     expect(summary.warnings.some((w: string) => w.includes('OUTSIDE 1-5'))).toBe(true)
     expect(summary.warnings.some((w: string) => w.includes('AUTHOR EMAIL IS NOT VALID'))).toBe(true)
     expect(summary.warnings.some((w: string) => w.includes('SOURCE URL MUST START'))).toBe(true)
     expect(summary.warnings.some((w: string) => w.includes('REVIEW DATE IS MISSING'))).toBe(true)
     expect(summary.warnings.some((w: string) => w.includes('NOT RECOGNISED'))).toBe(true)
-    expect(summary.warnings.some((w: string) => w.includes('REVIEW TEXT IS REQUIRED'))).toBe(true)
+    expect(summary.warnings.some((w: string) => w.includes('REVIEW TEXT OR RATING IS REQUIRED'))).toBe(true)
     expect(summary.warnings.some((w: string) => w.includes('IMPORTS ONLY CREATE'))).toBe(true)
     expect(summary.warnings.some((w: string) => w.includes('ALREADY IMPORTED'))).toBe(true)
+  })
+
+  it('creates a rating-only row with an external id and skips it on re-import', async () => {
+    const stored: { id: string; idempotencyKey: string }[] = []
+    prisma.feedbackItem.findMany.mockImplementation(async () => stored.map((row) => ({ ...row })))
+    prisma.feedbackItem.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+      const created = { id: `f${stored.length + 1}`, idempotencyKey: String(data.idempotencyKey) }
+      stored.push(created)
+      return { ...data, ...created }
+    })
+
+    const payload = {
+      venueId: 'v1',
+      rows: [
+        {
+          action: 'CREATE',
+          values: values({
+            authorLabel: 'Star Only',
+            body: '',
+            rating: 4,
+            ratingScale: 5,
+            externalId: 'g-star',
+            raw: { Reviewer: 'Star Only', Score: '4' },
+          }),
+        },
+      ],
+    }
+
+    const first = await POST(postReq(payload))
+    expect(first.status).toBe(201)
+    expect(await first.json()).toMatchObject({ created: 1, skipped: 0 })
+    const created = prisma.feedbackItem.create.mock.calls[0][0].data
+    expect(created).toMatchObject({
+      authorLabel: 'Star Only',
+      body: '',
+      rating: 4,
+      ratingScale: 5,
+      externalId: 'g-star',
+      idempotencyKey: 'GOOGLE:ext:g-star',
+      riskFlag: false,
+      riskReason: null,
+      payload: { Reviewer: 'Star Only', Score: '4' },
+    })
+
+    const second = await POST(postReq(payload))
+    expect(second.status).toBe(201)
+    const summary = await second.json()
+    expect(summary).toMatchObject({ created: 0, skipped: 1 })
+    expect(summary.warnings.some((w: string) => w.includes('ALREADY IMPORTED'))).toBe(true)
+    expect(prisma.feedbackItem.create).toHaveBeenCalledTimes(1)
   })
 
   it('is idempotent: re-posting the same rows creates nothing the second time', async () => {

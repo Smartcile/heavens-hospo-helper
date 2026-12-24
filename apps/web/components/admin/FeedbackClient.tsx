@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/Input'
 import { Panel } from '@/components/ui/Panel'
 import { Select } from '@/components/ui/Select'
 import {
+  FEEDBACK_RATING_ONLY_PLACEHOLDER,
   FEEDBACK_SOURCES,
   FEEDBACK_SOURCE_LABELS,
   FEEDBACK_STATUSES,
@@ -463,6 +464,9 @@ export function FeedbackClient({
             <div className="space-y-2" data-testid="feedback-list">
               {items.map((item) => {
                 const linkedCount = Object.values(item.links).filter(Boolean).length
+                const bodyExcerpt = item.body.trim()
+                  ? item.body.replace(/\s+/g, ' ').slice(0, 200)
+                  : FEEDBACK_RATING_ONLY_PLACEHOLDER
                 return (
                   <div
                     key={item.id}
@@ -505,7 +509,7 @@ export function FeedbackClient({
                         {item.dueAt ? ` · DUE ${item.dueAt}` : ''}
                       </span>
                       <span className="block font-mono text-xs text-grey-light line-clamp-2">
-                        {item.body.replace(/\s+/g, ' ').slice(0, 200)}
+                        {bodyExcerpt}
                       </span>
                     </button>
                     {item.deletedAt && permissions.canTriage && (

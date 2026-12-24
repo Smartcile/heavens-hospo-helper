@@ -168,6 +168,40 @@ describe('syncFeedbackConnector — insert-only idempotency', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2)
   })
 
+  it('creates a rating-only review with an empty body and skips one with neither text nor rating', async () => {
+    const fetchImpl = okFetch(
+      JSON.stringify({
+        reviews: [
+          { id: 'dc-star', author: 'Star Only', rating: 4, date: '2026-12-01', text: '   ' },
+          { id: 'dc-nothing', author: 'Nothing', date: '2026-12-01', text: '' },
+        ],
+      }),
+    )
+
+    const result = await syncFeedbackConnector({ connectorId: 'c1', now: NOW, fetchImpl })
+
+    expect(result).toMatchObject({ status: 'SUCCESS', fetched: 1, created: 1, skipped: 0, warnings: 1 })
+    expect(mocks.prisma.feedbackItem.create).toHaveBeenCalledTimes(1)
+    const createdData = mocks.prisma.feedbackItem.create.mock.calls[0][0].data as Record<string, unknown>
+    expect(createdData).toMatchObject({
+      venueId: 'v1',
+      source: 'DISHCULT',
+      externalId: 'dc-star',
+      idempotencyKey: 'DISHCULT:ext:dc-star',
+      authorLabel: 'Star Only',
+      rating: 4,
+      ratingScale: 5,
+      body: '',
+      status: 'NEW',
+      riskFlag: false,
+      riskReason: null,
+      receivedAt: new Date('2026-12-01T00:00:00.000Z'),
+    })
+    expect(mocks.logSync).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'SUCCESS', detail: expect.objectContaining({ created: 1, warnings: 1 }) }),
+    )
+  })
+
   it('skips keys that already exist, including soft-deleted rows, and never touches them', async () => {
     mocks.prisma.feedbackItem.findMany.mockResolvedValue([
       { idempotencyKey: 'DISHCULT:ext:dc-101', deletedAt: new Date('2026-12-02T00:00:00Z') },

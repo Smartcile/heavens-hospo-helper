@@ -13,6 +13,7 @@ import { normaliseImportKey } from '@/lib/import/similarity'
 import type { ImportExisting, ImportIssue, ImportParseResult, ImportRow } from '@/lib/import/types'
 import {
   FEEDBACK_MAX_BODY,
+  FEEDBACK_RATING_ONLY_PLACEHOLDER,
   buildFeedbackImportIdempotencyKey,
   cleanFeedbackLine,
   cleanFeedbackText,
@@ -263,7 +264,8 @@ export function feedbackImportRowSummary(values: FeedbackImportValues): { title:
     (values.authorLabel ? `${values.authorLabel}` : 'UNKNOWN AUTHOR') +
     (values.rating != null ? ` · ${values.rating}/${values.ratingScale ?? 5}` : ' · NO RATING')
   const excerpt = values.body.replace(/\s+/g, ' ').trim().slice(0, 70)
-  const meta = [values.source, values.receivedAt || 'NO DATE', excerpt || 'EMPTY REVIEW'].filter(Boolean).join(' · ')
+  const placeholder = values.rating != null ? FEEDBACK_RATING_ONLY_PLACEHOLDER : 'EMPTY REVIEW'
+  const meta = [values.source, values.receivedAt || 'NO DATE', excerpt || placeholder].filter(Boolean).join(' · ')
   return { title, meta }
 }
 
@@ -401,8 +403,8 @@ export function parseFeedbackCsv(
       else row.issues.push(rowIssue(id, 'serviceDate', `VISIT DATE "${serviceRaw.slice(0, 40)}" IS NOT RECOGNISED - LEFT BLANK`, 'WARNING', 'UNKNOWN_SERVICE_DATE'))
     }
 
-    if (!values.body) {
-      row.issues.push(rowIssue(id, 'body', 'REVIEW TEXT IS EMPTY - ROW SKIPPED', 'ERROR', 'EMPTY_BODY'))
+    if (!values.body && values.rating == null) {
+      row.issues.push(rowIssue(id, 'body', 'NO REVIEW TEXT OR RATING - ROW SKIPPED', 'ERROR', 'EMPTY_BODY'))
       row.action = 'SKIP'
       row.include = false
     }
