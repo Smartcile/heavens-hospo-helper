@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/Input'
 import { Panel } from '@/components/ui/Panel'
 import { Textarea } from '@/components/ui/Textarea'
 import {
+  FEEDBACK_RATING_ONLY_PLACEHOLDER,
   FEEDBACK_SOURCE_LABELS,
   FEEDBACK_STATUS_LABELS,
   formatRating,
@@ -343,7 +344,9 @@ export function FeedbackDetail({
 
       <Panel padding="lg" className="space-y-2">
         <p className="font-mono text-2xs uppercase tracking-wider text-grey-light">CUSTOMER FEEDBACK</p>
-        <p className="font-mono text-xs text-white whitespace-pre-wrap">{item.body}</p>
+        <p className="font-mono text-xs text-white whitespace-pre-wrap">
+          {item.body.trim() ? item.body : FEEDBACK_RATING_ONLY_PLACEHOLDER}
+        </p>
       </Panel>
 
       {!isDeleted && (

@@ -32,6 +32,7 @@ export const DISHCULT_JSON_MISSING_FIELDS_FIXTURE = JSON.stringify({
   reviews: [
     { id: 'dc-no-date', author: 'No Date', rating: 4, text: 'No date supplied' },
     { id: 'dc-empty', author: 'Empty', rating: 5, date: '2026-12-01', text: '   ' },
+    { id: 'dc-empty-no-rating', author: 'Empty No Rating', date: '2026-12-01', text: '   ' },
     { id: 'dc-ok', author: 'Okay', rating: 4, date: '2026-12-02', text: 'This one is valid' },
   ],
 })
@@ -89,6 +90,18 @@ export const GOOGLE_HTML_FIXTURE = `<!doctype html><html><body>
   </div>
 </body></html>`
 
+export const GOOGLE_HTML_RATING_ONLY_FIXTURE = `<!doctype html><html><body>
+  <div data-review-id="ChdR100" class="jftiEf">
+    <div class="d4r55">Star Only</div>
+    <span class="kvMYJc" aria-label="4 stars"></span>
+    <span class="rsqaWe">2026-12-10</span>
+  </div>
+  <div data-review-id="ChdR200" class="jftiEf">
+    <div class="d4r55">No Rating No Text</div>
+    <span class="rsqaWe">2026-12-10</span>
+  </div>
+</body></html>`
+
 export const GOOGLE_JSONLD_FIXTURE = `<!doctype html><html><head>
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"Restaurant","name":"Akarana","review":[
@@ -126,6 +139,14 @@ export const TRIPADVISOR_HTML_FIXTURE = `<!doctype html><html><body>
     <a class="username" href="/Profile">No Date</a>
     <span class="ui_bubble_rating bubble_50"></span>
     <p class="partial_entry">Missing date should be skipped.</p>
+  </div>
+</body></html>`
+
+export const TRIPADVISOR_HTML_RATING_ONLY_FIXTURE = `<!doctype html><html><body>
+  <div data-reviewid="ta-star" class="review-card">
+    <a class="username" href="/Profile">Star Reviewer</a>
+    <span class="ui_bubble_rating bubble_45"></span>
+    <span class="ratingDate" title="2026-12-10">Reviewed 10 December 2026</span>
   </div>
 </body></html>`
 

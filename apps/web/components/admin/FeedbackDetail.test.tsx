@@ -233,6 +233,27 @@ describe('FeedbackDetail', () => {
     expect(screen.queryByTestId('feedback-stars')).toBeNull()
   })
 
+  it('shows a placeholder and keeps the rating/stars for a rating-only item', async () => {
+    mockDetailFetch(
+      detailPayload(
+        makeItem({ body: '', rating: 3, ratingScale: 5, riskFlag: false, riskReason: null }),
+      ),
+    )
+    render(<FeedbackDetail itemId="f1" onBack={() => {}} onChanged={() => {}} />)
+    await screen.findByTestId('feedback-detail')
+
+    expect(screen.getByText('RATING ONLY - NO REVIEW TEXT')).toBeTruthy()
+    expect(screen.getByText('RATING 3/5')).toBeTruthy()
+    const stars = screen.getByRole('img', { name: '3 out of 5 stars' })
+    expect(Array.from(stars.querySelectorAll('[data-star]')).map((slot) => slot.getAttribute('data-star'))).toEqual([
+      'full',
+      'full',
+      'full',
+      'empty',
+      'empty',
+    ])
+  })
+
   it('confirms link suggestions and unlinks existing records', async () => {
     const item = makeItem({
       customerId: 'c1',

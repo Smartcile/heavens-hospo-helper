@@ -71,10 +71,62 @@ describe('parseFeedbackCsv', () => {
     })
   })
 
+  it('keeps a Google rating-only row, labels it and keeps its external-id key', () => {
+    const csv = [
+      'Reviewer Name,Star Rating,Review Text,Review Date,Review URL,Review ID',
+      'Star Only,4,,2026-12-02,https://maps.example/r/2,g-star',
+    ].join('\n')
+    const result = parseFeedbackCsv(csv, { preset: 'GOOGLE' })
+    if ('error' in result) throw new Error(result.error)
+    expect(result.issues).toEqual([])
+    expect(result.rows[0]).toMatchObject({ action: 'CREATE', include: true, issues: [] })
+    expect(result.rows[0].values).toMatchObject({
+      source: 'GOOGLE',
+      preset: 'GOOGLE',
+      authorLabel: 'Star Only',
+      rating: 4,
+      ratingScale: 5,
+      receivedAt: '2026-12-02',
+      externalId: 'g-star',
+      body: '',
+    })
+    expect(feedbackImportRowSummary(result.rows[0].values)).toEqual({
+      title: 'Star Only · 4/5',
+      meta: 'GOOGLE · 2026-12-02 · RATING ONLY - NO REVIEW TEXT',
+    })
+    expect(buildFeedbackImportIdempotencyKey(result.rows[0].values)).toBe('GOOGLE:ext:g-star')
+
+    const existing = feedbackImportRefsToExisting([{ id: 'f-star', idempotencyKey: 'GOOGLE:ext:g-star' }])
+    const reimport = parseRows(csv, 'GOOGLE', existing)
+    expect(reimport[0]).toMatchObject({
+      action: 'SKIP',
+      include: false,
+      match: { status: 'MATCH', targetId: 'f-star' },
+    })
+    expect(reimport[0].issues[0]).toMatchObject({ code: 'DUPLICATE', severity: 'WARNING' })
+
+    const duplicateInFile = parseRows(
+      [
+        'Reviewer Name,Star Rating,Review Text,Review Date',
+        'Star Only,4,,2026-12-02',
+        'Star Only,4,,2026-12-02',
+      ].join('\n'),
+      'GOOGLE',
+    )
+    expect(duplicateInFile[0].action).toBe('CREATE')
+    expect(duplicateInFile[1]).toMatchObject({
+      action: 'SKIP',
+      include: false,
+      match: { status: 'DUPLICATE_IN_FILE' },
+    })
+    expect(duplicateInFile[1].issues[0].code).toBe('DUPLICATE_IN_FILE')
+  })
+
   it('uses the TripAdvisor preset column names', () => {
     const csv = [
       'Reviewer,Bubble Rating,Title,Review Body,Date of Experience,URL',
       'Sue,5,Wonderful,"Beautiful view, friendly service",2026-12-03,https://trip.example/1',
+      'Star,4,,,2026-12-04,https://trip.example/2',
     ].join('\n')
     const result = parseFeedbackCsv(csv, { preset: 'TRIPADVISOR' })
     if ('error' in result) throw new Error(result.error)
@@ -85,6 +137,14 @@ describe('parseFeedbackCsv', () => {
       rating: 5,
       receivedAt: '2026-12-03',
       body: 'Wonderful\nBeautiful view, friendly service',
+    })
+    expect(result.rows[1]).toMatchObject({ action: 'CREATE', issues: [] })
+    expect(result.rows[1].values).toMatchObject({
+      source: 'TRIPADVISOR',
+      authorLabel: 'Star',
+      rating: 4,
+      receivedAt: '2026-12-04',
+      body: '',
     })
   })
 
@@ -223,6 +283,24 @@ describe('parseFeedbackCsv', () => {
       serviceDate: '2026-12-01',
     })
 
+    const ratingOnly = parseFeedbackCsv(
+      [
+        header,
+        'Akarana Eatery,2026-12-01T12:00:00,Star Guest,2026-12-02T09:00:00,,"Likely To Recommend Rating: 5, Food And Drink Rating: 4, Atmosphere Rating: 5, Service Rating: 4, Value For Money Rating: 4",FirstName',
+      ].join('\n'),
+      { preset: 'RESDIARY' },
+    )
+    if ('error' in ratingOnly) throw new Error(ratingOnly.error)
+    expect(ratingOnly.rows[0]).toMatchObject({ action: 'CREATE', issues: [] })
+    expect(ratingOnly.rows[0].values).toMatchObject({
+      authorLabel: 'Star Guest',
+      rating: 4.4,
+      ratingScale: 5,
+      subscores: { 'Food And Drink': 4, Atmosphere: 5, Service: 4, 'Value For Money': 4 },
+      receivedAt: '2026-12-02',
+      body: '',
+    })
+
     const malformed = parseFeedbackCsv(
       [
         header,
@@ -309,21 +387,42 @@ describe('parseFeedbackCsv', () => {
     expect(result.rows[2].values.receivedAt).toBe('2026-12-01')
   })
 
-  it('skips empty review text as an error and warns on an unknown visit date', () => {
+  it('keeps rating-only text rows, skips rows with neither text nor a valid rating, and warns on an unknown visit date', () => {
     const csv = [
       'Author,Rating,Review,Date,Visit Date',
       'Jane,5,,2026-12-01,',
       'Bob,4,Great meal,2026-12-01,not a date',
+      'Nobody,,   ,2026-12-01,',
+      'Invalid,nine,,2026-12-01,',
+      'TooHigh,9,,2026-12-01,',
     ].join('\n')
     const result = parseFeedbackCsv(csv, { preset: 'GENERIC' })
     if ('error' in result) throw new Error(result.error)
 
-    expect(result.rows[0].action).toBe('SKIP')
-    expect(result.rows[0].issues[0]).toMatchObject({ code: 'EMPTY_BODY', severity: 'ERROR' })
+    expect(result.rows[0]).toMatchObject({ action: 'CREATE', include: true, issues: [] })
+    expect(result.rows[0].values).toMatchObject({ authorLabel: 'Jane', rating: 5, body: '', receivedAt: '2026-12-01' })
 
     expect(result.rows[1].action).toBe('CREATE')
     expect(result.rows[1].values.serviceDate).toBeNull()
     expect(result.rows[1].issues[0]).toMatchObject({ code: 'UNKNOWN_SERVICE_DATE', severity: 'WARNING' })
+
+    expect(result.rows[2].action).toBe('SKIP')
+    expect(result.rows[2].include).toBe(false)
+    expect(result.rows[2].issues[0]).toMatchObject({ code: 'EMPTY_BODY', severity: 'ERROR' })
+    expect(result.rows[2].issues[0].message).toContain('NO REVIEW TEXT OR RATING')
+
+    for (const [index, message] of [
+      [3, 'IS NOT NUMERIC'],
+      [4, 'IS OUTSIDE 1-5'],
+    ] as const) {
+      expect(result.rows[index]).toMatchObject({ action: 'SKIP', include: false })
+      expect(result.rows[index].values).toMatchObject({ rating: null, body: '' })
+      expect(result.rows[index].issues).toEqual([
+        expect.objectContaining({ code: 'UNKNOWN_RATING', severity: 'WARNING', field: 'rating' }),
+        expect.objectContaining({ code: 'EMPTY_BODY', severity: 'ERROR', field: 'body' }),
+      ])
+      expect(result.rows[index].issues[0].message).toContain(message)
+    }
   })
 
   it('marks a duplicate row within the same file', () => {
@@ -423,6 +522,19 @@ describe('parseFeedbackCsv', () => {
     expect(noRating.title).toBe('UNKNOWN AUTHOR · NO RATING')
     expect(noRating.meta).toContain('NO DATE')
     expect(noRating.meta).toContain('EMPTY REVIEW')
+    const ratingOnly = feedbackImportRowSummary({
+      ...emptyFeedbackImportValues(),
+      source: 'GOOGLE',
+      authorLabel: 'Star Only',
+      rating: 4,
+      ratingScale: 5,
+      body: '',
+      receivedAt: '2026-12-02',
+    })
+    expect(ratingOnly).toEqual({
+      title: 'Star Only · 4/5',
+      meta: 'GOOGLE · 2026-12-02 · RATING ONLY - NO REVIEW TEXT',
+    })
     expect(feedbackImportWarning(rows[0])).toBeNull()
     const withIssue: ImportRow<FeedbackImportValues> = {
       ...rows[0],
