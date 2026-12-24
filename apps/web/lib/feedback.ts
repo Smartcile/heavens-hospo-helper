@@ -701,6 +701,38 @@ export function formatRating(rating: number | null | undefined, scale: number | 
   return `${Number.isInteger(rating) ? rating : rating.toFixed(1)}/${scale}`
 }
 
+export type FeedbackStarSlot = 'full' | 'half' | 'empty'
+
+export interface FeedbackStarRating {
+  slots: FeedbackStarSlot[]
+  label: string
+}
+
+/**
+ * Map a rating onto a 5-star track. Only the 5- and 10-point scales are shown;
+ * any other scale (or a missing rating/scale) stays numeric-only. Values snap
+ * DOWN to the nearest half star so stars never overstate the score (the exact
+ * numeric still sits beside them), and out-of-range values clamp to 5 slots.
+ */
+export function starRating(
+  rating: number | null | undefined,
+  scale: number | null | undefined,
+): FeedbackStarRating | null {
+  if (rating == null || scale == null) return null
+  if (scale !== 5 && scale !== 10) return null
+  if (!Number.isFinite(rating)) return null
+  const value = Math.max(0, Math.min(1, rating / scale)) * 5
+  const snapped = Math.floor(value * 2 + 1e-9) / 2
+  const slots: FeedbackStarSlot[] = Array.from({ length: 5 }, (_, index) => {
+    const filled = snapped - index
+    if (filled >= 1) return 'full'
+    if (filled >= 0.5) return 'half'
+    return 'empty'
+  })
+  const numeric = Number.isInteger(rating) ? String(rating) : rating.toFixed(1)
+  return { slots, label: `${numeric} out of ${scale} stars` }
+}
+
 // ─── Idempotency key ────────────────────────────────────────────────────────
 
 function fnv1a64(input: string): string {

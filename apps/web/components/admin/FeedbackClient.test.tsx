@@ -134,6 +134,10 @@ describe('FeedbackClient (inbox)', () => {
     expect(within(row).getByText('NEW')).toBeTruthy()
     expect(within(row).getByText('RISK ALLEGATION - NOT CONFIRMED')).toBeTruthy()
     expect(within(row).getByText('1 FOLLOW-UP OPEN')).toBeTruthy()
+    expect(within(row).getByText('5/5')).toBeTruthy()
+    const rowStars = within(row).getByRole('img', { name: '5 out of 5 stars' })
+    expect(rowStars.getAttribute('data-testid')).toBe('feedback-stars')
+    expect(rowStars.querySelectorAll('[data-star="full"]')).toHaveLength(5)
     expect(screen.getByRole('button', { name: '+ ADD FEEDBACK' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'IMPORT CSV' })).toBeTruthy()
 
@@ -158,6 +162,41 @@ describe('FeedbackClient (inbox)', () => {
       const urls = fetchMock.mock.calls.map((call) => String(call[0]))
       expect(urls.some((url) => url.includes('venueId=all'))).toBe(true)
     })
+  })
+
+  it('shows stars beside the numeric rating in the inbox and omits them for NO RATING', async () => {
+    const rated = makeItem({ id: 'f-rated', rating: 4, ratingScale: 5, body: 'Rated review' })
+    const unrated = makeItem({ id: 'f-unrated', rating: null, ratingScale: 5, body: 'Unrated review' })
+    vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/feedback?')) {
+        return json({ ...inboxPayload(rated), items: [rated, unrated], total: 2, returned: 2 })
+      }
+      return json({}, 404)
+    })
+    render(
+      <FeedbackClient
+        venueId="v1"
+        venues={VENUES}
+        today="2026-12-21"
+        role="ADMIN"
+        initialTab="inbox"
+      />,
+    )
+    await screen.findByText('Rated review')
+    const ratedRow = screen.getByTestId('feedback-row-f-rated')
+    expect(within(ratedRow).getByText('4/5')).toBeTruthy()
+    const stars = within(ratedRow).getByRole('img', { name: '4 out of 5 stars' })
+    expect(Array.from(stars.querySelectorAll('[data-star]')).map((slot) => slot.getAttribute('data-star'))).toEqual([
+      'full',
+      'full',
+      'full',
+      'full',
+      'empty',
+    ])
+    const unratedRow = screen.getByTestId('feedback-row-f-unrated')
+    expect(within(unratedRow).getByText('NO RATING')).toBeTruthy()
+    expect(within(unratedRow).queryByRole('img')).toBeNull()
   })
 
   it('offers scale-aware rating filter options and sends rating plus scale', async () => {

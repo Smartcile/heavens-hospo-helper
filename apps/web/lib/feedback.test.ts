@@ -23,6 +23,7 @@ import {
   parseFeedbackRatingsCell,
   parseFeedbackSubscores,
   ratingRatio,
+  starRating,
   summariseFeedbackCounts,
   summariseFollowUps,
 } from '@/lib/feedback'
@@ -343,6 +344,47 @@ describe('feedback ratings', () => {
     expect(ratingRatio(4, 5)).toBe(0.8)
     expect(ratingRatio(null, 5)).toBeNull()
     expect(ratingRatio(4, 0)).toBeNull()
+  })
+
+  it('maps 5- and 10-point ratings to a 5-star track without overstating', () => {
+    expect(starRating(5, 5)).toEqual({
+      slots: ['full', 'full', 'full', 'full', 'full'],
+      label: '5 out of 5 stars',
+    })
+    expect(starRating(4, 5)).toEqual({
+      slots: ['full', 'full', 'full', 'full', 'empty'],
+      label: '4 out of 5 stars',
+    })
+    expect(starRating(4.5, 5)?.slots).toEqual(['full', 'full', 'full', 'full', 'half'])
+    expect(starRating(4.8, 5)).toEqual({
+      slots: ['full', 'full', 'full', 'full', 'half'],
+      label: '4.8 out of 5 stars',
+    })
+    expect(starRating(0, 5)?.slots).toEqual(['empty', 'empty', 'empty', 'empty', 'empty'])
+    expect(starRating(-1, 5)?.slots).toEqual(['empty', 'empty', 'empty', 'empty', 'empty'])
+    expect(starRating(6, 5)?.slots).toEqual(['full', 'full', 'full', 'full', 'full'])
+
+    expect(starRating(10, 10)).toEqual({
+      slots: ['full', 'full', 'full', 'full', 'full'],
+      label: '10 out of 10 stars',
+    })
+    expect(starRating(8, 10)?.slots).toEqual(['full', 'full', 'full', 'full', 'empty'])
+    expect(starRating(8.5, 10)?.slots).toEqual(['full', 'full', 'full', 'full', 'empty'])
+    expect(starRating(9, 10)?.slots).toEqual(['full', 'full', 'full', 'full', 'half'])
+    expect(starRating(1, 10)).toEqual({
+      slots: ['half', 'empty', 'empty', 'empty', 'empty'],
+      label: '1 out of 10 stars',
+    })
+  })
+
+  it('returns no star track for missing or unsupported rating scales', () => {
+    expect(starRating(null, 5)).toBeNull()
+    expect(starRating(undefined, 5)).toBeNull()
+    expect(starRating(4, null)).toBeNull()
+    expect(starRating(4, undefined)).toBeNull()
+    expect(starRating(3, 3)).toBeNull()
+    expect(starRating(80, 100)).toBeNull()
+    expect(starRating(Number.NaN, 5)).toBeNull()
   })
 })
 

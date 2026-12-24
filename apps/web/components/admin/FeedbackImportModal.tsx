@@ -15,6 +15,7 @@ import {
   type FeedbackCsvPreset,
   type FeedbackImportValues,
 } from '@/lib/feedback-sources'
+import { FeedbackStars } from '@/components/admin/FeedbackStars'
 
 const MAX_CSV_FILE_BYTES = 2 * 1024 * 1024
 
@@ -306,6 +307,7 @@ export function FeedbackImportModal({
                         onChange={(event) => setRows((prev) => setRowInclude(prev, row.id, event.target.checked))}
                       />
                       <span className="font-mono text-xs uppercase text-white">{summaryLine.title}</span>
+                      <FeedbackStars rating={row.values.rating} ratingScale={row.values.ratingScale} />
                       <span
                         className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${
                           skipped ? 'border-grey-mid text-grey-light' : 'border-success text-success'

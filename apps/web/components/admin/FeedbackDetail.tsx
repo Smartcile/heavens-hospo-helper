@@ -19,6 +19,7 @@ import {
   type LinkSuggestion,
 } from '@/lib/feedback-links'
 import { ReviewRequestModal } from '@/components/admin/ReviewRequestModal'
+import { FeedbackStars } from '@/components/admin/FeedbackStars'
 
 interface DetailResponse {
   item: FeedbackItemView
@@ -280,7 +281,10 @@ export function FeedbackDetail({
           {item.authorLabel || 'UNKNOWN AUTHOR'}
         </h2>
         <div className="flex flex-wrap gap-3 font-mono text-2xs uppercase text-grey-light">
-          <span>RATING {formatRating(item.rating, item.ratingScale)}</span>
+          <span className="inline-flex items-center gap-1">
+            RATING {formatRating(item.rating, item.ratingScale)}
+            <FeedbackStars rating={item.rating} ratingScale={item.ratingScale} />
+          </span>
           <span>RECEIVED {item.receivedDay ?? 'UNKNOWN DATE'}</span>
           {item.serviceDate && <span>SERVICE {item.serviceDate}</span>}
           {item.assigneeName && <span>ASSIGNEE {item.assigneeName}</span>}

@@ -207,6 +207,32 @@ describe('FeedbackDetail', () => {
     expect(screen.getByText('CUSTOMER · Jane Smith · MATCHED BY EMAIL (HIGH)')).toBeTruthy()
   })
 
+  it('shows stars beside the numeric rating in the detail metadata', async () => {
+    mockDetailFetch()
+    render(<FeedbackDetail itemId="f1" onBack={() => {}} onChanged={() => {}} />)
+    await screen.findByTestId('feedback-detail')
+
+    expect(screen.getByText('RATING 1/5')).toBeTruthy()
+    const stars = screen.getByRole('img', { name: '1 out of 5 stars' })
+    expect(stars.getAttribute('data-testid')).toBe('feedback-stars')
+    expect(Array.from(stars.querySelectorAll('[data-star]')).map((slot) => slot.getAttribute('data-star'))).toEqual([
+      'full',
+      'empty',
+      'empty',
+      'empty',
+      'empty',
+    ])
+  })
+
+  it('omits stars in the detail metadata when the item has no rating', async () => {
+    mockDetailFetch(detailPayload(makeItem({ rating: null, ratingScale: null })))
+    render(<FeedbackDetail itemId="f1" onBack={() => {}} onChanged={() => {}} />)
+    await screen.findByTestId('feedback-detail')
+
+    expect(screen.getByText('RATING NO RATING')).toBeTruthy()
+    expect(screen.queryByTestId('feedback-stars')).toBeNull()
+  })
+
   it('confirms link suggestions and unlinks existing records', async () => {
     const item = makeItem({
       customerId: 'c1',
