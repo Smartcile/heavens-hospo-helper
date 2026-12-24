@@ -20,6 +20,7 @@ import { FEEDBACK_THEMES } from '@/lib/feedback-themes'
 import { FeedbackCaptureModal, type FeedbackVenueOption } from '@/components/admin/FeedbackCaptureModal'
 import { FeedbackDetail } from '@/components/admin/FeedbackDetail'
 import { FeedbackImportModal } from '@/components/admin/FeedbackImportModal'
+import { FeedbackStars } from '@/components/admin/FeedbackStars'
 import { FeedbackReportsPanel } from '@/components/admin/FeedbackReportsPanel'
 import { FeedbackConnectorsPanel } from '@/components/admin/FeedbackConnectorsPanel'
 import { ReviewRequestsPanel } from '@/components/admin/ReviewRequestsPanel'
@@ -487,7 +488,10 @@ export function FeedbackClient({
                             RISK ALLEGATION - NOT CONFIRMED
                           </span>
                         )}
-                        <span className="text-grey-light">{formatRating(item.rating, item.ratingScale)}</span>
+                        <span className="inline-flex items-center gap-1 text-grey-light">
+                          <FeedbackStars rating={item.rating} ratingScale={item.ratingScale} />
+                          {formatRating(item.rating, item.ratingScale)}
+                        </span>
                         <span className="text-grey-light">{item.receivedDay ?? 'NO DATE'}</span>
                         {linkedCount > 0 && <span className="text-info">LINKED</span>}
                         {item.openFollowUps.length > 0 && (

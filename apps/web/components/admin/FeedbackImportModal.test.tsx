@@ -56,6 +56,11 @@ describe('FeedbackImportModal', () => {
 
     expect(await screen.findByText('Jane Doe · 5/5')).toBeTruthy()
     expect(screen.getByText('Bob · NO RATING')).toBeTruthy()
+    const starTracks = screen.getAllByTestId('feedback-stars')
+    expect(starTracks).toHaveLength(2)
+    const janeStars = screen.getByRole('img', { name: '5 out of 5 stars' })
+    expect(janeStars.querySelectorAll('[data-star="full"]')).toHaveLength(5)
+    expect(screen.getByRole('img', { name: '4 out of 5 stars' })).toBeTruthy()
     expect(screen.getAllByText(/IS NOT NUMERIC - LEFT BLANK/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/REVIEW DATE IS MISSING - ROW SKIPPED/).length).toBeGreaterThan(0)
     const checkboxes = screen.getAllByRole('checkbox') as HTMLInputElement[]
@@ -133,6 +138,14 @@ describe('FeedbackImportModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'PREVIEW' }))
 
     expect(await screen.findByText('Jane Doe · 4.8/5')).toBeTruthy()
+    const resdiaryStars = screen.getByRole('img', { name: '4.8 out of 5 stars' })
+    expect(Array.from(resdiaryStars.querySelectorAll('[data-star]')).map((slot) => slot.getAttribute('data-star'))).toEqual([
+      'full',
+      'full',
+      'full',
+      'full',
+      'half',
+    ])
     const chips = screen.getByTestId('feedback-import-subscores-feedback-1')
     expect(chips.textContent).toContain('Food And Drink: 5')
     expect(chips.textContent).toContain('Atmosphere: 5')
