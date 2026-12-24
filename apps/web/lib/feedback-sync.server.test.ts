@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   prisma: {
@@ -24,6 +24,13 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 vi.mock('@/lib/sync-log', () => ({ logSync: mocks.logSync }))
 
+import {
+  GOOGLE_BUSINESS_SCOPE,
+  GOOGLE_OAUTH_TOKEN_URL,
+  GOOGLE_REVIEWS_MAX_PAGES,
+  GOOGLE_REVIEWS_PAGE_SIZE,
+} from '@/lib/feedback-google-api'
+import { decryptSecret, encryptSecret } from '@/lib/secret-encryption.server'
 import { runFeedbackSyncAll, syncFeedbackConnector } from './feedback-sync.server'
 import {
   DISHCULT_CHALLENGE_FIXTURE,
@@ -578,5 +585,681 @@ describe('runFeedbackSyncAll', () => {
     const results = await runFeedbackSyncAll({ now: NOW })
     expect(results).toEqual([])
     expect(mocks.prisma.feedbackConnector.findMany).not.toHaveBeenCalled()
+  })
+})
+
+// ─── Google Business Profile API path (#617) ────────────────────────────────
+
+const API_ENV_KEYS = [
+  'NEXTAUTH_SECRET',
+  'GOOGLE_OAUTH_CLIENT_ID',
+  'GOOGLE_OAUTH_CLIENT_SECRET',
+  'GOOGLE_OAUTH_REDIRECT_URI',
+  'APP_URL',
+  'GOOGLE_REVIEWS_DAILY_REQUEST_LIMIT',
+  'GOOGLE_REVIEWS_MONTHLY_REQUEST_LIMIT',
+] as const
+
+function googleReview(id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    reviewId: id,
+    reviewer: { displayName: `Reviewer ${id}` },
+    starRating: 'FIVE',
+    comment: `Comment ${id}`,
+    createTime: '2026-12-10T01:00:00Z',
+    ...overrides,
+  }
+}
+
+function googleApiJson(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
+describe('syncFeedbackConnector — Google Business Profile API path (#617)', () => {
+  const savedEnv: Record<string, string | undefined> = {}
+  const apiRow = (overrides: Record<string, unknown> = {}) => ({
+    ...DISHCULT_CONNECTOR,
+    id: 'c2',
+    venueId: 'v1',
+    source: 'GOOGLE',
+    config: null,
+    googleApiEnabled: true,
+    googleAccountId: '123',
+    googleLocationId: '456',
+    googleLocationName: 'Akarana Eatery',
+    googleAccessToken: encryptSecret('access-1'),
+    googleRefreshToken: encryptSecret('refresh-1'),
+    googleTokenExpiresAt: new Date('2026-12-21T23:00:00.000Z'),
+    googleConnectedAt: new Date('2026-12-01T00:00:00.000Z'),
+    googleSyncFromDate: null as Date | null,
+    googleRequestDayKey: null as string | null,
+    googleRequestDayCount: 0,
+    googleRequestMonthKey: null as string | null,
+    googleRequestMonthCount: 0,
+    ...overrides,
+  })
+
+  beforeEach(() => {
+    for (const key of API_ENV_KEYS) savedEnv[key] = process.env[key]
+    process.env.NEXTAUTH_SECRET = 'sync-google-api-test-secret'
+    process.env.GOOGLE_OAUTH_CLIENT_ID = 'client-id'
+    process.env.GOOGLE_OAUTH_CLIENT_SECRET = 'client-secret'
+    process.env.APP_URL = 'https://hospo.example'
+    delete process.env.GOOGLE_OAUTH_REDIRECT_URI
+    delete process.env.GOOGLE_REVIEWS_DAILY_REQUEST_LIMIT
+    delete process.env.GOOGLE_REVIEWS_MONTHLY_REQUEST_LIMIT
+  })
+
+  afterEach(() => {
+    for (const key of API_ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key]
+      else process.env[key] = savedEnv[key]
+    }
+  })
+
+  it('creates rating-only reviews with body "" and skips only no-rating/no-comment reviews', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(apiRow())
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      googleApiJson({
+        reviews: [
+          {
+            reviewId: 'rev-star',
+            reviewer: { displayName: 'Star Only' },
+            starRating: 'FIVE',
+            createTime: '2026-12-10T01:00:00Z',
+          },
+          {
+            reviewId: 'rev-empty',
+            comment: '',
+            createTime: '2026-12-10T01:00:00Z',
+          },
+          {
+            reviewId: 'rev-text',
+            comment: 'Text without stars',
+            createTime: '2026-12-11T01:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    const result = await syncFeedbackConnector({ connectorId: 'c2', now: NOW, fetchImpl })
+
+    expect(result).toMatchObject({
+      status: 'SUCCESS',
+      fetched: 2,
+      created: 2,
+      skipped: 0,
+      warnings: 1,
+    })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    const url = new URL(String(fetchImpl.mock.calls[0][0]))
+    expect(url.origin + url.pathname).toBe(
+      'https://mybusiness.googleapis.com/v4/accounts/123/locations/456/reviews',
+    )
+    expect(url.searchParams.get('pageSize')).toBe(String(GOOGLE_REVIEWS_PAGE_SIZE))
+    expect(url.searchParams.get('orderBy')).toBe('updateTime desc')
+    expect((fetchImpl.mock.calls[0][1] as RequestInit).headers).toMatchObject({
+      Authorization: 'Bearer access-1',
+    })
+
+    expect(mocks.prisma.feedbackItem.create).toHaveBeenCalledTimes(2)
+    const starData = mocks.prisma.feedbackItem.create.mock.calls[0][0].data as Record<string, unknown>
+    expect(starData).toMatchObject({
+      venueId: 'v1',
+      source: 'GOOGLE',
+      externalId: 'rev-star',
+      idempotencyKey: 'GOOGLE:ext:rev-star',
+      authorLabel: 'Star Only',
+      rating: 5,
+      ratingScale: 5,
+      body: '',
+      receivedAt: new Date('2026-12-10T00:00:00.000Z'),
+      status: 'NEW',
+      riskFlag: false,
+    })
+    expect(starData.payload).toMatchObject({
+      source: 'GOOGLE_BUSINESS_PROFILE_API',
+      externalId: 'rev-star',
+      starRating: 'FIVE',
+    })
+    const textData = mocks.prisma.feedbackItem.create.mock.calls[1][0].data as Record<string, unknown>
+    expect(textData).toMatchObject({
+      externalId: 'rev-text',
+      idempotencyKey: 'GOOGLE:ext:rev-text',
+      rating: null,
+      body: 'Text without stars',
+    })
+    expect(mocks.prisma.feedbackItem.create.mock.calls[0][0].data.history).toEqual([
+      expect.objectContaining({ type: 'IMPORTED', note: 'AUTO-IMPORTED FROM GOOGLE SYNC' }),
+    ])
+    expect(mocks.logSync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'SUCCESS',
+        detail: expect.objectContaining({ fetched: 2, created: 2, skipped: 0, warnings: 1 }),
+      }),
+    )
+  })
+
+  it('stops after one page when it reaches a known stored review id and never overwrites it', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(apiRow())
+    mocks.prisma.feedbackItem.findMany.mockResolvedValue([
+      { idempotencyKey: 'GOOGLE:ext:rev-known' },
+    ])
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      googleApiJson({
+        reviews: [googleReview('rev-new'), googleReview('rev-known')],
+        nextPageToken: 'page-2',
+      }),
+    )
+
+    const result = await syncFeedbackConnector({ connectorId: 'c2', now: NOW, fetchImpl })
+
+    expect(result).toMatchObject({
+      status: 'SUCCESS',
+      fetched: 2,
+      created: 1,
+      skipped: 1,
+      warnings: 0,
+    })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(String(fetchImpl.mock.calls[0][0])).not.toContain('pageToken=')
+    expect(mocks.prisma.feedbackItem.create).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.feedbackItem.create.mock.calls[0][0].data.idempotencyKey).toBe(
+      'GOOGLE:ext:rev-new',
+    )
+    expect(mocks.prisma.feedbackItem.update).not.toHaveBeenCalled()
+    expect(mocks.prisma.feedbackItem.delete).not.toHaveBeenCalled()
+  })
+
+  it('pages newest-first while new reviews appear, then stops when the next page reaches a known id', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(apiRow())
+    mocks.prisma.feedbackItem.findMany.mockResolvedValue([
+      { idempotencyKey: 'GOOGLE:ext:rev-known' },
+    ])
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        googleApiJson({
+          reviews: [googleReview('rev-1'), googleReview('rev-2')],
+          nextPageToken: 'page-2',
+        }),
+      )
+      .mockResolvedValueOnce(
+        googleApiJson({
+          reviews: [googleReview('rev-3'), googleReview('rev-known')],
+          nextPageToken: 'page-3',
+        }),
+      )
+    const sleep = vi.fn(async () => {})
+
+    const result = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      fetchImpl,
+      sleep,
+    })
+
+    expect(result).toMatchObject({
+      status: 'SUCCESS',
+      fetched: 4,
+      created: 3,
+      skipped: 1,
+      warnings: 0,
+    })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    expect(new URL(String(fetchImpl.mock.calls[1][0])).searchParams.get('pageToken')).toBe('page-2')
+    expect(sleep).toHaveBeenCalledTimes(1)
+    expect(sleep).toHaveBeenCalledWith(1000)
+  })
+
+  it('stops at the bounded page cap and reports a warning', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(apiRow())
+    let page = 0
+    const fetchImpl = vi.fn(async () => {
+      page += 1
+      return googleApiJson({
+        reviews: [googleReview(`rev-page-${page}`)],
+        nextPageToken: `page-${page + 1}`,
+      })
+    })
+    const sleep = vi.fn(async () => {})
+
+    const result = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      fetchImpl,
+      sleep,
+    })
+
+    expect(result.status).toBe('SUCCESS')
+    expect(result.fetched).toBe(GOOGLE_REVIEWS_MAX_PAGES)
+    expect(result.created).toBe(GOOGLE_REVIEWS_MAX_PAGES)
+    expect(result.warnings).toBe(1)
+    expect(fetchImpl).toHaveBeenCalledTimes(GOOGLE_REVIEWS_MAX_PAGES)
+    expect(sleep).toHaveBeenCalledTimes(GOOGLE_REVIEWS_MAX_PAGES - 1)
+    const logArg = mocks.logSync.mock.calls[0][0] as { detail: { warnings: number } }
+    expect(logArg.detail.warnings).toBe(1)
+  })
+
+  it('stops below googleSyncFromDate and skips older reviews on the same page', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(
+      apiRow({ googleSyncFromDate: new Date('2026-12-05T00:00:00.000Z') }),
+    )
+    const fetchImpl = vi.fn(async () =>
+      googleApiJson({
+        reviews: [
+          googleReview('rev-newer', { createTime: '2026-12-10T01:00:00Z' }),
+          googleReview('rev-old', { createTime: '2026-12-01T01:00:00Z' }),
+        ],
+        nextPageToken: 'page-2',
+      }),
+    )
+
+    const result = await syncFeedbackConnector({ connectorId: 'c2', now: NOW, fetchImpl })
+
+    expect(result).toMatchObject({
+      status: 'SUCCESS',
+      fetched: 2,
+      created: 1,
+      skipped: 1,
+      warnings: 1,
+    })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.feedbackItem.create).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.feedbackItem.create.mock.calls[0][0].data.externalId).toBe('rev-newer')
+  })
+
+  it('uses one reviews request on a quiet day and refreshes an expired token first', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(apiRow())
+    mocks.prisma.feedbackItem.findMany.mockResolvedValue([
+      { idempotencyKey: 'GOOGLE:ext:rev-known' },
+    ])
+    const quietFetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      googleApiJson({ reviews: [googleReview('rev-known')] }),
+    )
+    const quiet = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      fetchImpl: quietFetch,
+    })
+    expect(quiet).toMatchObject({ status: 'SUCCESS', fetched: 1, created: 0, skipped: 1 })
+    expect(quietFetch).toHaveBeenCalledTimes(1)
+    expect(String(quietFetch.mock.calls[0][0])).toContain('/reviews?')
+
+    vi.clearAllMocks()
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(
+      apiRow({
+        googleAccessToken: encryptSecret('old-access'),
+        googleTokenExpiresAt: new Date('2026-12-20T00:00:00.000Z'),
+      }),
+    )
+    mocks.prisma.feedbackItem.findMany.mockResolvedValue([
+      { idempotencyKey: 'GOOGLE:ext:rev-known' },
+    ])
+    mocks.prisma.feedbackConnector.updateMany.mockResolvedValue({ count: 1 })
+    mocks.prisma.feedbackItem.create.mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({
+        id: `f-${String(data.idempotencyKey)}`,
+        ...data,
+      }),
+    )
+    mocks.logSync.mockResolvedValue(undefined)
+    const refreshFetch = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input)
+      if (url === GOOGLE_OAUTH_TOKEN_URL) {
+        return googleApiJson({
+          access_token: 'new-access',
+          expires_in: 3600,
+          scope: GOOGLE_BUSINESS_SCOPE,
+        })
+      }
+      return googleApiJson({ reviews: [googleReview('rev-known')] })
+    })
+    const refreshed = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      fetchImpl: refreshFetch,
+      sleep: vi.fn(async () => {}),
+    })
+    expect(refreshed).toMatchObject({ status: 'SUCCESS', fetched: 1, created: 0, skipped: 1 })
+    expect(refreshFetch).toHaveBeenCalledTimes(2)
+    expect(String(refreshFetch.mock.calls[0][0])).toBe(GOOGLE_OAUTH_TOKEN_URL)
+    expect((refreshFetch.mock.calls[1][1] as RequestInit).headers).toMatchObject({
+      Authorization: 'Bearer new-access',
+    })
+    const tokenUpdate = mocks.prisma.feedbackConnector.update.mock.calls
+      .map((call) => call[0].data as Record<string, unknown>)
+      .find((data) => typeof data.googleAccessToken === 'string')
+    expect(tokenUpdate?.googleAccessToken).toMatch(/^v1:/)
+    expect(decryptSecret(String(tokenUpdate?.googleAccessToken))).toBe('new-access')
+    expect(JSON.stringify(mocks.logSync.mock.calls)).not.toContain('new-access')
+    expect(JSON.stringify(mocks.logSync.mock.calls)).not.toContain('old-access')
+  })
+
+  it('caps API-created rows at 100 per run with a warning', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(apiRow())
+    const reviews = Array.from({ length: 105 }, (_, index) => googleReview(`rev-${index}`))
+    const fetchImpl = vi.fn(async () => googleApiJson({ reviews }))
+
+    const result = await syncFeedbackConnector({ connectorId: 'c2', now: NOW, fetchImpl })
+
+    expect(result.status).toBe('SUCCESS')
+    expect(result.fetched).toBe(105)
+    expect(result.created).toBe(100)
+    expect(result.warnings).toBe(1)
+    expect(mocks.prisma.feedbackItem.create).toHaveBeenCalledTimes(100)
+  })
+
+  it('maps API errors to clear AUTH/API/HTTP failures and backoff', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(apiRow())
+    const forbidden = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      fetchImpl: vi.fn(async () => new Response('denied', { status: 403 })),
+    })
+    expect(forbidden).toMatchObject({
+      status: 'ERROR',
+      errorCode: 'API',
+      fetched: 0,
+      created: 0,
+      consecutiveFailures: 1,
+    })
+    expect(forbidden.error).toBe('API ACCESS DENIED - CHECK BASIC API ACCESS APPROVAL')
+    expect(mocks.logSync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'ERROR',
+        detail: expect.objectContaining({ errorCode: 'API', fetched: 0, created: 0 }),
+      }),
+    )
+
+    vi.clearAllMocks()
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(apiRow())
+    mocks.prisma.feedbackConnector.updateMany.mockResolvedValue({ count: 1 })
+    mocks.logSync.mockResolvedValue(undefined)
+    const notFound = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      fetchImpl: vi.fn(async () => new Response('missing', { status: 404 })),
+    })
+    expect(notFound).toMatchObject({ status: 'ERROR', errorCode: 'API' })
+    expect(notFound.error).toBe('LOCATION NOT FOUND - REMAP')
+
+    vi.clearAllMocks()
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(apiRow())
+    mocks.prisma.feedbackConnector.updateMany.mockResolvedValue({ count: 1 })
+    mocks.logSync.mockResolvedValue(undefined)
+    const limited = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      fetchImpl: vi.fn(
+        async () => new Response('slow', { status: 429, headers: { 'retry-after': '7200' } }),
+      ),
+    })
+    expect(limited).toMatchObject({
+      status: 'ERROR',
+      errorCode: 'HTTP',
+      nextAttemptAt: '2026-12-21T22:00:00.000Z',
+    })
+    expect(limited.error).toContain('HTTP 429')
+  })
+
+  it('refreshes once on a 401 and retries the reviews request', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(apiRow())
+    let reviewsCalls = 0
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === GOOGLE_OAUTH_TOKEN_URL) {
+        return googleApiJson({
+          access_token: 'refreshed-access',
+          expires_in: 3600,
+          scope: GOOGLE_BUSINESS_SCOPE,
+        })
+      }
+      reviewsCalls += 1
+      if (reviewsCalls === 1) return new Response('unauthorised', { status: 401 })
+      expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer refreshed-access')
+      return googleApiJson({ reviews: [googleReview('rev-401')] })
+    })
+    const sleep = vi.fn(async () => {})
+
+    const result = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      fetchImpl,
+      sleep,
+    })
+
+    expect(result).toMatchObject({ status: 'SUCCESS', fetched: 1, created: 1 })
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+    expect(String(fetchImpl.mock.calls[1][0])).toBe(GOOGLE_OAUTH_TOKEN_URL)
+    expect(sleep).toHaveBeenCalledTimes(2)
+  })
+
+  it('records NEEDS RECONNECT for a refresh invalid_grant and never logs tokens', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(
+      apiRow({
+        googleAccessToken: encryptSecret('old-access'),
+        googleRefreshToken: encryptSecret('refresh-secret-xyz'),
+        googleTokenExpiresAt: new Date('2026-12-20T00:00:00.000Z'),
+      }),
+    )
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      googleApiJson({ error: 'invalid_grant', error_description: 'revoked refresh-secret-xyz' }, 400),
+    )
+
+    const result = await syncFeedbackConnector({ connectorId: 'c2', now: NOW, fetchImpl })
+
+    expect(result).toMatchObject({
+      status: 'ERROR',
+      errorCode: 'AUTH',
+      fetched: 0,
+      created: 0,
+      consecutiveFailures: 1,
+      nextAttemptAt: '2026-12-21T21:00:00.000Z',
+    })
+    expect(result.error).toContain('NOT AUTHORISED - RECONNECT GOOGLE')
+    expect(result.error).toContain('invalid_grant')
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(String(fetchImpl.mock.calls[0][0])).toBe(GOOGLE_OAUTH_TOKEN_URL)
+    expect(mocks.prisma.feedbackItem.create).not.toHaveBeenCalled()
+    const update = mocks.prisma.feedbackConnector.update.mock.calls[0][0].data
+    expect(update).toMatchObject({ lastStatus: 'ERROR', consecutiveFailures: 1 })
+    expect(update.lastError).toContain('NOT AUTHORISED - RECONNECT GOOGLE')
+    expect(JSON.stringify(result)).not.toContain('refresh-secret-xyz')
+    expect(JSON.stringify(result)).not.toContain('old-access')
+    expect(JSON.stringify(mocks.logSync.mock.calls)).not.toContain('refresh-secret-xyz')
+  })
+
+  it('treats an undecryptable API token as NEEDS RECONNECT without scraping the public page', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(
+      apiRow({
+        config: { url: GOOGLE_PAGE_URL },
+        googleAccessToken: 'garbage-access',
+        googleRefreshToken: 'garbage-refresh',
+      }),
+    )
+    const fetchImpl = vi.fn()
+
+    const result = await syncFeedbackConnector({ connectorId: 'c2', now: NOW, fetchImpl })
+
+    expect(result).toMatchObject({
+      status: 'ERROR',
+      errorCode: 'AUTH',
+      error: 'NOT AUTHORISED - RECONNECT GOOGLE',
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('hard-blocks at the daily cap with zero HTTP calls even with force=true', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(
+      apiRow({
+        googleRequestDayKey: '2026-12-21',
+        googleRequestDayCount: 100,
+        googleRequestMonthKey: '2026-12',
+        googleRequestMonthCount: 5,
+      }),
+    )
+    const fetchImpl = vi.fn()
+
+    const result = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      force: true,
+      fetchImpl,
+    })
+
+    expect(result).toMatchObject({
+      status: 'ERROR',
+      errorCode: 'BUDGET',
+      fetched: 0,
+      created: 0,
+      skipped: 0,
+      warnings: 0,
+      nextAttemptAt: '2026-12-22T00:00:00.000Z',
+      consecutiveFailures: 1,
+    })
+    expect(result.error).toBe('REQUEST LIMIT REACHED - DAILY GOOGLE API BUDGET (100/100)')
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(mocks.prisma.feedbackItem.create).not.toHaveBeenCalled()
+    const update = mocks.prisma.feedbackConnector.update.mock.calls.find(
+      (call) => (call[0].data as Record<string, unknown>).lastStatus === 'ERROR',
+    )![0].data
+    expect(update).toMatchObject({
+      lastStatus: 'ERROR',
+      lastError: 'REQUEST LIMIT REACHED - DAILY GOOGLE API BUDGET (100/100)',
+      lastResult: { fetched: 0, created: 0, skipped: 0, warnings: 0 },
+      consecutiveFailures: 1,
+      nextAttemptAt: new Date('2026-12-22T00:00:00.000Z'),
+    })
+    expect(mocks.logSync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'ERROR',
+        externalId: 'GOOGLE',
+        detail: expect.objectContaining({
+          errorCode: 'BUDGET',
+          scope: 'DAILY',
+          window: '2026-12-21',
+          used: 100,
+          limit: 100,
+          fetched: 0,
+          created: 0,
+          skipped: 0,
+          warnings: 0,
+        }),
+      }),
+    )
+  })
+
+  it('hard-blocks at the monthly cap with next-month rollover and zero HTTP calls', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(
+      apiRow({
+        googleRequestDayKey: '2026-12-21',
+        googleRequestDayCount: 10,
+        googleRequestMonthKey: '2026-12',
+        googleRequestMonthCount: 1000,
+      }),
+    )
+    const fetchImpl = vi.fn()
+
+    const result = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      force: true,
+      fetchImpl,
+    })
+
+    expect(result).toMatchObject({
+      status: 'ERROR',
+      errorCode: 'BUDGET',
+      error: 'REQUEST LIMIT REACHED - MONTHLY GOOGLE API BUDGET (1000/1000)',
+      nextAttemptAt: '2027-01-01T00:00:00.000Z',
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(mocks.logSync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detail: expect.objectContaining({
+          errorCode: 'BUDGET',
+          scope: 'MONTHLY',
+          window: '2026-12',
+          used: 1000,
+          limit: 1000,
+        }),
+      }),
+    )
+  })
+
+  it('blocks a required token refresh at the budget with zero HTTP calls', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(
+      apiRow({
+        googleAccessToken: encryptSecret('old-access'),
+        googleTokenExpiresAt: new Date('2026-12-20T00:00:00.000Z'),
+        googleRequestDayKey: '2026-12-21',
+        googleRequestDayCount: 100,
+        googleRequestMonthKey: '2026-12',
+        googleRequestMonthCount: 5,
+      }),
+    )
+    const fetchImpl = vi.fn()
+
+    const result = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      force: true,
+      fetchImpl,
+    })
+
+    expect(result).toMatchObject({
+      status: 'ERROR',
+      errorCode: 'BUDGET',
+      error: 'REQUEST LIMIT REACHED - DAILY GOOGLE API BUDGET (100/100)',
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('keeps the public Maps page path when the API is disabled or incomplete', async () => {
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(
+      apiRow({ googleApiEnabled: false, config: { url: GOOGLE_PAGE_URL } }),
+    )
+    const disabledFetch = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(GOOGLE_HTML_FIXTURE, { status: 200 }),
+    )
+    const disabled = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      fetchImpl: disabledFetch,
+    })
+    expect(disabled.status).toBe('SUCCESS')
+    expect(disabled.created).toBe(2)
+    expect(String(disabledFetch.mock.calls[0][0])).toBe(GOOGLE_PAGE_URL)
+    expect(disabledFetch).toHaveBeenCalledTimes(1)
+
+    vi.clearAllMocks()
+    mocks.prisma.feedbackConnector.findUnique.mockResolvedValue(
+      apiRow({ googleLocationId: null, config: { url: GOOGLE_PAGE_URL } }),
+    )
+    mocks.prisma.feedbackConnector.updateMany.mockResolvedValue({ count: 1 })
+    mocks.prisma.feedbackItem.findMany.mockResolvedValue([])
+    mocks.prisma.feedbackItem.create.mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({
+        id: `f-${String(data.idempotencyKey)}`,
+        ...data,
+      }),
+    )
+    mocks.logSync.mockResolvedValue(undefined)
+    const incompleteFetch = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(GOOGLE_HTML_FIXTURE, { status: 200 }),
+    )
+    const incomplete = await syncFeedbackConnector({
+      connectorId: 'c2',
+      now: NOW,
+      fetchImpl: incompleteFetch,
+    })
+    expect(incomplete.status).toBe('SUCCESS')
+    expect(String(incompleteFetch.mock.calls[0][0])).toBe(GOOGLE_PAGE_URL)
   })
 })

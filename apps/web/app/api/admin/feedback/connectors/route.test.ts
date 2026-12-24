@@ -281,4 +281,126 @@ describe('PUT /api/admin/feedback/connectors', () => {
     expect(unchanged.lastResult).toBeUndefined()
     expect(unchanged.isEnabled).toBe(false)
   })
+
+  it('preserves Google connection fields when saving the public URL / enabled flag', async () => {
+    prisma.feedbackConnector.findUnique.mockResolvedValue({
+      ...CONNECTOR_ROW,
+      source: 'GOOGLE',
+      config: { url: 'https://www.google.com/maps/place/Akarana' },
+      googleApiEnabled: true,
+      googleAccountId: '101',
+      googleLocationId: '456',
+      googleLocationName: 'Akarana Eatery',
+      googleConnectedAt: new Date('2026-12-01T00:00:00.000Z'),
+      googleAccessToken: 'v1:secret-access',
+      googleRefreshToken: 'v1:secret-refresh',
+    })
+    const res = await PUT(
+      putReq({
+        venueId: 'v1',
+        source: 'GOOGLE',
+        url: 'https://www.google.com/maps/place/Akarana',
+        isEnabled: true,
+      }),
+    )
+    expect(res.status).toBe(200)
+    const update = prisma.feedbackConnector.upsert.mock.calls[0][0].update as Record<string, unknown>
+    expect(Object.keys(update).filter((key) => key.startsWith('google'))).toEqual([])
+    expect(update).toMatchObject({
+      config: { url: 'https://www.google.com/maps/place/Akarana' },
+      isEnabled: true,
+    })
+    const body = await res.json()
+    expect(JSON.stringify(body)).not.toContain('secret-access')
+    expect(JSON.stringify(body)).not.toContain('secret-refresh')
+  })
+
+  it('allows enabling a GOOGLE connector with no public URL when the API is connected and mapped', async () => {
+    prisma.feedbackConnector.findUnique.mockResolvedValue({
+      ...CONNECTOR_ROW,
+      source: 'GOOGLE',
+      config: null,
+      googleApiEnabled: true,
+      googleAccountId: '101',
+      googleLocationId: '456',
+      googleConnectedAt: new Date('2026-12-01T00:00:00.000Z'),
+      googleAccessToken: 'v1:secret-access',
+    })
+    const res = await PUT(
+      putReq({ venueId: 'v1', source: 'GOOGLE', url: '', isEnabled: true }),
+    )
+    expect(res.status).toBe(200)
+    const update = prisma.feedbackConnector.upsert.mock.calls[0][0].update as Record<string, unknown>
+    expect(update).toMatchObject({ config: 'DBNULL', isEnabled: true })
+
+    prisma.feedbackConnector.findUnique.mockResolvedValue(null)
+    prisma.feedbackConnector.upsert.mockClear()
+    const rejected = await PUT(
+      putReq({ venueId: 'v1', source: 'GOOGLE', url: '', isEnabled: true }),
+    )
+    expect(rejected.status).toBe(400)
+    expect((await rejected.json()).error).toContain('SOURCE URL IS REQUIRED')
+    expect(prisma.feedbackConnector.upsert).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/admin/feedback/connectors — Google API view (#617)', () => {
+  it('exposes non-secret Google connection + budget fields and never tokens', async () => {
+    const today = new Date().toISOString().slice(0, 10)
+    const month = today.slice(0, 7)
+    process.env.GOOGLE_REVIEWS_DAILY_REQUEST_LIMIT = '80'
+    process.env.GOOGLE_REVIEWS_MONTHLY_REQUEST_LIMIT = '900'
+    try {
+      prisma.feedbackConnector.findMany.mockResolvedValue([
+        {
+          ...CONNECTOR_ROW,
+          id: 'cg',
+          source: 'GOOGLE',
+          config: null,
+          googleApiEnabled: true,
+          googleConnectedAt: new Date('2026-12-01T00:00:00.000Z'),
+          googleAccessToken: 'v1:secret-access-envelope',
+          googleRefreshToken: 'v1:secret-refresh-envelope',
+          googleAccountId: '101',
+          googleLocationId: '456',
+          googleLocationName: 'Akarana Eatery',
+          googleSyncFromDate: new Date('2026-12-05T00:00:00.000Z'),
+          googleRequestDayKey: today,
+          googleRequestDayCount: 4,
+          googleRequestMonthKey: month,
+          googleRequestMonthCount: 30,
+        },
+      ])
+      const res = await GET(getReq('venueId=v1'))
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.connectors[1]).toMatchObject({
+        id: 'cg',
+        source: 'GOOGLE',
+        url: '',
+        google: {
+          apiEnabled: true,
+          connected: true,
+          accountId: '101',
+          locationId: '456',
+          locationName: 'Akarana Eatery',
+          syncFromDate: '2026-12-05',
+          status: 'CONNECTED',
+          requestDayKey: today,
+          requestDayCount: 4,
+          requestMonthKey: month,
+          requestMonthCount: 30,
+          dailyRequestLimit: 80,
+          monthlyRequestLimit: 900,
+        },
+      })
+      expect(body.connectors[0].google).toBeNull()
+      const text = JSON.stringify(body)
+      expect(text).not.toContain('secret-access')
+      expect(text).not.toContain('secret-refresh')
+    } finally {
+      delete process.env.GOOGLE_REVIEWS_DAILY_REQUEST_LIMIT
+      delete process.env.GOOGLE_REVIEWS_MONTHLY_REQUEST_LIMIT
+    }
+  })
 })

@@ -86,6 +86,10 @@ describe('validateConnectorUrl (SSRF guard)', () => {
       ok: true,
       url: 'https://dishcult.com/a',
     })
+    expect(validateConnectorSettings('GOOGLE', '', true, true)).toEqual({ ok: true, url: null })
+    expect(validateConnectorSettings('GOOGLE', 'https://evil.example/x', true, true)).toMatchObject({
+      ok: false,
+    })
   })
 
   it('reads config URLs from object or string', () => {

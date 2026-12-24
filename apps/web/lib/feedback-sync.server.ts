@@ -31,12 +31,23 @@ import {
   type ConnectorSyncCounts,
   type FeedbackConnectorSource,
 } from '@/lib/feedback-connectors'
-import type { FeedbackAdapter, FeedbackAdapterErrorCode } from '@/lib/feedback-adapter'
+import type { FeedbackAdapter, FeedbackAdapterErrorCode, NormalisedReview } from '@/lib/feedback-adapter'
 import { dishcultAdapter } from '@/lib/feedback-dishcult'
 import { googleAdapter } from '@/lib/feedback-google'
 import { tripadvisorAdapter } from '@/lib/feedback-tripadvisor'
 import { dayKeyToDate, detectFeedbackRisk } from '@/lib/feedback'
 import { normaliseImportKey } from '@/lib/import/similarity'
+import {
+  googleConnectorView,
+  isGoogleApiSyncCandidate,
+  type GoogleBudgetBlock,
+  type GoogleConnectorView,
+} from '@/lib/feedback-google-api'
+import {
+  createGooglePacingState,
+  hasDecryptableGoogleToken,
+  syncGoogleApiIncremental,
+} from '@/lib/feedback-google-api.server'
 
 export const FEEDBACK_SYNC_MAX_ITEMS = 100
 export const FEEDBACK_SYNC_TIMEOUT_MS = 12_000
@@ -94,6 +105,8 @@ export interface FeedbackConnectorView {
   nextAttemptAt: string | null
   createdAt: string | null
   updatedAt: string | null
+  /** Non-secret Google Business Profile connection + budget usage (#617). */
+  google: GoogleConnectorView | null
 }
 
 export interface ConnectorRowLike {
@@ -112,6 +125,20 @@ export interface ConnectorRowLike {
   deletedAt: Date | null
   createdAt?: Date | null
   updatedAt?: Date | null
+  // Optional google* columns (never tokens in views/logs).
+  googleAccountId?: string | null
+  googleLocationId?: string | null
+  googleLocationName?: string | null
+  googleAccessToken?: string | null
+  googleRefreshToken?: string | null
+  googleTokenExpiresAt?: Date | null
+  googleConnectedAt?: Date | null
+  googleSyncFromDate?: Date | null
+  googleApiEnabled?: boolean | null
+  googleRequestDayKey?: string | null
+  googleRequestDayCount?: number | null
+  googleRequestMonthKey?: string | null
+  googleRequestMonthCount?: number | null
 }
 
 interface ConnectorWithVenue extends ConnectorRowLike {
@@ -136,7 +163,11 @@ function capError(message: string): string {
 
 // ─── Connector view (admin GET) ─────────────────────────────────────────────
 
-export function feedbackConnectorView(source: FeedbackConnectorSource, row: ConnectorRowLike | null): FeedbackConnectorView {
+export function feedbackConnectorView(
+  source: FeedbackConnectorSource,
+  row: ConnectorRowLike | null,
+  now: Date = new Date(),
+): FeedbackConnectorView {
   const info = CONNECTOR_SOURCE_INFO[source]
   return {
     id: row?.id ?? null,
@@ -154,6 +185,29 @@ export function feedbackConnectorView(source: FeedbackConnectorSource, row: Conn
     nextAttemptAt: isoOf(row?.nextAttemptAt ?? null),
     createdAt: isoOf(row?.createdAt ?? null),
     updatedAt: isoOf(row?.updatedAt ?? null),
+    google:
+      source === 'GOOGLE'
+        ? googleConnectorView({
+            row: row
+              ? {
+                  googleApiEnabled: row.googleApiEnabled ?? null,
+                  googleConnectedAt: row.googleConnectedAt ?? null,
+                  googleAccessToken: row.googleAccessToken ?? null,
+                  googleRefreshToken: row.googleRefreshToken ?? null,
+                  googleAccountId: row.googleAccountId ?? null,
+                  googleLocationId: row.googleLocationId ?? null,
+                  googleLocationName: row.googleLocationName ?? null,
+                  googleSyncFromDate: row.googleSyncFromDate ?? null,
+                  lastError: row.lastError ?? null,
+                  googleRequestDayKey: row.googleRequestDayKey ?? null,
+                  googleRequestDayCount: row.googleRequestDayCount ?? null,
+                  googleRequestMonthKey: row.googleRequestMonthKey ?? null,
+                  googleRequestMonthCount: row.googleRequestMonthCount ?? null,
+                }
+              : null,
+            now,
+          })
+        : null,
   }
 }
 
@@ -421,14 +475,17 @@ async function recordFailure(args: {
   error: string
   counts?: ConnectorSyncCounts
   retryAfterMs?: number | null
+  budget?: GoogleBudgetBlock | null
 }): Promise<FeedbackConnectorSyncResult> {
   const counts = args.counts ?? { fetched: 0, created: 0, skipped: 0, warnings: 0 }
   const failures = Math.max(0, args.connector.consecutiveFailures) + 1
-  const nextAttemptAt =
-    args.retryAfterMs != null && args.retryAfterMs > 0
+  const nextAttemptAt = args.budget
+    ? args.budget.nextWindowStart
+    : args.retryAfterMs != null && args.retryAfterMs > 0
       ? new Date(args.now.getTime() + args.retryAfterMs)
       : nextAttemptAfterFailure(failures, args.now)
   const error = capError(args.error)
+  const budget = args.budget ?? null
 
   await prisma.feedbackConnector.update({
     where: { id: args.connector.id },
@@ -457,6 +514,20 @@ async function recordFailure(args: {
       consecutiveFailures: failures,
       nextAttemptAt: nextAttemptAt.toISOString(),
       ...(args.retryAfterMs != null ? { retryAfterMs: args.retryAfterMs } : {}),
+      ...(budget
+        ? {
+            scope: budget.scope,
+            window: budget.windowKey,
+            used: budget.used,
+            limit: budget.limit,
+            budget: {
+              scope: budget.scope,
+              windowKey: budget.windowKey,
+              used: budget.used,
+              limit: budget.limit,
+            },
+          }
+        : {}),
       ...counts,
     },
   })
@@ -480,6 +551,8 @@ export interface SyncFeedbackConnectorOptions {
   fetchImpl?: typeof fetch
   timeoutMs?: number
   maxBytes?: number
+  /** Injectable pacing sleep for tests (Google API path only). */
+  sleep?: (ms: number) => Promise<void>
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -503,6 +576,110 @@ function capRawPayload(raw: Record<string, string> | null): Record<string, strin
     total += k.length + v.length
   }
   return Object.keys(out).length > 0 ? out : null
+}
+
+async function loadExistingFeedbackKeys(venueId: string): Promise<Set<string>> {
+  const existingRows = await prisma.feedbackItem.findMany({
+    where: { venueId },
+    select: { idempotencyKey: true },
+    take: 20_000,
+  })
+  // Soft-deleted rows are included on purpose: a sync must never revive one.
+  return new Set(existingRows.map((row) => normaliseImportKey(row.idempotencyKey)))
+}
+
+interface PersistReviewsResult {
+  created: number
+  skipped: number
+  deferred: number
+  warnings: string[]
+}
+
+/**
+ * Shared insert-only loop for both the public-page scraper and the Google
+ * Business Profile API path: existing/soft-deleted keys and in-run duplicates
+ * are skipped, the 100-new-rows cap defers the rest, and triage/notes/links on
+ * existing rows are never overwritten.
+ */
+async function persistSyncedReviews(args: {
+  connector: ConnectorRowLike
+  source: FeedbackConnectorSource
+  now: Date
+  reviews: NormalisedReview[]
+  existingKeys: ReadonlySet<string>
+}): Promise<PersistReviewsResult> {
+  const { connector, source, now, reviews, existingKeys } = args
+  const seenKeys = new Set<string>()
+  const warnings: string[] = []
+  let created = 0
+  let skipped = 0
+  let deferred = 0
+
+  for (const review of reviews) {
+    const key = review.idempotencyKey
+    const normalised = normaliseImportKey(key)
+    if (!key || existingKeys.has(normalised) || seenKeys.has(normalised)) {
+      skipped += 1
+      continue
+    }
+    // The per-run cap applies to NEW rows: skips/de-dupes never consume it,
+    // so a stable page with >100 reviews can catch up across runs.
+    if (created >= FEEDBACK_SYNC_MAX_ITEMS) {
+      deferred += 1
+      continue
+    }
+    seenKeys.add(normalised)
+    const risk = detectFeedbackRisk(review.body)
+    const payload = capRawPayload(review.raw)
+    try {
+      await prisma.feedbackItem.create({
+        data: {
+          venueId: connector.venueId,
+          source,
+          externalId: review.externalId,
+          idempotencyKey: key,
+          authorLabel: review.authorLabel,
+          authorEmail: null,
+          authorPhone: null,
+          rating: review.rating,
+          ratingScale: review.ratingScale,
+          ...(review.subscores
+            ? { subscores: review.subscores as unknown as Prisma.InputJsonValue }
+            : {}),
+          body: review.body,
+          receivedAt: dayKeyToDate(review.receivedDay),
+          serviceDate: review.serviceDate ? dayKeyToDate(review.serviceDate) : null,
+          sourceUrl: review.sourceUrl,
+          ...(payload ? { payload: payload as unknown as Prisma.InputJsonValue } : {}),
+          status: 'NEW',
+          riskFlag: risk.riskFlag,
+          riskReason: risk.riskReason,
+          history: [
+            {
+              at: now.toISOString(),
+              type: 'IMPORTED',
+              byName: 'AUTO SYNC',
+              note: `AUTO-IMPORTED FROM ${source} SYNC`,
+            },
+          ],
+        },
+      })
+      created += 1
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        skipped += 1
+        continue
+      }
+      throw error
+    }
+  }
+
+  if (deferred > 0) {
+    warnings.push(
+      `ROW CAP - ONLY THE FIRST ${FEEDBACK_SYNC_MAX_ITEMS} NEW REVIEWS CREATED; ${deferred} DEFERRED TO THE NEXT RUN`,
+    )
+  }
+  return { created, skipped, deferred, warnings }
 }
 
 export async function syncFeedbackConnector(
@@ -535,146 +712,133 @@ export async function syncFeedbackConnector(
   if (!claimed) return recordSkipped(connector, source, 'ALREADY IN PROGRESS')
 
   try {
-    const urlRaw = connectorConfigUrl(connector.config) ?? ''
-    const checkedUrl = validateConnectorUrl(source, urlRaw)
-    if (!checkedUrl.ok) {
-      return await recordFailure({
-        connector,
-        source,
-        now,
-        code: 'CONFIG',
-        error: `CONFIG - ${checkedUrl.error}`,
-      })
-    }
+    let fetchedTotal = 0
+    let createdTotal = 0
+    let skippedTotal = 0
+    let warnings: string[] = []
 
-    const adapter = feedbackAdapterForSource(source)
-    const fetched = await fetchConnectorPage({
-      source,
-      url: checkedUrl.url,
-      fetchImpl,
-      timeoutMs,
-      maxBytes,
-      now,
-    })
-    if (!fetched.ok) {
-      return await recordFailure({
-        connector,
-        source,
-        now,
-        code: fetched.code,
-        error: fetched.error,
-        retryAfterMs: fetched.retryAfterMs,
-      })
-    }
-
-    const parsed = adapter.parse({
-      text: fetched.text,
-      contentType: fetched.contentType,
-      pageUrl: fetched.pageUrl,
-    })
-    if (parsed.status === 'BLOCKED') {
-      return await recordFailure({
-        connector,
-        source,
-        now,
-        code: 'BLOCKED',
-        error: `BLOCKED - ${parsed.error ?? 'SOURCE RETURNED A BOT OR CONSENT PAGE'}`,
-      })
-    }
-    if (parsed.status === 'LAYOUT') {
-      return await recordFailure({
-        connector,
-        source,
-        now,
-        code: 'LAYOUT',
-        error: `LAYOUT - ${parsed.error ?? 'SOURCE LAYOUT NOT RECOGNISED'}`,
-      })
-    }
-
-    const warnings = [...parsed.warnings]
-    const allReviews = parsed.reviews
-
-    const existingRows = await prisma.feedbackItem.findMany({
-      where: { venueId: connector.venueId },
-      select: { idempotencyKey: true },
-      take: 20_000,
-    })
-    // Soft-deleted rows are included on purpose: a sync must never revive one.
-    const existingKeys = new Set(existingRows.map((row) => normaliseImportKey(row.idempotencyKey)))
-    const seenKeys = new Set<string>()
-    let created = 0
-    let skipped = 0
-    let deferred = 0
-
-    for (const review of allReviews) {
-      const key = review.idempotencyKey
-      const normalised = normaliseImportKey(key)
-      if (!key || existingKeys.has(normalised) || seenKeys.has(normalised)) {
-        skipped += 1
-        continue
-      }
-      // The per-run cap applies to NEW rows: skips/de-dupes never consume it,
-      // so a stable page with >100 reviews can catch up across runs.
-      if (created >= FEEDBACK_SYNC_MAX_ITEMS) {
-        deferred += 1
-        continue
-      }
-      seenKeys.add(normalised)
-      const risk = detectFeedbackRisk(review.body)
-      const payload = capRawPayload(review.raw)
-      try {
-        await prisma.feedbackItem.create({
-          data: {
-            venueId: connector.venueId,
-            source,
-            externalId: review.externalId,
-            idempotencyKey: key,
-            authorLabel: review.authorLabel,
-            authorEmail: null,
-            authorPhone: null,
-            rating: review.rating,
-            ratingScale: review.ratingScale,
-            ...(review.subscores
-              ? { subscores: review.subscores as unknown as Prisma.InputJsonValue }
-              : {}),
-            body: review.body,
-            receivedAt: dayKeyToDate(review.receivedDay),
-            serviceDate: review.serviceDate ? dayKeyToDate(review.serviceDate) : null,
-            sourceUrl: review.sourceUrl,
-            ...(payload ? { payload: payload as unknown as Prisma.InputJsonValue } : {}),
-            status: 'NEW',
-            riskFlag: risk.riskFlag,
-            riskReason: risk.riskReason,
-            history: [
-              {
-                at: now.toISOString(),
-                type: 'IMPORTED',
-                byName: 'AUTO SYNC',
-                note: `AUTO-IMPORTED FROM ${source} SYNC`,
-              },
-            ],
-          },
+    if (source === 'GOOGLE' && isGoogleApiSyncCandidate(connector)) {
+      // Google Business Profile API path (#617): only when the venue's
+      // connection is API-enabled, mapped and has a decryptable token.
+      if (!hasDecryptableGoogleToken(connector)) {
+        return await recordFailure({
+          connector,
+          source,
+          now,
+          code: 'AUTH',
+          error: 'NOT AUTHORISED - RECONNECT GOOGLE',
         })
-        created += 1
-      } catch (error) {
-        if (isUniqueViolation(error)) {
-          skipped += 1
-          continue
-        }
-        throw error
       }
-    }
+      const existingKeys = await loadExistingFeedbackKeys(connector.venueId)
+      const outcome = await syncGoogleApiIncremental({
+        row: connector,
+        existingKeys,
+        now,
+        pacing: createGooglePacingState(),
+        runtime: {
+          fetchImpl,
+          timeoutMs,
+          maxBytes,
+          sleep: options.sleep,
+        },
+      })
+      if (!outcome.ok) {
+        return await recordFailure({
+          connector,
+          source,
+          now,
+          code: outcome.failure.code,
+          error: outcome.failure.error,
+          retryAfterMs: outcome.failure.retryAfterMs,
+          budget: outcome.failure.budget,
+        })
+      }
+      const insert = await persistSyncedReviews({
+        connector,
+        source,
+        now,
+        reviews: outcome.reviews,
+        existingKeys,
+      })
+      warnings = [...outcome.warnings, ...insert.warnings]
+      fetchedTotal = outcome.fetched
+      createdTotal = insert.created
+      skippedTotal = outcome.skippedOutOfRange + insert.skipped
+    } else {
+      const urlRaw = connectorConfigUrl(connector.config) ?? ''
+      const checkedUrl = validateConnectorUrl(source, urlRaw)
+      if (!checkedUrl.ok) {
+        return await recordFailure({
+          connector,
+          source,
+          now,
+          code: 'CONFIG',
+          error: `CONFIG - ${checkedUrl.error}`,
+        })
+      }
 
-    if (deferred > 0) {
-      warnings.push(
-        `ROW CAP - ONLY THE FIRST ${FEEDBACK_SYNC_MAX_ITEMS} NEW REVIEWS CREATED; ${deferred} DEFERRED TO THE NEXT RUN`,
-      )
+      const adapter = feedbackAdapterForSource(source)
+      const fetched = await fetchConnectorPage({
+        source,
+        url: checkedUrl.url,
+        fetchImpl,
+        timeoutMs,
+        maxBytes,
+        now,
+      })
+      if (!fetched.ok) {
+        return await recordFailure({
+          connector,
+          source,
+          now,
+          code: fetched.code,
+          error: fetched.error,
+          retryAfterMs: fetched.retryAfterMs,
+        })
+      }
+
+      const parsed = adapter.parse({
+        text: fetched.text,
+        contentType: fetched.contentType,
+        pageUrl: fetched.pageUrl,
+      })
+      if (parsed.status === 'BLOCKED') {
+        return await recordFailure({
+          connector,
+          source,
+          now,
+          code: 'BLOCKED',
+          error: `BLOCKED - ${parsed.error ?? 'SOURCE RETURNED A BOT OR CONSENT PAGE'}`,
+        })
+      }
+      if (parsed.status === 'LAYOUT') {
+        return await recordFailure({
+          connector,
+          source,
+          now,
+          code: 'LAYOUT',
+          error: `LAYOUT - ${parsed.error ?? 'SOURCE LAYOUT NOT RECOGNISED'}`,
+        })
+      }
+
+      const existingKeys = await loadExistingFeedbackKeys(connector.venueId)
+      const insert = await persistSyncedReviews({
+        connector,
+        source,
+        now,
+        reviews: parsed.reviews,
+        existingKeys,
+      })
+      warnings = [...parsed.warnings, ...insert.warnings]
+      fetchedTotal = parsed.reviews.length
+      createdTotal = insert.created
+      skippedTotal = insert.skipped
     }
 
     const counts: ConnectorSyncCounts = {
-      fetched: allReviews.length,
-      created,
-      skipped,
+      fetched: fetchedTotal,
+      created: createdTotal,
+      skipped: skippedTotal,
       warnings: warnings.length,
     }
     const timezone = connector.venue?.timezone || process.env.DEFAULT_TIMEZONE || 'Pacific/Auckland'
@@ -699,7 +863,7 @@ export async function syncFeedbackConnector(
       entity: 'FEEDBACK',
       status: 'SUCCESS',
       externalId: source,
-      message: `${source} SYNC - ${created} NEW, ${skipped} SKIPPED, ${warnings.length} WARNINGS`,
+      message: `${source} SYNC - ${createdTotal} NEW, ${skippedTotal} SKIPPED, ${warnings.length} WARNINGS`,
       detail: { connectorId: connector.id, source, ...counts },
     })
 
@@ -729,6 +893,7 @@ export interface RunFeedbackSyncAllOptions {
   fetchImpl?: typeof fetch
   timeoutMs?: number
   maxBytes?: number
+  sleep?: (ms: number) => Promise<void>
 }
 
 /**
@@ -797,6 +962,7 @@ export async function runFeedbackSyncAll(
           fetchImpl: options.fetchImpl,
           timeoutMs: options.timeoutMs,
           maxBytes: options.maxBytes,
+          sleep: options.sleep,
         }),
       )
     } catch (error) {

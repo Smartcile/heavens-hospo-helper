@@ -7882,6 +7882,25 @@ model FeedbackConnector {
   lastResult          Json?
   consecutiveFailures Int            @default(0)
   nextAttemptAt       DateTime?
+  // Google Business Profile API connection (#617). Additive/defaulted; the
+  // public-URL connector stays the fallback when the API is off/unconnected.
+  // Tokens are AES-256-GCM envelopes (lib/secret-encryption.server.ts) and
+  // must never be logged, rendered or returned by an API response.
+  googleAccountId        String?
+  googleLocationId       String?
+  googleLocationName     String?
+  googleAccessToken      String?
+  googleRefreshToken     String?
+  googleTokenExpiresAt   DateTime?
+  googleConnectedAt      DateTime?
+  googleSyncFromDate     DateTime?      @db.Date
+  googleApiEnabled       Boolean        @default(false)
+  // Per-venue UTC day/month request budget counters (reserved before every
+  // server-side Google HTTP request; window keys roll the counts over).
+  googleRequestDayKey    String?
+  googleRequestDayCount  Int            @default(0)
+  googleRequestMonthKey  String?
+  googleRequestMonthCount Int           @default(0)
   createdAt           DateTime       @default(now())
   updatedAt           DateTime       @updatedAt
   deletedAt           DateTime?

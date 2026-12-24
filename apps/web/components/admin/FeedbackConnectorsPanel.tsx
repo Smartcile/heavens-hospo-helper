@@ -20,6 +20,7 @@ import {
   type ConnectorSyncCounts,
   type FeedbackConnectorSource,
 } from '@/lib/feedback-connectors'
+import type { GoogleConnectorView, GoogleLocationOption } from '@/lib/feedback-google-api'
 
 interface ConnectorCardState {
   id: string | null
@@ -33,6 +34,24 @@ interface ConnectorCardState {
   lastResult: ConnectorSyncCounts | null
   consecutiveFailures: number
   nextAttemptAt: string | null
+  google: GoogleConnectorView | null
+}
+
+const EMPTY_GOOGLE_VIEW: GoogleConnectorView = {
+  apiEnabled: false,
+  connected: false,
+  accountId: null,
+  locationId: null,
+  locationName: null,
+  syncFromDate: null,
+  connectedAt: null,
+  status: 'NOT CONNECTED',
+  requestDayKey: '',
+  requestDayCount: 0,
+  requestMonthKey: '',
+  requestMonthCount: 0,
+  dailyRequestLimit: 100,
+  monthlyRequestLimit: 1000,
 }
 
 interface RecentRun {
@@ -65,6 +84,7 @@ function emptyCard(source: FeedbackConnectorSource): ConnectorCardState {
     lastResult: null,
     consecutiveFailures: 0,
     nextAttemptAt: null,
+    google: null,
   }
 }
 
@@ -124,6 +144,13 @@ export function FeedbackConnectorsPanel({
   const [syncingSource, setSyncingSource] = useState<FeedbackConnectorSource | null>(null)
   const [cardMessages, setCardMessages] = useState<Partial<Record<FeedbackConnectorSource, string>>>({})
   const [cardErrors, setCardErrors] = useState<Partial<Record<FeedbackConnectorSource, string>>>({})
+  const [googleLocations, setGoogleLocations] = useState<GoogleLocationOption[]>([])
+  const [googleLocationChoice, setGoogleLocationChoice] = useState('')
+  const [googleLocationName, setGoogleLocationName] = useState('')
+  const [googleSyncFromDate, setGoogleSyncFromDate] = useState('')
+  const [googleApiEnabled, setGoogleApiEnabled] = useState(false)
+  const [googleBusy, setGoogleBusy] = useState<'locations' | 'save' | 'disconnect' | null>(null)
+  const [googleNotice, setGoogleNotice] = useState('')
 
   useEffect(() => {
     if (venueId) setSelectedVenue(venueId)
@@ -151,10 +178,20 @@ export function FeedbackConnectorsPanel({
         setRecentRuns([])
         return
       }
-      setCards(cardsFromResponse(data))
+      const nextCards = cardsFromResponse(data)
+      setCards(nextCards)
       setNotice(data.notice || CONNECTOR_UNOFFICIAL_NOTICE)
       setResdiaryNote(data.resdiary?.note || RESDIARY_CSV_ONLY_NOTE)
       setRecentRuns(Array.isArray(data.recentRuns) ? data.recentRuns : [])
+      const googleView = nextCards.GOOGLE.google ?? EMPTY_GOOGLE_VIEW
+      setGoogleApiEnabled(googleView.apiEnabled)
+      setGoogleSyncFromDate(googleView.syncFromDate ?? '')
+      setGoogleLocationChoice(
+        googleView.accountId && googleView.locationId
+          ? `${googleView.accountId}:${googleView.locationId}`
+          : '',
+      )
+      setGoogleLocationName(googleView.locationName ?? '')
     } catch {
       setError('COULD NOT CONNECT - TRY AGAIN')
       setCards(emptyCards())
@@ -171,8 +208,35 @@ export function FeedbackConnectorsPanel({
     setRecentRuns([])
     setCardMessages({})
     setCardErrors({})
+    setGoogleLocations([])
+    setGoogleLocationChoice('')
+    setGoogleLocationName('')
+    setGoogleSyncFromDate('')
+    setGoogleApiEnabled(false)
+    setGoogleBusy(null)
+    setGoogleNotice('')
     void load(selectedVenue)
   }, [load, selectedVenue])
+
+  useEffect(() => {
+    // OAuth callback returns to /admin/feedback?tab=sources&google=... — surface
+    // only the status/reason code, never tokens.
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const result = params.get('google')
+    if (result === 'connected') {
+      setGoogleNotice('GOOGLE CONNECTED - LOAD LOCATIONS, PICK ONE AND SAVE API SETTINGS.')
+    } else if (result === 'error') {
+      const reason = (params.get('reason') || 'oauth_error')
+        .replace(/[^a-z0-9]+/gi, ' ')
+        .trim()
+        .toUpperCase()
+      setCardErrors((prev) => ({
+        ...prev,
+        GOOGLE: `GOOGLE CONNECTION FAILED - ${reason || 'OAUTH ERROR'}`,
+      }))
+    }
+  }, [])
 
   function updateCard(source: FeedbackConnectorSource, patch: Partial<ConnectorCardState>) {
     setCards((prev) => ({ ...prev, [source]: { ...prev[source], ...patch } }))
@@ -210,13 +274,172 @@ export function FeedbackConnectorsPanel({
         return
       }
       if (data.connector) {
-        updateCard(source, { ...emptyCard(source), ...data.connector, source })
+        if (source === 'GOOGLE') applyGoogleConnector('GOOGLE', data.connector)
+        else updateCard(source, { ...emptyCard(source), ...data.connector, source })
       }
       setCardMessages((prev) => ({ ...prev, [source]: 'SAVED' }))
     } catch {
       setCardErrors((prev) => ({ ...prev, [source]: 'COULD NOT CONNECT - TRY AGAIN' }))
     } finally {
       setSavingSource(null)
+    }
+  }
+
+  function applyGoogleConnector(
+    source: FeedbackConnectorSource,
+    connector: Partial<ConnectorCardState> & { source: FeedbackConnectorSource },
+  ) {
+    updateCard(source, { ...emptyCard(source), ...connector, source })
+    const googleView = connector.google ?? null
+    if (googleView) {
+      setGoogleApiEnabled(googleView.apiEnabled)
+      setGoogleSyncFromDate(googleView.syncFromDate ?? '')
+      setGoogleLocationChoice(
+        googleView.accountId && googleView.locationId
+          ? `${googleView.accountId}:${googleView.locationId}`
+          : '',
+      )
+      setGoogleLocationName(googleView.locationName ?? '')
+    }
+  }
+
+  async function loadGoogleLocations() {
+    if (!selectedVenue) {
+      setError('SELECT A VENUE TO CONFIGURE SOURCES')
+      return
+    }
+    clearCardFeedback('GOOGLE')
+    setGoogleBusy('locations')
+    try {
+      const res = await fetch(
+        `/api/admin/feedback/google/locations?venueId=${encodeURIComponent(selectedVenue)}`,
+      )
+      const data = (await res.json().catch(() => ({}))) as {
+        locations?: GoogleLocationOption[]
+        error?: string
+      }
+      if (!res.ok) {
+        setCardErrors((prev) => ({
+          ...prev,
+          GOOGLE: data.error ?? 'COULD NOT LOAD GOOGLE LOCATIONS',
+        }))
+        return
+      }
+      const list = Array.isArray(data.locations) ? data.locations : []
+      setGoogleLocations(list)
+      if (list.length === 0) {
+        setCardErrors((prev) => ({ ...prev, GOOGLE: 'NO GOOGLE LOCATIONS FOUND FOR THIS ACCOUNT' }))
+      } else {
+        setCardMessages((prev) => ({
+          ...prev,
+          GOOGLE: `LOADED ${list.length} GOOGLE LOCATION${list.length === 1 ? '' : 'S'}`,
+        }))
+      }
+    } catch {
+      setCardErrors((prev) => ({ ...prev, GOOGLE: 'COULD NOT CONNECT - TRY AGAIN' }))
+    } finally {
+      setGoogleBusy(null)
+    }
+  }
+
+  async function saveGoogleConnection() {
+    if (!selectedVenue) {
+      setError('SELECT A VENUE TO CONFIGURE SOURCES')
+      return
+    }
+    clearCardFeedback('GOOGLE')
+    const card = cards.GOOGLE
+    const googleView = card.google ?? EMPTY_GOOGLE_VIEW
+    let accountId = googleView.accountId ?? ''
+    let locationId = googleView.locationId ?? ''
+    let locationName = googleLocationName || googleView.locationName || ''
+    const selected = googleLocations.find(
+      (entry) => `${entry.accountId}:${entry.locationId}` === googleLocationChoice,
+    )
+    if (selected) {
+      accountId = selected.accountId
+      locationId = selected.locationId
+      locationName = selected.locationName
+    } else if (googleLocationChoice.includes(':')) {
+      const [chosenAccount, chosenLocation] = googleLocationChoice.split(':')
+      accountId = chosenAccount ?? ''
+      locationId = chosenLocation ?? ''
+    }
+    if (!accountId || !locationId) {
+      setCardErrors((prev) => ({ ...prev, GOOGLE: 'SELECT A GOOGLE LOCATION FIRST' }))
+      return
+    }
+    setGoogleBusy('save')
+    try {
+      const res = await fetch('/api/admin/feedback/google/connection', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          venueId: selectedVenue,
+          accountId,
+          locationId,
+          locationName: locationName || null,
+          syncFromDate: googleSyncFromDate || null,
+          apiEnabled: googleApiEnabled,
+        }),
+      })
+      const data = (await res.json().catch(() => ({}))) as {
+        connector?: Partial<ConnectorCardState> & { source: FeedbackConnectorSource }
+        error?: string
+      }
+      if (!res.ok) {
+        setCardErrors((prev) => ({
+          ...prev,
+          GOOGLE: data.error ?? 'COULD NOT SAVE GOOGLE API SETTINGS',
+        }))
+        return
+      }
+      if (data.connector) applyGoogleConnector('GOOGLE', data.connector)
+      setCardMessages((prev) => ({ ...prev, GOOGLE: 'API SETTINGS SAVED' }))
+    } catch {
+      setCardErrors((prev) => ({ ...prev, GOOGLE: 'COULD NOT CONNECT - TRY AGAIN' }))
+    } finally {
+      setGoogleBusy(null)
+    }
+  }
+
+  async function disconnectGoogle() {
+    if (!selectedVenue) {
+      setError('SELECT A VENUE TO CONFIGURE SOURCES')
+      return
+    }
+    clearCardFeedback('GOOGLE')
+    setGoogleBusy('disconnect')
+    try {
+      const res = await fetch('/api/admin/feedback/google/connection', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ venueId: selectedVenue }),
+      })
+      const data = (await res.json().catch(() => ({}))) as {
+        connector?: Partial<ConnectorCardState> & { source: FeedbackConnectorSource }
+        error?: string
+      }
+      if (!res.ok) {
+        setCardErrors((prev) => ({
+          ...prev,
+          GOOGLE: data.error ?? 'COULD NOT DISCONNECT GOOGLE',
+        }))
+        return
+      }
+      if (data.connector) {
+        applyGoogleConnector('GOOGLE', data.connector)
+      } else {
+        updateCard('GOOGLE', { google: { ...EMPTY_GOOGLE_VIEW } })
+      }
+      setGoogleLocations([])
+      setGoogleLocationChoice('')
+      setGoogleLocationName('')
+      setCardMessages((prev) => ({ ...prev, GOOGLE: 'GOOGLE DISCONNECTED' }))
+    } catch {
+      setCardErrors((prev) => ({ ...prev, GOOGLE: 'COULD NOT CONNECT - TRY AGAIN' }))
+    } finally {
+      setGoogleBusy(null)
     }
   }
 
@@ -266,7 +489,7 @@ export function FeedbackConnectorsPanel({
           <div>
             <h2 className="font-mono text-sm uppercase tracking-widest text-white">SOURCES</h2>
             <p className="font-mono text-2xs uppercase text-grey-light">
-              SCHEDULED AUTO-IMPORT CONNECTORS · DAILY 09:00 · ONE REQUEST PER SOURCE PER RUN
+              SCHEDULED AUTO-IMPORT CONNECTORS · DAILY 09:00 · GOOGLE API USES PACED PAGES · PUBLIC URL SOURCES ONE REQUEST PER RUN
             </p>
           </div>
           {venues.length > 1 && (
@@ -302,6 +525,15 @@ export function FeedbackConnectorsPanel({
             const card = cards[source]
             const info = CONNECTOR_SOURCE_INFO[source]
             const busy = savingSource === source || syncingSource === source
+            const googleView = source === 'GOOGLE' ? card.google ?? EMPTY_GOOGLE_VIEW : null
+            const googleStatusClass =
+              googleView?.status === 'CONNECTED'
+                ? 'border-success text-success'
+                : googleView?.status === 'NEEDS RECONNECT' ||
+                    googleView?.status === 'API NOT APPROVED / DENIED' ||
+                    googleView?.status === 'LOCATION NOT FOUND'
+                  ? 'border-danger text-danger'
+                  : 'border-grey-mid text-grey-light'
             return (
               <Panel key={source} padding="lg" className="space-y-3" data-testid={`feedback-connector-${source}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -371,6 +603,134 @@ export function FeedbackConnectorsPanel({
                     SYNC NOW
                   </Button>
                 </div>
+
+                {source === 'GOOGLE' && googleView && (
+                  <div className="space-y-2 border-t border-grey-mid pt-3" data-testid="feedback-google-api">
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-2xs uppercase">
+                      <span className="text-white">GOOGLE BUSINESS PROFILE API V4.9</span>
+                      <span
+                        data-testid="feedback-google-api-status"
+                        className={`border px-1.5 py-0.5 ${googleStatusClass}`}
+                      >
+                        API: {googleView.status}
+                      </span>
+                      {googleView.connected && googleView.accountId && googleView.locationId && (
+                        <span data-testid="feedback-google-location" className="text-grey-light">
+                          MAPPED LOCATION:{' '}
+                          {googleView.locationName ||
+                            `${googleView.accountId}/${googleView.locationId}`}
+                        </span>
+                      )}
+                    </div>
+                    <p
+                      data-testid="feedback-google-budget"
+                      className="font-mono text-2xs uppercase text-grey-light"
+                    >
+                      {`API REQUESTS TODAY ${googleView.requestDayCount}/${googleView.dailyRequestLimit} · THIS MONTH ${googleView.requestMonthCount}/${googleView.monthlyRequestLimit}`}
+                    </p>
+                    <p className="font-mono text-2xs uppercase text-grey-light">
+                      PUBLIC URL IS THE FALLBACK WHEN API SYNC IS OFF OR NOT CONNECTED. CSV IMPORT
+                      REMAINS RELIABLE.
+                    </p>
+                    {googleNotice && (
+                      <p
+                        data-testid="feedback-google-notice"
+                        className="font-mono text-2xs uppercase text-success"
+                      >
+                        {googleNotice}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-end gap-3">
+                      {googleView.connected ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy || googleBusy !== null || !selectedVenue}
+                          loading={googleBusy === 'disconnect'}
+                          onClick={() => void disconnectGoogle()}
+                        >
+                          DISCONNECT GOOGLE
+                        </Button>
+                      ) : (
+                        <a
+                          data-testid="feedback-google-connect"
+                          className="btn btn-sm btn-primary"
+                          href={`/api/admin/feedback/google/connect?venueId=${encodeURIComponent(selectedVenue)}`}
+                        >
+                          CONNECT GOOGLE
+                        </a>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={
+                          busy || googleBusy !== null || !selectedVenue || !googleView.connected
+                        }
+                        loading={googleBusy === 'locations'}
+                        onClick={() => void loadGoogleLocations()}
+                      >
+                        LOAD LOCATIONS
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={
+                          busy || googleBusy !== null || !selectedVenue || !googleView.connected
+                        }
+                        loading={googleBusy === 'save'}
+                        onClick={() => void saveGoogleConnection()}
+                      >
+                        SAVE API
+                      </Button>
+                    </div>
+                    {googleView.connected && (
+                      <div className="flex flex-wrap items-end gap-3">
+                        {googleLocations.length > 0 && (
+                          <Select
+                            label="GOOGLE LOCATION"
+                            aria-label="GOOGLE LOCATION"
+                            value={googleLocationChoice}
+                            disabled={googleBusy !== null || busy}
+                            onChange={(event) => {
+                              const value = event.target.value
+                              setGoogleLocationChoice(value)
+                              const found = googleLocations.find(
+                                (entry) => `${entry.accountId}:${entry.locationId}` === value,
+                              )
+                              setGoogleLocationName(found?.locationName ?? '')
+                            }}
+                            options={googleLocations.map((entry) => ({
+                              value: `${entry.accountId}:${entry.locationId}`,
+                              label: `${entry.accountName} · ${entry.locationName}${
+                                entry.address ? ` · ${entry.address}` : ''
+                              }`,
+                            }))}
+                            placeholder="SELECT A LOCATION"
+                            className="min-w-[260px]"
+                          />
+                        )}
+                        <Input
+                          type="date"
+                          label="SYNC FROM DATE"
+                          aria-label="GOOGLE SYNC FROM DATE"
+                          value={googleSyncFromDate}
+                          disabled={googleBusy !== null || busy}
+                          onChange={(event) => setGoogleSyncFromDate(event.target.value)}
+                        />
+                        <label className="flex items-center gap-2 pb-2 font-mono text-2xs uppercase text-grey-light">
+                          <input
+                            type="checkbox"
+                            aria-label="ENABLE GOOGLE API"
+                            checked={googleApiEnabled}
+                            disabled={googleBusy !== null || busy}
+                            onChange={(event) => setGoogleApiEnabled(event.target.checked)}
+                          />
+                          ENABLE GOOGLE API SYNC
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {!card.id && (
                   <p className="font-mono text-2xs uppercase text-grey-light">

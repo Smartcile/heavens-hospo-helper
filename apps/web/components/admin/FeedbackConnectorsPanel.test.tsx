@@ -67,6 +67,7 @@ function connectorsPayload(overrides: Record<string, unknown> = {}) {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  window.history.replaceState({}, '', '/admin/feedback')
 })
 
 describe('FeedbackConnectorsPanel (SOURCES)', () => {
@@ -281,5 +282,324 @@ describe('FeedbackConnectorsPanel (SOURCES)', () => {
     expect((within(cleared).getByLabelText('DISHCULT URL') as HTMLInputElement).value).toBe('')
     expect((within(cleared).getByRole('button', { name: 'SYNC NOW' }) as HTMLButtonElement).disabled).toBe(true)
     expect(within(cleared).queryByText('LAST ERROR: HTTP 403 - SOURCE REFUSED THE REQUEST')).toBeNull()
+  })
+})
+
+function googleConnector(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'c2',
+    source: 'GOOGLE',
+    label: 'GOOGLE',
+    description: 'GOOGLE BUSINESS PROFILE API V4.9 OR PUBLIC URL FALLBACK',
+    url: 'https://www.google.com/maps/place/Akarana',
+    isEnabled: true,
+    lastAttemptAt: '2026-12-21T20:00:00.000Z',
+    lastSyncAt: '2026-12-20T20:00:00.000Z',
+    lastStatus: 'SUCCESS',
+    lastError: null,
+    lastResult: { fetched: 1, created: 1, skipped: 0, warnings: 0 },
+    consecutiveFailures: 0,
+    nextAttemptAt: null,
+    google: {
+      apiEnabled: false,
+      connected: false,
+      accountId: null,
+      locationId: null,
+      locationName: null,
+      syncFromDate: null,
+      connectedAt: null,
+      status: 'NOT CONNECTED',
+      requestDayKey: '2026-12-21',
+      requestDayCount: 0,
+      requestMonthKey: '2026-12',
+      requestMonthCount: 0,
+      dailyRequestLimit: 100,
+      monthlyRequestLimit: 1000,
+    },
+    ...overrides,
+  }
+}
+
+function payloadWithGoogle(
+  googleOverrides: Record<string, unknown> = {},
+  connectorOverrides: Record<string, unknown> = {},
+) {
+  const base = connectorsPayload()
+  const googleBase = googleConnector()
+  const google = { ...googleBase.google, ...googleOverrides }
+  return {
+    ...base,
+    connectors: [
+      base.connectors[0],
+      { ...googleBase, ...connectorOverrides, google },
+    ],
+  }
+}
+
+const CONNECTED_GOOGLE = {
+  apiEnabled: true,
+  connected: true,
+  accountId: '101',
+  locationId: '456',
+  locationName: 'Akarana Eatery',
+  syncFromDate: '2026-12-05',
+  connectedAt: '2026-12-01T00:00:00.000Z',
+  status: 'CONNECTED',
+  requestDayCount: 4,
+  requestMonthCount: 30,
+}
+
+describe('FeedbackConnectorsPanel — Google Business Profile API (#617)', () => {
+  it('renders the unconnected API section with budget usage, fallback copy and CONNECT GOOGLE link', async () => {
+    vi.spyOn(global, 'fetch').mockResolvedValue(json(payloadWithGoogle()))
+    render(<FeedbackConnectorsPanel venueId="v1" venues={VENUES} role="ADMIN" />)
+    const google = await screen.findByTestId('feedback-connector-GOOGLE')
+    expect(within(google).getByTestId('feedback-google-api-status').textContent).toBe(
+      'API: NOT CONNECTED',
+    )
+    expect(within(google).getByTestId('feedback-google-budget').textContent).toBe(
+      'API REQUESTS TODAY 0/100 · THIS MONTH 0/1000',
+    )
+    const fallbackCopy = within(google).getByText(/PUBLIC URL IS THE FALLBACK/)
+    expect(fallbackCopy.textContent).toContain('CSV IMPORT REMAINS RELIABLE')
+    const connect = within(google).getByTestId('feedback-google-connect')
+    expect(connect.getAttribute('href')).toBe('/api/admin/feedback/google/connect?venueId=v1')
+    expect(within(google).queryByRole('button', { name: 'DISCONNECT GOOGLE' })).toBeNull()
+  })
+
+  it('renders a connected Google API state with location, usage, toggle and error', async () => {
+    vi.spyOn(global, 'fetch').mockResolvedValue(
+      json(
+        payloadWithGoogle(CONNECTED_GOOGLE, {
+          lastStatus: 'ERROR',
+          lastError: 'REQUEST LIMIT REACHED - DAILY GOOGLE API BUDGET (100/100)',
+        }),
+      ),
+    )
+    render(<FeedbackConnectorsPanel venueId="v1" venues={VENUES} role="ADMIN" />)
+    const google = await screen.findByTestId('feedback-connector-GOOGLE')
+    expect(within(google).getByTestId('feedback-google-api-status').textContent).toBe(
+      'API: CONNECTED',
+    )
+    expect(within(google).getByTestId('feedback-google-budget').textContent).toBe(
+      'API REQUESTS TODAY 4/100 · THIS MONTH 30/1000',
+    )
+    expect(within(google).getByTestId('feedback-google-location').textContent).toContain(
+      'Akarana Eatery',
+    )
+    expect(within(google).getByTestId('feedback-connector-last-error-GOOGLE').textContent).toContain(
+      'REQUEST LIMIT REACHED',
+    )
+    expect(
+      (within(google).getByLabelText('ENABLE GOOGLE API') as HTMLInputElement).checked,
+    ).toBe(true)
+    expect(
+      (within(google).getByLabelText('GOOGLE SYNC FROM DATE') as HTMLInputElement).value,
+    ).toBe('2026-12-05')
+    expect(within(google).getByRole('button', { name: 'DISCONNECT GOOGLE' })).toBeTruthy()
+    expect(within(google).queryByTestId('feedback-google-connect')).toBeNull()
+  })
+
+  it('renders a NEEDS RECONNECT status chip', async () => {
+    vi.spyOn(global, 'fetch').mockResolvedValue(
+      json(
+        payloadWithGoogle(
+          { ...CONNECTED_GOOGLE, status: 'NEEDS RECONNECT' },
+          { lastStatus: 'ERROR', lastError: 'NOT AUTHORISED - RECONNECT GOOGLE' },
+        ),
+      ),
+    )
+    render(<FeedbackConnectorsPanel venueId="v1" venues={VENUES} role="ADMIN" />)
+    const google = await screen.findByTestId('feedback-connector-GOOGLE')
+    expect(within(google).getByTestId('feedback-google-api-status').textContent).toBe(
+      'API: NEEDS RECONNECT',
+    )
+    expect(within(google).getByText(/NOT AUTHORISED - RECONNECT GOOGLE/)).toBeTruthy()
+  })
+
+  it('loads locations and saves the explicit mapping/date/API toggle via PUT', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.startsWith('/api/admin/feedback/connectors?') && method === 'GET') {
+        return json(
+          payloadWithGoogle({
+            ...CONNECTED_GOOGLE,
+            apiEnabled: false,
+            syncFromDate: null,
+            status: 'DISABLED',
+          }),
+        )
+      }
+      if (url === '/api/admin/feedback/google/locations?venueId=v1' && method === 'GET') {
+        return json({
+          venueId: 'v1',
+          accounts: [{ accountId: '101', accountName: 'Akarana Group' }],
+          locations: [
+            {
+              accountId: '101',
+              accountName: 'Akarana Group',
+              locationId: '456',
+              locationName: 'Akarana Eatery',
+              address: '1 Queen St',
+            },
+            {
+              accountId: '101',
+              accountName: 'Akarana Group',
+              locationId: '789',
+              locationName: 'Other Spot',
+              address: '',
+            },
+          ],
+        })
+      }
+      if (url === '/api/admin/feedback/google/connection' && method === 'PUT') {
+        return json({
+          venueId: 'v1',
+          connector: googleConnector({
+            google: {
+              ...googleConnector().google,
+              ...CONNECTED_GOOGLE,
+              apiEnabled: true,
+              locationId: '789',
+              locationName: 'Other Spot',
+              syncFromDate: '2026-12-01',
+            },
+          }),
+        })
+      }
+      return json({}, 404)
+    })
+
+    render(<FeedbackConnectorsPanel venueId="v1" venues={VENUES} role="ADMIN" />)
+    const google = await screen.findByTestId('feedback-connector-GOOGLE')
+    fireEvent.click(within(google).getByRole('button', { name: 'LOAD LOCATIONS' }))
+    const select = await within(google).findByLabelText('GOOGLE LOCATION')
+    fireEvent.change(select, { target: { value: '101:789' } })
+    fireEvent.change(within(google).getByLabelText('GOOGLE SYNC FROM DATE'), {
+      target: { value: '2026-12-01' },
+    })
+    fireEvent.click(within(google).getByLabelText('ENABLE GOOGLE API'))
+    fireEvent.click(within(google).getByRole('button', { name: 'SAVE API' }))
+
+    const message = await screen.findByTestId('feedback-connector-message-GOOGLE')
+    expect(message.textContent).toContain('API SETTINGS SAVED')
+    const putCall = fetchMock.mock.calls.find(
+      (call) =>
+        String(call[0]) === '/api/admin/feedback/google/connection' &&
+        (call[1] as RequestInit)?.method === 'PUT',
+    )
+    expect(putCall).toBeTruthy()
+    expect(JSON.parse(String((putCall![1] as RequestInit).body))).toEqual({
+      venueId: 'v1',
+      accountId: '101',
+      locationId: '789',
+      locationName: 'Other Spot',
+      syncFromDate: '2026-12-01',
+      apiEnabled: true,
+    })
+    await waitFor(() => {
+      expect(
+        (within(screen.getByTestId('feedback-connector-GOOGLE')).getByTestId(
+          'feedback-google-budget',
+        ).textContent),
+      ).toBe('API REQUESTS TODAY 4/100 · THIS MONTH 30/1000')
+    })
+  })
+
+  it('disconnects Google via DELETE and drops back to NOT CONNECTED', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.startsWith('/api/admin/feedback/connectors?') && method === 'GET') {
+        return json(payloadWithGoogle(CONNECTED_GOOGLE))
+      }
+      if (url === '/api/admin/feedback/google/connection' && method === 'DELETE') {
+        return json({
+          venueId: 'v1',
+          disconnected: true,
+          connector: googleConnector({
+            google: {
+              ...googleConnector().google,
+              status: 'NOT CONNECTED',
+              apiEnabled: false,
+              connected: false,
+            },
+          }),
+        })
+      }
+      return json({}, 404)
+    })
+
+    render(<FeedbackConnectorsPanel venueId="v1" venues={VENUES} role="ADMIN" />)
+    const google = await screen.findByTestId('feedback-connector-GOOGLE')
+    fireEvent.click(within(google).getByRole('button', { name: 'DISCONNECT GOOGLE' }))
+    const message = await screen.findByTestId('feedback-connector-message-GOOGLE')
+    expect(message.textContent).toContain('GOOGLE DISCONNECTED')
+    await waitFor(() => {
+      const card = screen.getByTestId('feedback-connector-GOOGLE')
+      expect(within(card).getByTestId('feedback-google-api-status').textContent).toBe(
+        'API: NOT CONNECTED',
+      )
+      expect(within(card).getByTestId('feedback-google-connect')).toBeTruthy()
+    })
+    const deleteCall = fetchMock.mock.calls.find(
+      (call) =>
+        String(call[0]) === '/api/admin/feedback/google/connection' &&
+        (call[1] as RequestInit)?.method === 'DELETE',
+    )
+    expect(deleteCall).toBeTruthy()
+    expect(JSON.parse(String((deleteCall![1] as RequestInit).body))).toEqual({ venueId: 'v1' })
+  })
+
+  it('shows a REQUEST LIMIT REACHED error from SAVE API', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.startsWith('/api/admin/feedback/connectors?') && method === 'GET') {
+        return json(payloadWithGoogle(CONNECTED_GOOGLE))
+      }
+      if (url === '/api/admin/feedback/google/connection' && method === 'PUT') {
+        return json(
+          { error: 'REQUEST LIMIT REACHED - DAILY GOOGLE API BUDGET (100/100)' },
+          429,
+        )
+      }
+      return json({}, 404)
+    })
+
+    render(<FeedbackConnectorsPanel venueId="v1" venues={VENUES} role="ADMIN" />)
+    const google = await screen.findByTestId('feedback-connector-GOOGLE')
+    fireEvent.click(within(google).getByRole('button', { name: 'SAVE API' }))
+    const error = await screen.findByTestId('feedback-connector-card-error-GOOGLE')
+    expect(error.textContent).toContain('REQUEST LIMIT REACHED')
+  })
+
+  it('handles OAuth callback return query codes', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/admin/feedback?tab=sources&google=error&reason=access_denied',
+    )
+    vi.spyOn(global, 'fetch').mockResolvedValue(json(payloadWithGoogle()))
+    render(<FeedbackConnectorsPanel venueId="v1" venues={VENUES} role="ADMIN" />)
+    const google = await screen.findByTestId('feedback-connector-GOOGLE')
+    await waitFor(() => {
+      expect(within(google).getByTestId('feedback-connector-card-error-GOOGLE').textContent).toContain(
+        'GOOGLE CONNECTION FAILED - ACCESS DENIED',
+      )
+    })
+  })
+
+  it('shows a connected notice for the OAuth callback return code', async () => {
+    window.history.replaceState({}, '', '/admin/feedback?tab=sources&google=connected')
+    vi.spyOn(global, 'fetch').mockResolvedValue(json(payloadWithGoogle()))
+    render(<FeedbackConnectorsPanel venueId="v1" venues={VENUES} role="ADMIN" />)
+    const google = await screen.findByTestId('feedback-connector-GOOGLE')
+    await waitFor(() => {
+      expect(within(google).getByTestId('feedback-google-notice').textContent).toContain(
+        'GOOGLE CONNECTED',
+      )
+    })
   })
 })

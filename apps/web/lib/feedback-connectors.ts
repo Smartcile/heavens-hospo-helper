@@ -42,7 +42,7 @@ export const CONNECTOR_SOURCE_INFO: Record<FeedbackConnectorSource, ConnectorSou
     source: 'GOOGLE',
     label: FEEDBACK_SOURCE_LABELS.GOOGLE,
     description:
-      'GOOGLE MAPS PLACE URL. PLAIN HTTP OFTEN HITS CONSENT OR BOT PAGES - CSV IMPORT IS THE RELIABLE FALLBACK.',
+      'GOOGLE BUSINESS PROFILE API V4.9 (RECOMMENDED) OR A PUBLIC MAPS PLACE URL FALLBACK. CSV IMPORT REMAINS RELIABLE.',
     placeholder: 'https://www.google.com/maps/place/...',
     hosts: ['google.com', 'google.co.nz', 'google.com.au', 'google.co.uk', 'maps.app.goo.gl', 'g.page'],
   },
@@ -166,10 +166,13 @@ export function validateConnectorSettings(
   source: FeedbackConnectorSource,
   rawUrl: unknown,
   isEnabled: boolean,
+  allowEmptyUrlWhenEnabled = false,
 ): ConnectorSettingsResult {
   const value = typeof rawUrl === 'string' ? rawUrl.trim() : ''
   if (!value) {
-    if (isEnabled) return { ok: false, error: 'A SOURCE URL IS REQUIRED BEFORE ENABLING' }
+    if (isEnabled && !allowEmptyUrlWhenEnabled) {
+      return { ok: false, error: 'A SOURCE URL IS REQUIRED BEFORE ENABLING' }
+    }
     return { ok: true, url: null }
   }
   const checked = validateConnectorUrl(source, value)

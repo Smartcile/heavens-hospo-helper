@@ -30,6 +30,9 @@ export type FeedbackAdapterErrorCode =
   | 'TOO_LARGE'
   | 'REDIRECT'
   | 'CONFIG'
+  | 'AUTH'
+  | 'API'
+  | 'BUDGET'
 
 export const FEEDBACK_LAYOUT_WARNING =
   'SOURCE PAGE LAYOUT NOT RECOGNISED - 0 REVIEWS PARSED - USE CSV IMPORT OR CHECK THE PAGE'

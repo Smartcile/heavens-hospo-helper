@@ -97,6 +97,13 @@ services:
       INTERNAL_CRON: ${INTERNAL_CRON:-true}
       # Bearer auth for the /api/cron endpoints (external schedulers only).
       CRON_SECRET: ${CRON_SECRET:-}
+      # Google Business Profile reviews API (#617, optional). Deployment-level
+      # OAuth client + per-venue UTC request caps; blank limits use defaults.
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      GOOGLE_OAUTH_REDIRECT_URI: ${GOOGLE_OAUTH_REDIRECT_URI:-}
+      GOOGLE_REVIEWS_DAILY_REQUEST_LIMIT: ${GOOGLE_REVIEWS_DAILY_REQUEST_LIMIT:-100}
+      GOOGLE_REVIEWS_MONTHLY_REQUEST_LIMIT: ${GOOGLE_REVIEWS_MONTHLY_REQUEST_LIMIT:-1000}
       # Optional supplier-document automation secret broker (#231 Phase B).
       # Default "none" — the app never contacts a vault until this is set to
       # "vaultwarden". See docker-compose.vaultwarden.yml and the README.
