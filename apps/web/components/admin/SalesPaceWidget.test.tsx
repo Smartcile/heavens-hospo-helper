@@ -44,6 +44,7 @@ function view(overrides: Partial<SwiftPosSalesSummaryView> = {}): SwiftPosSalesS
   return {
     venueId: 'v1',
     venueName: 'TEST VENUE',
+    sharedFrom: null,
     date: '2026-12-15',
     timezone: 'UTC',
     tradingDay: {
@@ -597,6 +598,44 @@ describe('SalesPaceWidget — OK state', () => {
     expect(screen.getByText('$5000.00')).toBeTruthy()
     expect(screen.getByText('PACE DATA MISSING — PRESS REFRESH TO RETRY.')).toBeTruthy()
     expect(screen.queryByText('BUDGET vs PACE')).toBeNull()
+  })
+})
+
+describe('SalesPaceWidget — venue and shared SwiftPOS source (#626)', () => {
+  it('shows the active venue name in the header and ties the hourly chart to it', () => {
+    renderOk()
+
+    const heading = screen.getByText('SALES VS BUDGET')
+    expect(heading.parentElement?.textContent).toContain('TEST VENUE')
+    // The chart caption and SVG title both name the venue; the exact heading stays.
+    expect(screen.getByText('HOURLY SALES — GROSS')).toBeTruthy()
+    expect(screen.getAllByText('TEST VENUE')).toHaveLength(2)
+    const chart = screen.getByRole('img', { name: 'HOURLY SALES' })
+    expect(chart.querySelector('title')?.textContent).toContain('TEST VENUE')
+  })
+
+  it('shows SHARED FROM <source> when the venue reads a shared SwiftPOS source', () => {
+    renderOk({ sharedFrom: 'AKARANA EATERY' })
+
+    const badge = screen.getByText('SHARED FROM AKARANA EATERY')
+    expect(badge.className).toContain('border-info/60')
+    expect(badge.className).toContain('text-info')
+    expect(screen.getAllByText('TEST VENUE')).toHaveLength(2)
+    const chartTitle = screen
+      .getByRole('img', { name: 'HOURLY SALES' })
+      .querySelector('title')?.textContent
+    expect(chartTitle).toContain('TEST VENUE')
+    expect(chartTitle).toContain('SHARED FROM AKARANA EATERY')
+  })
+
+  it('omits the shared badge when the venue owns its SwiftPOS connection', () => {
+    renderOk({ sharedFrom: null })
+    expect(screen.queryByText(/SHARED FROM/)).toBeNull()
+  })
+
+  it('falls back to the venue id when venueName is blank', () => {
+    renderOk({ venueName: '', venueId: 'v1' })
+    expect(screen.getAllByText('v1')).toHaveLength(2)
   })
 })
 

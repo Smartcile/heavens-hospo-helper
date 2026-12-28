@@ -104,9 +104,13 @@ type WidgetStatus = 'COMPLETE' | 'PARTIAL' | 'TRUNCATED'
 function Header({
   updated,
   status,
+  venueName,
+  sharedFrom,
 }: {
   updated?: string | null
   status?: WidgetStatus
+  venueName?: string
+  sharedFrom?: string | null
 }) {
   const statusClass =
     status === 'COMPLETE'
@@ -120,6 +124,16 @@ function Header({
         <h3 className="font-mono text-sm uppercase tracking-wider text-grey-light">
           SALES VS BUDGET
         </h3>
+        {(venueName || sharedFrom) && (
+          <p className="font-mono text-2xs uppercase mt-0.5 flex flex-wrap items-center gap-1.5 text-grey-light">
+            {venueName && <span className="text-white">{venueName}</span>}
+            {sharedFrom && (
+              <span className="font-mono text-2xs uppercase border border-info/60 text-info px-1 py-0.5">
+                SHARED FROM {sharedFrom}
+              </span>
+            )}
+          </p>
+        )}
         {updated && (
           <p className="font-mono text-2xs uppercase mt-0.5 text-grey-light">LAST UPDATED {updated}</p>
         )}
@@ -638,6 +652,7 @@ export function SalesPaceWidget({
   }
 
   const view = result.view
+  const venueLabel = view.venueName || view.venueId
   const pace = view.pace
   const openHours = pace?.openHours ?? null
   const serviceHours = openHours?.mode === 'SERVICES' ? openHours : null
@@ -707,7 +722,12 @@ export function SalesPaceWidget({
 
   return (
     <Panel padding="lg" className="h-full space-y-4">
-      <Header updated={updated} status={status} />
+      <Header
+        updated={updated}
+        status={status}
+        venueName={venueLabel}
+        sharedFrom={view.sharedFrom}
+      />
 
       {error && (
         <p role="status" className="font-mono text-2xs uppercase text-warning">
@@ -1125,6 +1145,9 @@ export function SalesPaceWidget({
               </span>
             )}
           </div>
+          {venueLabel && (
+            <p className="font-mono text-2xs uppercase text-grey-light">{venueLabel}</p>
+          )}
           {!pace.hourOk ? (
             <p className="font-mono text-2xs uppercase text-warning">
               PARTIAL — HOURLY TREND UNAVAILABLE.
@@ -1139,6 +1162,15 @@ export function SalesPaceWidget({
                 preserveAspectRatio="none"
                 data-chart-framing={serviceHours ? 'SERVICE_HOURS' : 'TRADING_DAY'}
               >
+                <title>
+                  {`${
+                    venueLabel
+                      ? `${venueLabel}${
+                          view.sharedFrom ? ` (SHARED FROM ${view.sharedFrom})` : ''
+                        } — `
+                      : ''
+                  }HOURLY SALES — GROSS`}
+                </title>
                 {serviceHours?.windows.map((window, index) => (
                   <rect
                     key={`service-window-${index}`}

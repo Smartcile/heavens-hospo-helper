@@ -13,6 +13,7 @@ function view(overrides: Partial<SwiftPosSalesSummaryView> = {}): SwiftPosSalesS
   return {
     venueId: 'v1',
     venueName: 'TEST VENUE',
+    sharedFrom: null,
     date: '2026-12-15',
     timezone: 'UTC',
     tradingDay: {

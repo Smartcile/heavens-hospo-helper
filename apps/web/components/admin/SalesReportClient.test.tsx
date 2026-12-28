@@ -163,7 +163,7 @@ describe('SalesReportClient — report states, chart and explainer', () => {
     expect(screen.getByText('SCOPE ALL LOCATIONS')).toBeTruthy()
 
     // Inline-SVG chart (no dependency) with accessible title + per-bar tooltips.
-    const chart = screen.getByRole('img', { name: 'SALES BY DAY — GROSS CHART' })
+    const chart = screen.getByRole('img', { name: 'TEST VENUE — SALES BY DAY — GROSS CHART' })
     expect(chart.querySelector('title')?.textContent).toContain('2026-12-14=$600.00')
     expect(chart.querySelectorAll('rect').length).toBe(2)
     const barTitles = Array.from(chart.querySelectorAll('rect title')).map((node) => node.textContent)
@@ -206,6 +206,39 @@ describe('SalesReportClient — report states, chart and explainer', () => {
       ),
     ).toBeTruthy()
     expect(screen.queryByText(/THIS SWIFTDOSNET BUILD CANNOT RECONCILE/)).toBeNull()
+  })
+
+  it('ties the chart block to the active venue and shows SHARED FROM when the source is shared (#626)', async () => {
+    setupFetch({
+      body: view({ venueName: 'EVENTS VENUE', sharedFrom: 'AKARANA EATERY' }),
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    // Report header stays as-is; the chart block repeats the venue + shared source.
+    expect(screen.getByText('EVENTS VENUE · SHARED FROM AKARANA EATERY')).toBeTruthy()
+    expect(screen.getByText('GROSS BY DAY — CHART')).toBeTruthy()
+    expect(screen.getByText('EVENTS VENUE')).toBeTruthy()
+    const badge = screen.getByText('SHARED FROM AKARANA EATERY')
+    expect(badge.className).toContain('border-info/60')
+    expect(badge.className).toContain('text-info')
+    const chart = screen.getByRole('img', {
+      name: 'EVENTS VENUE (SHARED FROM AKARANA EATERY) — SALES BY DAY — GROSS CHART',
+    })
+    expect(chart.querySelector('title')?.textContent).toContain('EVENTS VENUE')
+  })
+
+  it('shows the venue on the chart block without a shared label when the venue owns its connection (#626)', async () => {
+    setupFetch({ body: view({ venueName: 'EVENTS VENUE', sharedFrom: null }) })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    expect(screen.queryByText(/SHARED FROM/)).toBeNull()
+    // Report header + chart caption both name the active venue.
+    expect(screen.getAllByText('EVENTS VENUE')).toHaveLength(2)
+    expect(
+      screen.getByRole('img', { name: 'EVENTS VENUE — SALES BY DAY — GROSS CHART' }),
+    ).toBeTruthy()
   })
 
   it('shows a visible not-applied note when the vendor ignores the attribution map (#552)', async () => {
@@ -561,7 +594,7 @@ describe('SalesReportClient — report states, chart and explainer', () => {
 
     expect(screen.getByText('NO SALES FOR THIS RANGE.')).toBeTruthy()
     expect(screen.queryByText(/GROSS BY DAY — CHART/)).toBeNull()
-    expect(screen.queryByRole('img', { name: 'SALES BY DAY — GROSS CHART' })).toBeNull()
+    expect(screen.queryByRole('img', { name: 'TEST VENUE — SALES BY DAY — GROSS CHART' })).toBeNull()
   })
 
   it('renders an all-zero adjustments block as present and reconciles to gross', async () => {

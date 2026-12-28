@@ -16,6 +16,7 @@ import { aggregateStatus, allVenuesTotalNote } from '@/lib/dashboard-all-venues'
 const VIEW = {
   venueId: 'v1',
   venueName: 'TEST VENUE',
+  sharedFrom: null,
   date: '2026-12-15',
   timezone: 'Pacific/Auckland',
   tradingDay: {
@@ -301,6 +302,58 @@ describe('parseSalesSummaryResponse', () => {
     }
   })
 
+  it('round-trips sharedFrom on a single-venue OK payload (#626)', () => {
+    const shared = parseSalesSummaryResponse(200, {
+      state: 'OK',
+      ...VIEW,
+      sharedFrom: ' AKARANA EATERY ',
+    })
+    expect(shared.status).toBe('OK')
+    if (shared.status === 'OK') expect(shared.view.sharedFrom).toBe('AKARANA EATERY')
+
+    const owned = parseSalesSummaryResponse(200, { state: 'OK', ...VIEW })
+    expect(owned.status).toBe('OK')
+    if (owned.status === 'OK') expect(owned.view.sharedFrom).toBeNull()
+  })
+
+  it('normalises blank, absent and non-string single-venue sharedFrom to null (#626)', () => {
+    for (const value of [undefined, null, '', '   ', 42]) {
+      const body =
+        value === undefined
+          ? { state: 'OK', ...VIEW }
+          : { state: 'OK', ...VIEW, sharedFrom: value }
+      const parsed = parseSalesSummaryResponse(200, body)
+      expect(parsed.status).toBe('OK')
+      if (parsed.status === 'OK') expect(parsed.view.sharedFrom).toBeNull()
+    }
+  })
+
+  it('carries sharedFrom on the ?pace=1 single-venue payload shape (#626)', () => {
+    const parsed = parseSalesSummaryResponse(200, {
+      state: 'OK',
+      ...VIEW,
+      sharedFrom: 'AKARANA EATERY',
+      pace: {
+        hourly: [],
+        hourTruncated: false,
+        hourPartial: false,
+        hourOk: true,
+        locationPartial: false,
+        currentHour: 12,
+        nowClock: '12:30',
+        elapsedFraction: 0.25,
+        tradingDayStart: '06:00',
+        budgetAccess: true,
+        budget: { date: '2026-12-15', amount: 4000 },
+      },
+    })
+    expect(parsed.status).toBe('OK')
+    if (parsed.status === 'OK') {
+      expect(parsed.view.sharedFrom).toBe('AKARANA EATERY')
+      expect(parsed.view.pace?.budgetAccess).toBe(true)
+    }
+  })
+
   it('classifies a non-2xx or malformed 200 as ERROR', () => {
     expect(parseSalesSummaryResponse(502, { state: 'ERROR', error: 'COULD NOT REACH' })).toEqual({
       status: 'ERROR',
@@ -475,7 +528,10 @@ describe('parseSalesSummaryResponse ALL VENUES (#494)', () => {
       expect(a.view.fetchedAt).toBe('2026-12-15T01:01:00.000Z')
     }
     expect(b).toMatchObject({ state: 'OK', sharedFrom: 'SOURCE VENUE' })
-    if (b.state === 'OK') expect(b.view.venueName).toBe('VENUE B')
+    if (b.state === 'OK') {
+      expect(b.view.venueName).toBe('VENUE B')
+      expect(b.view.sharedFrom).toBe('SOURCE VENUE')
+    }
     expect(c).toEqual({
       state: 'ERROR',
       venueId: 'C',
@@ -929,8 +985,8 @@ describe('parseSalesSummaryResponse pendingSales (#558)', () => {
     const result = parseSalesSummaryResponse(200, {
       state: 'ALL_VENUES',
       venues: [
-        { state: 'OK', sharedFrom: null, ...VIEW, venueId: 'A', pendingSales: pending() },
-        { state: 'OK', sharedFrom: 'SOURCE', ...VIEW, venueId: 'B', pendingSales: pending({ total: 50 }) },
+        { state: 'OK', ...VIEW, venueId: 'A', sharedFrom: null, pendingSales: pending() },
+        { state: 'OK', ...VIEW, venueId: 'B', sharedFrom: 'SOURCE', pendingSales: pending({ total: 50 }) },
       ],
     })
     expect(result.status).toBe('ALL_VENUES')

@@ -62,6 +62,8 @@ export interface SwiftPosSalesSummaryTradingDay {
 export interface SwiftPosSalesSummaryView {
   venueId: string
   venueName: string
+  /** Shared SwiftPOS source venue name when this venue is a receiver (#626); else null. */
+  sharedFrom: string | null
   /** Venue-local trading-day date key (YYYY-MM-DD). */
   date: string
   timezone: string
@@ -264,9 +266,11 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
   const locationScope = normaliseLocationScope(o.locationScope)
   const masterGroupAttribution = normaliseMasterGroupAttributionStatus(o.masterGroupAttribution)
   const pendingSales = normalisePendingSales(o.pendingSales)
+  const sharedFrom = normaliseSharedFrom(o.sharedFrom)
   return {
     venueId: text(o.venueId),
     venueName: text(o.venueName),
+    sharedFrom,
     date,
     timezone: text(o.timezone) || 'Pacific/Auckland',
     tradingDay,

@@ -1422,7 +1422,7 @@ describe('GET /api/admin/swiftpos/sales/summary — shared SwiftPOS source (#423
       ...overrides,
     })
 
-  it('reads through the source connection and uses the shared trading day + refresh config', async () => {
+  it('reads through the source connection, uses the shared config and reports sharedFrom (#626)', async () => {
     mocks.prisma.venue.findUnique.mockResolvedValue(sharedVenue())
     mocks.fetchGroupedSales.mockResolvedValue(REPORT)
     mocks.prisma.budgetDay.findFirst.mockResolvedValue(null)
@@ -1432,6 +1432,7 @@ describe('GET /api/admin/swiftpos/sales/summary — shared SwiftPOS source (#423
     const body = await res.json()
     expect(res.status).toBe(200)
     expect(body.state).toBe('OK')
+    expect(body.sharedFrom).toBe('SOURCE VENUE')
     expect(body.tradingDay.start).toBe('07:00')
     expect(body.refreshMinutes).toBe(10)
     expect(mocks.fetchGroupedSales).toHaveBeenCalledWith(
