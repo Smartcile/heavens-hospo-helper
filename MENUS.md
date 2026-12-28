@@ -944,8 +944,9 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   labour % caption states the mix; untagged SwiftPOS clocks stay visible with a
   note and are never silently dropped); `LIVE_DOCKETS` filters paid/straight
   dockets by `Receipt.LocationNumber` while open-table dockets stay unfiltered
-  with an `OPEN DOCKETS NOT LOCATION-SCOPED` note (SwiftDOSnet#82 adds vendor
-  location); `DATA_HEALTH` is connection/warehouse-wide with a `CONNECTION
+  with an `OPEN DOCKETS SHOW ALL LOCATIONS` note (open-table dockets now carry
+  a vendor location, shown on cards, #630); `DATA_HEALTH` is
+  connection/warehouse-wide with a `CONNECTION
   HEALTH — VENUE-WIDE` caption when filtered. Empty selection keeps the exact
   legacy rendering. Tests: `swiftpos-location-filter`, `live-staff`,
   `live-staff` route, `swiftpos-dockets` + route, `covers-vs-bookings` + route,

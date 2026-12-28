@@ -114,13 +114,13 @@ describe('parseDocketsResponse', () => {
     const withFilter = parseDocketsResponse(200, {
       generatedAt: '2026-12-15T05:10:00.000Z',
       appliedLocations: ['2', 1],
-      openDocketsNote: 'OPEN DOCKETS NOT LOCATION-SCOPED',
+      openDocketsNote: 'OPEN DOCKETS SHOW ALL LOCATIONS',
       dockets: [],
     })
     expect(withFilter.status).toBe('OK')
     if (withFilter.status !== 'OK') return
     expect(withFilter.feed.appliedLocations).toEqual([1, 2])
-    expect(withFilter.feed.openDocketsNote).toBe('OPEN DOCKETS NOT LOCATION-SCOPED')
+    expect(withFilter.feed.openDocketsNote).toBe('OPEN DOCKETS SHOW ALL LOCATIONS')
 
     const withoutFilter = parseDocketsResponse(200, {
       generatedAt: '2026-12-15T05:10:00.000Z',

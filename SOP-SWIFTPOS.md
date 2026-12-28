@@ -1529,8 +1529,8 @@ refresh.
   dropped) while local HOSPO clocks, roster and cost stay venue-wide (the
   SPLH/labour % caption states the mix); `LIVE DOCKETS` filters
   paid/straight dockets by `Receipt.LocationNumber` while open-table dockets
-  stay unfiltered with an `OPEN DOCKETS NOT LOCATION-SCOPED` note
-  (SwiftDOSnet#82 adds vendor location to `kitchen-dockets`); `DATA HEALTH` is
+  stay unfiltered with an `OPEN DOCKETS SHOW ALL LOCATIONS` note (open-table
+  dockets now carry a vendor location, shown on cards, #630); `DATA HEALTH` is
   connection/warehouse-wide with a `CONNECTION HEALTH — VENUE-WIDE` caption
   when a filter is active. With no location selected and no configured location
   list the rendering is unchanged; with a configured list the `SALES TODAY — BY
