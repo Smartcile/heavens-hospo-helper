@@ -3,6 +3,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { SalesReportClient } from '@/components/admin/SalesReportClient'
 import { formatDateLong, formatDateRange } from '@/lib/date-nav'
 import type { SalesReportView } from '@/lib/swiftpos-sales-report'
+import {
+  buildSalesReportBudgetBlock,
+  type SalesReportBudgetBlock,
+} from '@/lib/swiftpos-sales-report-budget'
 
 interface Reply {
   status?: number
@@ -179,11 +183,13 @@ describe('SalesReportClient — report states, chart and explainer', () => {
       'TENDER / MEDIA — LARGEST TENDER ONLY',
       'LOCATIONS AND SHARED SWIFT POS',
       'TIPS AND HEADER ADJUSTMENTS',
+      'ACTUAL VS BUDGET',
     ]) {
       expect(screen.getByText(heading)).toBeTruthy()
     }
     expect(screen.getByText(/332 LINES \/ \$7,315\.00/)).toBeTruthy()
     expect(screen.getByText(/TOTALS\.GROSS \+ ADJUSTMENTS\.GROSS = RECEIPT HEADER \/ TENDER TOTAL/)).toBeTruthy()
+    expect(screen.getByText(/VENUE-WIDE ONLY, NEVER SPLIT BY SWIFT POS LOCATION/)).toBeTruthy()
   })
 
   it('shows configured-location scope, master-group attribution caption and the attributed-no-adjustments caveat (#552)', async () => {
@@ -791,5 +797,340 @@ describe('SalesReportClient — report states, chart and explainer', () => {
     await waitFor(() =>
       expect(screen.queryByText(/SELECTION CHANGED SINCE THIS REPORT/)).toBeNull(),
     )
+  })
+})
+
+describe('SalesReportClient — actual vs budget (#625)', () => {
+  const budget = (
+    days: Array<{ date: string; revenue: number; isWorkingDay?: boolean }>,
+    from = '2026-12-14',
+    to = '2026-12-15',
+  ): SalesReportBudgetBlock =>
+    buildSalesReportBudgetBlock({
+      from,
+      to,
+      days: days.map((entry) => ({
+        date: entry.date,
+        isWorkingDay: entry.isWorkingDay ?? true,
+        revenue: entry.revenue,
+      })),
+    })
+
+  const NO_ACCESS: SalesReportBudgetBlock = { access: false, state: 'NO_ACCESS' }
+
+  it('shows BUDGET / VARIANCE / ACHIEVED % columns, totals and the chart budget overlay on a day report', async () => {
+    setupFetch({
+      body: view({
+        budget: budget([
+          { date: '2026-12-14', revenue: 500 },
+          { date: '2026-12-15', revenue: 800 },
+        ]),
+      }),
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    const table = screen.getByRole('table')
+    for (const head of ['BUDGET', 'VARIANCE', 'ACHIEVED %']) {
+      expect(within(table).getByText(head)).toBeTruthy()
+    }
+    const day1 = within(table).getByText('2026-12-14').closest('tr')
+    expect(day1?.textContent).toContain('$600.00')
+    expect(day1?.textContent).toContain('$500.00')
+    expect(day1?.textContent).toContain('+$100.00')
+    expect(day1?.textContent).toContain('120.0%')
+    const day2 = within(table).getByText('2026-12-15').closest('tr')
+    expect(day2?.textContent).toContain('$400.00')
+    expect(day2?.textContent).toContain('$800.00')
+    expect(day2?.textContent).toContain('-$400.00')
+    expect(day2?.textContent).toContain('50.0%')
+    const total = within(table).getByText('TOTAL').closest('tr')
+    expect(total?.textContent).toContain('$1300.00')
+    expect(total?.textContent).toContain('-$300.00')
+    expect(total?.textContent).toContain('76.9%')
+
+    expect(screen.getByText('DASHED LINE — DAILY BUDGET (GST INCL)')).toBeTruthy()
+    const chart = screen.getByRole('img', { name: 'TEST VENUE — SALES BY DAY — GROSS CHART' })
+    expect(chart.querySelector('g[data-budget-line="true"]')).not.toBeNull()
+    expect(
+      Array.from(chart.querySelectorAll('g[data-budget-line="true"] circle')).map((node) =>
+        node.getAttribute('data-budget'),
+      ),
+    ).toEqual(['500', '800'])
+    expect(screen.queryByText(/BUDGET IS VENUE-WIDE/)).toBeNull()
+  })
+
+  it('caves the venue-wide budget under an explicit location filter or configured auto-scope', async () => {
+    const setup = (overrides: Partial<SalesReportView>) =>
+      setupFetch({
+        body: view({
+          budget: budget([{ date: '2026-12-14', revenue: 500 }]),
+          ...overrides,
+        }),
+      })
+
+    setup({
+      appliedLocations: [1],
+      locationScope: { source: 'EXPLICIT', locations: [1] },
+    })
+    const explicit = render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+    expect(screen.getByText('BUDGET IS VENUE-WIDE — NOT SPLIT BY SWIFT POS LOCATION')).toBeTruthy()
+    explicit.unmount()
+
+    setup({
+      appliedLocations: [],
+      locationScope: { source: 'CONFIGURED', locations: [1] },
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+    expect(screen.getByText('BUDGET IS VENUE-WIDE — NOT SPLIT BY SWIFT POS LOCATION')).toBeTruthy()
+  })
+
+  it('shows — for missing budget days, excludes them from the total and shows the caveat', async () => {
+    setupFetch({
+      body: view({
+        budget: budget([{ date: '2026-12-14', revenue: 500 }]),
+      }),
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    expect(
+      screen.getByText(
+        'BUDGET MISSING FOR 1 DAY — EXCLUDED FROM THE RANGE TOTAL, NEVER EXTRAPOLATED.',
+      ),
+    ).toBeTruthy()
+    const table = screen.getByRole('table')
+    const day2 = within(table).getByText('2026-12-15').closest('tr')
+    expect(day2?.textContent).toContain('$400.00')
+    expect(day2?.textContent?.match(/—/g)?.length).toBeGreaterThanOrEqual(3)
+    const total = within(table).getByText('TOTAL').closest('tr')
+    expect(total?.textContent).toContain('$500.00')
+    expect(total?.textContent).toContain('+$500.00')
+    expect(total?.textContent).toContain('200.0%')
+    expect(
+      document.querySelectorAll('g[data-budget-line="true"] circle'),
+    ).toHaveLength(1)
+  })
+
+  it('renders the ZERO_BUDGET, NO_BUDGET and NO_ACCESS states with widget-matching copy', async () => {
+    setupFetch({
+      body: view({
+        budget: budget([
+          { date: '2026-12-14', revenue: 0 },
+          { date: '2026-12-15', revenue: 0 },
+        ]),
+      }),
+    })
+    const zero = render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+    expect(screen.getByText('ZERO BUDGET FOR THIS RANGE — NO ACHIEVED % TO COMPARE.')).toBeTruthy()
+    const zeroTable = screen.getByRole('table')
+    expect(within(zeroTable).getByText('BUDGET')).toBeTruthy()
+    const zeroRow = within(zeroTable).getByText('2026-12-14').closest('tr')
+    expect(zeroRow?.textContent).toContain('$0.00')
+    expect(zeroRow?.textContent?.match(/—/g)?.length).toBeGreaterThanOrEqual(1)
+    zero.unmount()
+
+    setupFetch({
+      body: view({
+        budget: {
+          access: true,
+          state: 'NO_BUDGET',
+          from: '2026-12-14',
+          to: '2026-12-15',
+          total: null,
+          missingDayCount: 2,
+          days: [
+            { date: '2026-12-14', amount: null, closed: false },
+            { date: '2026-12-15', amount: null, closed: false },
+          ],
+        },
+      }),
+    })
+    const none = render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+    expect(screen.getByText('NO BUDGET SET FOR THIS RANGE.')).toBeTruthy()
+    expect(within(screen.getByRole('table')).queryByText('BUDGET')).toBeNull()
+    none.unmount()
+
+    setupFetch({ body: view({ budget: NO_ACCESS }) })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+    expect(screen.getByText('NO BUDGET ACCESS — NEEDS THE BUDGET VIEW PERMISSION.')).toBeTruthy()
+    expect(within(screen.getByRole('table')).queryByText('BUDGET')).toBeNull()
+    expect(screen.queryByText('DASHED LINE — DAILY BUDGET (GST INCL)')).toBeNull()
+  })
+
+  it('gives RECONCILE → BY DAY the budget columns from the same endpoint without an extra fetch', async () => {
+    const fetchMock = setupFetch((url) => {
+      const groupBy = url.searchParams.get('groupBy') ?? 'day'
+      return {
+        body: view({
+          groupBy,
+          ...(groupBy === 'day'
+            ? {
+                budget: budget([
+                  { date: '2026-12-14', revenue: 500 },
+                  { date: '2026-12-15', revenue: 800 },
+                ]),
+              }
+            : {}),
+        }),
+      }
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'RECONCILE' }))
+    fireEvent.click(screen.getByText('↻ RUN RECONCILE'))
+    await waitFor(() => expect(screen.getByText('RECONCILE — BY DAY')).toBeTruthy())
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(4))
+
+    const tables = screen.getAllByRole('table')
+    const dayTables = tables.filter((table) => within(table).queryByText('BUDGET'))
+    expect(dayTables).toHaveLength(1)
+    expect(within(dayTables[0]).getByText('VARIANCE')).toBeTruthy()
+    expect(within(dayTables[0]).getByText('ACHIEVED %')).toBeTruthy()
+  })
+
+  it('BUDGET view forces groupBy=day, shows the range summary, full calendar grid and chart', async () => {
+    const budgetBlock = budget(
+      [
+        { date: '2026-12-14', revenue: 500 },
+        { date: '2026-12-16', revenue: 0, isWorkingDay: false },
+        { date: '2026-12-17', revenue: 300 },
+      ],
+      '2026-12-14',
+      '2026-12-17',
+    )
+    const fetchMock = setupFetch(() => ({
+      body: view({
+        from: '2026-12-14',
+        to: '2026-12-17',
+        budget: budgetBlock,
+      }),
+    }))
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'BUDGET' }))
+    expect(
+      screen.getByText('RUN BUDGET TO LOAD ACTUAL VS BUDGET BY DAY FOR THE SELECTED RANGE.'),
+    ).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('GROUP BY'), { target: { value: 'product' } })
+    fireEvent.click(screen.getByText('↻ RUN BUDGET'))
+    await waitFor(() => expect(screen.getByText('BUDGET — ACTUAL VS BUDGET BY DAY')).toBeTruthy())
+
+    const budgetUrl = new URL(String(fetchMock.mock.calls[1][0]), 'http://localhost')
+    expect(budgetUrl.searchParams.get('groupBy')).toBe('day')
+    expect(budgetUrl.searchParams.get('from')).toBe('2026-12-14')
+    expect(budgetUrl.searchParams.get('to')).toBe('2026-12-17')
+
+    // Range summary: budget $800 (missing day 15 excluded), actual $1000, variance +$200.
+    expect(screen.getByText('$800.00')).toBeTruthy()
+    expect(screen.getAllByText('$1000.00').length).toBeGreaterThan(0)
+    expect(screen.getByText('+$200.00')).toBeTruthy()
+    expect(screen.getByText('125.0%')).toBeTruthy()
+    expect(
+      screen.getByText(
+        'BUDGET MISSING FOR 1 DAY — EXCLUDED FROM THE RANGE TOTAL, NEVER EXTRAPOLATED.',
+      ),
+    ).toBeTruthy()
+
+    const gridRows = document.querySelectorAll('tr[data-date]')
+    expect(gridRows).toHaveLength(4)
+    const byDate = (date: string) =>
+      document.querySelector(`tr[data-date="${date}"]`) as HTMLElement
+    expect(byDate('2026-12-14').textContent).toContain('$600.00')
+    expect(byDate('2026-12-14').textContent).toContain('$500.00')
+    expect(byDate('2026-12-14').textContent).toContain('+$100.00')
+    expect(byDate('2026-12-14').textContent).toContain('120.0%')
+    expect(byDate('2026-12-15').textContent).toContain('$400.00')
+    expect(byDate('2026-12-15').textContent).toContain('—')
+    expect(byDate('2026-12-16').textContent).toContain('CLOSED')
+    expect(byDate('2026-12-16').textContent).toContain('$0.00')
+    expect(byDate('2026-12-17').textContent).toContain('$0.00')
+    expect(byDate('2026-12-17').textContent).toContain('$300.00')
+    expect(byDate('2026-12-17').textContent).toContain('-$300.00')
+    expect(byDate('2026-12-17').textContent).toContain('0.0%')
+
+    expect(screen.getByText('DASHED LINE — DAILY BUDGET (GST INCL)')).toBeTruthy()
+    expect(screen.getByText('ACTUAL VS BUDGET — DAY BY DAY (4)')).toBeTruthy()
+    expect(screen.getByText('ACTUAL VS BUDGET BY DAY — CHART')).toBeTruthy()
+  })
+
+  it('BUDGET view mirrors the NO_ACCESS, NO_BUDGET and ZERO_BUDGET states', async () => {
+    const runBudgetView = async (budgetValue: SalesReportBudgetBlock) => {
+      setupFetch({ body: view({ budget: budgetValue }) })
+      const rendered = render(<SalesReportClient venueId="v1" />)
+      await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+      fireEvent.click(screen.getByRole('button', { name: 'BUDGET' }))
+      fireEvent.click(screen.getByText('↻ RUN BUDGET'))
+      await waitFor(() => expect(screen.getByText('BUDGET — ACTUAL VS BUDGET BY DAY')).toBeTruthy())
+      return rendered
+    }
+
+    const noAccess = await runBudgetView(NO_ACCESS)
+    expect(screen.getByText('NO BUDGET ACCESS — NEEDS THE BUDGET VIEW PERMISSION.')).toBeTruthy()
+    expect(document.querySelectorAll('tr[data-date]')).toHaveLength(0)
+    noAccess.unmount()
+
+    const noBudget = await runBudgetView({
+      access: true,
+      state: 'NO_BUDGET',
+      from: '2026-12-14',
+      to: '2026-12-15',
+      total: null,
+      missingDayCount: 2,
+      days: [
+        { date: '2026-12-14', amount: null, closed: false },
+        { date: '2026-12-15', amount: null, closed: false },
+      ],
+    })
+    expect(screen.getByText('NO BUDGET SET FOR THIS RANGE.')).toBeTruthy()
+    expect(document.querySelectorAll('tr[data-date]')).toHaveLength(2)
+    expect(screen.queryByText('DASHED LINE — DAILY BUDGET (GST INCL)')).toBeNull()
+    noBudget.unmount()
+
+    const zero = await runBudgetView(
+      budget([
+        { date: '2026-12-14', revenue: 0 },
+        { date: '2026-12-15', revenue: 0 },
+      ]),
+    )
+    expect(screen.getByText('ZERO BUDGET FOR THIS RANGE — NO ACHIEVED % TO COMPARE.')).toBeTruthy()
+    expect(screen.getAllByText('$0.00').length).toBeGreaterThan(0)
+    zero.unmount()
+  })
+
+  it('hints at the BUDGET view on non-day chart groupBys', async () => {
+    setupFetch({
+      body: view({
+        groupBy: 'product',
+        rows: [
+          {
+            key: 'p1',
+            label: 'COFFEE',
+            gross: 600,
+            net: 521.74,
+            gst: 78.26,
+            receipts: 12,
+            qty: 24,
+            avg: 50,
+          },
+        ],
+        budget: undefined,
+      }),
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — PRODUCT')).toBeTruthy())
+    expect(
+      screen.getByText(
+        'BUDGET COMPARISON IS DAY-BY-DAY — USE THE BUDGET VIEW FOR DAILY ACTUAL VS BUDGET.',
+      ),
+    ).toBeTruthy()
+    expect(within(screen.getByRole('table')).queryByText('BUDGET')).toBeNull()
   })
 })

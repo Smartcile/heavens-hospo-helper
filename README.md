@@ -909,6 +909,19 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   Sold-time vs receipt-time bucketing, date-only trading-day bounds,
   largest-tender media attribution and configured/shared venue location rules
   are explained on the page and in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md) §6.
+  Day breakdowns also compare **actual vs budget** (#625) for viewers with
+  `performance.budget.view`: the daily table adds BUDGET / VARIANCE / ACHIEVED %
+  columns (also RECONCILE → BY DAY), the day chart overlays a daily budget line,
+  and a **BUDGET** view shows the range summary, full calendar day-by-day grid
+  and chart. Budgets are live venue-wide REVENUE allocations read fresh from
+  the local DB after the vendor cache (never cached with sales); closed days
+  count $0.00, missing days show `—` and are excluded from the total, zero
+  budget shows $0.00 with no achieved %, and a location filter or configured
+  auto-scope shows `BUDGET IS VENUE-WIDE — NOT SPLIT BY SWIFT POS LOCATION`.
+  Only GST-inclusive counted revenue gross (excluding header adjustments) is
+  compared: the range actual is the vendor receipt-time total while day actuals
+  are sold-time day rows. No permission returns `NO_ACCESS` with no amounts;
+  non-day group-bys omit budget.
 - **Dashboard sales by location / SALES REFRESH (MIN)** — the dashboard
   **SALES TODAY — BY LOCATION** widget shows today's SwiftPOS sales per POS
   location (gross GST inclusive, net, receipts, average) with client-side
