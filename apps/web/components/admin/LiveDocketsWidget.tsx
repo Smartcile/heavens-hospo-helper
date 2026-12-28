@@ -10,11 +10,22 @@ import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import { Panel } from '@/components/ui/Panel'
 import {
+  OPEN_DOCKETS_NOT_LOCATION_FILTERED_NOTE,
   describeDocketsFreshness,
+  docketLocationLabel,
   formatDocketAge,
   summariseDockets,
   wallClockNow,
 } from '@/lib/swiftpos-dockets'
+import {
+  DOCKET_ALL_PRINT_GROUPS,
+  docketPrintGroupFilterOptions,
+  filterDocketsByPrintGroup,
+  readDocketPrintGroupSelection,
+  resolveDocketPrintGroupSelection,
+  writeDocketPrintGroupSelection,
+  type DocketPrintGroupStorage,
+} from '@/lib/docket-print-groups'
 import {
   DOCKETS_AUTH_PAUSED_MESSAGE,
   type DocketsFeed,
@@ -24,6 +35,14 @@ import {
 const DOCKETS_HREF = '/admin/ops?tab=orders&sub=dockets'
 const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
 const TOP_DOCKETS = 3
+
+function widgetStorage(): DocketPrintGroupStorage | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null
+  } catch {
+    return null
+  }
+}
 
 function Header({
   freshness,
@@ -87,10 +106,18 @@ export function LiveDocketsWidget({
   locationFilterActive?: boolean
 }) {
   const [lastGood, setLastGood] = useState<DocketsFeed | null>(null)
+  // Print-group scope remembered per device/browser (keyed per venue) (#630).
+  const [printGroupScope, setPrintGroupScope] = useState<string>(DOCKET_ALL_PRINT_GROUPS)
+  const feedVenueId =
+    result?.status === 'OK' ? (result.feed.venueId ?? '') : (lastGood?.venueId ?? '')
 
   useEffect(() => {
     if (result?.status === 'OK') setLastGood(result.feed)
   }, [result])
+
+  useEffect(() => {
+    setPrintGroupScope(readDocketPrintGroupSelection(widgetStorage(), feedVenueId))
+  }, [feedVenueId])
 
   if (!result) {
     return (
@@ -152,7 +179,14 @@ export function LiveDocketsWidget({
   }
 
   const nowStamp = feed.to ?? wallClockNow(undefined)
-  const summary = summariseDockets(feed.dockets, nowStamp, TOP_DOCKETS)
+  const printGroups = feed.printGroups ?? []
+  const effectivePrintGroupScope = resolveDocketPrintGroupSelection(
+    printGroupScope,
+    printGroups,
+  )
+  const printGroupOptions = docketPrintGroupFilterOptions(printGroups)
+  const scopedDockets = filterDocketsByPrintGroup(feed.dockets, effectivePrintGroupScope)
+  const summary = summariseDockets(scopedDockets, nowStamp, TOP_DOCKETS)
   const freshness = describeDocketsFreshness({
     freshness: feed.freshness,
     fetchedAt: feed.fetchedAt,
@@ -169,11 +203,34 @@ export function LiveDocketsWidget({
           : null
   const openDocketsNote =
     feed.openDocketsNote ??
-    (locationFilterActive ? 'OPEN DOCKETS NOT LOCATION-SCOPED' : null)
+    (locationFilterActive ? OPEN_DOCKETS_NOT_LOCATION_FILTERED_NOTE : null)
 
   return (
     <Panel padding="lg" className="h-full space-y-3">
       <Header freshness={freshness} onRefresh={onRefresh} />
+
+      <label className="font-mono text-2xs uppercase text-grey-light flex items-center gap-1">
+        PRINT GROUP
+        <select
+          aria-label="PRINT GROUP"
+          value={effectivePrintGroupScope}
+          onChange={(e) => {
+            setPrintGroupScope(e.target.value)
+            writeDocketPrintGroupSelection(
+              widgetStorage(),
+              feed.venueId ?? '',
+              e.target.value,
+            )
+          }}
+          className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1 outline-none focus:border-white"
+        >
+          {printGroupOptions.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </label>
 
       {staleWarning && (
         <p className="font-mono text-2xs uppercase text-warning">{staleWarning}</p>
@@ -244,6 +301,9 @@ export function LiveDocketsWidget({
                   {ticket.docket.covers} COVERS · {ticket.itemCount} ITEM
                   {ticket.itemCount === 1 ? '' : 'S'} · {ticket.lineCount} LINE
                   {ticket.lineCount === 1 ? '' : 'S'}
+                  {docketLocationLabel(ticket.docket)
+                    ? ` · ${docketLocationLabel(ticket.docket)}`
+                    : ''}
                 </div>
               </div>
               <span className="font-mono text-2xs uppercase text-warning shrink-0">

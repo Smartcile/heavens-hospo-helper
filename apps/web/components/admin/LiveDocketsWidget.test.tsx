@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { LiveDocketsWidget } from '@/components/admin/LiveDocketsWidget'
 import { DOCKETS_AUTH_PAUSED_MESSAGE, type DocketsFeedResult } from '@/lib/live-dockets'
@@ -46,10 +46,15 @@ function ok(
       to: '2026-12-15 18:10',
       generatedAt: '2026-12-15T08:05:00Z',
       dockets: [docket()],
+      printGroups: [],
       ...overrides,
     },
   }
 }
+
+beforeEach(() => {
+  window.localStorage.clear()
+})
 
 describe('LiveDocketsWidget', () => {
   it('renders open count, oldest age, lines, top cards, LAST FETCHED and the dockets link', () => {
@@ -199,20 +204,128 @@ describe('LiveDocketsWidget location filter note (#443)', () => {
   it('shows the open-docket note from the server payload when a filter is active', () => {
     render(
       <LiveDocketsWidget
-        result={ok({ appliedLocations: [1], openDocketsNote: 'OPEN DOCKETS NOT LOCATION-SCOPED' })}
+        result={ok({ appliedLocations: [1], openDocketsNote: 'OPEN DOCKETS SHOW ALL LOCATIONS' })}
         locationFilterActive
       />,
     )
-    expect(screen.getByText('OPEN DOCKETS NOT LOCATION-SCOPED')).toBeTruthy()
+    expect(screen.getByText('OPEN DOCKETS SHOW ALL LOCATIONS')).toBeTruthy()
   })
 
   it('falls back to the note when the filter is active but the payload omits it', () => {
     render(<LiveDocketsWidget result={ok()} locationFilterActive />)
-    expect(screen.getByText('OPEN DOCKETS NOT LOCATION-SCOPED')).toBeTruthy()
+    expect(screen.getByText('OPEN DOCKETS SHOW ALL LOCATIONS')).toBeTruthy()
   })
 
   it('omits the note without a location filter', () => {
     render(<LiveDocketsWidget result={ok()} />)
-    expect(screen.queryByText('OPEN DOCKETS NOT LOCATION-SCOPED')).toBeNull()
+    expect(screen.queryByText('OPEN DOCKETS SHOW ALL LOCATIONS')).toBeNull()
+  })
+})
+
+describe('LiveDocketsWidget print-group scope (#630)', () => {
+  const groups = [
+    { id: 'g-grill', name: 'Grill', swiftPosPrintGroupNumber: 1, sortOrder: 1 },
+    { id: 'g-bar', name: 'Bar', swiftPosPrintGroupNumber: 4, sortOrder: 2 },
+  ]
+
+  function scopedDocket(
+    transactionId: number,
+    booking: string,
+    lines: { description: string; printGroupId: string | null }[],
+    overrides: Partial<KitchenDocket> = {},
+  ): KitchenDocket {
+    return docket({
+      transactionId,
+      booking,
+      tableName: booking,
+      locationNumber: 1,
+      locationName: 'Akarana Eatery',
+      lines: lines.map((line, index) => ({
+        detailId: index + 1,
+        addedAt: '2026-12-15 17:41:00',
+        inventoryCode: line.description,
+        description: line.description,
+        quantity: 1,
+        value: 10,
+        seat: null,
+        clerk: 7,
+        printGroup: line.description,
+        printGroupId: line.printGroupId,
+        pluText: '',
+        system: false,
+        instruction: false,
+      })),
+      ...overrides,
+    })
+  }
+
+  const feedResult = () =>
+    ok({
+      venueId: 'v1',
+      printGroups: groups,
+      dockets: [
+        scopedDocket(1, 'SMITH', [
+          { description: 'STEAK', printGroupId: 'g-grill' },
+          { description: 'LAGER', printGroupId: 'g-bar' },
+          { description: 'MYSTERY', printGroupId: null },
+        ]),
+        scopedDocket(
+          2,
+          'JONES',
+          [{ description: 'PIZZA', printGroupId: 'g-bar' }],
+          { locationNumber: 2, locationName: 'Upstairs' },
+        ),
+      ],
+    })
+
+  it('filters summary counts and top cards to the selected print group and remembers it per device/venue', () => {
+    render(<LiveDocketsWidget result={feedResult()} />)
+
+    // ALL / PASS shows all tickets/lines and a location label on the card.
+    expect(screen.getByText('SMITH')).toBeTruthy()
+    expect(screen.getByText('JONES')).toBeTruthy()
+    expect(screen.getByText('OPEN DOCKETS').parentElement?.textContent).toContain('2')
+    expect(screen.getAllByText(/Akarana Eatery/).length).toBeGreaterThan(0)
+
+    const select = screen.getByLabelText('PRINT GROUP') as HTMLSelectElement
+    fireEvent.change(select, { target: { value: 'g-grill' } })
+
+    expect(screen.getByText('SMITH')).toBeTruthy()
+    expect(screen.queryByText('JONES')).toBeNull()
+    // Scoped summary: 1 open ticket, 1 line (only the grill line).
+    expect(screen.getByText('OPEN DOCKETS').parentElement?.textContent).toContain('1')
+    expect(screen.getByText('LINES').parentElement?.textContent).toContain('1')
+    expect(window.localStorage.getItem('hospo:dockets:printGroup:v1')).toBe('g-grill')
+  })
+
+  it('restores a remembered selection on mount and falls back to ALL when the group was removed', () => {
+    const singleLineResult = () =>
+      ok({
+        venueId: 'v1',
+        printGroups: groups,
+        dockets: [
+          scopedDocket(1, 'SMITH', [{ description: 'STEAK', printGroupId: 'g-grill' }]),
+          scopedDocket(2, 'JONES', [{ description: 'PIZZA', printGroupId: 'g-bar' }]),
+        ],
+      })
+    window.localStorage.setItem('hospo:dockets:printGroup:v1', 'g-bar')
+    const { unmount } = render(<LiveDocketsWidget result={singleLineResult()} />)
+    expect((screen.getByLabelText('PRINT GROUP') as HTMLSelectElement).value).toBe('g-bar')
+    expect(screen.queryByText('SMITH')).toBeNull()
+    expect(screen.getByText('JONES')).toBeTruthy()
+    unmount()
+
+    window.localStorage.setItem('hospo:dockets:printGroup:v1', 'g-removed')
+    render(<LiveDocketsWidget result={singleLineResult()} />)
+    expect((screen.getByLabelText('PRINT GROUP') as HTMLSelectElement).value).toBe('__ALL__')
+    expect(screen.getByText('SMITH')).toBeTruthy()
+  })
+
+  it('shows unmapped lines under UNMAPPED', () => {
+    render(<LiveDocketsWidget result={feedResult()} />)
+    fireEvent.change(screen.getByLabelText('PRINT GROUP'), { target: { value: '__UNMAPPED__' } })
+    expect(screen.getByText('SMITH')).toBeTruthy()
+    expect(screen.queryByText('JONES')).toBeNull()
+    expect(screen.getByText('LINES').parentElement?.textContent).toContain('1')
   })
 })
