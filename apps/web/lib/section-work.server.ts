@@ -65,7 +65,6 @@ export async function reconcileSectionWork(
     select: {
       id: true,
       venueId: true,
-      role: true,
       workProfile: true,
       sections: { select: { sectionId: true } },
     },
@@ -78,9 +77,9 @@ export async function reconcileSectionWork(
     updated: 0,
     dismissed: 0,
   }
-  // #421: ADMIN_ONLY profiles are not rostered and never accrue section work.
-  // #449: role ADMIN holds no sections and never accrues section work either.
-  if (!isOperationalWorkProfile(staff.workProfile) || staff.role === 'ADMIN') return result
+  // #421/#631: ADMIN_ONLY profiles are not rostered and never accrue section
+  // work. Operational admins holding positions/sections do (no #449 block).
+  if (!isOperationalWorkProfile(staff.workProfile)) return result
 
   const held = new Set(staff.sections.map((s) => s.sectionId))
   const sections = await prisma.section.findMany({
@@ -255,7 +254,7 @@ export async function reconcileSectionWork(
 /** Lazy safety net for the board — never allowed to break the page. */
 export async function reconcileVenueSectionWork(venueId: string): Promise<void> {
   const staff = await prisma.staff.findMany({
-    where: { venueId, deletedAt: null, isActive: true, role: { not: 'ADMIN' }, ...operationalStaffWhere() },
+    where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
     select: { id: true },
   })
   for (const person of staff) {
@@ -344,7 +343,6 @@ export async function reviewSectionWork(input: {
       staffId: true,
       sectionId: true,
       status: true,
-      staff: { select: { role: true } },
     },
   })
   if (!review) return { ok: false, status: 404, error: 'Not found' }
@@ -356,11 +354,6 @@ export async function reviewSectionWork(input: {
       status: 409,
       error: `Cannot ${input.action} a ${review.status} review`,
     }
-  }
-
-  // #449: role ADMIN holds no sections — never grant one via CONFIRM.
-  if (input.action === 'CONFIRM' && review.staff?.role === 'ADMIN') {
-    return { ok: false, status: 409, error: 'ADMIN ROLE DOES NOT HOLD SECTIONS' }
   }
 
   const note = input.note?.trim() || null

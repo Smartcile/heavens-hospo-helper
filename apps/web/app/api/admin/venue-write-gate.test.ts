@@ -71,6 +71,9 @@ vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma, Prisma: mocks.Prisma }))
 vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }),
   guardAccess: mocks.guardAccess,
   canAccess: mocks.canAccess,
   resolveAccess: () => true,
@@ -315,8 +318,8 @@ describe('manager active venue wins (B3)', () => {
     )
   })
 
-  it("refuses a manager naming a venue that is not their active venue", async () => {
-    const res = await eventsPOST(request({ venueId: 'home' }, { cookie: 'admin-active-venue=v2' }))
+  it('refuses a manager naming an inaccessible venue', async () => {
+    const res = await eventsPOST(request({ venueId: 'v9' }, { cookie: 'admin-active-venue=v2' }))
 
     expect(res.status).toBe(403)
     expect((mocks.prisma.event as { create: ReturnType<typeof vi.fn> }).create).not.toHaveBeenCalled()

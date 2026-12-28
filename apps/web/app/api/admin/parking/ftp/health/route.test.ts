@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -63,7 +64,7 @@ beforeEach(() => {
     context: ownFtpContext(venueId),
   }))
   getServerSession.mockResolvedValue(ADMIN)
-  staffFindUnique.mockResolvedValue({ restricted: false })
+  staffFindUnique.mockResolvedValue(mockFullStaffAccess())
   runFtpHealthChecksForVenue.mockResolvedValue([])
   runFtpHealthCheck.mockResolvedValue(null)
   ftpHealthForVenue.mockResolvedValue({ ok: true, stale: false, message: 'OK' })
@@ -77,7 +78,7 @@ describe('POST /api/admin/parking/ftp/health', () => {
 
   it('forbids a restricted manager before running any check', async () => {
     getServerSession.mockResolvedValue(MANAGER)
-    staffFindUnique.mockResolvedValue({ restricted: true })
+    staffFindUnique.mockResolvedValue(mockNoStaffAccess())
 
     expect((await POST(req())).status).toBe(403)
     expect(staffFindUnique).toHaveBeenCalled()
@@ -87,7 +88,7 @@ describe('POST /api/admin/parking/ftp/health', () => {
 
   it('lets an unrestricted manager run a browser check', async () => {
     getServerSession.mockResolvedValue(MANAGER)
-    staffFindUnique.mockResolvedValue({ restricted: false })
+    staffFindUnique.mockResolvedValue(mockFullStaffAccess())
 
     const res = await POST(req())
     expect(res.status).toBe(200)

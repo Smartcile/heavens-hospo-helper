@@ -93,6 +93,11 @@ describe('worker permission registry', () => {
     for (const preset of WORKER_PROFILE_PRESETS) {
       for (const key of preset.keys) expect(isWorkerPermissionKey(key)).toBe(true)
     }
+    // The front-line preset must NOT expose the venue-wide staff breach register.
+    const floor = WORKER_PROFILE_PRESETS.find((preset) => preset.key === 'floor-essentials')
+    expect(floor?.keys).not.toContain('worker.breaches.view')
+    expect(floor?.keys).not.toContain('worker.breaches.create')
+    expect(floor?.keys).not.toContain('worker.breaches.resolve')
     expect(describeWorkerProfileKeys([])).toBe('NO ACCESS')
     expect(describeWorkerProfileKeys(['worker.tasks.view', 'worker.kitchen.view'])).toBe(
       '2 PERMISSIONS: TASKS + KITCHEN',

@@ -7,6 +7,7 @@ import { generateAdminPin, hashAdminPin } from '@/lib/ftp-credentials.server'
 import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 import { encryptSecret } from '@/lib/secret-encryption.server'
 import { isValidAdminPin, pinHint } from '@/lib/vpermit'
+import { sessionHasPermissionAnywhere, staffHasPermission } from '@/lib/permissions'
 
 // Set or rotate the shared PIN that opens a PIN-mode parking type on the 4-hour
 // kiosk. This is a separate secret from the customer-entry PIN: rotating one
@@ -17,7 +18,7 @@ import { isValidAdminPin, pinHint } from '@/lib/vpermit'
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') {
+  if (!(await sessionHasPermissionAnywhere(session, 'settings.integrations.manage'))) {
     return NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403 })
   }
 
@@ -28,6 +29,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     typeof body.venueId === 'string' ? body.venueId : undefined,
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'settings.integrations.manage'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const resolved = await resolveFtpContext(scoped.venueId)
   if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })

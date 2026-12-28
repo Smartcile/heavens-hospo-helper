@@ -14,10 +14,18 @@ const { prisma, getServerSession, canAccess, getManagerVenueId } = vi.hoisted(()
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ canAccess }))
-vi.mock('@/lib/venue-scope', () => ({ getManagerVenueId }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), canAccess }))
+vi.mock('@/lib/venue-scope', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/venue-scope')>()
+  return { ...actual,
+  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, getManagerVenueId  }
+})
 
 import { POST } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 function post(body: Record<string, unknown>) {
   return new NextRequest('http://localhost/api/admin/positions/reorder', {
@@ -31,6 +39,7 @@ const ADMIN = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueId
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue(ADMIN)
   canAccess.mockResolvedValue(false)
   getManagerVenueId.mockReturnValue(null)
@@ -45,6 +54,14 @@ describe('POST /api/admin/positions/reorder (#632)', () => {
     getServerSession.mockResolvedValue(null)
     const res = await POST(post({ venueId: 'v1', order: ['p1'] }))
     expect(res.status).toBe(401)
+    expect(prisma.position.findMany).not.toHaveBeenCalled()
+  })
+
+  it('refuses reordering a venue where the caller lacks every reorder key', async () => {
+    canAccess.mockResolvedValue(true)
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await POST(post({ venueId: 'v2', order: ['p1'] }))
+    expect(res.status).toBe(403)
     expect(prisma.position.findMany).not.toHaveBeenCalled()
   })
 

@@ -16,7 +16,7 @@ const { prisma, getServerSession, guardAccess, canAccessAtVenue, meetingAccess }
     calendarNotification: { findMany: vi.fn() },
     managerMeeting: { findMany: vi.fn() },
     roomClash: { findMany: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     staffLicence: { findMany: vi.fn() },
     venueLicence: { findMany: vi.fn() },
     dutyManagerChange: { findMany: vi.fn() },
@@ -33,7 +33,10 @@ const { prisma, getServerSession, guardAccess, canAccessAtVenue, meetingAccess }
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess, canAccessAtVenue }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess, canAccessAtVenue }))
 vi.mock('@/lib/meetings-access.server', () => ({ meetingAccessFor: meetingAccess }))
 
 import { GET } from './route'
@@ -48,7 +51,14 @@ const reqFor = (query: string) =>
   }) as never
 
 function session(role: 'ADMIN' | 'MANAGER') {
-  return { user: { id: 'u1', role, venueId: 'v1' } }
+  return {
+    user: {
+      id: 'u1',
+      role,
+      venueId: 'v1',
+      systemAccess: role === 'ADMIN',
+    },
+  }
 }
 
 function notificationRow(overrides: Record<string, unknown> = {}) {
@@ -432,7 +442,9 @@ describe('GET /api/admin/calendar — licence expiries (#341)', () => {
   })
 
   it('omits both licence lanes when no venue scope is selected (ALL VENUES)', async () => {
-    getServerSession.mockResolvedValue({ user: { id: 'a1', role: 'ADMIN', venueId: 'v1' } })
+    getServerSession.mockResolvedValue({
+      user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'], systemAccess: true },
+    })
     canAccessAtVenue.mockResolvedValue(true)
 
     const body = await (await GET(req())).json()
@@ -444,7 +456,7 @@ describe('GET /api/admin/calendar — licence expiries (#341)', () => {
   it('checks the grant against the calendar data venue, not the sidebar cookie', async () => {
     canAccessAtVenue.mockResolvedValue(true)
     getServerSession.mockResolvedValue({
-      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
 
     await GET(req())
@@ -521,7 +533,9 @@ describe('GET /api/admin/calendar — duty manager changes (#438)', () => {
   })
 
   it('omits the lane when no venue scope is selected (ALL VENUES)', async () => {
-    getServerSession.mockResolvedValue({ user: { id: 'a1', role: 'ADMIN', venueId: 'v1' } })
+    getServerSession.mockResolvedValue({
+      user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
     canAccessAtVenue.mockResolvedValue(true)
     prisma.dutyManagerChange.findMany.mockResolvedValue([changeRow()])
 
@@ -645,7 +659,9 @@ describe('GET /api/admin/calendar — duty manager changes (#438)', () => {
     canAccessAtVenue.mockResolvedValue(true)
     prisma.dutyManagerChange.findMany.mockResolvedValue([changeRow()])
 
-    getServerSession.mockResolvedValue({ user: { id: 'a1', role: 'ADMIN', venueId: 'v1' } })
+    getServerSession.mockResolvedValue({
+      user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
     await GET(reqFor('year=2026&month=11&venueId=v2'))
     expect(prisma.dutyManagerChange.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { venueId: 'v2', deletedAt: null } }),

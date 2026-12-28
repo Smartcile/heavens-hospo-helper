@@ -14,7 +14,7 @@ import {
 import { encryptSecret } from '@/lib/secret-encryption.server'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { canShareFromVenue, recordVenueShareEvent } from '@/lib/venue-sharing.server'
-import { canManageVenueSharing } from '@/lib/permissions'
+import { canManageVenueSharing, guardGlobalAccess, sessionHasPermissionAnywhere } from '@/lib/permissions'
 import {
   SWIFTPOS_SOURCE_FIELDS,
   resolveSwiftPosVenue,
@@ -73,11 +73,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const isAdmin = session.user.role === 'ADMIN'
-  const isOwnVenueManager = session.user.role === 'MANAGER' && (
-    session.user.venueId === params.id ||
-    (session.user.availableVenueIds ?? []).includes(params.id)
-  )
+  const isAdmin = await sessionHasPermissionAnywhere(session, 'settings.system.manage')
+  const isOwnVenueManager = getAccessibleVenueIds(session).includes(params.id)
   if (!isAdmin && !isOwnVenueManager) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
@@ -880,9 +877,8 @@ function optionalLongitude(value: unknown): number | null | 'INVALID' {
 
 export async function DELETE(_req: NextRequest, { params }: Params) {
   const session = await getServerSession(authOptions)
-  if (!session || session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
+  const denied = await guardGlobalAccess(session, 'settings.system.manage')
+  if (denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   await prisma.venue.update({
     where: { id: params.id },

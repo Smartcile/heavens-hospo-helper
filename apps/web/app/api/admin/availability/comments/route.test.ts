@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server'
 
 const { db, getServerSession, guardAccess, canAccess, getManagerVenueId, getAccessibleVenueIds, resolveScopedVenueId, mirrorNotes } = vi.hoisted(() => ({
   db: {
-    staff: { findFirst: vi.fn(), findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
     availabilityComment: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   },
   getServerSession: vi.fn(),
@@ -17,8 +17,12 @@ const { db, getServerSession, guardAccess, canAccess, getManagerVenueId, getAcce
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/permissions', () => ({ guardAccess, canAccess }))
-vi.mock('@/lib/venue-scope', () => ({ getManagerVenueId, getAccessibleVenueIds, resolveScopedVenueId }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess, canAccess }))
+vi.mock('@/lib/venue-scope', () => ({
+  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, getManagerVenueId, getAccessibleVenueIds, resolveScopedVenueId }))
 vi.mock('@/lib/availability-comments.server', () => ({ mirrorAvailabilityCommentNotes: mirrorNotes }))
 vi.mock('@hospo-ops/db', () => ({ prisma: db }))
 

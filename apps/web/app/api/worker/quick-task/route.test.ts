@@ -4,7 +4,7 @@ vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () =>
 const { prisma, getWorkerSession, validateWorkerTaskRefs } = vi.hoisted(() => ({
   prisma: {
     task: { create: vi.fn() },
-    staff: { count: vi.fn() },
+    staff: { findUnique: vi.fn(), count: vi.fn() },
     section: { findUnique: vi.fn() },
     checklist: { findFirst: vi.fn() },
     checklistTask: { findFirst: vi.fn(), create: vi.fn() },

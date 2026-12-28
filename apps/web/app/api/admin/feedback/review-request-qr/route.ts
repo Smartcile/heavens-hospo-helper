@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import QRCode from 'qrcode'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveFeedbackReadVenueIds } from '@/lib/feedback.server'
 import { loadReviewRequestVenueSettings } from '@/lib/review-requests.server'
 
@@ -22,6 +22,16 @@ export async function GET(req: NextRequest) {
 
   const scope = resolveFeedbackReadVenueIds(session, req)
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'feedback.requests.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
   if (!scope.venueId) {
     return NextResponse.json(
       { error: 'SELECT A SINGLE VENUE TO LOAD THE REVIEW KIT QR CODE' },

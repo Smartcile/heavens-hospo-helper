@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { prisma, getServerSession, createWorkerSession, setWorkerSessionCookie } = vi.hoisted(() => ({
   prisma: {
-    staff: { findFirst: vi.fn() },
+    staff: { findUnique: vi.fn(), findFirst: vi.fn() },
     venue: { findFirst: vi.fn() },
   },
   getServerSession: vi.fn(),
@@ -41,7 +41,7 @@ describe('POST /api/worker/switch (#421)', () => {
     expect(setWorkerSessionCookie).toHaveBeenCalledWith('token', 15)
   })
 
-  it('returns 403 for an ADMIN_ONLY profile and mints nothing', async () => {
+  it('mints a worker session for a not-rostered ADMIN_ONLY admin too (profile decides access)', async () => {
     prisma.staff.findFirst.mockResolvedValue({
       id: 's1',
       firstName: 'BEA',
@@ -51,8 +51,8 @@ describe('POST /api/worker/switch (#421)', () => {
       workProfile: 'ADMIN_ONLY',
     })
     const res = await POST()
-    expect(res.status).toBe(403)
-    expect(createWorkerSession).not.toHaveBeenCalled()
-    expect(setWorkerSessionCookie).not.toHaveBeenCalled()
+    expect(res.status).toBe(200)
+    expect(createWorkerSession).toHaveBeenCalled()
+    expect(setWorkerSessionCookie).toHaveBeenCalledWith('token', 15)
   })
 })

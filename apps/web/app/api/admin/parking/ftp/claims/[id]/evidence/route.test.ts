@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -12,7 +13,8 @@ const { getServerSession, resolveScopedVenueId, claimFindFirst, readFile, staffF
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
+vi.mock('@/lib/venue-scope', () => ({
+  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, resolveScopedVenueId }))
 vi.mock('@hospo-ops/db', () => ({
   prisma: {
     ftpClaim: { findFirst: claimFindFirst },
@@ -60,11 +62,11 @@ beforeEach(() => {
     ok: true,
     context: ownFtpContext(venueId),
   }))
-  getServerSession.mockResolvedValue({ user: { role: 'ADMIN' } })
+  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] } })
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   claimFindFirst.mockResolvedValue(CLAIM)
   readFile.mockResolvedValue(Buffer.from('PDFDATA'))
-  staffFindUnique.mockResolvedValue({ restricted: false })
+  staffFindUnique.mockResolvedValue(mockFullStaffAccess())
 })
 
 describe('GET /api/admin/parking/ftp/claims/[id]/evidence', () => {
@@ -72,7 +74,7 @@ describe('GET /api/admin/parking/ftp/claims/[id]/evidence', () => {
     getServerSession.mockResolvedValue(null)
     expect((await GET(req(), { params: { id: 'c1' } })).status).toBe(401)
 
-    getServerSession.mockResolvedValue({ user: { role: 'ADMIN' } })
+    getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] } })
     claimFindFirst.mockResolvedValue(null)
     expect((await GET(req(), { params: { id: 'c1' } })).status).toBe(404)
   })
@@ -103,7 +105,7 @@ describe('GET /api/admin/parking/ftp/claims/[id]/evidence', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
-    staffFindUnique.mockResolvedValue({ restricted: true })
+    staffFindUnique.mockResolvedValue(mockNoStaffAccess())
 
     expect((await GET(req(), { params: { id: 'c1' } })).status).toBe(403)
     expect(claimFindFirst).not.toHaveBeenCalled()

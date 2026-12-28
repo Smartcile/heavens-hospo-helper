@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
-import { getManagerVenueId } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { formatDateKey } from '@/lib/scheduling'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { redactSharedRoomEvent } from '@/lib/room-sharing'
@@ -20,8 +20,12 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const url = req.nextUrl
-  const venueId = getManagerVenueId(session, req) ?? url.searchParams.get('venueId') ?? session.user.venueId
-  if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  const scopedVenue = resolveScopedVenueId(session, req, url.searchParams.get('venueId'))
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const venueId = scopedVenue.venueId
 
   const startKey = url.searchParams.get('start') || formatDateKey(new Date())
   const endKey = url.searchParams.get('end') || startKey

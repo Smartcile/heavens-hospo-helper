@@ -6,6 +6,7 @@ import {
   secretBrokerTestCooldown,
   testSecretBroker,
 } from '@/lib/automation/secret-broker.server'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 // ADMIN-only diagnostic for the automation secret broker (#231 Phase B).
 // Resolves the supplied reference and returns `{ ok, fields, … }` metadata
@@ -18,8 +19,9 @@ export async function POST(req: NextRequest) {
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE })
   }
-  if (session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403, headers: NO_STORE })
+  {
+    const denied = await guardGlobalAccess(session, 'settings.system.manage')
+    if (denied) return NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403, headers: NO_STORE })
   }
 
   const body = (await req.json().catch(() => null)) as { secretRef?: unknown } | null

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { expandRoomFeed } from '@/lib/calendar-feeds'
@@ -10,11 +10,10 @@ import { sharedAreaPayload } from '@/lib/room-sharing'
 import { areaCombinationInclude } from '@/lib/area-combinations.server'
 
 type SessionLike = {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
 function canUseVenue(session: SessionLike, venueId: string): boolean {
-  if (session.user.role === 'ADMIN') return true
   return getAccessibleVenueIds(session).includes(venueId)
 }
 
@@ -28,7 +27,13 @@ export async function GET(req: NextRequest) {
 
   const venueId = getManagerVenueId(session, req) ?? new URL(req.url).searchParams.get('venueId') ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!canUseVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const areas = await prisma.area.findMany({
     where: { deletedAt: null, ...(await areaScopeWhereForVenue(venueId)) },
@@ -130,7 +135,13 @@ export async function POST(req: NextRequest) {
 
   const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!canUseVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const name = (body?.name ?? '').trim().toUpperCase()
   if (!name) return NextResponse.json({ error: 'ROOM NAME IS REQUIRED' }, { status: 400 })

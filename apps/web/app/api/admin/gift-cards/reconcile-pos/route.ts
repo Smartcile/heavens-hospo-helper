@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { loadGiftCardPosLinkReport } from '@/lib/swiftpos-members.server'
@@ -39,6 +39,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return json({ error: 'Forbidden' }, 403)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const search = req.nextUrl.searchParams
   const allYears = search.get('allYears') === '1'
@@ -100,6 +103,9 @@ export async function POST(req: NextRequest) {
     const res = venueScopeErrorResponse(scoped.error)
     res.headers.set('Cache-Control', 'no-store')
     return res
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.redeem'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   const body = (await req.json().catch(() => null)) as { cardIds?: unknown } | null

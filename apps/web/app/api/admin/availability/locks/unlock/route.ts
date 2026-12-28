@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { getManagerVenueId } from '@/lib/venue-scope'
-import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { unlockAvailabilityDays } from '@/lib/availability.server'
 import { UNLOCK_IDS_CAP } from '@/lib/availability-locks'
 
@@ -27,8 +27,12 @@ export async function POST(req: NextRequest) {
     reason?: unknown
   } | null
 
-  const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
-  if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  const scoped = requireScopedVenueId(session, req, typeof body?.venueId === 'string' ? body.venueId : null)
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.availability.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const venueId = scoped.venueId
 
   if (!Array.isArray(body?.ids) || body.ids.length === 0) {
     return NextResponse.json({ error: 'PICK AT LEAST ONE LOCKED DAY' }, { status: 400 })

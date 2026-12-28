@@ -24,10 +24,18 @@ vi.mock('@hospo-ops/db', () => ({
     FULLY_ISSUED: 'FULLY_ISSUED',
   },
 }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
-vi.mock('@/lib/venue-scope', () => ({ getManagerVenueId }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
+vi.mock('@/lib/venue-scope', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/venue-scope')>()
+  return { ...actual,
+  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, getManagerVenueId  }
+})
 
 import { PATCH } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const req = (body: unknown) => ({ json: async () => body } as unknown as NextRequest)
 const params = { params: { id: 'p1', shareId: 'r1' } }
@@ -42,6 +50,7 @@ const share = (over: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   // The approval transition runs in an interactive transaction; hand the
   // callback the same prisma mock.
   prisma.$transaction.mockImplementation(async (arg: unknown) => {
@@ -62,6 +71,19 @@ beforeEach(() => {
 })
 
 describe('PATCH /api/admin/tips/[id]/shares/[shareId]', () => {
+  it('refuses the target period venue without the action key there', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.tipsShare.findFirst.mockResolvedValue(
+      share({ tipsPeriod: { venueId: 'v2', deletedAt: null } }),
+    )
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await PATCH(req({ action: 'APPROVE' }), params)
+    expect(res.status).toBe(403)
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
+  })
+
   it('requires the approve grant', async () => {
     guardAccess.mockResolvedValue(NextResponse.json({ error: 'Forbidden' }, { status: 403 }))
     const res = await PATCH(req({ action: 'APPROVE' }), params)

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { meetingAccessFor } from '@/lib/meetings-access.server'
 import { meetingVenueId, refreshMeetingMetrics } from '@/lib/meetings.server'
@@ -20,6 +20,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (!venueId) return NextResponse.json({ error: 'MEETING NOT FOUND' }, { status: 404 })
   const scoped = resolveScopedVenueId(session, req, venueId)
   if ('error' in scoped || scoped.venueId !== venueId) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.meetings.manage'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

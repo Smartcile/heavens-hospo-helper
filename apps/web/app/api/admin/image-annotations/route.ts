@@ -3,13 +3,15 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { annotationIsEmpty, normaliseAnnotation } from '@/lib/image-annotations'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 // Annotation layers are ADMIN-only (the media library and the layers are
 // management tooling; the floor sees the annotated images but cannot edit).
 async function requireAdmin() {
   const session = await getServerSession(authOptions)
   if (!session) return { session: null, denied: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
-  if (session.user.role !== 'ADMIN') {
+  const gated = await guardGlobalAccess(session, 'settings.files.manage')
+  if (gated) {
     return { session: null, denied: NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403 }) }
   }
   return { session, denied: null }

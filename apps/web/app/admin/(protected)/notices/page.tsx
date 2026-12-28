@@ -7,6 +7,7 @@ import {
 } from '@/lib/active-venue'
 import { NoticesClient } from '@/components/admin/NoticesClient'
 import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
+import { uiAccessRole } from '@/lib/access-tier.server'
 
 export default async function NoticesPage() {
   const session = await getServerSession(authOptions)
@@ -23,7 +24,7 @@ export default async function NoticesPage() {
         <VenueScopeNotice />
       </div>
       <NoticesClient
-        role={session.user.role}
+        role={uiAccessRole(session)}
         sessionVenueId={session.user.venueId}
         defaultVenueId={pageVenueId}
       />

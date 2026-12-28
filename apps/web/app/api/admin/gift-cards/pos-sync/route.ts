@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import {
@@ -45,6 +45,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return json({ error: 'Forbidden' }, 403)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   try {
     const status = await loadGiftCardPosSyncStatus(scoped.venueId)

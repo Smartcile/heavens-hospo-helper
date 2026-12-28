@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 
 // Searchable audience options for the checklist editor (who a list applies to).
@@ -18,6 +18,9 @@ export async function GET(req: NextRequest) {
   const venueId = requested ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
   if (!getAccessibleVenueIds(session).includes(venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'execution.tasks.view'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

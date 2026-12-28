@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { isVenueLocked, requireScopedVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import {
   normaliseImportOptions,
@@ -97,8 +97,14 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'ops.menus.view')
   if (denied) return denied
 
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : req.nextUrl.searchParams.get('venueId') || session.user.venueId
+  const venueId = isVenueLocked(session) ? session.user.venueId : req.nextUrl.searchParams.get('venueId') || session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.menus.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const items = await prisma.menuItem.findMany({
     where: { venueId, deletedAt: null },
@@ -120,6 +126,9 @@ export async function POST(req: NextRequest) {
   } | null
   const scoped = requireScopedVenueId(session, req, typeof body?.venueId === 'string' ? body.venueId : null)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'ops.menus.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
   if (!Array.isArray(body?.rows) || body.rows.length === 0) {
     return NextResponse.json({ error: 'NO ROWS TO IMPORT' }, { status: 400 })

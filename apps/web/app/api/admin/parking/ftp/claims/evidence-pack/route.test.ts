@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -58,7 +59,7 @@ beforeEach(() => {
     context: ownFtpContext(venueId),
   }))
   getServerSession.mockResolvedValue(MANAGER)
-  staffFindUnique.mockResolvedValue({ restricted: false })
+  staffFindUnique.mockResolvedValue(mockFullStaffAccess())
   claimFindMany.mockResolvedValue([])
 })
 
@@ -69,7 +70,7 @@ describe('GET /api/admin/parking/ftp/claims/evidence-pack', () => {
   })
 
   it('forbids a restricted manager before reading evidence', async () => {
-    staffFindUnique.mockResolvedValue({ restricted: true })
+    staffFindUnique.mockResolvedValue(mockNoStaffAccess())
     expect((await GET(req())).status).toBe(403)
     expect(staffFindUnique).toHaveBeenCalled()
     expect(claimFindMany).not.toHaveBeenCalled()

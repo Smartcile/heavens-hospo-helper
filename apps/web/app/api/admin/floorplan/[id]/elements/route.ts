@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { findAccessiblePlan } from '@/lib/floorplan-scope.server'
 
@@ -68,6 +68,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: access.error }, { status: access.status })
   }
   const plan = access.plan
+  if (!(await staffHasPermission(session.user.id, plan.venueId, 'floorplans.plans.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const { elements, zones, inventoryLinks } = await req.json()
   if (!Array.isArray(elements)) {

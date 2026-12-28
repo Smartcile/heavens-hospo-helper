@@ -2,9 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { normaliseRoomSetupInput } from '@/lib/room-setup'
-import { getAccessibleVenueIds, resolveScopedVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, resolveScopedVenueId, isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { FLOORPLAN_IN_USE_ERROR } from '@/lib/floorplan-usage'
 import { findFloorPlanSetupBlockers } from '@/lib/floorplan-usage.server'
 
@@ -25,6 +25,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
   })
   if (!plan) return NextResponse.json({ error: 'Floor plan not found' }, { status: 404 })
   if (!getAccessibleVenueIds(session).includes(plan.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, plan.venueId, 'floorplans.plans.view'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -73,7 +76,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
     include: { floorPlan: { select: { venueId: true } } },
   })
   if (!setup) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && setup.floorPlan.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, setup.floorPlan.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, setup.floorPlan.venueId, 'floorplans.plans.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -91,7 +97,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   // 403 above refuses anything else), so the active-venue cookie must never turn
   // their own photo edit into a silent no-op.
   const ownsPlan =
-    session.user.role === 'MANAGER' ||
+    isVenueLocked(session) ||
     (!('error' in scoped) && scoped.venueId === setup.floorPlan.venueId)
 
   const data: Record<string, unknown> = {}
@@ -170,6 +176,9 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   if (!setup) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   // Same accessible-venue check as the plan DELETE/PUT.
   if (!getAccessibleVenueIds(session).includes(setup.floorPlan.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, setup.floorPlan.venueId, 'floorplans.plans.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

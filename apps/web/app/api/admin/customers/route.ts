@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { canAccess, guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
+import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { ALL_VENUES } from '@/lib/active-venue'
 import { listCustomerDirectory } from '@/lib/customers.server'
 
@@ -29,7 +29,7 @@ export async function GET(req: NextRequest) {
   let venueIds: string[]
   let requested: string | null = null
 
-  if (session.user.role === 'MANAGER') {
+  if (isVenueLocked(session)) {
     const effective = getManagerVenueId(session, req)
     if (!effective) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     venueId = effective
@@ -50,8 +50,28 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  const permittedVenueIds: string[] = []
+  for (const id of venueIds) {
+    if (await staffHasPermission(session.user.id, id, 'customers.customers.view')) {
+      permittedVenueIds.push(id)
+    }
+  }
+  if (permittedVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  venueIds = permittedVenueIds
+  if (venueId && !venueIds.includes(venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
   const directory = await listCustomerDirectory({ venueIds, venueId, search, showHidden })
-  const canEdit = await canAccess(session, req, 'customers.customers.edit')
+  const canEdit =
+    (await canAccess(session, req, 'customers.customers.edit')) &&
+    (
+      await Promise.all(
+        venueIds.map((id) => staffHasPermission(session.user.id, id, 'customers.customers.edit')),
+      )
+    ).some(Boolean)
 
   return NextResponse.json({
     venueId,

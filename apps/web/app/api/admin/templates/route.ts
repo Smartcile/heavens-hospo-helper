@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { getAccessibleVenueIds, resolveScopedVenueId } from '@/lib/venue-scope'
 
 interface IncomingItem {
   title: string
@@ -20,13 +21,21 @@ export async function GET(req: NextRequest) {
 
   // Built-in templates (venueId null) are visible to everyone. Custom templates
   // are visible to admins (all) or to the manager's own venue.
+  const accessibleVenueIds = getAccessibleVenueIds(session)
+  const permittedVenueIds: string[] = []
+  for (const venueId of accessibleVenueIds) {
+    if (await staffHasPermission(session.user.id, venueId, 'execution.tasks.view')) {
+      permittedVenueIds.push(venueId)
+    }
+  }
+  if (permittedVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const where = {
     deletedAt: null,
     OR: [
       { isBuiltIn: true },
-      ...(session.user.role === 'MANAGER'
-        ? [{ venueId: session.user.venueId }]
-        : [{ isBuiltIn: false }]),
+      { venueId: { in: permittedVenueIds } },
     ],
   }
 
@@ -65,8 +74,15 @@ export async function POST(req: NextRequest) {
   }
 
   // Managers can only create templates scoped to their own venue.
-  const scopedVenueId =
-    session.user.role === 'MANAGER' ? session.user.venueId : venueId ?? null
+  let scopedVenueId: string | null = null
+  if (venueId != null) {
+    const scopedVenue = resolveScopedVenueId(session, req, typeof venueId === 'string' ? venueId : null)
+    if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'execution.tasks.create'))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    scopedVenueId = scopedVenue.venueId
+  }
 
   const template = await prisma.taskTemplate.create({
     data: {

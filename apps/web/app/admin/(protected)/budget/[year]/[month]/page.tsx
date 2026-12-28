@@ -4,6 +4,7 @@ import { cookies } from 'next/headers'
 import { authOptions } from '@/lib/auth'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { notFound } from 'next/navigation'
+import { uiAccessRole } from '@/lib/access-tier.server'
 
 export default async function BudgetMonthPage({
   params,
@@ -27,7 +28,7 @@ export default async function BudgetMonthPage({
 
   return (
     <BudgetPageClient
-      role={session.user.role}
+      role={uiAccessRole(session)}
       sessionVenueId={session.user.venueId} defaultVenueId={activeVenueId}
       year={year}
       month={month}

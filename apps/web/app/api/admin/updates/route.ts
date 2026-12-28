@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { releaseSnapshot } from '@/lib/release-updates.server'
 import { releaseProgress, versionMatches } from '@/lib/release-updates'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 // Admin-only. The list is global (not venue-scoped), matching Settings → FILES
 // and the backup routes rather than the venue-scoped permission guards.
@@ -12,7 +13,8 @@ async function requireAdmin() {
   if (!session) {
     return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   }
-  if (session.user.role !== 'ADMIN') {
+  const deniedUpdate = await guardGlobalAccess(session, 'settings.updates.view')
+  if (deniedUpdate) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { session }

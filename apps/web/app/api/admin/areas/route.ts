@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, sessionHasPermissionAnywhere, staffHasPermission } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { expandRoomFeed } from '@/lib/calendar-feeds'
@@ -14,11 +14,10 @@ import {
 } from '@/lib/area-combinations.server'
 
 type SessionLike = {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
 function canUseVenue(session: SessionLike, venueId: string): boolean {
-  if (session.user.role === 'ADMIN') return true
   return getAccessibleVenueIds(session).includes(venueId)
 }
 
@@ -98,7 +97,13 @@ export async function GET(req: NextRequest) {
 
   const venueId = getManagerVenueId(session, req) ?? new URL(req.url).searchParams.get('venueId') ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!canUseVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   return NextResponse.json(await payloadFor(venueId, getAccessibleVenueIds(session)))
 }
@@ -126,7 +131,13 @@ export async function POST(req: NextRequest) {
 
   const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!canUseVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const name = (body?.name ?? '').trim().toUpperCase()
   if (!name) return NextResponse.json({ error: 'AREA NAME IS REQUIRED' }, { status: 400 })
@@ -145,8 +156,8 @@ export async function POST(req: NextRequest) {
   const rawSpaceId = body?.ivvySpaceId
   const hasSpace =
     rawSpaceId !== null && rawSpaceId !== undefined && String(rawSpaceId).trim() !== ''
-  if (hasSpace && session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'ONLY AN ADMIN CAN MAP AN IVVY SPACE' }, { status: 403 })
+  if (hasSpace && !(await sessionHasPermissionAnywhere(session, 'settings.integrations.manage'))) {
+    return NextResponse.json({ error: 'ONLY A SETTINGS MANAGER CAN MAP AN IVVY SPACE' }, { status: 403 })
   }
 
   let ivvySpaceId: number | null = null

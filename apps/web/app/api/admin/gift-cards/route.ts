@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma, type Prisma, type GiftCardStatus } from '@hospo-ops/db'
 import { premadeCards } from '@/lib/gift-cards'
 import { giftCardSortValue } from '@/lib/gift-card-numbers'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { enrichCardsWithWooState } from '@/lib/gift-card-woo-purchases.server'
@@ -24,6 +24,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req, url.searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   where.venueId = scoped.venueId
 
   if (status) where.status = status.toUpperCase() as GiftCardStatus
@@ -85,6 +88,9 @@ export async function POST(req: NextRequest) {
 
   const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.redeem'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   let numbers: string[]
   try {
     numbers = await premadeCards(scoped.venueId, 1, 0, year)

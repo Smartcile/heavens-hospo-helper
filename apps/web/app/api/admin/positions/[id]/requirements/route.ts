@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { allPermissionKeys, completeGrantSet } from '@/lib/permissions/registry'
 import { loadPositionRequirements, sectionGuidesFor } from '@/lib/position-requirements.server'
 
@@ -10,13 +11,13 @@ interface Params {
   params: { id: string }
 }
 
-async function loadScoped(id: string, role: string, sessionVenueId: string) {
+async function loadScoped(id: string, accessibleVenueIds: readonly string[]) {
   const position = await prisma.position.findUnique({
     where: { id },
     select: { id: true, venueId: true, deletedAt: true },
   })
   if (!position || position.deletedAt) return { error: 'Not found', status: 404 as const }
-  if (role === 'MANAGER' && position.venueId !== sessionVenueId) {
+  if (!accessibleVenueIds.includes(position.venueId)) {
     return { error: 'Forbidden', status: 403 as const }
   }
   return { position }
@@ -28,8 +29,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, _req, 'training.playbook.view')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, session.user.role, session.user.venueId)
+  const scoped = await loadScoped(params.id, getAccessibleVenueIds(session))
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
+  if (!(await staffHasPermission(session.user.id, scoped.position.venueId, 'training.playbook.view'))) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const reqs = await loadPositionRequirements(params.id)
   const sectionGuides = await sectionGuidesFor(scoped.position.venueId, reqs.sectionIds)
@@ -57,8 +59,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'training.playbook.edit')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, session.user.role, session.user.venueId)
+  const scoped = await loadScoped(params.id, getAccessibleVenueIds(session))
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
+  if (!(await staffHasPermission(session.user.id, scoped.position.venueId, 'training.playbook.edit'))) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const { venueId } = scoped.position
 
   const body = (await req.json()) as {

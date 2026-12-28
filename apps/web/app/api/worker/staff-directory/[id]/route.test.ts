@@ -50,11 +50,11 @@ describe('GET /api/worker/staff-directory/[id]', () => {
     expect(mocks.staffSummaryForVenue).not.toHaveBeenCalled()
   })
 
-  it('403s for floor STAFF regardless of the guard result', async () => {
+  it('lets the key guard decide; the legacy role string is ignored', async () => {
     mocks.getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'STAFF', firstName: 'S' })
     const res = await GET(new Request('http://x'), { params: { id: 's2' } })
-    expect(res.status).toBe(403)
-    expect(mocks.staffSummaryForVenue).not.toHaveBeenCalled()
+    expect(res.status).toBe(200)
+    expect(mocks.staffSummaryForVenue).toHaveBeenCalledWith('v1', 's2', { staffId: 's1' })
   })
 
   it('404s for a cross-venue / unknown person', async () => {
@@ -70,7 +70,6 @@ describe('GET /api/worker/staff-directory/[id]', () => {
     expect(res.headers.get('cache-control')).toBe('no-store')
     expect(await res.json()).toEqual(summary)
     expect(mocks.staffSummaryForVenue).toHaveBeenCalledWith('v1', 's1', {
-      role: 'MANAGER',
       staffId: 'm1',
     })
   })

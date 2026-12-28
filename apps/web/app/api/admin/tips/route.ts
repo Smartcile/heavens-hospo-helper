@@ -2,9 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { getAccessibleVenueIds, getManagerVenueId, requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { operationalStaffWhere } from '@/lib/staff-profile'
 import { cleanCashCounts } from '@/lib/tips'
 import { buildTipsPeriodPayload } from '@/lib/tips.server'
@@ -34,18 +34,21 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const requested = new URL(req.url).searchParams.get('venueId')
-  let venueId: string | null = null
-  if (session.user.role === 'MANAGER') {
-    venueId = getManagerVenueId(session, req) ?? session.user.venueId
-  } else if (requested) {
-    if (!getAccessibleVenueIds(session).includes(requested)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const scope = resolveVenueScopeIds(session, requested)
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'performance.tips.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
     }
-    venueId = requested
   }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
 
   const periods = await prisma.tipsPeriod.findMany({
-    where: { deletedAt: null, ...(venueId ? { venueId } : {}) },
+    where: { deletedAt: null, venueId: venueIdFilter(scope.venueIds) },
     orderBy: [{ fromDate: 'desc' }, { createdAt: 'desc' }],
     include: SHARES_INCLUDE,
   })
@@ -68,6 +71,9 @@ export async function POST(req: NextRequest) {
 
   const scoped = requireScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.tips.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   // Every active staff member starts on the period with zero hours and a full

@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { staffHasPermission } from '@/lib/permissions'
+import { getAccessibleVenueIds, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { acknowledgeRoomClash, type RoomClashAckAction } from '@/lib/room-clashes.server'
 
 /** POST /api/admin/room-clashes/[id] — ACK / UNACK one clash. */
@@ -15,10 +16,16 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     select: { venueId: true },
   })
   if (!clash) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && clash.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, clash.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   if (!getAccessibleVenueIds(session).includes(clash.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const allowed =
+    (await staffHasPermission(session.user.id, clash.venueId, 'bookings.bookings.view')) ||
+    (await staffHasPermission(session.user.id, clash.venueId, 'events.events.view'))
+  if (!allowed) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

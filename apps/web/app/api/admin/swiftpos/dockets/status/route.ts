@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { isKitchenStatus, type KitchenStatusValue } from '@/lib/kitchen-status'
@@ -139,6 +139,9 @@ export async function PATCH(req: NextRequest) {
       typeof raw.venueId === 'string' ? raw.venueId : null,
     )
     if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+    if (!(await staffHasPermission(session.user.id, scoped.venueId, 'orders.orders.status'))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
     const venueId = scoped.venueId
 
     const venue = await prisma.venue.findUnique({
@@ -339,6 +342,9 @@ export async function PATCH(req: NextRequest) {
     typeof raw.venueId === 'string' ? raw.venueId : null,
   )
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'orders.orders.status'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   const venue = await prisma.venue.findUnique({

@@ -15,7 +15,10 @@ const { prisma, getServerSession, guardAccess, guardRoomOccupancy, convertEnquir
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
 vi.mock('@/lib/floorplan-scope.server', () => ({ findSetupForVenue }))
 vi.mock('@/lib/enquiries.server', async (importOriginal) => {
@@ -100,7 +103,7 @@ describe('POST /api/admin/events/[id]/convert — room occupancy (#305)', () => 
       params,
     )
     expect(res.status).toBe(200)
-    expect(convertEnquiry).toHaveBeenCalledWith('e1', null, 'CONFIRMED', stamps)
+    expect(convertEnquiry).toHaveBeenCalledWith('e1', 'v1', 'CONFIRMED', stamps)
   })
 
   it('404s when the event is not an enquiry', async () => {
@@ -121,7 +124,7 @@ describe('POST /api/admin/events/[id]/convert — layout scope (#318)', () => {
     expect(findSetupForVenue).toHaveBeenCalledWith('foreign-layout', 'v1')
     // No room resolves, so no occupancy check runs against a foreign room.
     expect(guardRoomOccupancy).not.toHaveBeenCalled()
-    expect(convertEnquiry).toHaveBeenCalledWith('e1', null, 'CONFIRMED', undefined)
+    expect(convertEnquiry).toHaveBeenCalledWith('e1', 'v1', 'CONFIRMED', undefined)
   })
 
   it('uses a shared room layout’s room for the occupancy check', async () => {

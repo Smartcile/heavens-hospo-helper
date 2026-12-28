@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { operationalStaffWhere } from '@/lib/staff-profile'
+import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
 
 // GET /api/admin/structure
 // Returns the LIVE entity tree (venue → department → staff / tasks / training,
@@ -15,13 +16,24 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'execution.tasks.view')
   if (denied) return denied
 
-  const scope = session.user.role === 'MANAGER' ? { id: session.user.venueId } : {}
+  const scope = isVenueLocked(session)
+    ? { id: session.user.venueId }
+    : { id: { in: getAccessibleVenueIds(session) } }
 
-  const venues = await prisma.venue.findMany({
+  const accessibleVenues = await prisma.venue.findMany({
     where: { deletedAt: null, ...scope },
     orderBy: { createdAt: 'asc' },
     include: { departments: { where: { deletedAt: null }, orderBy: { name: 'asc' } } },
   })
+  const venues = []
+  for (const venue of accessibleVenues) {
+    if (await staffHasPermission(session.user.id, venue.id, 'execution.tasks.view')) {
+      venues.push(venue)
+    }
+  }
+  if (venues.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueIds = venues.map((v) => v.id)
 
   const [staff, tasks, training] = await Promise.all([

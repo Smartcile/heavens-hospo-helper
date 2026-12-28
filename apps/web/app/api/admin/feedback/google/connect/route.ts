@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { googleOAuthAuthorizeUrl, googleOAuthConfig } from '@/lib/feedback-google-api'
@@ -33,6 +33,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'feedback.inbox.import'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const config = googleOAuthConfig(process.env, req.nextUrl.origin)
   if (!config) return feedbackErrorRedirect(req, 'oauth_not_configured')

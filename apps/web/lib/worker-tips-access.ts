@@ -1,10 +1,6 @@
-// Tips are a manager-only feature: only an ADMIN or MANAGER logged into the
-// worker view may open the page/tile and see any tip value. A restricted
-// manager additionally needs the explicit grants (the role alone is never
-// enough), and approval / issuance are separate capabilities — holding
-// `performance.tips.approve` never implies `performance.tips.issue` or the
-// other way round. The gate lives in one place so the dashboard tile, the page
-// and every worker route agree.
+// Worker TIPS desk (#631). Profile-only: the assigned Worker Profile's
+// `worker.tips.view` opens the page/tile, and `worker.tips.approve` /
+// `worker.tips.issue` gate the two actions independently.
 //
 // Pure on purpose: the page/client bundle must not drag the pg driver in. The
 // DB half is `worker-tips-access.server.ts`.
@@ -24,38 +20,13 @@ export const EMPTY_WORKER_TIPS_ACCESS: WorkerTipsAccess = {
   canIssue: false,
 }
 
-export interface WorkerTipsAccessInput {
-  role: string | null | undefined
-  /** `Staff.restricted` — only meaningful for MANAGER. */
-  restricted: boolean
-  /** This person's grants at the session venue. */
-  grants: readonly string[]
-}
-
-/**
- * Resolve the phone capabilities. Mirrors `resolveAccess`: ADMIN bypasses, an
- * unrestricted MANAGER keeps legacy full access, a restricted MANAGER needs
- * `performance.tips.view` plus the matching action grant, and floor STAFF never
- * see tip values.
- */
-export function resolveWorkerTipsAccess(input: WorkerTipsAccessInput): WorkerTipsAccess {
-  const { role, restricted, grants } = input
-
-  if (role === 'ADMIN') {
-    return { allowed: true, canApprove: true, canIssue: true }
-  }
-  if (role !== 'MANAGER') {
-    return { ...EMPTY_WORKER_TIPS_ACCESS }
-  }
-  if (!restricted) {
-    return { allowed: true, canApprove: true, canIssue: true }
-  }
-
-  const set = new Set(grants)
-  const allowed = set.has('performance.tips.view')
+/** Resolve phone capabilities from the assigned Worker Profile's keys. */
+export function resolveWorkerTipsAccess(allowedKeys: readonly string[]): WorkerTipsAccess {
+  const set = new Set(allowedKeys)
+  const allowed = set.has('worker.tips.view')
   return {
     allowed,
-    canApprove: allowed && set.has('performance.tips.approve'),
-    canIssue: allowed && set.has('performance.tips.issue'),
+    canApprove: allowed && set.has('worker.tips.approve'),
+    canIssue: allowed && set.has('worker.tips.issue'),
   }
 }

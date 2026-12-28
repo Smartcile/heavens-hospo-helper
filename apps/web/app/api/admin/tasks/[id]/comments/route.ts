@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import type { Session } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import {
   addTaskComment,
   adminCanSignOff,
@@ -27,6 +27,9 @@ async function loadTask(
   if (denied) return { error: denied }
   const task = await loadAdminThreadTask(session, id)
   if (!task) return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
+  if (!(await staffHasPermission(session.user.id, task.venueId, 'execution.tasks.view'))) {
+    return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  }
   return { session, task }
 }
 
@@ -35,7 +38,11 @@ export async function GET(req: NextRequest, { params }: Params) {
   if ('error' in loaded) return loaded.error
   const { session, task } = loaded
 
-  const canSignOff = adminCanSignOff(session, await canAccess(session, req, 'execution.tasks.edit'))
+  const canSignOff = adminCanSignOff(
+    session,
+    (await canAccess(session, req, 'execution.tasks.edit')) &&
+      (await staffHasPermission(session.user.id, task.venueId, 'execution.tasks.edit')),
+  )
   return NextResponse.json({
     comments: await listTaskComments(task.id, { viewerStaffId: session.user.id, canDeleteAny: true }),
     canAdd: task.isThread && !task.threadClosedAt,

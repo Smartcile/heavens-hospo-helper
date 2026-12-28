@@ -2,8 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
+import { staffHasPermission } from '@/lib/permissions'
 import { checkAvailability } from '@/lib/booking-availability'
 import { resolvePlacedFurniture } from '@/lib/furniture-server'
+import { isVenueLocked, resolveScopedVenueId } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -14,7 +16,18 @@ export async function GET(req: NextRequest) {
   const startTime = searchParams.get('startTime')
   const endTime = searchParams.get('endTime')
   const partySize = parseInt(searchParams.get('partySize') || '0')
-  const venueId = searchParams.get('venueId') ?? (session.user.role === 'MANAGER' ? session.user.venueId : undefined)
+  const requestedVenue = searchParams.get('venueId')
+  if (!isVenueLocked(session) && !requestedVenue) {
+    return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  }
+  const scopedVenue = resolveScopedVenueId(session, req, requestedVenue)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scopedVenue.venueId
+  const allowed =
+    (await staffHasPermission(session.user.id, venueId, 'bookings.bookings.view')) ||
+    (await staffHasPermission(session.user.id, venueId, 'bookings.bookings.create')) ||
+    (await staffHasPermission(session.user.id, venueId, 'bookings.bookings.edit'))
+  if (!allowed) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   if (!date || !startTime || !endTime || !partySize || !venueId) {
     return NextResponse.json({ error: 'date, startTime, endTime, partySize, and venueId are required' }, { status: 400 })

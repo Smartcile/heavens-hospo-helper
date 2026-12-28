@@ -25,6 +25,18 @@ export const WORKER_INFRA_ROUTE_ALLOWLIST = [
 ] as const
 
 /**
+ * Self-scoped worker routes that gate on the resolved `workerStaffBreachAccess`
+ * capability instead of a single `requireWorkerKey`: any worker may read and
+ * acknowledge their OWN conduct record (when one exists), while the venue-wide
+ * register still requires `worker.breaches.view` through the resolver.
+ */
+export const WORKER_SELF_SCOPED_ROUTE_ALLOWLIST = [
+  'breaches/route.ts',
+  'breaches/[id]/route.ts',
+  'breaches/access/route.ts',
+] as const
+
+/**
  * Guard a worker route with a `worker.<area>.<fn>` registry key. Returns a 401
  * when there is no worker session and a 403 ACCESS DENIED when the worker's
  * assigned profile (or role/grant baseline) does not allow the key; null when

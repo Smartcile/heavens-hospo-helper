@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { normaliseImportKey } from '@/lib/import/similarity'
 import { isGuideType, isSupplierInfo } from '@/lib/guide-types'
 import {
@@ -15,6 +15,7 @@ import {
   type GuideStepInput,
 } from '@/lib/guides.server'
 import type { ImportRowAction, ImportSummary } from '@/lib/import/types'
+import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 const MAX_ROWS = 400
 const DRAFT_NOTE = 'IMPORTED GUIDES ARE DRAFT - PUBLISH THEM WHEN THEY ARE READY FOR THE FLOOR'
@@ -131,10 +132,14 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'training.playbook.view')
   if (denied) return denied
 
-  const venueId = session.user.role === 'MANAGER'
+  const venueId = isVenueLocked(session)
     ? session.user.venueId
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!sessionCanAccessVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'training.playbook.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const refs = await loadRefs(prisma as Tx, venueId)
   const flat = (map: Map<string, RefRow[]>) => [...map.values()].flat()
@@ -158,8 +163,12 @@ export async function POST(req: NextRequest) {
   if (deniedCreate) return deniedCreate
 
   const body = await req.json().catch(() => null) as { venueId?: string; rows?: RawRow[] } | null
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : body?.venueId || session.user.venueId
+  const venueId = isVenueLocked(session) ? session.user.venueId : body?.venueId || session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!sessionCanAccessVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'training.playbook.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!Array.isArray(body?.rows) || body.rows.length === 0) {
     return NextResponse.json({ error: 'NO ROWS TO IMPORT' }, { status: 400 })
   }
@@ -171,6 +180,9 @@ export async function POST(req: NextRequest) {
   if (touchesExisting) {
     const deniedEdit = await guardAccess(session, req, 'training.playbook.edit')
     if (deniedEdit) return deniedEdit
+    if (!(await staffHasPermission(session.user.id, venueId, 'training.playbook.edit'))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
   }
 
   try {

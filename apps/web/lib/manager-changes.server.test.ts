@@ -4,7 +4,7 @@ const { prisma } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
     publicHoliday: { findMany: vi.fn() },
-    staff: { findFirst: vi.fn(), findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
     staffLicence: { findFirst: vi.fn(), findMany: vi.fn() },
     dutyManagerChange: {
       findMany: vi.fn(),

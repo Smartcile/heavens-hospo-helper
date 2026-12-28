@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
     venue: { findUnique: vi.fn() },
     wooOrder: { findMany: vi.fn() },
     floorPlanSetup: { findMany: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
   },
 }))
 

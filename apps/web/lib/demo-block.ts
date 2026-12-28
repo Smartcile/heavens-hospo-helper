@@ -3,7 +3,8 @@
 
 export type DemoBlockToken = {
   venueIsDemo?: boolean
-  role?: string
+  /** Grants `settings.system.manage` (demo/system settings manager). */
+  systemAccess?: boolean
 }
 
 export function shouldBlockDemoWrite(
@@ -15,5 +16,5 @@ export function shouldBlockDemoWrite(
   const writeMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
   if (!writeMethods.has(method)) return false
   if (!token) return false
-  return token.venueIsDemo === true && token.role !== 'ADMIN'
+  return token.venueIsDemo === true && token.systemAccess !== true
 }

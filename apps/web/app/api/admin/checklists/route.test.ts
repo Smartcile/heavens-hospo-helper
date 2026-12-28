@@ -18,10 +18,14 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => {
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 vi.mock('@/lib/notice-audience', () => ({ cleanNoticeAudiences: vi.fn((a: unknown) => a ?? []) }))
 
 import { GET, POST } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const req = (body?: unknown) =>
   ({ json: async () => body ?? {} } as unknown as NextRequest)
@@ -32,6 +36,7 @@ function getRequest(url: string) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
   prisma.checklist.create.mockResolvedValue({ id: 'c1' })
@@ -83,14 +88,13 @@ describe('/api/admin/checklists schedules', () => {
     expect(prisma.checklist.create).not.toHaveBeenCalled()
   })
 
-  it('locks a manager to their own venue', async () => {
+  it('refuses a manager posting to another venue', async () => {
     getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'MANAGER', venueId: 'vm' } })
 
-    await POST(req({ name: 'CLOSING', venueId: 'other', taskIds: ['t1'] }))
+    const res = await POST(req({ name: 'CLOSING', venueId: 'other', taskIds: ['t1'] }))
 
-    expect(prisma.checklist.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ venueId: 'vm' }) }),
-    )
+    expect(res.status).toBe(403)
+    expect(prisma.checklist.create).not.toHaveBeenCalled()
   })
 
   it('returns schedules on the list', async () => {
@@ -219,6 +223,19 @@ describe('/api/admin/checklists events', () => {
     const res = await POST(req({ name: 'DINNER', venueId: 'v1', taskIds: ['t1'], eventIds: [123] }))
 
     expect(res.status).toBe(400)
+    expect(prisma.checklist.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('/api/admin/checklists per-venue target permission (#631)', () => {
+  it('refuses a checklist at a venue where the caller lacks execution.tasks.edit', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    guardAccess.mockResolvedValue(null)
+    const res = await POST(req({ name: 'CLOSING', venueId: 'v2', taskIds: ['t1'] }))
+    expect(res.status).toBe(403)
     expect(prisma.checklist.create).not.toHaveBeenCalled()
   })
 })

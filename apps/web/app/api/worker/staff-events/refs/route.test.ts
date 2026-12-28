@@ -6,7 +6,7 @@ const { prisma, getWorkerSession, workerNoticeAccess } = vi.hoisted(() => ({
     department: { findMany: vi.fn() },
     section: { findMany: vi.fn() },
     position: { findMany: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
   },
   getWorkerSession: vi.fn(),
   workerNoticeAccess: vi.fn(),

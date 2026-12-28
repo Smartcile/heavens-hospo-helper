@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { customerAccessibleVenueIds, restoreCustomer } from '@/lib/customers.server'
 
 type Params = { params: { id: string } }
@@ -13,7 +13,13 @@ export async function POST(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'customers.customers.edit')
   if (denied) return denied
 
-  const venueIds = customerAccessibleVenueIds(session, req)
+  const accessibleVenueIds = customerAccessibleVenueIds(session, req)
+  const venueIds: string[] = []
+  for (const id of accessibleVenueIds) {
+    if (await staffHasPermission(session.user.id, id, 'customers.customers.edit')) {
+      venueIds.push(id)
+    }
+  }
   if (venueIds.length === 0) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const result = await restoreCustomer(params.id, venueIds)

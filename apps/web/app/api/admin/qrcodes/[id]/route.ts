@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 
 interface Params {
   params: { id: string }
@@ -13,6 +13,15 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, req, 'team.staff.edit')
   if (denied) return denied
+
+  const existing = await prisma.qRCode.findUnique({
+    where: { id: params.id },
+    select: { venueId: true },
+  })
+  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'team.staff.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = await req.json()
   const { isActive } = body
@@ -33,6 +42,15 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, _req, 'team.staff.edit')
   if (denied) return denied
+
+  const existing = await prisma.qRCode.findUnique({
+    where: { id: params.id },
+    select: { venueId: true },
+  })
+  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'team.staff.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   await prisma.qRCode.update({
     where: { id: params.id },

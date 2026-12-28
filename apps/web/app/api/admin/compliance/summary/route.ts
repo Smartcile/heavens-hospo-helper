@@ -5,7 +5,8 @@ import { prisma } from '@hospo-ops/db'
 import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
 import { healthWidgetMetrics } from '@/lib/food-safety'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { isVenueLocked, resolveScopedVenueId } from '@/lib/venue-scope'
 
 // One round trip for the Compliance hub's TASKS tab: the health widget, the
 // ACTIVE/DRAFT/ARCHIVED counts, every H&S task with its last-7-day completions
@@ -17,7 +18,16 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = new URL(req.url)
-  const venueId = searchParams.get('venueId') ?? (session.user.role === 'MANAGER' ? session.user.venueId : undefined)
+  const requestedVenue = searchParams.get('venueId')
+  if (!isVenueLocked(session) && !requestedVenue) {
+    return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  }
+  const scopedVenue = resolveScopedVenueId(session, req, requestedVenue)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'compliance.tasks.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const venueId = scopedVenue.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
 
   const venue = await prisma.venue.findUnique({ where: { id: venueId }, select: { timezone: true } })

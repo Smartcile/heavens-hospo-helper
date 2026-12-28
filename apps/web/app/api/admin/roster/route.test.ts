@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server'
 
 const { prisma, getServerSession, guardAccess, canViewHiddenPay } = vi.hoisted(() => ({
   prisma: {
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     shift: { findMany: vi.fn() },
     staffAvailability: { findMany: vi.fn() },
     budgetDay: { findMany: vi.fn() },
@@ -16,7 +16,10 @@ const { prisma, getServerSession, guardAccess, canViewHiddenPay } = vi.hoisted((
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 vi.mock('@/lib/pay-visibility.server', () => ({ canViewHiddenPay }))
 
 import { GET } from './route'
@@ -134,9 +137,9 @@ describe('GET /api/admin/roster (shared week reader regression)', () => {
 })
 
 describe('GET /api/admin/roster venue scoping (#326/B3)', () => {
-  it('refuses a manager reading another venue', async () => {
+  it('refuses a single-venue manager reading another venue', async () => {
     getServerSession.mockResolvedValue({
-      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
     const res = await GET(req('?venueId=v2&start=2026-12-14&end=2026-12-20', 'admin-active-venue=v1'))
     expect(res.status).toBe(403)

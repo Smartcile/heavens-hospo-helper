@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 
 // Persist the room order shown on the event roster (drag-reordered in Settings).
@@ -21,7 +21,10 @@ export async function POST(req: NextRequest) {
   if (!venueId || orderedIds.length === 0) {
     return NextResponse.json({ error: 'venueId and orderedIds are required' }, { status: 400 })
   }
-  if (session.user.role !== 'ADMIN' && !getAccessibleVenueIds(session).includes(venueId)) {
+  if (!getAccessibleVenueIds(session).includes(venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

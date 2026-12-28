@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess } from '@/test-helpers/access'
 ﻿import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -21,7 +22,8 @@ const {
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
+vi.mock('@/lib/venue-scope', () => ({
+  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, resolveScopedVenueId }))
 vi.mock('@/lib/ftp-credentials.server', () => ({ hashAdminPin }))
 vi.mock('@/lib/secret-encryption.server', () => ({ encryptSecret }))
 vi.mock('@hospo-ops/db', () => ({
@@ -125,10 +127,10 @@ beforeEach(() => {
     ok: true,
     context: ownFtpContext(venueId),
   }))
-  getServerSession.mockResolvedValue({ user: { role: 'ADMIN' } })
+  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] } })
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   setLoaded()
-  staffFindUnique.mockResolvedValue({ restricted: false })
+  staffFindUnique.mockResolvedValue(mockFullStaffAccess())
   hashAdminPin.mockResolvedValue('hashed-pin')
   typeUpdate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) =>
     row({ ...data, id: 't1' }),
@@ -262,7 +264,7 @@ describe('PUT /api/admin/parking/ftp/types/[id]', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
-    staffFindUnique.mockResolvedValue({ restricted: false })
+    staffFindUnique.mockResolvedValue(mockFullStaffAccess())
 
     const res = await PUT(
       req({ ...VALID, adminPinEnabled: true, adminPin: '1234' }),
@@ -281,7 +283,7 @@ describe('PUT /api/admin/parking/ftp/types/[id]', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
-    staffFindUnique.mockResolvedValue({ restricted: true })
+    staffFindUnique.mockResolvedValue(mockNoStaffAccess())
 
     const res = await PUT(
       req({ ...VALID, adminPinEnabled: true, adminPin: '1234' }),

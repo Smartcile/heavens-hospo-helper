@@ -167,13 +167,39 @@ describe('WorkerDashboardClient chrome', () => {
     expect(screen.queryByText('FOOD SAFETY')).toBeNull()
   })
 
-  it('shows the Training Status tile only to managers', async () => {
-    const { unmount } = render(<WorkerDashboardClient role="MANAGER" />)
+  it('shows the Training Status tile only when the profile grants worker.training-status.view', async () => {
+    vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/access') {
+        return json({
+          allowedKeys: ['worker.tasks.view', 'worker.training-status.view'],
+          profileName: 'TRAINING MANAGER',
+          isDefault: false,
+          isAdminOverride: false,
+        })
+      }
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      return json({})
+    })
+    const { unmount } = render(<WorkerDashboardClient />)
     await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
     expect(screen.getByText('TRAINING STATUS')).toBeDefined()
     unmount()
 
-    render(<WorkerDashboardClient role="STAFF" />)
+    vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/access') {
+        return json({
+          allowedKeys: ['worker.tasks.view'],
+          profileName: 'TASKS ONLY',
+          isDefault: false,
+          isAdminOverride: false,
+        })
+      }
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      return json({})
+    })
+    render(<WorkerDashboardClient />)
     await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
     expect(screen.queryByText('TRAINING STATUS')).toBeNull()
   })
@@ -449,9 +475,17 @@ describe('WorkerDashboardClient tips tile', () => {
     expect(document.body.textContent).not.toContain('$')
   })
 
-  it('does not request tips or show the tile for floor staff', async () => {
+  it('does not request tips or show the tile when the profile excludes worker.tips.view', async () => {
     const fetchMock = vi.fn(async (url: string | URL | Request) => {
       const u = String(url)
+      if (u === '/api/worker/access') {
+        return json({
+          allowedKeys: ['worker.tasks.view', 'worker.notices.view', 'worker.calendar.view', 'worker.guides.view', 'worker.stocktake.view', 'worker.timeclock.view'],
+          profileName: 'FLOOR ONLY',
+          isDefault: false,
+          isAdminOverride: false,
+        })
+      }
       if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
       if (u === '/api/worker/notices') return json({ unackedRequired: 0, items: [] })
       if (u === '/api/worker/calendar') return json({ shifts: [], openShiftCount: 0 })
@@ -466,7 +500,7 @@ describe('WorkerDashboardClient tips tile', () => {
     })
     vi.spyOn(global, 'fetch').mockImplementation(fetchMock as unknown as typeof fetch)
 
-    render(<WorkerDashboardClient role="STAFF" />)
+    render(<WorkerDashboardClient />)
     await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
     expect(screen.queryByText('TIPS')).toBeNull()
     expect(fetchMock.mock.calls.some(([u]) => String(u) === '/api/worker/tips?status=1')).toBe(false)
@@ -560,7 +594,6 @@ describe('WorkerDashboardClient worker profile tiles (#450)', () => {
       '/api/worker/giftcards/access',
       '/api/worker/parking/access',
       '/api/worker/breach-notices/access',
-      '/api/worker/breaches/access',
       '/api/worker/food-safety/access',
       '/api/worker/tips?status=1',
     ]) {
@@ -736,8 +769,16 @@ describe('WorkerDashboardClient compact layout and theme (#500)', () => {
     expect(localStorage.getItem('hospo-theme')).toBe('dark')
   })
 
-  it('shows the Staff Directory tile only to managers with worker.team.view and opens /w/team', async () => {
-    const { unmount } = render(<WorkerDashboardClient role="MANAGER" />)
+  it('shows the Staff Directory tile only when the profile grants worker.team.view and opens /w/team', async () => {
+    vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/access') {
+        return json({ allowedKeys: ['worker.tasks.view', 'worker.team.view'], firstName: 'ALEX' })
+      }
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      return json({})
+    })
+    const { unmount } = render(<WorkerDashboardClient />)
     await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
     expect(screen.getByText('STAFF DIRECTORY')).toBeDefined()
     fireEvent.click(screen.getByText('STAFF DIRECTORY'))
@@ -753,12 +794,7 @@ describe('WorkerDashboardClient compact layout and theme (#500)', () => {
       }
       return json({})
     })
-    const denied = render(<WorkerDashboardClient role="MANAGER" />)
-    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
-    expect(screen.queryByText('STAFF DIRECTORY')).toBeNull()
-    denied.unmount()
-
-    render(<WorkerDashboardClient role="STAFF" />)
+    render(<WorkerDashboardClient />)
     await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
     expect(screen.queryByText('STAFF DIRECTORY')).toBeNull()
   })

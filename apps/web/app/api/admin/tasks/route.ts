@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { operationalStaffWhere } from '@/lib/staff-profile'
 import { normaliseOutcomes } from '@/lib/task-outcomes'
 import { parentLinkError, nextSubtaskOrder } from '@/lib/task-subtasks.server'
@@ -10,6 +10,7 @@ import { syncTaskLists } from '@/lib/task-lists.server'
 import { sanitiseRichText } from '@/lib/rich-text'
 import { linkedItemSelect, linkedItemError } from '@/lib/task-linked-item.server'
 import { parseDueDate } from '@/lib/custom-tasks'
+import { resolveScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -18,7 +19,19 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = new URL(req.url)
-  const venueId = searchParams.get('venueId')
+  const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'execution.tasks.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
+  const venueId = venueIdFilter(scope.venueIds)
   const departmentId = searchParams.get('departmentId')
 
   // Resolve linked department IDs — when filtering by a department, also show
@@ -34,9 +47,8 @@ export async function GET(req: NextRequest) {
 
   const where = {
     deletedAt: null,
-    ...(venueId ? { venueId } : {}),
+    venueId,
     ...(departmentIds ? { departmentId: { in: departmentIds } } : {}),
-    ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
   }
 
   const tasks = await prisma.task.findMany({
@@ -94,7 +106,7 @@ export async function POST(req: NextRequest) {
   const {
     title,
     description,
-    venueId,
+    venueId: rawVenueId,
     departmentId,
     sectionId,
     sectionIds,
@@ -127,9 +139,15 @@ export async function POST(req: NextRequest) {
     isThread,
   } = body
 
-  if (!title?.trim() || !venueId) {
+  if (!title?.trim() || !rawVenueId) {
     return NextResponse.json({ error: 'Title and venueId are required' }, { status: 400 })
   }
+  const scopedVenue = resolveScopedVenueId(session, req, typeof rawVenueId === 'string' ? rawVenueId : null)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'execution.tasks.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const venueId = scopedVenue.venueId
 
   // Ad-hoc / one-off fields. `dueDate` is a date-only, venue-local calendar day.
   const due = parseDueDate(dueDate)

@@ -19,9 +19,10 @@ import {
   type VenueSetup,
 } from '@/lib/floorplan-scope.server'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { resolveBookingCustomerId } from '@/lib/customer-link.server'
+import { staffHasPermission } from '@/lib/permissions'
 
 function timeToMins(t: string) { const [h, m] = t.split(':').map(Number); return h * 60 + m }
 
@@ -35,14 +36,24 @@ export async function GET(req: NextRequest) {
   const date = searchParams.get('date')
   const search = searchParams.get('search')
   const deletedOnly = searchParams.get('deleted') === '1'
-  const venueId = searchParams.get('venueId') ?? (session.user.role === 'MANAGER' ? session.user.venueId : undefined)
+  const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'bookings.bookings.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
 
   // `deleted=1` lists soft-deleted bookings for the recover flow — venue-wide
   // (any date), newest deletion first.
   const where: any = deletedOnly ? { deletedAt: { not: null } } : { deletedAt: null }
   if (date) where.date = new Date(date)
-  if (venueId) where.venueId = venueId
-  if (session.user.role === 'MANAGER') where.venueId = session.user.venueId
+  where.venueId = venueIdFilter(scope.venueIds)
   if (search) {
     where.OR = [
       { contactName: { contains: search, mode: 'insensitive' } },
@@ -100,6 +111,9 @@ export async function POST(req: NextRequest) {
     typeof body.venueId === 'string' ? body.venueId : null,
   )
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'bookings.bookings.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const scopedVenueId = scoped.venueId
 
   const isHold = hold === true
@@ -211,7 +225,7 @@ export async function POST(req: NextRequest) {
       dateKey: String(date),
       startTime,
       endTime,
-      role: session.user.role,
+      canOverride: await staffHasPermission(session.user.id, scopedVenueId, 'bookings.bookings.override'),
       actorId: session.user.id,
       actorName: session.user.name ?? null,
       reason: body.occupancyOverrideReason,

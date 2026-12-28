@@ -4,7 +4,6 @@
 export const GST_RATE = 0.15
 
 export type PurchasingSessionUser = {
-  role: string
   venueId: string
   availableVenueIds?: string[]
 }
@@ -23,18 +22,18 @@ export function toFiniteNumber(value: unknown): number | null {
 }
 
 /**
- * A MANAGER is always bound to their own venue. An ADMIN may name any venue in
- * their accessible set (falling back to their home venue). Returns null when the
- * requested venue is not accessible.
+ * A single-venue session is always bound to its own venue. A multi-venue
+ * session may name any venue in its accessible set (falling back to home).
+ * Returns null when the requested venue is not accessible.
  */
 export function resolvePurchasingVenue(
   user: PurchasingSessionUser,
   requested?: string | null,
 ): string | null {
-  if (user.role === 'MANAGER') return user.venueId
+  const accessible = user.availableVenueIds ?? [user.venueId]
+  if (accessible.length <= 1) return user.venueId
   const venueId = String(requested || user.venueId || '').trim()
   if (!venueId) return null
-  const accessible = user.availableVenueIds ?? [user.venueId]
   return accessible.includes(venueId) ? venueId : null
 }
 

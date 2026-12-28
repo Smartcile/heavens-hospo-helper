@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { findAccessiblePlanSetup } from '@/lib/floorplan-scope.server'
 
@@ -19,6 +19,11 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const lookup = await findAccessiblePlanSetup(params.id, params.setupId, getAccessibleVenueIds(session))
   if ('status' in lookup) {
     return NextResponse.json({ error: lookup.error }, { status: lookup.status })
+  }
+  if (
+    !(await staffHasPermission(session.user.id, lookup.setup.venueId, 'floorplans.plans.view'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   const groups = await prisma.tableGroup.findMany({
@@ -41,6 +46,11 @@ export async function POST(req: NextRequest, { params }: Params) {
   const lookup = await findAccessiblePlanSetup(params.id, params.setupId, getAccessibleVenueIds(session))
   if ('status' in lookup) {
     return NextResponse.json({ error: lookup.error }, { status: lookup.status })
+  }
+  if (
+    !(await staffHasPermission(session.user.id, lookup.setup.venueId, 'floorplans.plans.edit'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   const body = await req.json()

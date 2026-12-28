@@ -8,7 +8,7 @@ import { menuServingViolation } from '@/lib/menu-availability'
 import { dayOfWeekForDate } from '@/lib/service-schedule'
 import { autoLinkBooking } from '@/lib/order-booking-link'
 import type { OrderView, OrderLineView } from '@/lib/order-views'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { optionGroupInclude } from '@/lib/menu-lines.server'
 import { normaliseOptionGroups } from '@/lib/menu-options'
 import {
@@ -19,7 +19,7 @@ import {
   type OrderLineOption,
 } from '@/lib/order-options'
 import { loadOptionGroupsForItems } from '@/lib/order-options.server'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { isVenueLocked, requireScopedVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { effectiveMenuPrice } from '@/lib/venue-sharing'
 import { priceOverridesForVenue } from '@/lib/venue-sharing.server'
@@ -39,10 +39,16 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const venueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? session.user.venueId
       : req.nextUrl.searchParams.get('venueId') || session.user.venueId
 
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'orders.orders.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   // ── scope=all — every synced order, newest first (debug view) ──
   // The date-driven views below cannot show orders with no service date, so
   // this scope exists for operators to see everything that came through —
@@ -384,6 +390,9 @@ export async function POST(req: NextRequest) {
     typeof body.venueId === 'string' ? body.venueId : null,
   )
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'orders.orders.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   if (!body.serviceDate || !/^\d{4}-\d{2}-\d{2}$/.test(body.serviceDate)) {

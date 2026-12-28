@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { parseLicenceFilters } from '@/lib/licences'
 import { licenceTodayForVenue, listLicences } from '@/lib/licences.server'
@@ -35,6 +35,9 @@ export async function GET(req: NextRequest) {
   const params = req.nextUrl.searchParams
   const scoped = resolveScopedVenueId(session, req, params.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.licences.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   const filters = parseLicenceFilters(params)

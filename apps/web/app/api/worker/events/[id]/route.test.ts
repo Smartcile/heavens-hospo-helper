@@ -126,7 +126,7 @@ describe('PUT /api/worker/events/[id] — room scope (#189)', () => {
     const res = await PUT(request({ status: 'CONFIRMED' }), params)
     expect(res.status).toBe(409)
     expect(guardRoomOccupancy).toHaveBeenCalledWith(
-      expect.objectContaining({ areaId: 'a1', role: 'MANAGER', allowOverride: false }),
+      expect.objectContaining({ areaId: 'a1', allowOverride: false }),
     )
     expect(prisma.event.update).not.toHaveBeenCalled()
   })

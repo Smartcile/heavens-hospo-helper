@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { loadParkingLiveBoard } from '@/lib/parking-live.server'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { ftpContextFlags, resolveFtpContext } from '@/lib/ftp-source.server'
@@ -20,6 +20,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.parking.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const resolved = await resolveFtpContext(scoped.venueId)
   if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })

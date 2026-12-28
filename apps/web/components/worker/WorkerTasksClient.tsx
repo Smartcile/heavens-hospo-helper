@@ -137,7 +137,7 @@ export function WorkerTasksClient({
   sessionVenueId,
   access: accessProp,
 }: {
-  role: string | null
+  role?: string | null
   sessionVenueId: string | null
   access?: WorkerTaskAccess | null
 }) {
@@ -146,7 +146,7 @@ export function WorkerTasksClient({
   // Server-computed flags, with a role fallback so an older page (or a test)
   // still behaves exactly as before.
   const [access, setAccess] = useState<WorkerTaskAccess>(
-    accessProp ?? resolveWorkerTaskAccess(role, []),
+    accessProp ?? resolveWorkerTaskAccess([]),
   )
   const canAuthor = access.canAuthor
 
@@ -966,7 +966,7 @@ export function WorkerTasksClient({
       openNow: isOpen(c),
       excludeFromProgress: !!c.excludeFromProgress,
     })),
-    role,
+    role: access.canAuthor ? 'MANAGER' : 'STAFF',
   })
 
   const listsByTask = new Map<string, ChecklistSummary[]>()

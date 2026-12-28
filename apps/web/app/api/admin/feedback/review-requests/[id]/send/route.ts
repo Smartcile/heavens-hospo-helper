@@ -3,7 +3,7 @@ import type { Session } from 'next-auth'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { feedbackVenueAllowed } from '@/lib/feedback.server'
 import { canTransitionReviewRequest, parseReviewRequestHistory } from '@/lib/review-requests'
 import {
@@ -58,6 +58,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const loaded = await loadRequest(session, req, params.id)
   if (!loaded.ok) return loaded.error
   const request = loaded.request
+  if (
+    !(await staffHasPermission(session.user.id, request.venueId, 'feedback.requests.manage'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = ((await req.json().catch(() => null)) ?? {}) as Record<string, unknown>
   if (typeof body !== 'object' || Array.isArray(body)) {

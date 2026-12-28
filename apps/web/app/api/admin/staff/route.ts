@@ -3,8 +3,17 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import bcrypt from 'bcryptjs'
-import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
-import { guardAccess } from '@/lib/permissions'
+import {
+  getAccessibleVenueIds,
+  getManagerVenueId,
+  isVenueLocked,
+  resolveScopedVenueId,
+} from '@/lib/venue-scope'
+import {
+  guardAccess,
+  sessionHasPermissionAnywhere,
+  staffHasPermission,
+} from '@/lib/permissions'
 import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
 import { encryptSecret } from '@/lib/secret-encryption.server'
@@ -15,26 +24,50 @@ import {
   staffShareSourceVenueIds,
   staffVenueAccessWhere,
 } from '@/lib/staff-venues.server'
-import {
-  normaliseWorkProfile,
-  validateStaffProfileChange,
-} from '@/lib/staff-profile'
+import { normaliseWorkProfile, validateStaffProfileChange } from '@/lib/staff-profile'
 import { canViewHiddenPay } from '@/lib/pay-visibility.server'
 import { isPayHiddenFromViewer, stripStaffPayFields } from '@/lib/pay-visibility'
 import { isPrismaUniqueViolation, staffEmailClashBody } from '@/lib/staff-email'
+import {
+  applyStaffAccessAssignments,
+  validateStaffAccessAssignments,
+} from '@/lib/staff-access.server'
+import { accessTierFromRoleAssignments } from '@/lib/access-tier.server'
 
 const STAFF_SELECT = {
+  accessRoles: {
+    where: { deletedAt: null },
+    select: {
+      venueId: true,
+      roleId: true,
+      role: {
+        select: {
+          id: true,
+          name: true,
+          deletedAt: true,
+          isActive: true,
+          permissions: { select: { permissionKey: true } },
+        },
+      },
+    },
+  },
+  workerProfileAssignments: {
+    where: { deletedAt: null },
+    select: {
+      venueId: true,
+      profileId: true,
+      profile: { select: { id: true, name: true, deletedAt: true, isActive: true } },
+    },
+  },
   id: true,
   firstName: true,
   lastName: true,
   email: true,
-  role: true,
   workProfile: true,
   venueId: true,
   departmentId: true,
   profilePhotoUrl: true,
   isActive: true,
-  restricted: true,
   outcomeReasonPolicy: true,
   hourlyRate: true,
   payHidden: true,
@@ -65,6 +98,56 @@ const STAFF_SELECT = {
   },
 } as const
 
+function shapeAccess(row: {
+  accessRoles?: {
+    venueId: string
+    roleId: string
+    role?: {
+      id: string
+      name: string
+      deletedAt: Date | null
+      isActive: boolean
+      permissions?: { permissionKey: string }[]
+    } | null
+  }[]
+  workerProfileAssignments?: {
+    venueId: string
+    profileId: string
+    profile?: { id: string; name: string; deletedAt: Date | null; isActive: boolean } | null
+  }[]
+}) {
+  const liveRoles = (row.accessRoles ?? []).filter(
+    (assignment) =>
+      assignment.role &&
+      assignment.role.deletedAt === null &&
+      assignment.role.isActive !== false,
+  )
+  const liveProfiles = (row.workerProfileAssignments ?? []).filter(
+    (assignment) =>
+      assignment.profile &&
+      assignment.profile.deletedAt === null &&
+      assignment.profile.isActive !== false,
+  )
+  return {
+    accessRoleByVenue: liveRoles.map((assignment) => ({
+      venueId: assignment.venueId,
+      roleId: assignment.roleId,
+      roleName: assignment.role?.name ?? null,
+    })),
+    accessTier: accessTierFromRoleAssignments(
+      liveRoles.map((assignment) => ({
+        deletedAt: null,
+        role: assignment.role ?? null,
+      })),
+    ),
+    workerProfileByVenue: liveProfiles.map((assignment) => ({
+      venueId: assignment.venueId,
+      profileId: assignment.profileId,
+      profileName: assignment.profile?.name ?? null,
+    })),
+  }
+}
+
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -75,6 +158,18 @@ export async function GET(req: NextRequest) {
   const venueId = searchParams.get('venueId')
   const deletedOnly = searchParams.get('deleted') === '1'
   const accessibleVenueIds = getAccessibleVenueIds(session)
+  if (venueId && !accessibleVenueIds.includes(venueId)) {
+    return NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
+  }
+  const permittedVenueIds: string[] = []
+  for (const id of venueId ? [venueId] : accessibleVenueIds) {
+    if (await staffHasPermission(session.user.id, id, 'team.staff.view')) {
+      permittedVenueIds.push(id)
+    }
+  }
+  if (permittedVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const sourceVenueIds = await staffShareSourceVenueIds()
 
   // #423: a venue-scoped list includes live shared staff (home venue shares
@@ -82,12 +177,13 @@ export async function GET(req: NextRequest) {
   // person; `homeVenueId` / `shared` let the UI label borrowed records.
   // #485: `?deleted=1` shows only soft-deleted staff in the same venue scope.
   const where: Record<string, unknown> = { deletedAt: deletedOnly ? { not: null } : null }
-  if (session.user.role === 'MANAGER') {
-    Object.assign(where, staffVenueAccessWhere(accessibleVenueIds, sourceVenueIds))
-  } else if (venueId) {
+  if (venueId) {
     Object.assign(where, staffVenueAccessWhere([venueId], sourceVenueIds))
-  } else {
+  } else if (!isVenueLocked(session)) {
+    Object.assign(where, staffVenueAccessWhere(permittedVenueIds, sourceVenueIds))
     where.venue = { NOT: { isDemo: true, isActive: false } }
+  } else {
+    Object.assign(where, staffVenueAccessWhere(permittedVenueIds, sourceVenueIds))
   }
 
   const staff = await prisma.staff.findMany({
@@ -101,18 +197,16 @@ export async function GET(req: NextRequest) {
     ],
   })
 
-  const scopeVenueId = venueId ?? (session.user.role === 'MANAGER' ? session.user.venueId : null)
-  const viewerVenueId =
-    session.user.role === 'MANAGER'
-      ? getManagerVenueId(session, req) ?? session.user.venueId
-      : venueId
+  const scopeVenueId = venueId ?? (isVenueLocked(session) ? session.user.venueId : null)
+  const scopedVenue = resolveScopedVenueId(session, req, venueId ?? null)
+  const viewerVenueId = 'error' in scopedVenue ? session.user.venueId : scopedVenue.venueId
   const canSeeHiddenPay = await canViewHiddenPay(session, viewerVenueId)
 
   // Never return the PIN hash; the UI only needs to know whether one is set
   // (and therefore whether REVEAL can be offered). A hidden person's rate and
   // per-position overrides are stripped unless the viewer may see hidden pay.
   return NextResponse.json(
-    staff.map(({ pin, ...row }) => {
+    staff.map(({ pin, accessRoles, workerProfileAssignments, ...row }) => {
       const payHidden = row.payHidden === true
       const stripped = stripStaffPayFields(
         row,
@@ -120,6 +214,7 @@ export async function GET(req: NextRequest) {
       )
       return {
         ...stripped,
+        ...shapeAccess({ accessRoles, workerProfileAssignments }),
         payHidden,
         canViewHiddenPay: canSeeHiddenPay,
         pinSet: Boolean(pin),
@@ -132,6 +227,19 @@ export async function GET(req: NextRequest) {
 
 async function syncStaffVenues(staffId: string, venueIds: string[]) {
   return syncStaffVenueAssignments(staffId, venueIds)
+}
+
+async function actorCanGrantKeys(
+  session: { user: { id: string } },
+  venueId: string,
+  permissionKeys: readonly string[],
+): Promise<boolean> {
+  if (permissionKeys.length === 0) return true
+  if (await staffHasPermission(session.user.id, venueId, 'settings.system.manage')) return true
+  for (const key of permissionKeys) {
+    if (!(await staffHasPermission(session.user.id, venueId, key))) return false
+  }
+  return true
 }
 
 export async function POST(req: NextRequest) {
@@ -147,7 +255,6 @@ export async function POST(req: NextRequest) {
     pin,
     email,
     password,
-    role,
     workProfile,
     venueId,
     departmentId,
@@ -166,57 +273,45 @@ export async function POST(req: NextRequest) {
     positionIds,
     positions,
     venueIds,
+    accessRoleByVenue,
+    workerProfileByVenue,
   } = body
-
-  const finalRole = role ?? 'STAFF'
 
   if (!firstName?.trim() || !lastName?.trim() || !venueId) {
     return NextResponse.json({ error: 'First name, last name and venue are required' }, { status: 400 })
   }
 
-  // #421: the work profile is an ADMIN-only write. A manager can only create
-  // floor STAFF (checked below), so any explicit non-operational profile is
-  // refused before validation.
-  if (workProfile !== undefined && session.user.role !== 'ADMIN') {
-    if (normaliseWorkProfile(workProfile) !== 'OPERATIONAL') {
-      return NextResponse.json({ error: 'ONLY AN ADMIN CAN CHANGE THE WORK PROFILE' }, { status: 403 })
-    }
+  // #631: work profile is a roster-visibility option (no software role gate);
+  // changing it still needs the access-control grant.
+  if (workProfile !== undefined && normaliseWorkProfile(workProfile) !== 'OPERATIONAL') {
+    const workDenied = await guardAccess(session, req, 'team.staff.access')
+    if (workDenied) return workDenied
   }
-  const profileCheck = validateStaffProfileChange({ role: finalRole, workProfile })
+  const profileCheck = validateStaffProfileChange({ workProfile })
   if (!profileCheck.ok) {
     return NextResponse.json({ error: profileCheck.error }, { status: 422 })
   }
   const finalWorkProfile = profileCheck.workProfile
 
-  // Admin/manager profiles log into the web panel → need email + password.
-  // Floor staff log in via QR + PIN → need a PIN.
-  const isWebUser = finalRole === 'ADMIN' || finalRole === 'MANAGER'
-  if (isWebUser) {
-    if (!email?.trim() || !password) {
-      return NextResponse.json({ error: 'Email and password are required for admin/manager' }, { status: 400 })
-    }
-    if (String(password).length < 8) {
-      return NextResponse.json({ error: 'Password must be at least 8 characters' }, { status: 400 })
-    }
-  }
-  if (pin && !/^\d{2,4}$/.test(String(pin))) {
-    return NextResponse.json({ error: 'PIN must be 2-4 digits' }, { status: 400 })
-  }
-  if (!isWebUser && !pin) {
-    return NextResponse.json({ error: 'A PIN is required for floor staff' }, { status: 400 })
-  }
-
-  if (session.user.role === 'MANAGER') {
-    // A manager creates floor staff at their validated active venue only — a
-    // stale home-venue check would ignore the left-panel selection and let a
-    // manager reach another venue (#317).
-    if (getManagerVenueId(session, req) !== venueId || finalRole !== 'STAFF') {
+  if (isVenueLocked(session)) {
+    // A single-venue session creates staff at its validated active venue only —
+    // a stale home-venue check would ignore the left-panel selection (#317).
+    if ((getManagerVenueId(session, req) ?? session.user.venueId) !== venueId) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
   }
 
   if (!getAccessibleVenueIds(session).includes(venueId)) {
     return NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.staff.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (
+    finalWorkProfile !== 'OPERATIONAL' &&
+    !(await staffHasPermission(session.user.id, venueId, 'team.staff.access'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   const homeVenue = await prisma.venue.findFirst({
     where: { id: venueId, deletedAt: null, isActive: true },
@@ -226,8 +321,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'VENUE IS UNKNOWN OR INACTIVE' }, { status: 422 })
   }
 
-  // #453: payHidden defaults false. Only ADMIN / explicit hidden-pay viewers
-  // may create a person with pay hidden.
+  // #453: payHidden defaults false. Only a hidden-pay viewer may create a
+  // person with pay hidden.
   if (payHidden !== undefined && typeof payHidden !== 'boolean') {
     return NextResponse.json({ error: 'INVALID PAY VISIBILITY' }, { status: 422 })
   }
@@ -240,10 +335,12 @@ export async function POST(req: NextRequest) {
   }
   const finalPayHidden = payHidden === true
 
-  // Extra venue assignments are ADMIN-only and validated (exists, active,
-  // accessible, source venue sharing enabled) before the create (#317).
+  // Extra venue assignments need the access-control grant and are validated
+  // (exists, active, accessible, source venue sharing enabled) before create (#317).
   let checkedVenueIds: string[] | null = null
-  if (venueIds !== undefined && session.user.role === 'ADMIN') {
+  if (venueIds !== undefined) {
+    const venueDenied = await guardAccess(session, req, 'team.staff.access')
+    if (venueDenied) return venueDenied
     const checked = await validateStaffVenueAssignments({
       session,
       requestedVenueIds: venueIds,
@@ -254,24 +351,82 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: checked.error }, { status: checked.status })
     }
     checkedVenueIds = checked.venueIds
+    for (const targetVenueId of checkedVenueIds) {
+      if (!(await staffHasPermission(session.user.id, targetVenueId, 'team.staff.access'))) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
+    }
+  }
+
+  // Per-venue Access Role + Worker Profile assignments (#631).
+  if (accessRoleByVenue !== undefined || workerProfileByVenue !== undefined) {
+    const accessDenied = await guardAccess(session, req, 'team.staff.access')
+    if (accessDenied) return accessDenied
+  }
+  const allowedVenues = new Set([venueId, ...(checkedVenueIds ?? [])])
+  const assignmentCheck = await validateStaffAccessAssignments({
+    accessRoleByVenue,
+    workerProfileByVenue,
+    allowedVenues,
+  })
+  if (!assignmentCheck.ok) {
+    return NextResponse.json({ error: assignmentCheck.error }, { status: assignmentCheck.status })
+  }
+  const roleEntries = assignmentCheck.roleEntries
+  const profileEntries = assignmentCheck.profileEntries
+  const assignmentVenueIds = [
+    ...new Set([
+      ...roleEntries.filter((entry) => entry.roleId).map((entry) => entry.venueId),
+      ...profileEntries.filter((entry) => entry.profileId).map((entry) => entry.venueId),
+    ]),
+  ]
+  for (const assignmentVenueId of assignmentVenueIds) {
+    if (!(await staffHasPermission(session.user.id, assignmentVenueId, 'team.staff.access'))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+  }
+  for (const grant of assignmentCheck.roleGrants) {
+    if (!(await actorCanGrantKeys(session, grant.venueId, grant.permissionKeys))) {
+      return NextResponse.json(
+        { error: 'CANNOT GRANT PERMISSIONS YOU DO NOT HOLD' },
+        { status: 403 },
+      )
+    }
+  }
+  const hasAccessRole = roleEntries.some((entry) => entry.roleId !== null)
+
+  // #631: an Access Role needs email + password for admin-panel login; a
+  // worker account needs a PIN for QR login (an access-role account can use
+  // WORKER VIEW without one).
+  if (hasAccessRole) {
+    if (!email?.trim() || !password) {
+      return NextResponse.json({ error: 'Email and password are required for an access role' }, { status: 400 })
+    }
+    if (String(password).length < 8) {
+      return NextResponse.json({ error: 'Password must be at least 8 characters' }, { status: 400 })
+    }
+  }
+  if (pin && !/^\d{2,4}$/.test(String(pin))) {
+    return NextResponse.json({ error: 'PIN must be 2-4 digits' }, { status: 400 })
+  }
+  if (!hasAccessRole && !pin) {
+    return NextResponse.json({ error: 'A PIN is required for floor staff' }, { status: 400 })
   }
 
   // Roles + optional per-role rates. `positions` (objects) supersedes `positionIds`.
-  // #449: an ADMIN holds no positions or sections — ignore relation payloads.
+  // #631: admins may hold positions and sections too (the #449 block is removed).
   const positionRows: { positionId: string; hourlyRate: number | null }[] = []
-  if (finalRole !== 'ADMIN') {
-    if (Array.isArray(positions)) {
-      const seen = new Set<string>()
-      for (const p of positions) {
-        const positionId = typeof p?.positionId === 'string' ? p.positionId : null
-        if (!positionId || seen.has(positionId)) continue
-        seen.add(positionId)
-        positionRows.push({ positionId, hourlyRate: typeof p?.hourlyRate === 'number' ? p.hourlyRate : null })
-      }
-    } else if (Array.isArray(positionIds)) {
-      for (const positionId of [...new Set(positionIds as string[])]) {
-        if (positionId) positionRows.push({ positionId, hourlyRate: null })
-      }
+  if (Array.isArray(positions)) {
+    const seen = new Set<string>()
+    for (const p of positions) {
+      const positionId = typeof p?.positionId === 'string' ? p.positionId : null
+      if (!positionId || seen.has(positionId)) continue
+      seen.add(positionId)
+      positionRows.push({ positionId, hourlyRate: typeof p?.hourlyRate === 'number' ? p.hourlyRate : null })
+    }
+  } else if (Array.isArray(positionIds)) {
+    for (const positionId of [...new Set(positionIds as string[])]) {
+      if (positionId) positionRows.push({ positionId, hourlyRate: null })
     }
   }
 
@@ -301,9 +456,10 @@ export async function POST(req: NextRequest) {
       },
     })
     if (clash) {
+      const includeExisting = await sessionHasPermissionAnywhere(session, 'team.staff.access')
       return NextResponse.json(
-        // MANAGER gets the generic message only — no cross-venue name leak.
-        staffEmailClashBody(clash, { includeExisting: session.user.role === 'ADMIN' }),
+        // Single-venue sessions get the generic message only — no cross-venue name leak.
+        staffEmailClashBody(clash, { includeExisting }),
         { status: 409 },
       )
     }
@@ -319,7 +475,6 @@ export async function POST(req: NextRequest) {
         pinEncrypted: pin ? encryptSecret(String(pin)) : null,
         email: normalisedEmail,
         password: password ? await bcrypt.hash(String(password), 10) : null,
-        role: finalRole,
         workProfile: finalWorkProfile,
         venueId,
         departmentId: departmentId ?? null,
@@ -334,10 +489,10 @@ export async function POST(req: NextRequest) {
         employeeNumber: employeeNumber?.trim() || null,
         myHrId: myHrId?.trim() || null,
         loadedReportsId: loadedReportsId?.trim() || null,
-        sections: finalRole !== 'ADMIN' && Array.isArray(sectionIds) && sectionIds.length
+        sections: Array.isArray(sectionIds) && sectionIds.length
           ? { create: sectionIds.map((sectionId: string) => ({ sectionId })) }
           : undefined,
-        positions: finalRole !== 'ADMIN' && positionRows.length ? { create: positionRows } : undefined,
+        positions: positionRows.length ? { create: positionRows } : undefined,
       },
       select: STAFF_SELECT,
     })
@@ -355,6 +510,8 @@ export async function POST(req: NextRequest) {
     throw err
   }
 
+  await applyStaffAccessAssignments({ staffId: staff.id, roleEntries, profileEntries })
+
   // Sync additional venue assignments (already validated above).
   if (checkedVenueIds && checkedVenueIds.length > 0) {
     const changes = await syncStaffVenues(staff.id, checkedVenueIds)
@@ -369,6 +526,7 @@ export async function POST(req: NextRequest) {
         staff,
         isPayHiddenFromViewer(staff.payHidden === true, canSeeHiddenPay),
       ),
+      ...shapeAccess(staff),
       canViewHiddenPay: canSeeHiddenPay,
     },
     { status: 201 },

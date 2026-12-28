@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { prisma } from '@hospo-ops/db'
 import { getTodayDate } from '@/lib/utils'
@@ -29,6 +29,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.staffbreaches.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const [items, canCreate, canResolve, venue] = await Promise.all([
     listStaffBreaches(scoped.venueId, parseBreachFilters(req.nextUrl.searchParams)),
@@ -70,6 +73,9 @@ export async function POST(req: NextRequest) {
     typeof body.venueId === 'string' ? body.venueId : null,
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.staffbreaches.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const venue = await prisma.venue.findUnique({
     where: { id: scoped.venueId },

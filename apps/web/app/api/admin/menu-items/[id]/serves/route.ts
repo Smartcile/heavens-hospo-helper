@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { cleanServes, validateServe, type UomKind } from '@/lib/menu-serves'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -18,13 +19,13 @@ const serveInclude = {
   inventoryItem: { select: { id: true, name: true, unit: true } },
 }
 
-async function scopedItem(id: string, session: { user: { role: string; venueId: string } }) {
+async function scopedItem(id: string, session: { user: { venueId: string } }) {
   const item = await prisma.menuItem.findFirst({
     where: { id, deletedAt: null },
     select: { id: true, venueId: true },
   })
   if (!item) return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
-  if (session.user.role === 'MANAGER' && item.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, item.venueId)) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { item }
@@ -38,6 +39,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
   const scoped = await scopedItem(params.id, session)
   if (scoped.error) return scoped.error
+  if (!(await staffHasPermission(session.user.id, scoped.item!.venueId, 'ops.menus.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const serves = await prisma.menuItemServe.findMany({
     where: { menuItemId: params.id, deletedAt: null },
@@ -56,6 +60,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const scoped = await scopedItem(params.id, session)
   if (scoped.error) return scoped.error
   const venueId = scoped.item!.venueId
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.menus.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = await req.json()
   const clean = cleanServes(body.serves)

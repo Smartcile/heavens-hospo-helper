@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { getManagerVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import {
   furnitureInclude,
   toFurnitureView,
@@ -14,15 +14,15 @@ import {
   isFurnitureType,
   writeBom,
 } from '@/lib/furniture-server'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { findInventoryBlockers } from '@/lib/inventory-usage.server'
 import { INVENTORY_IN_USE_ERROR } from '@/lib/inventory-usage'
 
 interface Params { params: { id: string } }
 
-async function loadScoped(id: string, managerVenueId: string | null) {
+async function loadScoped(id: string, session: Parameters<typeof getAccessibleVenueIds>[0]) {
   const row = await prisma.inventoryItem.findFirst({
-    where: { id, deletedAt: null, ...(managerVenueId ? { venueId: managerVenueId } : {}) },
+    where: { id, deletedAt: null, venueId: { in: getAccessibleVenueIds(session) } },
     include: furnitureInclude,
   })
   return row
@@ -34,8 +34,11 @@ export async function GET(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'ops.inventory.view')
   if (denied) return denied
 
-  const row = await loadScoped(params.id, getManagerVenueId(session, req))
+  const row = await loadScoped(params.id, session)
   if (!row) return NextResponse.json({ error: 'Furniture not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, row.venueId, 'ops.inventory.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const placed = await placedCounts(row.venueId)
   return NextResponse.json(toFurnitureView(row, placed.get(row.id) ?? 0))
@@ -47,8 +50,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'ops.inventory.edit')
   if (denied) return denied
 
-  const existing = await loadScoped(params.id, getManagerVenueId(session, req))
+  const existing = await loadScoped(params.id, session)
   if (!existing) return NextResponse.json({ error: 'Furniture not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'ops.inventory.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = await req.json()
   const shape = normaliseShape(body.shape ?? existing.elementShape)
@@ -103,8 +109,11 @@ export async function DELETE(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'ops.inventory.delete')
   if (denied) return denied
 
-  const existing = await loadScoped(params.id, getManagerVenueId(session, req))
+  const existing = await loadScoped(params.id, session)
   if (!existing) return NextResponse.json({ error: 'Furniture not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'ops.inventory.delete'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   // Deleting furniture that is still on a layout (or referenced by a recipe,
   // purchase record, task, etc.) would break those records, so say what is in

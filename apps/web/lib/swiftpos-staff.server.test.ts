@@ -10,7 +10,7 @@ const {
 } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
-    staff: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
     swiftPosStaffSyncRun: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() },
     swiftPosStaffLinkEvent: { findMany: vi.fn(), create: vi.fn() },
     swiftPosIgnoredClerk: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },

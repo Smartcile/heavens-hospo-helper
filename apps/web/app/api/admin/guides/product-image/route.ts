@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 // Set a linked product's image from a product-reference table. The image is
 // shared with the menu item, so the reference and the product always show the
@@ -25,7 +26,10 @@ export async function POST(req: NextRequest) {
     select: { id: true, venueId: true },
   })
   if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && item.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, item.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, item.venueId, 'training.playbook.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

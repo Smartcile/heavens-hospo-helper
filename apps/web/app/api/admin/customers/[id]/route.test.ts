@@ -17,7 +17,10 @@ const { prisma, getServerSession, guardAccess, canAccess } = vi.hoisted(() => ({
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma, Prisma: {} }))
-vi.mock('@/lib/permissions', () => ({ guardAccess, canAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess, canAccess }))
 
 import { GET, PUT, DELETE } from './route'
 
@@ -155,13 +158,13 @@ describe('GET /api/admin/customers/[id]', () => {
     expect(body.canCelebrate).toBe(false)
   })
 
-  it('locks a manager to their effective venue', async () => {
+  it('lets a multi-venue session read customers across all accessible venues', async () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'], name: 'M' },
     })
     await GET(request('GET', undefined, 'admin-active-venue=v2'), params)
     expect(prisma.customer.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'c1', venueId: { in: ['v2'] } } }),
+      expect.objectContaining({ where: { id: 'c1', venueId: { in: ['v1', 'v2'] } } }),
     )
   })
 

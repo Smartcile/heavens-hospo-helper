@@ -207,15 +207,16 @@ export function blockersCoveredBySnapshot(
 }
 
 /**
- * Validate an override request. Only an ADMIN can override; a non-admin reason
- * is ignored (the caller keeps the 409 — do not teach the field). An ADMIN
- * reason must be 10–500 characters after trimming.
+ * Validate an override request. Only a caller holding the room-occupancy
+ * override permission key can override; a non-permitted reason is ignored (the
+ * caller keeps the 409 - do not teach the field). A permitted reason must be
+ * 10-500 characters after trimming.
  */
 export function validateOccupancyOverride(
-  role: string,
+  canOverride: boolean,
   reason: unknown,
 ): OccupancyOverrideValidation {
-  if (role !== 'ADMIN') return { ok: false, code: 'ADMIN_ONLY' }
+  if (!canOverride) return { ok: false, code: 'ADMIN_ONLY' }
   const trimmed = typeof reason === 'string' ? reason.trim() : ''
   if (trimmed.length < OCCUPANCY_OVERRIDE_MIN_REASON) {
     return { ok: false, code: 'REASON_REQUIRED' }

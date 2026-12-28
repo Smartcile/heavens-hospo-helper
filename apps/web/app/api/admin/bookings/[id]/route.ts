@@ -9,6 +9,8 @@ import { isBookingOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 import { bookingContactIdentity, hasContactIdentity } from '@/lib/customer-link'
 import { resolveBookingCustomerId } from '@/lib/customer-link.server'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
+import { staffHasPermission } from '@/lib/permissions'
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -38,7 +40,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     },
   })
   if (!booking) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && booking.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, booking.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -137,7 +139,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
         bookingIds: [booking.id],
         eventIds: booking.events.map((event) => event.id),
       },
-      role: session.user.role,
+      canOverride: await staffHasPermission(session.user.id, booking.venueId, 'bookings.bookings.override'),
       actorId: session.user.id,
       actorName: session.user.name ?? null,
       reason: body.occupancyOverrideReason,
@@ -185,7 +187,10 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
     select: { id: true, venueId: true, calendarEventId: true },
   })
   if (!booking) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && booking.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, booking.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, booking.venueId, 'bookings.bookings.delete'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

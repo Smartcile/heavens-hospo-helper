@@ -23,7 +23,10 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 
 import { GET, POST } from '@/app/api/admin/areas/route'
 
@@ -139,7 +142,7 @@ describe('GET /api/admin/areas', () => {
 
   it('trims the payload to the contract for a MANAGER at the receiving venue (#353)', async () => {
     getServerSession.mockResolvedValue({
-      user: { id: 'm2', role: 'MANAGER', venueId: 'v2', availableVenueIds: ['v1', 'v2'] },
+      user: { id: 'm2', role: 'MANAGER', venueId: 'v2', availableVenueIds: ['v2'] },
     })
     prisma.area.findMany.mockResolvedValue([
       {
@@ -276,7 +279,7 @@ describe('POST /api/admin/areas', () => {
     expect((await res.json()).error).toBe('IVVY SPACE IDS MUST BE WHOLE NUMBERS')
   })
 
-  it('is ADMIN only when creating a room with an iVvy space', async () => {
+  it('requires settings.integrations.manage when creating a room with an iVvy space', async () => {
     const req = new NextRequest('http://localhost/api/admin/areas', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -284,7 +287,7 @@ describe('POST /api/admin/areas', () => {
     })
     const res = await POST(req)
     expect(res.status).toBe(403)
-    expect((await res.json()).error).toBe('ONLY AN ADMIN CAN MAP AN IVVY SPACE')
+    expect((await res.json()).error).toBe('ONLY A SETTINGS MANAGER CAN MAP AN IVVY SPACE')
     expect(prisma.area.create).not.toHaveBeenCalled()
   })
 

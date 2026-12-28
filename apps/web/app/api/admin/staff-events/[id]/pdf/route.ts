@@ -2,16 +2,17 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sanitisePdfFilename } from '@/lib/pdf-actions'
 import { generateStaffEventAttendancePdf, staffEventPdfToBuffer } from '@/lib/staff-event-pdf'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
 }
 
-function managerBlocked(session: { user: { role: string; venueId: string } }, venueId: string): boolean {
-  return session.user.role === 'MANAGER' && venueId !== session.user.venueId
+function managerBlocked(session: { user: { venueId: string } }, venueId: string): boolean {
+  return !sessionCanAccessVenue(session, venueId)
 }
 
 /** Resolve audience target names for the report header (purged targets degrade). */
@@ -77,6 +78,9 @@ export async function GET(req: NextRequest, { params }: Params) {
     },
   })
   if (!event) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })
+  if (event.venueId && !(await staffHasPermission(session.user.id, event.venueId, 'notices.notices.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (managerBlocked(session, event.venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const doc = generateStaffEventAttendancePdf({

@@ -3,6 +3,7 @@ import { authOptions } from '@/lib/auth'
 import { cookies } from 'next/headers'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { ComplianceClient } from '@/components/admin/ComplianceClient'
+import { uiAccessRole } from '@/lib/access-tier.server'
 
 export default async function CompliancePage() {
   const session = await getServerSession(authOptions)
@@ -12,7 +13,7 @@ export default async function CompliancePage() {
 
   return (
     <ComplianceClient
-      role={session.user.role}
+      role={uiAccessRole(session)}
       sessionVenueId={session.user.venueId}
       defaultVenueId={activeVenueId}
     />

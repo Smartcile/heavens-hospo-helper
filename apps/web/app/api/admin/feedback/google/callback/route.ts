@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
+import { canAccessAtVenue, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 import { encryptSecret } from '@/lib/secret-encryption.server'
 import { googleOAuthConfig } from '@/lib/feedback-google-api'
@@ -88,6 +88,9 @@ export async function GET(req: NextRequest) {
   }
   if (!sessionCanAccessVenue(session, state.venueId)) {
     return redirectFeedback(req, 'error', 'venue_forbidden', state.venueId)
+  }
+  if (!(await staffHasPermission(session.user.id, state.venueId, 'feedback.inbox.import'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   const allowedAtVenue = await canAccessAtVenue(
     session,

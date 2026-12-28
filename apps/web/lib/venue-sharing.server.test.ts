@@ -9,7 +9,7 @@ const { prisma } = vi.hoisted(() => ({
     staffVenue: { updateMany: vi.fn(), findMany: vi.fn() },
     venueShareEvent: { create: vi.fn(), findMany: vi.fn() },
     weatherCache: { updateMany: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     notice: { create: vi.fn() },
   },
 }))
@@ -999,19 +999,19 @@ describe('recordVenueShareEvent grant notices (#455)', () => {
       deletedAt: null,
       isActive: true,
     })
-    expect(staffWhere.OR).toEqual([
-      { role: 'ADMIN' },
-      expect.objectContaining({
-        role: 'MANAGER',
-        restricted: false,
-        accessRoles: {
-          none: {
-            deletedAt: null,
-            role: { deletedAt: null, isActive: true },
-          },
+    expect(staffWhere.accessRoles).toEqual({
+      some: {
+        deletedAt: null,
+        venueId: 'v1',
+        role: {
+          deletedAt: null,
+          isActive: true,
+          permissions: { some: { permissionKey: 'settings.sharing.manage' } },
         },
-      }),
-    ])
+      },
+    })
+    expect(staffWhere.OR).toBeUndefined()
+    expect(staffWhere.restricted).toBeUndefined()
     expect(prisma.notice.create).toHaveBeenCalledTimes(1)
     expect(prisma.notice.create).toHaveBeenCalledWith({
       data: expect.objectContaining({

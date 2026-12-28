@@ -2,18 +2,17 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 import { isHumanRoomName } from '@/lib/room-names'
 import { detachAreaCombinationLinks } from '@/lib/area-combinations.server'
 import { recordVenueShareEvent } from '@/lib/venue-sharing.server'
 
 type SessionLike = {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
 function canUseVenue(session: SessionLike, venueId: string): boolean {
-  if (session.user.role === 'ADMIN') return true
   return getAccessibleVenueIds(session).includes(venueId)
 }
 
@@ -30,7 +29,13 @@ export async function GET(req: NextRequest) {
     new URL(req.url).searchParams.get('venueId') ??
     session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!canUseVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const areas = await prisma.area.findMany({
     where: { venueId, deletedAt: null },
@@ -73,7 +78,13 @@ export async function POST(req: NextRequest) {
 
   const venueId = getManagerVenueId(session, req) ?? body.venueId ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!canUseVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const area = await prisma.area.findFirst({
     where: { id: body.areaId, venueId, deletedAt: null },

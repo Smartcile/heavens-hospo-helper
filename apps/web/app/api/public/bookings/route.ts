@@ -123,7 +123,6 @@ export async function POST(req: NextRequest) {
         dateKey: date,
         startTime: time,
         endTime: slot.endTime,
-        role: 'PUBLIC',
         allowOverride: false,
       })
       if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })

@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { floorPlanSetupWhereForVenue } from '@/lib/floorplan-scope.server'
+import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 /**
  * Venue-scoped floor plan setups, for pickers (Services → TABLE PLAN).
@@ -17,9 +18,15 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url)
   const venueId =
-    session.user.role === 'MANAGER' ? session.user.venueId : searchParams.get('venueId')
+    isVenueLocked(session) ? session.user.venueId : searchParams.get('venueId')
 
   if (!venueId) return NextResponse.json({ error: 'venueId required' }, { status: 400 })
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'floorplans.plans.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const setups = await prisma.floorPlanSetup.findMany({
     // Plans owned by this venue, plus setups for a room shared into it (#318).

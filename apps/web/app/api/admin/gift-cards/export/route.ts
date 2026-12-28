@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, type Prisma, type GiftCardStatus } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { GIFT_CARD_GROUP_SLUG } from '@/lib/customer-groups'
 import { GIFT_CARD_BULK_DELETE_MAX } from '@/lib/gift-cards'
@@ -36,6 +36,9 @@ async function resolveExportRequest(req: NextRequest): Promise<ExportAuth> {
   const url = new URL(req.url)
   const scoped = resolveScopedVenueId(session, req, url.searchParams.get('venueId'))
   if ('error' in scoped) return { ok: false, response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.view'))) {
+    return { ok: false, response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  }
   return { ok: true, venueId: scoped.venueId, url }
 }
 

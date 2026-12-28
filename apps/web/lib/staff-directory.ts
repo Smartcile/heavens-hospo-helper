@@ -12,7 +12,6 @@ import {
   type StaffGroupPosition,
 } from '@/lib/staff-groups'
 import { normaliseWorkProfile, type StaffWorkProfile } from '@/lib/staff-profile'
-import { baselineWorkerKeys, intersectWorkerProfileKeys, resolveWorkerAccess } from '@/lib/worker-access'
 import {
   WORKER_PERMISSION_TREE,
   normaliseWorkerPermissionKeys,
@@ -43,7 +42,6 @@ export interface StaffDirectoryTile {
   firstName: string
   lastName: string
   name: string
-  role: string
   workProfile: StaffWorkProfile
   isActive: boolean
   /** Home venue id. */
@@ -247,16 +245,11 @@ export interface StaffAccessVenueInput {
   venueId: string
   venueName: string
   isHome: boolean
-  /** Live shared-staff link at this venue (operational share). */
   operationalShare: boolean
-  /** Live admin-access link (ADMIN_ONLY bypass) or home venue. */
   adminAccessLink: boolean
-  manualGrants: string[]
   customRole: AccessRoleSummary | null
   workerProfile: WorkerProfileSummary | null
-  /** True when an assignment exists but the profile is missing/deleted/inactive. */
   workerProfileDead?: boolean
-  anyRoleAssigned: boolean
 }
 
 export interface StaffAccessVenueSummary {
@@ -264,36 +257,25 @@ export interface StaffAccessVenueSummary {
   venueName: string
   isHome: boolean
   venueAccess: 'HOME' | 'SHARED STAFF' | 'ADMIN ACCESS'
-  restricted: boolean
   customRoleName: string | null
   customRoleKeys: string[]
-  manualGrantCount: number
   adminAccess: boolean
   adminAreas: string[]
   workerProfileName: string | null
   workerKeyCount: number
   workerAreas: string[]
-  workerIsDefault: boolean
-  workerIsAdminOverride: boolean
   workerDenied: boolean
 }
 
 export interface AccessSummaryData {
-  role: string
   workProfile: StaffWorkProfile
-  restricted: boolean
-  effectivelyRestricted: boolean
-  adminOverride: boolean
-  /** True only for an ADMIN viewer — the editable Access drawer stays ADMIN-only. */
   canEdit: boolean
   venues: StaffAccessVenueSummary[]
 }
 
 export interface StaffAccessSummaryInput {
-  role: string
   workProfile?: string | null
-  staffRestricted: boolean
-  viewerRole: string
+  canEdit: boolean
   venues: StaffAccessVenueInput[]
 }
 
@@ -319,70 +301,18 @@ export function workerAreaLabelsFromKeys(keys: readonly string[]): string[] {
   )
 }
 
-const ALL_ADMIN_AREA_LABELS = PERMISSION_TREE.map((area) => area.label)
-
-/**
- * Read-only Permissions & access summary — the same information the admin
- * Staff Access drawer shows (software role, work profile, custom access role,
- * effective permission areas, worker-app profile + effective worker areas and
- * venue access), with no secrets. Pure and deterministic.
- */
 export function summariseStaffAccess(input: StaffAccessSummaryInput): AccessSummaryData {
-  const role = input.role
   const workProfile = normaliseWorkProfile(input.workProfile)
   const adminOnly = workProfile === 'ADMIN_ONLY'
-  const anyLiveRole = input.venues.some((venue) => venue.customRole !== null)
-  const effectivelyRestricted =
-    role === 'STAFF'
-      ? input.staffRestricted
-      : role === 'ADMIN'
-        ? false
-        : input.staffRestricted || anyLiveRole
-  const adminOverride = role === 'ADMIN' || (role === 'MANAGER' && !effectivelyRestricted)
 
   const venues: StaffAccessVenueSummary[] = input.venues.map((venue) => {
     const roleKeys = venue.customRole?.permissionKeys ?? []
-    const manualGrants = venue.manualGrants
-    const combinedGrants = [...new Set([...roleKeys, ...manualGrants])]
-    const venueRestricted =
-      role === 'STAFF' ? input.staffRestricted : input.staffRestricted || venue.anyRoleAssigned
-
-    let adminAccess = false
-    let adminAreas: string[] = []
-    if (role === 'ADMIN') {
-      adminAccess = true
-      adminAreas = ALL_ADMIN_AREA_LABELS
-    } else if (role === 'MANAGER') {
-      adminAccess = true
-      adminAreas =
-        venueRestricted
-          ? adminAreaLabelsFromKeys(completeGrantSet(combinedGrants))
-          : ALL_ADMIN_AREA_LABELS
-    }
-
-    // Worker-app access mirrors `resolveWorkerAccess` (worker-access.server.ts).
-    let workerAllowedKeys: string[] = []
-    let workerIsDefault = false
-    let workerIsAdminOverride = false
-    let workerDenied = false
-    if (adminOnly) {
-      workerDenied = true
-    } else if (venue.workerProfileDead) {
-      workerDenied = true
-    } else {
-      const resolved = resolveWorkerAccess({
-        role,
-        restricted: effectivelyRestricted,
-        workProfile,
-        grants: combinedGrants,
-        profile: venue.workerProfile
-          ? { name: venue.workerProfile.name, permissionKeys: venue.workerProfile.permissionKeys }
-          : null,
-      })
-      workerAllowedKeys = resolved.allowedKeys
-      workerIsDefault = resolved.isDefault
-      workerIsAdminOverride = resolved.isAdminOverride
-    }
+    const adminAccess = venue.customRole !== null
+    const adminAreas = adminAccess ? adminAreaLabelsFromKeys(completeGrantSet(roleKeys)) : []
+    const workerAllowedKeys = venue.workerProfile
+      ? normaliseWorkerPermissionKeys(venue.workerProfile.permissionKeys)
+      : []
+    const workerDenied = !venue.workerProfile || venue.workerProfileDead === true
 
     const venueAccess: StaffAccessVenueSummary['venueAccess'] = venue.isHome
       ? 'HOME'
@@ -397,28 +327,20 @@ export function summariseStaffAccess(input: StaffAccessSummaryInput): AccessSumm
       venueName: venue.venueName,
       isHome: venue.isHome,
       venueAccess,
-      restricted: venueRestricted,
       customRoleName: venue.customRole?.name ?? null,
       customRoleKeys: [...roleKeys],
-      manualGrantCount: manualGrants.length,
       adminAccess,
       adminAreas,
       workerProfileName: venue.workerProfile?.name ?? null,
       workerKeyCount: workerAllowedKeys.length,
       workerAreas: workerAreaLabelsFromKeys(workerAllowedKeys),
-      workerIsDefault,
-      workerIsAdminOverride,
       workerDenied,
     }
   })
 
   return {
-    role,
     workProfile,
-    restricted: input.staffRestricted,
-    effectivelyRestricted,
-    adminOverride,
-    canEdit: input.viewerRole === 'ADMIN',
+    canEdit: input.canEdit,
     venues,
   }
 }
@@ -426,31 +348,23 @@ export function summariseStaffAccess(input: StaffAccessSummaryInput): AccessSumm
 // ── Per-box permission matrix ──────────────────────────────────────────────
 
 export interface StaffSummaryAccessContext {
-  viewerRole: string
-  viewerRestricted: boolean
   viewerGrants: string[]
   staffParkingEnabled: boolean
-  /** A broken shared FTP link fails closed — never show consumer leftovers. */
   ftpShareBroken?: boolean
 }
 
 export function viewerCan(
-  ctx: Pick<StaffSummaryAccessContext, 'viewerRole' | 'viewerRestricted' | 'viewerGrants'>,
+  ctx: Pick<StaffSummaryAccessContext, 'viewerGrants'>,
   key: string,
 ): boolean {
-  if (ctx.viewerRole === 'ADMIN') return true
-  if (ctx.viewerRole !== 'MANAGER') return false
-  if (!ctx.viewerRestricted) return true
   return ctx.viewerGrants.includes(key)
 }
 
 /** Number plates are ADMIN + unrestricted MANAGER only (the canManageFtp rule). */
 export function viewerCanManageParking(
-  ctx: Pick<StaffSummaryAccessContext, 'viewerRole' | 'viewerRestricted'>,
+  ctx: Pick<StaffSummaryAccessContext, 'viewerGrants'>,
 ): boolean {
-  return (
-    ctx.viewerRole === 'ADMIN' || (ctx.viewerRole === 'MANAGER' && !ctx.viewerRestricted)
-  )
+  return ctx.viewerGrants.includes('settings.integrations.manage')
 }
 
 export interface BoxPermission {
@@ -483,10 +397,9 @@ export function summaryBoxPermissions(
     breaches: allow('team.staffbreaches.view'),
     parking,
     licences: allow('team.licences.view'),
-    access:
-      ctx.viewerRole === 'ADMIN' || ctx.viewerRole === 'MANAGER'
-        ? { allowed: true, reason: null }
-        : { allowed: false, reason: SUMMARY_NO_ACCESS },
+    access: viewerCan(ctx, 'team.staff.view')
+      ? { allowed: true, reason: null }
+      : { allowed: false, reason: SUMMARY_NO_ACCESS },
   }
 }
 
@@ -685,27 +598,20 @@ export function licencesBoxContent(d?: LicencesSummaryData): BoxContent {
 export function accessBoxContent(d?: AccessSummaryData): BoxContent {
   if (!d) return EMPTY_BOX
   const adminOnly = d.workProfile === 'ADMIN_ONLY'
-  const headline = `${d.role}${adminOnly ? ' · ADMIN ACCESS' : ''}`
-  const lines: string[] = []
-  lines.push(
-    d.effectivelyRestricted && d.role !== 'ADMIN' && d.role !== 'STAFF'
-      ? 'RESTRICTED'
-      : d.role === 'STAFF'
-        ? 'FLOOR STAFF — WORKER APP'
-        : 'FULL ACCESS',
-  )
   const home = d.venues.find((venue) => venue.isHome) ?? d.venues[0]
+  const headline = home?.customRoleName ?? (adminOnly ? 'ADMIN ACCESS ONLY' : 'NO ACCESS ROLE')
+  const lines: string[] = []
   if (home) {
-    const rolePart = home.customRoleName ? `ROLE: ${home.customRoleName}` : 'CUSTOM ROLE: NONE'
-    const workerPart = home.workerDenied
-      ? 'WORKER: NO ACCESS'
-      : home.workerProfileName
-        ? `WORKER: ${home.workerProfileName}`
-        : 'WORKER: DEFAULT'
-    lines.push(`${rolePart} · ${workerPart}`)
+    lines.push(
+      `ROLE: ${home.customRoleName ?? 'NONE'} — WORKER: ${
+        home.workerDenied ? 'NO ACCESS' : home.workerProfileName ?? 'NONE'
+      }`,
+    )
     if (d.venues.length > 1) lines.push(`${d.venues.length} VENUES`)
+  } else {
+    lines.push('NO VENUES')
   }
-  return { headline, lines, tone: 'neutral' }
+  return { headline: headline.toUpperCase(), lines, tone: 'neutral' }
 }
 
 // ── Summary payload ────────────────────────────────────────────────────────
@@ -715,7 +621,6 @@ export interface StaffSummaryPerson {
   firstName: string
   lastName: string
   name: string
-  role: string
   workProfile: StaffWorkProfile
   isActive: boolean
   /** Home venue id. */
@@ -819,6 +724,4 @@ export function buildStaffSummary(draft: StaffSummaryDraft): StaffSummary {
   }
 }
 
-// Re-exported so callers (and tests) can inspect the worker baseline keys the
-// access summary derives from without importing `worker-access` twice.
-export { baselineWorkerKeys, intersectWorkerProfileKeys, normaliseWorkerPermissionKeys }
+export { normaliseWorkerPermissionKeys }

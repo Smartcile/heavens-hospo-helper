@@ -1,3 +1,4 @@
+import { mockFullStaffAccess } from '@/test-helpers/access'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
@@ -59,7 +60,7 @@ beforeEach(() => {
   writeFileSync(join(root, 'ivvy', 'beo', 'v1', '55', 'BEO-001.pdf'), '%PDF-1.4 cached')
 
   getServerSession.mockResolvedValue(ADMIN)
-  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
+  prisma.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   prisma.staffPermission.findUnique.mockResolvedValue(null)
   prisma.ivvyBeo.findFirst.mockResolvedValue(BEO)
   prisma.calendarEvent.count.mockResolvedValue(1)

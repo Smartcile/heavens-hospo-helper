@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { reviewBreachNotice, withdrawBreachNotice } from '@/lib/breach-notices.server'
 
@@ -16,6 +16,9 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   const scoped = resolveScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.breaches.review'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   const rawAction = String(body.action ?? '').toUpperCase().replace(/[\s_-]+/g, '')

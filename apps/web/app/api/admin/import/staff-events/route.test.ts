@@ -6,7 +6,7 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
     department: { findMany: vi.fn() },
     section: { findMany: vi.fn() },
     position: { findMany: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     staffEvent: { findMany: vi.fn(), create: vi.fn() },
     staffEventInvite: { findMany: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() },
     $transaction: vi.fn(),
@@ -18,7 +18,10 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 
 import { GET, POST } from './route'
 
@@ -54,7 +57,9 @@ function row(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
+  getServerSession.mockResolvedValue({
+    user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+  })
   guardAccess.mockResolvedValue(null)
   prisma.department.findMany.mockResolvedValue([{ id: 'd1', name: 'KITCHEN' }])
   prisma.section.findMany.mockResolvedValue([])
@@ -215,9 +220,9 @@ describe('POST /api/admin/import/staff-events', () => {
     )
   })
 
-  it('refuses a manager naming a venue that is not their active venue', async () => {
+  it('refuses a single-venue manager naming a venue that is not their active venue', async () => {
     getServerSession.mockResolvedValue({
-      user: { id: 'u1', role: 'MANAGER', venueId: 'vm', availableVenueIds: ['vm', 'v2'] },
+      user: { id: 'u1', role: 'MANAGER', venueId: 'vm', availableVenueIds: ['vm'] },
     })
 
     const res = await POST(postReq({ venueId: 'v2', rows: [row()] }, 'admin-active-venue=vm'))

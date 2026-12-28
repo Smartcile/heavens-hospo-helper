@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -63,7 +64,7 @@ beforeEach(() => {
     context: ownFtpContext(venueId),
   }))
   getServerSession.mockResolvedValue(MANAGER)
-  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
+  prisma.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   prisma.staffParkingArea.findMany.mockResolvedValue([
     { id: 'a1', name: 'BACK LOT', notes: null, isActive: true, sortOrder: 0 },
     { id: 'a2', name: 'BASEMENT', notes: 'LEVEL 1', isActive: false, sortOrder: 1 },
@@ -90,7 +91,7 @@ describe('GET /api/admin/parking/staff-areas', () => {
   })
 
   it('forbids a restricted manager', async () => {
-    prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+    prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     expect((await GET(get())).status).toBe(403)
     expect(prisma.staffParkingArea.findMany).not.toHaveBeenCalled()
   })

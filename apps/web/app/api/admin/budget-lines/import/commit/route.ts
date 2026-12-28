@@ -4,7 +4,8 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { assignParentIndexes, monthYearForName } from '@/lib/budget-lines-import'
 import type { PnlImportRow } from '@/lib/budget-lines-import'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 const LINE_KINDS = ['GROUP', 'LINE', 'TOTAL'] as const
 
@@ -31,9 +32,15 @@ export async function POST(req: NextRequest) {
     rows: IncomingRow[]
   }
 
-  const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId
+  const venueScope = isVenueLocked(session) ? session.user.venueId : venueId
   if (!venueScope || !year || !Array.isArray(months) || months.length === 0 || !Array.isArray(rows)) {
     return NextResponse.json({ error: 'venueId, year, months and rows are required' }, { status: 400 })
+  }
+  if (!sessionCanAccessVenue(session, venueScope)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueScope, 'performance.budget.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   const included = rows

@@ -192,11 +192,6 @@ export function WorkerStaffDirectoryClient() {
                     <span className="font-mono text-2xs font-bold uppercase text-white leading-tight break-words">
                       {person.firstName} {person.lastName}
                     </span>
-                    {person.role !== 'STAFF' && (
-                      <span className="font-mono text-2xs uppercase text-warning leading-none">
-                        {person.role}
-                      </span>
-                    )}
                     {!person.isActive && (
                       <span className="absolute top-1 right-1 font-mono text-2xs uppercase text-danger">
                         INACTIVE

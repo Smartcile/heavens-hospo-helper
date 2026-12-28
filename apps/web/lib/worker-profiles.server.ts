@@ -1,4 +1,10 @@
-import { Prisma } from '@hospo-ops/db'
+import { Prisma, prisma } from '@hospo-ops/db'
+import { markWorkerProfileMigrationComplete } from '../../../packages/db/prisma/access-unification-migration'
+
+/** Mark a newly created venue as already outside the legacy profile backfill. */
+export async function markVenueWorkerProfilesMigrated(venueId: string): Promise<void> {
+  await markWorkerProfileMigrationComplete(prisma, venueId)
+}
 
 /** Shared select for the admin worker-profile API payloads. */
 export const WORKER_PROFILE_SELECT = {

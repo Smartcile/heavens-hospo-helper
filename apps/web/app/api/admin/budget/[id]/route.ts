@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -64,7 +65,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
     where: { id: params.id, deletedAt: null },
   })
   if (!period) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && period.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, period.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, period.venueId, 'performance.budget.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -232,7 +236,10 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     where: { id: params.id, deletedAt: null },
   })
   if (!period) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && period.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, period.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, period.venueId, 'performance.budget.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

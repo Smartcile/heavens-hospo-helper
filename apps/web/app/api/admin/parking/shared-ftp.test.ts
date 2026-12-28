@@ -1,3 +1,4 @@
+import { mockFullStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -58,8 +59,12 @@ const mocks = vi.hoisted(() => {
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma, Prisma: { DbNull: 'DbNull' } }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId: mocks.resolveScopedVenueId }))
+vi.mock('@/lib/venue-scope', () => ({
+  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, resolveScopedVenueId: mocks.resolveScopedVenueId }))
 vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }),
   guardAccess: mocks.guardAccess,
   guardFtpManage: mocks.guardFtpManage,
   guardVenueSharingManage: mocks.guardVenueSharingManage,
@@ -259,7 +264,7 @@ beforeEach(() => {
   mocks.prisma.staffParkingPlateRequest.create.mockResolvedValue({ id: 'r1' })
   mocks.prisma.staffParkingPlate.update.mockResolvedValue({})
   mocks.prisma.parkingRegistration.findMany.mockResolvedValue([])
-  mocks.prisma.staff.findUnique.mockResolvedValue({ restricted: false })
+  mocks.prisma.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   mocks.prisma.$transaction.mockImplementation(async (fn: unknown) => {
     if (typeof fn === 'function') return (fn as (tx: unknown) => unknown)(mocks.prisma)
     return []

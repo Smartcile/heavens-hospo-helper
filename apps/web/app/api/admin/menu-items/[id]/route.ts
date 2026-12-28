@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import {
   applyVenueShareAction,
   grantProductShares,
@@ -10,6 +10,7 @@ import {
   validateProductShareTargets,
 } from '@/lib/venue-sharing.server'
 import { normaliseLedgerCategory } from '@/lib/ledger-category'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -28,7 +29,10 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
     },
   })
   if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && item.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, item.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, item.venueId, 'ops.menus.view'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   return NextResponse.json(item)
@@ -45,7 +49,10 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     select: { id: true, venueId: true, servesMin: true, servesMax: true },
   })
   if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && item.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, item.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, item.venueId, 'ops.menus.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -203,7 +210,10 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
     select: { id: true, venueId: true },
   })
   if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && item.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, item.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, item.venueId, 'ops.menus.delete'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

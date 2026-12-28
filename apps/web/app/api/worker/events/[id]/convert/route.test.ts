@@ -75,7 +75,6 @@ describe('POST /api/worker/events/[id]/convert — room occupancy (#305)', () =>
         startTime: '18:00',
         endTime: '22:00',
         exclude: { eventIds: ['e1'] },
-        role: 'MANAGER',
         allowOverride: false,
       }),
     )

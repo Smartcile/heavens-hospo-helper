@@ -16,7 +16,7 @@ import { GET, POST } from './route'
 import { ACTIVE_VENUE_COOKIE, ALL_VENUES } from '@/lib/active-venue'
 
 const ADMIN = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] } }
-const MANAGER = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] } }
+const MANAGER = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } }
 
 function get(cookie?: string) {
   const headers: Record<string, string> = {}
@@ -124,15 +124,26 @@ describe('POST /api/admin/active-venue', () => {
     expect(res.cookies.get(ACTIVE_VENUE_COOKIE)).toBeUndefined()
   })
 
-  it('refuses ALL VENUES for a manager', async () => {
+  it('refuses ALL VENUES for a single-venue manager', async () => {
     getServerSession.mockResolvedValue(MANAGER)
     const res = await POST(post({ mode: 'ALL' }))
     expect(res.status).toBe(403)
     expect(res.cookies.get(ACTIVE_VENUE_COOKIE)).toBeUndefined()
   })
 
-  it('lets a manager persist one of their venues', async () => {
-    getServerSession.mockResolvedValue(MANAGER)
+  it('allows ALL VENUES for a multi-venue manager (#631)', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    const res = await POST(post({ mode: 'ALL' }))
+    expect(res.status).toBe(200)
+    expect(res.cookies.get(ACTIVE_VENUE_COOKIE)?.value).toBe(ALL_VENUES)
+  })
+
+  it('lets a multi-venue manager persist one of their venues', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
     const res = await POST(post({ mode: 'VENUE', venueId: 'v2' }))
     expect(res.status).toBe(200)
     expect(res.cookies.get(ACTIVE_VENUE_COOKIE)?.value).toBe('v2')

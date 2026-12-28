@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import type { Session } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, type Prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { checkSwiftPosVenue } from '@/lib/swiftpos-health.server'
 import {
@@ -83,6 +83,13 @@ async function authorise(req: NextRequest): Promise<AuthResult> {
   if (!session) return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   const denied = await guardAccess(session, req, 'ops.inventory.view')
   if (denied) return { error: denied }
+  const venueId = resolveScopedVenueId(session, req)
+  if (
+    'error' in venueId ||
+    !(await staffHasPermission(session.user.id, venueId.venueId, 'ops.inventory.view'))
+  ) {
+    return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  }
   return { session }
 }
 

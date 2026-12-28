@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
@@ -44,6 +44,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return json({ error: 'Forbidden' }, 403)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   try {
     const [venue, canEdit] = await Promise.all([
@@ -94,6 +97,9 @@ export async function PUT(req: NextRequest) {
       : req.nextUrl.searchParams.get('venueId')
   const scoped = requireScopedVenueId(session, req, requestedVenue)
   if ('error' in scoped) return noStore(venueScopeErrorResponse(scoped.error))
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.issue'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   if (!Object.prototype.hasOwnProperty.call(body, 'giftCardCategoryId')) {
     return json({ error: 'GIFT CARD CATEGORY ID IS REQUIRED' }, 400)

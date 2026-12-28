@@ -61,7 +61,7 @@ describe('MultiImagePicker', () => {
   it('opens the popup on a tap that does not drag (admin)', async () => {
     vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input)
-      if (url.includes('/api/auth/session')) return { ok: true, json: async () => ({ user: { role: 'ADMIN' } }) } as Response
+      if (url.includes('/api/auth/session')) return { ok: true, json: async () => ({ user: { id: 'u1', role: 'ADMIN', systemAccess: true, venueId: 'v1', availableVenueIds: ['v1'] } }) } as Response
       if (url.includes('/api/admin/image-annotations')) return { ok: true, json: async () => [] } as Response
       return { ok: false, json: async () => null } as Response
     })

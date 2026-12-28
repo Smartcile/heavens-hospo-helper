@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess, mockStaffWithAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -34,10 +35,10 @@ const body = { staffId: 'st1', venueId: 'v1', date: '2026-10-08', scope: 'ALL', 
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue({
-    user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] },
+    user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v3'] },
   })
   db.staff.findFirst.mockResolvedValue({ id: 'st1' })
-  db.staff.findUnique.mockResolvedValue({ restricted: false })
+  db.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   db.staffPermission.findUnique.mockResolvedValue(null)
   db.staffAvailability.findMany.mockResolvedValue([
     { date: new Date('2026-10-01T00:00:00.000Z') },
@@ -54,12 +55,7 @@ describe('POST /api/admin/availability/delete-series', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'u1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
-    db.staff.findUnique.mockResolvedValue({
-      role: 'MANAGER',
-      restricted: true,
-      permissions: [{ permissionKey: 'team.availability.edit' }],
-      accessRoles: [],
-    })
+    db.staff.findUnique.mockResolvedValue(mockStaffWithAccess(["team.availability.edit"]))
 
     const res = await POST(req(body))
     expect(res.status).toBe(200)
@@ -70,12 +66,7 @@ describe('POST /api/admin/availability/delete-series', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'u1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
-    db.staff.findUnique.mockResolvedValue({
-      role: 'MANAGER',
-      restricted: true,
-      permissions: [],
-      accessRoles: [],
-    })
+    db.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
 
     const res = await POST(req(body))
     expect(res.status).toBe(403)

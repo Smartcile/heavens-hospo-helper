@@ -5,6 +5,7 @@ import { authOptions } from '@/lib/auth'
 import { AdminNav } from '@/components/admin/AdminNav'
 import { sessionGrantedAreas } from '@/lib/permissions'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId } from '@/lib/active-venue'
+import { uiAccessRole } from '@/lib/access-tier.server'
 
 export default async function AdminProtectedLayout({ children }: { children: React.ReactNode }) {
   const session = await getServerSession(authOptions)
@@ -20,7 +21,7 @@ export default async function AdminProtectedLayout({ children }: { children: Rea
   return (
     <div className="flex min-h-screen bg-black">
       <AdminNav
-        role={session.user.role}
+        role={uiAccessRole(session)}
         venueId={session.user.venueId}
         defaultVenueId={activeVenueId ?? null}
         availableVenueIds={session.user.availableVenueIds ?? []}

@@ -27,10 +27,7 @@ import {
 } from '@/lib/feedback'
 import { normaliseEmail, normalisePhone } from '@/lib/customer-match'
 import { suggestFeedbackLinks, type LinkSuggestion } from '@/lib/feedback-links'
-import {
-  getAccessibleVenueIds,
-  getManagerVenueId,
-} from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 import type { NextRequest } from 'next/server'
 
 export { FEEDBACK_MAX_BODY, FEEDBACK_MAX_ROWS }
@@ -306,7 +303,7 @@ export function resolveFeedbackReadVenueIds(
   req: NextRequest,
   requested?: string | null,
 ): { venueIds: string[]; venueId: string | null } | { error: 'FORBIDDEN' } {
-  if (session.user.role === 'MANAGER') {
+  if (isVenueLocked(session)) {
     const effective = getManagerVenueId(session, req)
     if (!effective) return { error: 'FORBIDDEN' }
     return { venueIds: [effective], venueId: effective }
@@ -341,14 +338,11 @@ export function feedbackVenueAllowed(
   venueId: string | null | undefined,
 ): boolean {
   if (!session || !venueId) return false
-  if (session.user.role === 'ADMIN') {
-    return getAccessibleVenueIds(session).includes(venueId)
-  }
-  if (session.user.role === 'MANAGER') {
+  if (isVenueLocked(session)) {
     const effective = getManagerVenueId(session, req)
     return Boolean(effective && effective === venueId)
   }
-  return false
+  return getAccessibleVenueIds(session).includes(venueId)
 }
 
 export interface FeedbackCreateValues {

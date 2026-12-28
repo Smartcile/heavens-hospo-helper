@@ -17,7 +17,8 @@ const {
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
+vi.mock('@/lib/venue-scope', () => ({
+  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, resolveScopedVenueId }))
 vi.mock('@hospo-ops/db', () => ({
   Prisma: {},
   prisma: {
@@ -47,6 +48,60 @@ function ownFtpContext(venueId: string) {
   }
 }
 import { PUT } from './route'
+
+vi.mock('@/lib/permissions', async () => {
+  const { NextResponse } = await import('next/server')
+  const systemKey = (key?: string) =>
+    String(key ?? '').startsWith('settings.') ||
+    key === 'team.staff.purge' ||
+    key === 'bookings.bookings.override'
+  const allowed = (
+    session: { user?: { role?: string } } | null | undefined,
+    key?: string,
+  ) => {
+    if (!session) return false
+    const role = session.user?.role
+    if (role === 'ADMIN') return true
+    if (role === 'MANAGER') return !systemKey(key)
+    return false
+  }
+  const deny = (session: unknown) =>
+    NextResponse.json(
+      { error: session ? 'Forbidden' : 'Unauthorized' },
+      { status: session ? 403 : 401 },
+    )
+  return {
+    guardGlobalAccess: vi.fn(async (session: { user?: { role?: string } } | null, key?: string) =>
+      allowed(session, key) ? null : deny(session),
+    ),
+    guardAccess: vi.fn(async (session: { user?: { role?: string } } | null, _req: unknown, key?: string) =>
+      allowed(session, key) ? null : deny(session),
+    ),
+    sessionHasPermissionAnywhere: vi.fn(async (session: { user?: { role?: string } } | null, key?: string) =>
+      allowed(session, key),
+    ),
+    staffHasPermission: vi.fn(async () => true),
+    canAccess: vi.fn(async (session: { user?: { role?: string } } | null, _req: unknown, key?: string) =>
+      allowed(session, key),
+    ),
+    canAccessAtVenue: vi.fn(async () => true),
+    resolveAccess: (grants: string[], key: string) => grants.includes(key),
+    effectiveGrants: vi.fn(async () => ({ grants: [] })),
+    guardFtpManage: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.integrations.manage') ? null : deny(session),
+    ),
+    canManageFtp: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.integrations.manage'),
+    ),
+    canManageVenueSharing: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.sharing.manage'),
+    ),
+    guardVenueSharingManage: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.sharing.manage') ? null : deny(session),
+    ),
+    sessionGrantedAreas: vi.fn(async () => []),
+  }
+})
 
 const ROW = {
   id: 'm1',
@@ -89,7 +144,7 @@ beforeEach(() => {
     ok: true,
     context: ownFtpContext(venueId),
   }))
-  getServerSession.mockResolvedValue({ user: { role: 'ADMIN' } })
+  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] } })
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   memberFindFirst
     .mockResolvedValueOnce(ROW)

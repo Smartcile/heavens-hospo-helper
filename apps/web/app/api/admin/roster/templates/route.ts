@@ -6,7 +6,7 @@ import { mondayOf } from '@/lib/date-nav'
 import { normaliseWeekToTemplate, isDateKey, weekRange } from '@/lib/roster-template'
 import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 
 // Roster week templates: list a venue's saved weeks, or capture the current
 // week as a new template (normalised to Monday–Sunday day indexes).
@@ -18,6 +18,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const { venueId } = scoped
 
   const templates = await prisma.rosterTemplate.findMany({
@@ -72,6 +75,9 @@ export async function POST(req: NextRequest) {
 
   const scoped = requireScopedVenueId(session, req, requestedVenueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const { venueId } = scoped
 
   const templateName = String(name ?? '').toUpperCase().trim()

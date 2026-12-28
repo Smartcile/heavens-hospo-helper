@@ -18,6 +18,16 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 
 import { DELETE, PUT } from './route'
+import { staffHasPermission } from '@/lib/permissions'
+
+vi.mock('@/lib/permissions', () => ({
+  guardAccess: vi.fn(async (session: { user?: { role?: string } } | null) =>
+    session?.user?.role === 'ADMIN'
+      ? null
+      : { status: session ? 403 : 401, json: async () => ({ error: session ? 'Forbidden' : 'Unauthorized' }) },
+  ),
+  staffHasPermission: vi.fn(async () => true),
+}))
 
 const ADMIN = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] } }
 const MANAGER = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } }
@@ -55,6 +65,7 @@ function request(method: 'PUT' | 'DELETE', body?: unknown): NextRequest {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   mocks.getServerSession.mockResolvedValue(ADMIN)
   mocks.prisma.accessRole.findUnique.mockResolvedValue(ROLE)
   mocks.prisma.accessRole.update.mockResolvedValue(UPDATED_ROW)
@@ -120,6 +131,25 @@ describe('PUT /api/admin/access-roles/[id]', () => {
     expect(res.status).toBe(422)
     expect((await res.json()).error).toBe('ROLE NAME IS REQUIRED')
   })
+
+  it('cannot grant keys the caller lacks', async () => {
+    mocks.prisma.accessRole.findUnique.mockResolvedValueOnce(ROLE)
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, _venueId, key) => key === 'team.staff.access')
+    const res = await PUT(
+      request('PUT', { permissionKeys: ['settings.system.manage'] }),
+      { params: { id: 'r1' } },
+    )
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('CANNOT GRANT PERMISSIONS YOU DO NOT HOLD')
+    expect(mocks.prisma.accessRole.update).not.toHaveBeenCalled()
+  })
+
+  it('refuses a role belonging to a venue the session cannot access', async () => {
+    mocks.prisma.accessRole.findUnique.mockResolvedValueOnce({ ...ROLE, venueId: 'v2' })
+    const res = await PUT(request('PUT', { name: 'TAKEN' }), { params: { id: 'r1' } })
+    expect(res.status).toBe(403)
+    expect(mocks.prisma.accessRole.update).not.toHaveBeenCalled()
+  })
 })
 
 describe('DELETE /api/admin/access-roles/[id]', () => {
@@ -131,6 +161,25 @@ describe('DELETE /api/admin/access-roles/[id]', () => {
   it('404s a missing role', async () => {
     mocks.prisma.accessRole.findUnique.mockResolvedValueOnce(null)
     expect((await DELETE(request('DELETE'), { params: { id: 'r1' } })).status).toBe(404)
+  })
+
+  it('refuses to delete a role with permissions the caller lacks', async () => {
+    mocks.prisma.accessRole.findUnique.mockResolvedValueOnce({
+      ...ROLE,
+      permissions: [{ permissionKey: 'settings.system.manage' }],
+    })
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, _venueId, key) => key === 'team.staff.access')
+    const res = await DELETE(request('DELETE'), { params: { id: 'r1' } })
+    expect(res.status).toBe(403)
+    expect(mocks.prisma.accessRole.update).not.toHaveBeenCalled()
+    expect(mocks.prisma.staffAccessRole.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('refuses to delete a role at an inaccessible venue', async () => {
+    mocks.prisma.accessRole.findUnique.mockResolvedValueOnce({ ...ROLE, venueId: 'v2' })
+    const res = await DELETE(request('DELETE'), { params: { id: 'r1' } })
+    expect(res.status).toBe(403)
+    expect(mocks.prisma.accessRole.update).not.toHaveBeenCalled()
   })
 
   it('soft-deletes the role and its live staff assignments (no hard delete)', async () => {

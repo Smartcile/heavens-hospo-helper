@@ -6,7 +6,7 @@
 import type { Session } from 'next-auth'
 import type { NextRequest } from 'next/server'
 import { prisma } from '@hospo-ops/db'
-import { ALL_VENUES } from '@/lib/active-venue'
+import { ALL_VENUES, canUseAllVenues } from '@/lib/active-venue'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import {
   SWIFTPOS_CONSUMER_SELECT,
@@ -15,13 +15,14 @@ import {
 import { SWIFTPOS_REPORT_CONCURRENCY, mapWithConcurrency } from '@/lib/swiftpos-multi'
 
 /**
- * True when an ADMIN has deliberately selected ALL VENUES in the left panel:
- * the role is ADMIN, no explicit non-ALL `?venueId=` was requested and the
- * `admin-active-venue` cookie is `all` (or the legacy empty value). MANAGERs and
- * explicit venue requests always keep the single-venue path.
+ * True when a multi-venue session has deliberately selected ALL VENUES in the
+ * left panel: the session can use ALL (2+ accessible venues), no explicit
+ * non-ALL `?venueId=` was requested and the `admin-active-venue` cookie is
+ * `all` (or the legacy empty value). Single-venue sessions and explicit venue
+ * requests always keep the single-venue path.
  */
 export function isAllVenuesScope(session: Session | null, req: NextRequest): boolean {
-  if (!session?.user || session.user.role !== 'ADMIN') return false
+  if (!session?.user || !canUseAllVenues(session)) return false
   const requested = req.nextUrl?.searchParams?.get('venueId')
   const trimmed = typeof requested === 'string' ? requested.trim() : ''
   if (trimmed && trimmed !== ALL_VENUES) return false

@@ -6,7 +6,7 @@ import { isDateKey } from '@/lib/roster-template'
 import { planSlotPlacement } from '@/lib/roster-slot'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { operationalStaffWhere } from '@/lib/staff-profile'
 
 interface Params {
@@ -26,6 +26,9 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   const scoped = requireScopedVenueId(session, req)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (scoped.venueId !== slot.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 
 const FIELDS = [
@@ -22,6 +22,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return forbidden()
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.payroll.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
   const settings = await prisma.payrollSettings.findUnique({ where: { venueId } })
 
@@ -43,6 +46,9 @@ export async function PUT(req: NextRequest) {
       { error: scoped.error === 'VENUE_REQUIRED' ? 'VENUE IS REQUIRED' : 'Forbidden' },
       { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 },
     )
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.payroll.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   const venueId = scoped.venueId
 

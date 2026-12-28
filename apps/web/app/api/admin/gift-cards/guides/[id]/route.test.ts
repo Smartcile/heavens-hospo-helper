@@ -12,7 +12,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess: mocks.guardAccess }))
 
 import { DELETE } from './route'
 
@@ -71,7 +74,7 @@ describe('DELETE /api/admin/gift-cards/guides/[id] (#568 Phase 1)', () => {
   })
 
   it('refuses a manager requesting another venue', async () => {
-    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
     const res = await DELETE(
       delReq('/api/admin/gift-cards/guides/link-1?venueId=B'),
       { params: { id: 'link-1' } },

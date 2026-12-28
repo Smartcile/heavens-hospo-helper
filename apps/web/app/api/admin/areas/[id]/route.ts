@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
-import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import {
   applyAreaCombinationSet,
   areaCombinationInclude,
@@ -14,20 +14,16 @@ import {
 import { canShareFromVenue, recordVenueShareEvent } from '@/lib/venue-sharing.server'
 
 type SessionLike = {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
 function managerCanUse(session: SessionLike, venueId: string): boolean {
-  return session.user.role === 'ADMIN' || getAccessibleVenueIds(session).includes(venueId)
+  return getAccessibleVenueIds(session).includes(venueId)
 }
 
 async function loadArea(session: SessionLike, req: NextRequest, id: string) {
   const area = await prisma.area.findFirst({ where: { id, deletedAt: null } })
   if (!area) return { error: NextResponse.json({ error: 'NOT FOUND' }, { status: 404 }) }
-  const managerVenue = getManagerVenueId(session, req)
-  if (managerVenue && area.venueId !== managerVenue) {
-    return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
-  }
   if (!managerCanUse(session, area.venueId)) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
@@ -42,6 +38,9 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 
   const loaded = await loadArea(session, req, params.id)
   if ('error' in loaded) return loaded.error
+  if (!(await staffHasPermission(session.user.id, loaded.area.venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const area = await prisma.area.findUnique({
     where: { id: params.id },
@@ -71,6 +70,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const loaded = await loadArea(session, req, params.id)
   if ('error' in loaded) return loaded.error
   const { area } = loaded
+  if (!(await staffHasPermission(session.user.id, area.venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = (await req.json().catch(() => null)) as {
     name?: string
@@ -258,6 +260,9 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   const loaded = await loadArea(session, req, params.id)
   if ('error' in loaded) return loaded.error
   const { area } = loaded
+  if (!(await staffHasPermission(session.user.id, area.venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const sharedVenueIds = (
     await prisma.areaVenue.findMany({
       where: { areaId: area.id, isOwner: false, deletedAt: null },

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { adminCanSignOff, loadAdminThreadTask, setThreadClosed } from '@/lib/task-comments.server'
 
 interface Params {
@@ -21,9 +21,18 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   const task = await loadAdminThreadTask(session, params.id)
   if (!task) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, task.venueId, 'execution.tasks.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!task.isThread) return NextResponse.json({ error: 'THIS TASK IS NOT A THREAD' }, { status: 409 })
 
-  if (!adminCanSignOff(session, await canAccess(session, req, 'execution.tasks.edit'))) {
+  if (
+    !adminCanSignOff(
+      session,
+      (await canAccess(session, req, 'execution.tasks.edit')) &&
+        (await staffHasPermission(session.user.id, task.venueId, 'execution.tasks.edit')),
+    )
+  ) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

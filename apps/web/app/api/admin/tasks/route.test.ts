@@ -12,7 +12,7 @@ const {
   prisma: {
     task: { findFirst: vi.fn(), create: vi.fn() },
     checklist: { count: vi.fn() },
-    staff: { count: vi.fn() },
+    staff: { findUnique: vi.fn(), count: vi.fn() },
     inventoryItem: { findFirst: vi.fn() },
     trainingModule: { updateMany: vi.fn() },
   },
@@ -26,11 +26,15 @@ const {
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 vi.mock('@/lib/task-subtasks.server', () => ({ parentLinkError, nextSubtaskOrder }))
 vi.mock('@/lib/task-lists.server', () => ({ syncTaskLists }))
 
 import { POST } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const req = (body: unknown = {}) =>
   ({
@@ -43,6 +47,7 @@ const SESSION = { user: { id: 'st1', role: 'ADMIN', venueId: 'v1' } }
 describe('/api/admin/tasks POST', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(staffHasPermission).mockResolvedValue(true)
     getServerSession.mockResolvedValue(SESSION)
     guardAccess.mockResolvedValue(null)
     parentLinkError.mockResolvedValue(null)
@@ -117,6 +122,30 @@ describe('/api/admin/tasks POST', () => {
 
     expect(res.status).toBe(400)
     expect(await res.json()).toEqual({ error: 'ASSIGNEE IS NOT IN THIS VENUE' })
+    expect(prisma.task.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('/api/admin/tasks POST per-venue target permission (#631)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    guardAccess.mockResolvedValue(null)
+    vi.mocked(staffHasPermission).mockResolvedValue(true)
+    parentLinkError.mockResolvedValue(null)
+    nextSubtaskOrder.mockResolvedValue(0)
+    prisma.task.findFirst.mockResolvedValue(null)
+    prisma.staff.count.mockResolvedValue(1)
+    prisma.inventoryItem.findFirst.mockResolvedValue({ id: 'i1' })
+    prisma.task.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ id: 't1', ...data }))
+  })
+
+  it('refuses a task at a venue where the caller lacks execution.tasks.create', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'st1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await POST(req({ title: 'CLOSE UP', venueId: 'v2' }))
+    expect(res.status).toBe(403)
     expect(prisma.task.create).not.toHaveBeenCalled()
   })
 })

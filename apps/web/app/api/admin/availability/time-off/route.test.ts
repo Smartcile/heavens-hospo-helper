@@ -4,7 +4,7 @@ import { NextRequest } from 'next/server'
 const { db, getServerSession, guardAccess, getManagerVenueId, getAccessibleVenueIds } = vi.hoisted(() => ({
   db: {
     venue: { findUnique: vi.fn() },
-    staff: { findFirst: vi.fn(), findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
     staffAvailability: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
@@ -15,7 +15,10 @@ const { db, getServerSession, guardAccess, getManagerVenueId, getAccessibleVenue
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 // Keep the real scoped-venue resolver so the MANAGER lock is the production rule.
 vi.mock('@/lib/venue-scope', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/venue-scope')>()
@@ -63,7 +66,7 @@ const staffRows = [
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue({
-    user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] },
+    user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v3'] },
   })
   guardAccess.mockResolvedValue(null)
   getManagerVenueId.mockReturnValue('v1')

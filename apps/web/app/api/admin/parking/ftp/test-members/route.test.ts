@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -25,7 +26,8 @@ const {
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
+vi.mock('@/lib/venue-scope', () => ({
+  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, resolveScopedVenueId }))
 vi.mock('@hospo-ops/db', () => ({
   prisma: {
     member: {
@@ -107,13 +109,13 @@ beforeEach(() => {
     ok: true,
     context: ownFtpContext(venueId),
   }))
-  getServerSession.mockResolvedValue({ user: { role: 'ADMIN' } })
+  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] } })
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   memberFindMany.mockResolvedValue([member()])
   memberFindFirst.mockResolvedValue(null)
   typeFindFirst.mockResolvedValue({ id: 't1', name: 'RAYC' })
   typeFindMany.mockResolvedValue([{ id: 't1', name: 'RAYC', isActive: true }])
-  staffFindUnique.mockResolvedValue({ restricted: false })
+  staffFindUnique.mockResolvedValue(mockFullStaffAccess())
   memberCreate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) =>
     member({ ...data, id: 'created' }),
   )
@@ -201,7 +203,7 @@ describe('/api/admin/parking/ftp/test-members', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
-    staffFindUnique.mockResolvedValue({ restricted: true })
+    staffFindUnique.mockResolvedValue(mockNoStaffAccess())
 
     expect((await GET(req())).status).toBe(403)
     const post = await POST(req(VALID))
@@ -209,7 +211,7 @@ describe('/api/admin/parking/ftp/test-members', () => {
     // The guard runs before scope resolution and any member read/write.
     expect(staffFindUnique).toHaveBeenCalledWith({
       where: { id: 'm1' },
-      select: expect.objectContaining({ restricted: true, role: true }),
+      select: expect.objectContaining({ deletedAt: true, isActive: true, accessRoles: expect.any(Object) }),
     })
     expect(memberFindMany).not.toHaveBeenCalled()
     expect(memberCreate).not.toHaveBeenCalled()
@@ -220,7 +222,7 @@ describe('/api/admin/parking/ftp/test-members', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
-    staffFindUnique.mockResolvedValue({ restricted: false })
+    staffFindUnique.mockResolvedValue(mockFullStaffAccess())
     expect((await POST(req(VALID))).status).toBe(201)
   })
 })

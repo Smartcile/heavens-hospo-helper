@@ -6,7 +6,7 @@ const { prismaMocks } = vi.hoisted(() => ({
     timeClock: { findMany: vi.fn() },
     payrollEntry: { deleteMany: vi.fn(), create: vi.fn() },
     payPeriod: { update: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     payrollSettings: { findUnique: vi.fn() },
     publicHoliday: { findMany: vi.fn() },
     alternativeDay: { deleteMany: vi.fn(), create: vi.fn() },

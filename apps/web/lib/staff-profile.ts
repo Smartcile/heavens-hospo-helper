@@ -1,10 +1,11 @@
-// Staff work profile (#421) — pure, Prisma-free, client-safe.
+// Staff work profile (#421/#631) — pure, Prisma-free, client-safe.
 //
 // `OPERATIONAL` (the default for every existing staff member) is floor staff:
 // they appear in roster, availability, clocks, payroll, training, tasks, tips,
 // events and the worker app. `ADMIN_ONLY` is a management / administration
-// profile that uses the admin panel (and permission grants) but is excluded
-// from every operational surface and cannot use the worker app.
+// profile that is excluded from every operational surface (rostered staff
+// only). It is purely a roster-visibility flag — it is no longer an access
+// gate: worker-app access comes from the assigned Worker Profile.
 //
 // Use `operationalStaffWhere()` in every ELIGIBILITY / SELECTION query. Keep
 // historical attribution / name lookups unfiltered so a person switched to
@@ -58,8 +59,6 @@ export function workProfileBadgeLabel(profile: unknown): string {
 }
 
 export interface StaffProfileChangeInput {
-  /** Effective role after the save (undefined = current role). */
-  role?: string | null
   /** Requested work profile (undefined = leave unchanged / default). */
   workProfile?: unknown
 }
@@ -69,9 +68,8 @@ export type StaffProfileValidation =
   | { ok: false; error: string }
 
 /**
- * Validate a role + work-profile pairing. `ADMIN_ONLY` requires role ADMIN or
- * MANAGER — floor STAFF never reach the admin panel and the worker app is
- * blocked for ADMIN_ONLY, so that pairing would be a dead account. An unknown
+ * Validate a work-profile choice. `ADMIN_ONLY` is a roster-visibility flag only
+ * (#631) — it no longer requires an ADMIN/MANAGER software role. An unknown
  * workProfile value is rejected when explicitly supplied.
  */
 export function validateStaffProfileChange(input: StaffProfileChangeInput): StaffProfileValidation {
@@ -80,15 +78,5 @@ export function validateStaffProfileChange(input: StaffProfileChangeInput): Staf
       return { ok: false, error: 'UNKNOWN WORK PROFILE' }
     }
   }
-  const profile = normaliseWorkProfile(input.workProfile)
-  if (profile === 'ADMIN_ONLY') {
-    const role = input.role
-    if (role !== 'ADMIN' && role !== 'MANAGER') {
-      return {
-        ok: false,
-        error: 'ADMIN ACCESS ONLY REQUIRES AN ADMIN OR MANAGER ROLE',
-      }
-    }
-  }
-  return { ok: true, workProfile: profile }
+  return { ok: true, workProfile: normaliseWorkProfile(input.workProfile) }
 }

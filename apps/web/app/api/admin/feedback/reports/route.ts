@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveFeedbackReadVenueIds } from '@/lib/feedback.server'
 import { buildFeedbackReports } from '@/lib/feedback-reports'
 import {
@@ -29,6 +29,16 @@ export async function GET(req: NextRequest) {
 
   const scope = resolveFeedbackReadVenueIds(session, req)
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'feedback.inbox.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
 
   const [fetchedItems, menuRows, staffRows, venues] = await Promise.all([
     prisma.feedbackItem.findMany({

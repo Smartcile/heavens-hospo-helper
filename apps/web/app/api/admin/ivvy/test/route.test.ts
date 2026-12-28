@@ -1,3 +1,4 @@
+import { mockFullStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -40,7 +41,7 @@ beforeEach(() => {
     ok: true,
     context: { venueId: 'v1', sourceVenueId: 'v1', shared: false },
   })
-  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
+  prisma.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   prisma.staffPermission.findUnique.mockResolvedValue(null)
 })
 

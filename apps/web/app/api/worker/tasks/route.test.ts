@@ -6,7 +6,7 @@ const { prisma, getWorkerSession, applicableChecklistsForStaff, workerTaskAccess
     departmentLink: { findMany: vi.fn() },
     venue: { findUnique: vi.fn() },
     task: { findMany: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     taskProgress: { deleteMany: vi.fn() },
     taskCompletion: {
       findMany: vi.fn(),

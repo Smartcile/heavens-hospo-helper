@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { mkdir, readdir, stat } from 'fs/promises'
 import path from 'path'
 import { storageRoot } from '@/lib/storage'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 // The media library behind the pickers' BROWSE LIBRARY button. Everything the
 // upload endpoints write lands flat in the storage root, so a simple list of
@@ -16,7 +17,8 @@ const MAX_FILES = 500
 export async function GET() {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') return NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403 })
+  const denied = await guardGlobalAccess(session, 'settings.files.view')
+  if (denied) return NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403 })
 
   const root = storageRoot()
   await mkdir(root, { recursive: true })

@@ -18,11 +18,16 @@ const { prisma, getServerSession, guardAccess, getAccessibleVenueIds, findAccess
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
-vi.mock('@/lib/venue-scope', () => ({ getAccessibleVenueIds }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
+vi.mock('@/lib/venue-scope', () => ({
+  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, getAccessibleVenueIds }))
 vi.mock('@/lib/floorplan-scope.server', () => ({ findAccessiblePlanSetup }))
 
 import { DELETE, GET, PUT } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const params = { params: { id: 'plan-1', setupId: 's1', groupId: 'g1' } }
 const getReq = () => new NextRequest('http://localhost/api/admin/floorplan/plan-1/setups/s1/groups/g1')
@@ -39,6 +44,7 @@ const GROUP = { id: 'g1', name: 'TABLES', items: [] }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue(managerSession)
   guardAccess.mockResolvedValue(null)
   getAccessibleVenueIds.mockReturnValue(['v1'])
@@ -56,6 +62,17 @@ beforeEach(() => {
 })
 
 describe('GET .../groups/[groupId] — venue scope (#318)', () => {
+  it('refuses the setup venue when the caller lacks the key there', async () => {
+    getAccessibleVenueIds.mockReturnValue(['v1', 'v2'])
+    findAccessiblePlanSetup.mockResolvedValue({
+      setup: { id: 's1', floorPlanId: 'plan-1', venueId: 'v2' },
+    })
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await GET(getReq(), params)
+    expect(res.status).toBe(403)
+    expect(prisma.tableGroup.findFirst).not.toHaveBeenCalled()
+  })
+
   it('403s the layout geometry for a shared-room receiver', async () => {
     findAccessiblePlanSetup.mockResolvedValue({ status: 403, error: 'Forbidden' })
 

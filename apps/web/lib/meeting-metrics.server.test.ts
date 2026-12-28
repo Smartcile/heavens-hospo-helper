@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const { db, rosterReader, trainingReader, salesReader } = vi.hoisted(() => ({
   db: {
     venue: { findUnique: vi.fn() },
-    staff: { count: vi.fn() },
+    staff: { findUnique: vi.fn(), count: vi.fn() },
     budgetDay: { findMany: vi.fn() },
     wooOrder: { aggregate: vi.fn() },
     booking: { aggregate: vi.fn() },

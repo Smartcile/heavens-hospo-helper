@@ -21,6 +21,9 @@ vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }),
   guardAccess: mocks.guardAccess,
   canAccessAtVenue: mocks.canAccessAtVenue,
 }))
@@ -333,7 +336,7 @@ describe('GET /api/admin/swiftpos/sales/summary guards and venue scope', () => {
   })
 
   it('uses the manager active venue and refuses an explicit other venue', async () => {
-    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'B', ['B']))
 
     const res = await GET(
       request('/api/admin/swiftpos/sales/summary', {
@@ -373,18 +376,19 @@ describe('GET /api/admin/swiftpos/sales/summary guards and venue scope', () => {
     expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(1)
   })
 
-  it('returns SELECT_VENUE for a non-ADMIN ALL scope that is not all venues', async () => {
+  it('keeps a single-venue session on its home venue under an ALL cookie', async () => {
     mocks.getServerSession.mockResolvedValue(session('STAFF', 'A', ['A']))
     const res = await GET(
       request('/api/admin/swiftpos/sales/summary', { 'admin-active-venue': 'all' }),
     )
     const body = await res.json()
     expect(res.status).toBe(200)
-    expect(body.state).toBe('SELECT_VENUE')
-    expect(body.code).toBe('VENUE_REQUIRED')
+    expect(body.state).toBe('OK')
+    expect(body.venueId).toBe('A')
     expect(mocks.prisma.venue.findMany).not.toHaveBeenCalled()
-    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
-    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+    expect(mocks.prisma.venue.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'A' } }),
+    )
   })
 
   it('keeps the single-venue path for an explicit venueId under the ALL cookie', async () => {
@@ -408,16 +412,15 @@ describe('GET /api/admin/swiftpos/sales/summary guards and venue scope', () => {
     )
   })
 
-  it('never takes a manager into ALL VENUES — their home venue is used', async () => {
+  it('lets a multi-venue manager use ALL VENUES', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
     const res = await GET(
       request('/api/admin/swiftpos/sales/summary', { 'admin-active-venue': 'all' }),
     )
     const body = await res.json()
     expect(res.status).toBe(200)
-    expect(body.state).toBe('OK')
-    expect(body.venueId).toBe('A')
-    expect(mocks.prisma.venue.findMany).not.toHaveBeenCalled()
+    expect(body.state).toBe('ALL_VENUES')
+    expect(mocks.prisma.venue.findMany).toHaveBeenCalled()
   })
 
   it('returns 404 when the venue does not exist', async () => {

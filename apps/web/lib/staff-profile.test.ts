@@ -39,32 +39,20 @@ describe('staff-profile', () => {
     expect(workProfileBadgeLabel('OPERATIONAL')).toBe('OPERATIONAL')
   })
 
-  it('rejects ADMIN_ONLY for floor STAFF but allows MANAGER and ADMIN', () => {
-    expect(validateStaffProfileChange({ role: 'STAFF', workProfile: 'ADMIN_ONLY' }).ok).toBe(false)
-    expect(validateStaffProfileChange({ role: 'MANAGER', workProfile: 'ADMIN_ONLY' })).toEqual({
+  it('allows ADMIN_ONLY for any staff record (roster visibility only, no role gate)', () => {
+    expect(validateStaffProfileChange({ workProfile: 'ADMIN_ONLY' })).toEqual({
       ok: true,
       workProfile: 'ADMIN_ONLY',
     })
-    expect(validateStaffProfileChange({ role: 'ADMIN', workProfile: 'ADMIN_ONLY' })).toEqual({
+    expect(validateStaffProfileChange({ workProfile: 'OPERATIONAL' })).toEqual({
       ok: true,
-      workProfile: 'ADMIN_ONLY',
+      workProfile: 'OPERATIONAL',
     })
-    // Missing role (role omitted) is not enough for ADMIN_ONLY.
-    expect(validateStaffProfileChange({ workProfile: 'ADMIN_ONLY' }).ok).toBe(false)
-  })
-
-  it('allows OPERATIONAL for every role and defaults to OPERATIONAL', () => {
-    for (const role of ['STAFF', 'MANAGER', 'ADMIN']) {
-      expect(validateStaffProfileChange({ role, workProfile: 'OPERATIONAL' })).toEqual({
-        ok: true,
-        workProfile: 'OPERATIONAL',
-      })
-      expect(validateStaffProfileChange({ role })).toEqual({ ok: true, workProfile: 'OPERATIONAL' })
-    }
+    expect(validateStaffProfileChange({})).toEqual({ ok: true, workProfile: 'OPERATIONAL' })
   })
 
   it('rejects an unknown explicit work profile value', () => {
-    const res = validateStaffProfileChange({ role: 'ADMIN', workProfile: 'ROBOT' })
+    const res = validateStaffProfileChange({ workProfile: 'ROBOT' })
     expect(res.ok).toBe(false)
   })
 })

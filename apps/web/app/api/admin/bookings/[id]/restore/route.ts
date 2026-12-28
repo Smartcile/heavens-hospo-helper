@@ -7,6 +7,8 @@ import { setupItemsUsableByVenue } from '@/lib/floorplan-scope.server'
 import { isBookingOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 import { resolveBookingCustomerId } from '@/lib/customer-link.server'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
+import { staffHasPermission } from '@/lib/permissions'
 
 function timeToMins(t: string) { const [h, m] = t.split(':').map(Number); return h * 60 + m }
 
@@ -46,7 +48,10 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     },
   })
   if (!booking) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && booking.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, booking.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, booking.venueId, 'bookings.bookings.restore'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   if (!booking.deletedAt) {
@@ -78,7 +83,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
         bookingIds: [booking.id],
         eventIds: booking.events.map((event) => event.id),
       },
-      role: session.user.role,
+      canOverride: await staffHasPermission(session.user.id, booking.venueId, 'bookings.bookings.override'),
       actorId: session.user.id,
       actorName: session.user.name ?? null,
       reason: body.occupancyOverrideReason,

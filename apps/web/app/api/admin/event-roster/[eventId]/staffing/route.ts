@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 import { saveEventStaffing } from '@/lib/open-shifts.server'
 
@@ -18,7 +18,13 @@ export async function PUT(req: NextRequest, { params }: { params: { eventId: str
   } | null
   const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
-  if (session.user.role !== 'ADMIN' && !getAccessibleVenueIds(session).includes(venueId)) {
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!getAccessibleVenueIds(session).includes(venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

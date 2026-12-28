@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import {
@@ -38,6 +38,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     const res = venueScopeErrorResponse(scoped.error)
     res.headers.set('Cache-Control', 'no-store')
     return res
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.redeem'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   const body = (await req.json().catch(() => null)) as { memberNumber?: unknown } | null
@@ -78,6 +81,9 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
     const res = venueScopeErrorResponse(scoped.error)
     res.headers.set('Cache-Control', 'no-store')
     return res
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.redeem'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   try {

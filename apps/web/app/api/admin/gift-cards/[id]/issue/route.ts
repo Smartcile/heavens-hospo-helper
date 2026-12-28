@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { issueGiftCardPdf } from '@/lib/gift-card-issue'
 import { logGiftCardEvent } from '@/lib/gift-card-history'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { syncGiftCardMembership } from '@/lib/customer-memberships.server'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
@@ -24,6 +24,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
   const scoped = requireScopedVenueId(session, req)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.issue'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const card = await prisma.giftCard.findFirst({
     where: { id: params.id, venueId: scoped.venueId, deletedAt: null },

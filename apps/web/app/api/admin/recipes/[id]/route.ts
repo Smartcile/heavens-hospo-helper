@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { checkRecipeLineUnits } from '@/lib/recipe-line-kinds.server'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -16,7 +17,10 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     select: { id: true, venueId: true },
   })
   if (!recipe) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && recipe.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, recipe.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, recipe.venueId, 'ops.recipes.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -96,7 +100,10 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
     select: { id: true, venueId: true },
   })
   if (!recipe) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && recipe.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, recipe.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, recipe.venueId, 'ops.recipes.delete'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

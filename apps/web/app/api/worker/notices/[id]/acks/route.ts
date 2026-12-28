@@ -9,6 +9,7 @@ import {
   summariseNoticeResponses,
 } from '@/lib/notice-responses'
 import { operationalStaffWhere } from '@/lib/staff-profile'
+import { staffAccessTier } from '@/lib/access-tier.server'
 
 interface Params {
   params: { id: string }
@@ -35,7 +36,7 @@ export async function GET(_req: Request, { params }: Params) {
   if (!notice) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })
 
   const canView = canViewNoticeResponses(
-    session.role,
+    await staffAccessTier(session.staffId, session.venueId),
     'NOTICE_ACKS',
     notice.venue.noticeResponseVisibility,
   )

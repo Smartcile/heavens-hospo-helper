@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { isSafeSqlIdentifier, looksLikeSqlDump } from '@/lib/backup'
 import { restoreUploads } from '@/lib/backup.server'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 // Parent tables first, then children. Anything not listed is restored afterwards
 // so a newer backup is not silently dropped.
@@ -84,9 +85,8 @@ function sqlLiteral(value: unknown, arrayColumn = false): string {
  */
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
-  if (!session || session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
+  const denied = await guardGlobalAccess(session, 'settings.backups.manage')
+  if (denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const formData = await req.formData()
   const file = formData.get('file') as File | null

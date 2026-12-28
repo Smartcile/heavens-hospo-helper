@@ -3,7 +3,7 @@ import type { Session } from 'next-auth'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { feedbackVenueAllowed } from '@/lib/feedback.server'
 import { parseReviewRequestHistory } from '@/lib/review-requests'
 import {
@@ -44,8 +44,19 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 
   const loaded = await loadTemplate(session, req, params.id)
   if (!loaded.ok) return loaded.error
+  if (
+    !(await staffHasPermission(session.user.id, loaded.template.venueId, 'feedback.requests.view'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
-  const canManage = await canAccess(session, req, 'feedback.requests.manage')
+  const canManage =
+    (await canAccess(session, req, 'feedback.requests.manage')) &&
+    (await staffHasPermission(
+      session.user.id,
+      loaded.template.venueId,
+      'feedback.requests.manage',
+    ))
   return NextResponse.json({
     template: serialiseReviewRequestTemplate(loaded.template),
     permissions: { canManage },
@@ -67,6 +78,11 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const loaded = await loadTemplate(session, req, params.id)
   if (!loaded.ok) return loaded.error
   const template = loaded.template
+  if (
+    !(await staffHasPermission(session.user.id, template.venueId, 'feedback.requests.manage'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -140,6 +156,11 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   const loaded = await loadTemplate(session, req, params.id)
   if (!loaded.ok) return loaded.error
   const template = loaded.template
+  if (
+    !(await staffHasPermission(session.user.id, template.venueId, 'feedback.requests.manage'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const actor = reviewRequestActor(session)
   const history = [

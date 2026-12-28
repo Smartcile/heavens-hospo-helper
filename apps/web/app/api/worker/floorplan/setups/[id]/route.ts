@@ -7,10 +7,6 @@ import { normaliseRoomSetupInput } from '@/lib/room-setup'
 
 interface Params { params: { id: string } }
 
-function canManage(role: string | undefined): boolean {
-  return role === 'ADMIN' || role === 'MANAGER'
-}
-
 export async function GET(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
   const guardDenied = await requireWorkerKey(session, 'worker.floorplan.view')
@@ -91,12 +87,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
  */
 export async function PUT(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
-  const guardDenied = await requireWorkerKey(session, 'worker.floorplan.view')
+  const guardDenied = await requireWorkerKey(session, 'worker.floorplan.manage')
   if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!canManage(session.role)) {
-    return NextResponse.json({ error: 'MANAGERS ONLY' }, { status: 403 })
-  }
 
   const setup = await prisma.floorPlanSetup.findFirst({
     where: {

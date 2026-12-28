@@ -1,3 +1,4 @@
+import { mockStaffWithAccess } from '@/test-helpers/access'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { NextRequest } from 'next/server'
 import { GET } from '@/app/api/admin/swiftpos/dockets/route'
@@ -89,15 +90,7 @@ beforeEach(() => {
     message: 'SWIFTDOSNET — API 1 — AUTH NONE',
     canProceed: true,
   })
-  mocks.prisma.staff.findUnique.mockResolvedValue({
-    role: 'MANAGER',
-    restricted: true,
-    permissions: [
-      { permissionKey: 'orders.orders.view' },
-      { permissionKey: 'orders.orders.status' },
-    ],
-    accessRoles: [],
-  })
+  mocks.prisma.staff.findUnique.mockResolvedValue(mockStaffWithAccess(["orders.orders.view","orders.orders.status"]))
   mocks.prisma.staff.findMany.mockResolvedValue([])
   mocks.prisma.swiftPosDocketLineState.findMany.mockResolvedValue([])
   mocks.prisma.swiftPosDocketHold.findMany.mockResolvedValue([])
@@ -112,7 +105,7 @@ describe('GET /api/admin/swiftpos/dockets venue scoping', () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
 
     const res = await GET(
-      request('/api/admin/swiftpos/dockets?venueId=A&minutes=30', {
+      request('/api/admin/swiftpos/dockets?minutes=30', {
         'admin-active-venue': 'B',
       }),
     )
@@ -535,12 +528,7 @@ describe('GET /api/admin/swiftpos/dockets dual feed + KVS (#396)', () => {
 
   it('reports canUpdate=false for a restricted manager without orders.orders.status', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
-    mocks.prisma.staff.findUnique.mockResolvedValue({
-      role: 'MANAGER',
-      restricted: true,
-      permissions: [{ permissionKey: 'orders.orders.view' }],
-      accessRoles: [],
-    })
+    mocks.prisma.staff.findUnique.mockResolvedValue(mockStaffWithAccess(["orders.orders.view"]))
 
     const res = await GET(request(url))
     const body = await res.json()

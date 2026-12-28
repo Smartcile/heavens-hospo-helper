@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import {
   allVenuesComplete,
   allVenuesPartial,
@@ -41,9 +41,6 @@ const NO_STORE = { 'Cache-Control': 'no-store' }
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN' && session.user.role !== 'MANAGER') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
 
   if (isAllVenuesScope(session, req)) {
     const parsedLocations = parseLocationFilterParams(req.nextUrl.searchParams)

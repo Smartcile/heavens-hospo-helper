@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { loadBlockLinks, saveBlockLinks, type BlockLinkInput } from '@/lib/beo-links.server'
+import { resolveScopedVenueId } from '@/lib/venue-scope'
 
 /**
  * GET  /api/admin/beo-block-links?venueId=&blockType= — playbook links.
@@ -16,10 +17,12 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const params = new URL(req.url).searchParams
-  const venueId =
-    session.user.role === 'MANAGER'
-      ? session.user.venueId
-      : params.get('venueId') ?? session.user.venueId
+  const scopedVenue = resolveScopedVenueId(session, req, params.get('venueId'))
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'events.blocks'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const venueId = scopedVenue.venueId
   if (!venueId) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
 
   const blockType = params.get('blockType')
@@ -34,12 +37,16 @@ export async function PUT(req: NextRequest) {
   if (denied) return denied
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
-  const venueId =
-    session.user.role === 'MANAGER'
-      ? session.user.venueId
-      : typeof body.venueId === 'string'
-        ? body.venueId
-        : session.user.venueId
+  const scopedVenue = resolveScopedVenueId(
+    session,
+    req,
+    typeof body.venueId === 'string' ? body.venueId : null,
+  )
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'events.blocks'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const venueId = scopedVenue.venueId
   if (!venueId) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
 
   const blockType = String(body.blockType ?? '').trim()

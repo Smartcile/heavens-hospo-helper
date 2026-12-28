@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import {
@@ -36,6 +36,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   // accessible venue (#326).
   const scoped = requireScopedVenueId(session, req, existing.venueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'team.clocks.manual'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = ((await req.json().catch(() => null)) ?? {}) as Record<string, unknown>
   const { clockIn, clockOut, note, breaksMinutes } = body
@@ -283,6 +286,9 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
   if (!existing || existing.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const scoped = requireScopedVenueId(session, _req, existing.venueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'team.clocks.manual'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   await prisma.timeClock.update({ where: { id: params.id }, data: { deletedAt: new Date() } })
   return NextResponse.json({ success: true })

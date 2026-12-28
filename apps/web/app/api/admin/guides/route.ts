@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { isSupplierInfo } from '@/lib/guide-types'
 import { loadMenuItemIndex } from '@/lib/reference-table.server'
 import {
@@ -22,6 +22,8 @@ import {
   type GuideTaskLinkInput,
   type GuideAudienceInput,
 } from '@/lib/guides.server'
+import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -30,12 +32,22 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = new URL(req.url)
-  const venueId = searchParams.get('venueId')
+  const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'training.playbook.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
 
   const where = {
     deletedAt: null,
-    ...(venueId ? { venueId } : {}),
-    ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+    venueId: venueIdFilter(scope.venueIds),
   }
 
   const guides = await prisma.guide.findMany({
@@ -121,10 +133,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Title is required' }, { status: 400 })
   }
 
-  const scopedVenueId = session.user.role === 'MANAGER' ? session.user.venueId : venueId
-  if (!scopedVenueId) {
-    return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
+  const scopedVenue = requireScopedVenueId(session, req, venueId ?? null)
+  if ('error' in scopedVenue) return venueScopeErrorResponse(scopedVenue.error)
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'training.playbook.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
+  const scopedVenueId = scopedVenue.venueId
 
   const cleanSteps = cleanGuideSteps(steps)
   const tgs = cleanTaskGuides(taskGuides)

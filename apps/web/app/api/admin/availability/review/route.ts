@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { getManagerVenueId } from '@/lib/venue-scope'
-import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import {
   approvalLockFields,
   describeWindows,
@@ -70,8 +70,12 @@ export async function POST(req: NextRequest) {
     reviewNote?: string | null
   } | null
 
-  const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
-  if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  const scoped = requireScopedVenueId(session, req, typeof body?.venueId === 'string' ? body.venueId : null)
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.availability.approve'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const venueId = scoped.venueId
   const action = body?.action
   if (action !== 'APPROVE' && action !== 'DECLINE' && action !== 'DELETE' && action !== 'NOTE') {
     return NextResponse.json({ error: 'action must be APPROVE, DECLINE, DELETE or NOTE' }, { status: 400 })

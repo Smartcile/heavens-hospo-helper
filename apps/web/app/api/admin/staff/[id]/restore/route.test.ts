@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server'
 
 const { prisma, getServerSession, guardAccess, staffShareSourceVenueIds, staffVenueAccessWhere } = vi.hoisted(() => ({
   prisma: {
-    staff: { findFirst: vi.fn(), update: vi.fn() },
+    staff: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -14,7 +14,10 @@ const { prisma, getServerSession, guardAccess, staffShareSourceVenueIds, staffVe
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 vi.mock('@/lib/staff-venues.server', () => ({ staffShareSourceVenueIds, staffVenueAccessWhere }))
 
 import { POST } from './route'
@@ -25,7 +28,7 @@ const ADMIN = {
   user: { id: 'a1', name: 'ADMIN', email: 'admin@example.com', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
 }
 const MANAGER = {
-  user: { id: 'm1', name: 'MANAGER', email: 'm@example.com', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+  user: { id: 'm1', name: 'MANAGER', email: 'm@example.com', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
 }
 const DELETED_TARGET = {
   id: 's1',
@@ -88,14 +91,20 @@ describe('POST /api/admin/staff/[id]/restore (#485)', () => {
     expect(prisma.staff.update).not.toHaveBeenCalled()
   })
 
-  it('refuses a manager restoring an ADMIN or MANAGER', async () => {
+  it('refuses a manager restoring an access-role account without team.staff.access', async () => {
     getServerSession.mockResolvedValue(MANAGER)
-    for (const role of ['ADMIN', 'MANAGER']) {
-      prisma.staff.findFirst.mockResolvedValueOnce({ ...DELETED_TARGET, role })
-      const res = await POST(restoreReq(), params)
-      expect(res.status).toBe(403)
-      expect((await res.json()).error).toBe('ONLY AN ADMIN CAN RESTORE AN ADMIN OR MANAGER')
-    }
+    guardAccess.mockImplementation(async (_session: unknown, _req: unknown, key: string) =>
+      key === 'team.staff.access'
+        ? new Response(null, { status: 403 })
+        : null,
+    )
+    prisma.staff.findFirst.mockResolvedValueOnce({
+      ...DELETED_TARGET,
+      accessRoles: [{ deletedAt: null, role: { deletedAt: null, isActive: true } }],
+    })
+    const res = await POST(restoreReq(), params)
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('ONLY AN ACCESS MANAGER CAN RESTORE AN ACCESS ACCOUNT')
     expect(prisma.staff.update).not.toHaveBeenCalled()
   })
 
@@ -104,7 +113,7 @@ describe('POST /api/admin/staff/[id]/restore (#485)', () => {
     prisma.staff.findFirst.mockResolvedValue({ ...DELETED_TARGET, venueId: 'v2' })
     const res = await POST(restoreReq(), params)
     expect(res.status).toBe(403)
-    expect((await res.json()).error).toBe('SHARED STAFF CAN ONLY BE RESTORED AT THEIR HOME VENUE OR BY AN ADMIN')
+    expect((await res.json()).error).toBe('SHARED STAFF CAN ONLY BE RESTORED AT THEIR HOME VENUE')
     expect(prisma.staff.update).not.toHaveBeenCalled()
   })
 
@@ -121,10 +130,19 @@ describe('POST /api/admin/staff/[id]/restore (#485)', () => {
     expect(data).not.toHaveProperty('isActive')
   })
 
-  it('lets an ADMIN restore any role or venue', async () => {
+  it('blocks a multi-venue session restoring shared staff from the receiving venue', async () => {
+    getServerSession.mockResolvedValue(ADMIN)
+    prisma.staff.findFirst.mockResolvedValue({ ...DELETED_TARGET, venueId: 'v2' })
+    const res = await POST(restoreReq('admin-active-venue=v1'), params)
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('SHARED STAFF CAN ONLY BE RESTORED AT THEIR HOME VENUE')
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('lets an ADMIN restore another venue when acting at that home venue', async () => {
     getServerSession.mockResolvedValue(ADMIN)
     prisma.staff.findFirst.mockResolvedValue({ ...DELETED_TARGET, role: 'ADMIN', venueId: 'v2' })
-    const res = await POST(restoreReq(), params)
+    const res = await POST(restoreReq('admin-active-venue=v2'), params)
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
     expect(prisma.staff.update).toHaveBeenCalledWith({

@@ -4,14 +4,18 @@
  * `Path=/` (so `/api/admin/*` receives it) and read by pages, route guards and
  * the admin components.
  *
- * Storage contract (#323): an ADMIN "ALL VENUES" selection is stored as the
- * `all` sentinel, never `''` — an empty cookie was indistinguishable from
- * "no selection" and silently reverted to the default venue on reload. Every
- * other value is a venue id validated against the session's available venues.
+ * Storage contract (#323): an "ALL VENUES" selection is stored as the `all`
+ * sentinel, never `''` — an empty cookie was indistinguishable from "no
+ * selection" and silently reverted to the default venue on reload. Every other
+ * value is a venue id validated against the session's available venues.
+ *
+ * #631: there is no role label. A session with 2+ accessible venues
+ * (`availableVenueIds` from live Access Roles) may use ALL VENUES; a
+ * single-venue session stays locked to that venue.
  */
 export const ACTIVE_VENUE_COOKIE = 'admin-active-venue'
 
-/** Stored cookie value for an ADMIN "ALL VENUES" (aggregate read) scope. */
+/** Stored cookie value for an "ALL VENUES" (aggregate read) scope. */
 export const ALL_VENUES = 'all'
 
 export type ActiveVenueScope =
@@ -20,7 +24,6 @@ export type ActiveVenueScope =
 
 export interface ActiveVenueSession {
   user: {
-    role: string
     venueId: string
     defaultVenueId?: string | null
     availableVenueIds?: string[] | null
@@ -28,8 +31,20 @@ export interface ActiveVenueSession {
 }
 
 function availableVenueIds(session: ActiveVenueSession): string[] {
-  const ids = [session.user.venueId, ...(session.user.availableVenueIds ?? [])]
+  const explicit = session.user.availableVenueIds
+  const ids = Array.isArray(explicit)
+    ? [...explicit]
+    : [session.user.venueId]
+  if (Array.isArray(explicit) && explicit.length === 0 && session.user.venueId) {
+    ids.push(session.user.venueId)
+  }
   return [...new Set(ids.filter((id): id is string => typeof id === 'string' && id.trim() !== ''))]
+}
+
+/** True when the session can act across multiple venues (ALL allowed). */
+export function canUseAllVenues(session: ActiveVenueSession | null | undefined): boolean {
+  if (!session) return false
+  return availableVenueIds(session).length > 1
 }
 
 /** The concrete venue used when the scope has no single venue (ALL). */
@@ -37,17 +52,18 @@ function fallbackVenueId(session: ActiveVenueSession): string {
   const available = availableVenueIds(session)
   const preferred = session.user.defaultVenueId
   if (preferred && available.includes(preferred)) return preferred
-  if (session.user.venueId) return session.user.venueId
-  return available[0] ?? ''
+  if (session.user.venueId && available.includes(session.user.venueId)) return session.user.venueId
+  return available[0] ?? session.user.venueId ?? ''
 }
 
 /**
  * Resolve the active-venue scope from the raw cookie value.
  *
- * - MANAGER (any non-ADMIN): a validated venue from their available venues,
- *   otherwise their home venue. ALL VENUES is ADMIN-only.
- * - ADMIN: `all` (or the legacy empty value) = aggregate scope; a venue they
- *   can access = that venue; anything else falls back to the default/home venue.
+ * - Single-venue session: a validated venue from their available venues,
+ *   otherwise their home venue. ALL VENUES is ignored.
+ * - Multi-venue session (2+ accessible venues): `all` (or the legacy empty
+ *   value) = aggregate scope; an accessible venue = that venue; anything else
+ *   falls back to the default/home venue.
  * - No cookie yet: the default (else home) venue, so a first visit agrees with
  *   the server-rendered page instead of defaulting to ALL.
  */
@@ -61,9 +77,9 @@ export function resolveActiveVenueScope(
   const hasCookie = typeof cookieValue === 'string'
   const cookie = hasCookie ? cookieValue.trim() : ''
 
-  if (session.user.role !== 'ADMIN') {
+  if (available.length <= 1) {
     if (cookie && available.includes(cookie)) return { mode: 'VENUE', venueId: cookie }
-    return { mode: 'VENUE', venueId: session.user.venueId }
+    return { mode: 'VENUE', venueId: available[0] ?? session.user.venueId ?? '' }
   }
 
   if (cookie === ALL_VENUES || (hasCookie && cookie === '')) {

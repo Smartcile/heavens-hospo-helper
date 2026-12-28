@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const { db, resolvePathwayForStaff } = vi.hoisted(() => {
   const db = {
-    staff: { findFirst: vi.fn() },
+    staff: { findUnique: vi.fn(), findFirst: vi.fn() },
     section: { findMany: vi.fn() },
     guideAudience: { findMany: vi.fn() },
     guideCompletion: { findMany: vi.fn() },
@@ -92,7 +92,7 @@ describe('reconcileSectionWork', () => {
     expect(db.sectionWorkReview.findMany).not.toHaveBeenCalled()
   })
 
-  it('early-returns for a role-ADMIN staff member without touching sections or reviews (#449)', async () => {
+  it('accrues section work for an operational ADMIN staff member (#449 removed)', async () => {
     db.staff.findFirst.mockResolvedValue({
       id: 's1',
       venueId: 'v1',
@@ -101,9 +101,9 @@ describe('reconcileSectionWork', () => {
       sections: [],
     })
     const result = await reconcileSectionWork('s1')
-    expect(result).toMatchObject({ created: 0, reopened: 0, updated: 0, dismissed: 0 })
-    expect(db.section.findMany).not.toHaveBeenCalled()
-    expect(db.sectionWorkReview.findMany).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ created: 1, reopened: 0 })
+    expect(db.section.findMany).toHaveBeenCalled()
+    expect(db.sectionWorkReview.create).toHaveBeenCalled()
   })
 
   it('does not create a review for a section with zero guides', async () => {
@@ -363,7 +363,7 @@ describe('reviewSectionWork', () => {
     expect(db.staffSection.upsert).not.toHaveBeenCalled()
   })
 
-  it('refuses CONFIRM for a role-ADMIN staff member without granting the section (#449)', async () => {
+  it('confirms a PENDING review for a role-ADMIN staff member too (#449 removed)', async () => {
     db.sectionWorkReview.findFirst.mockResolvedValue({
       id: 'r1',
       staffId: 's1',
@@ -372,9 +372,9 @@ describe('reviewSectionWork', () => {
       staff: { role: 'ADMIN' },
     })
     const result = await reviewSectionWork({ reviewId: 'r1', action: 'CONFIRM', reviewerId: 'm1' })
-    expect(result).toMatchObject({ ok: false, status: 409 })
-    expect(db.staffSection.upsert).not.toHaveBeenCalled()
-    expect(db.sectionWorkReview.update).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ ok: true, review: { id: 'r1', status: 'CONFIRMED' } })
+    expect(db.staffSection.upsert).toHaveBeenCalled()
+    expect(db.sectionWorkReview.update).toHaveBeenCalled()
   })
 })
 

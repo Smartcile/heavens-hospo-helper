@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({
   prisma: {
     swiftPosDocketLineState: { findMany: vi.fn(), updateMany: vi.fn() },
     swiftPosDocketHold: { findMany: vi.fn(), updateMany: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
   },
 }))
 

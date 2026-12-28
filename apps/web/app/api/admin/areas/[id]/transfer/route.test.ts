@@ -25,6 +25,61 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 
 import { GET, POST } from '@/app/api/admin/areas/[id]/transfer/route'
+import { staffHasPermission } from '@/lib/permissions'
+
+vi.mock('@/lib/permissions', async () => {
+  const { NextResponse } = await import('next/server')
+  const systemKey = (key?: string) =>
+    String(key ?? '').startsWith('settings.') ||
+    key === 'team.staff.purge' ||
+    key === 'bookings.bookings.override'
+  const allowed = (
+    session: { user?: { role?: string } } | null | undefined,
+    key?: string,
+  ) => {
+    if (!session) return false
+    const role = session.user?.role
+    if (role === 'ADMIN') return true
+    if (role === 'MANAGER') return !systemKey(key)
+    return false
+  }
+  const deny = (session: unknown) =>
+    NextResponse.json(
+      { error: session ? 'Forbidden' : 'Unauthorized' },
+      { status: session ? 403 : 401 },
+    )
+  return {
+    guardGlobalAccess: vi.fn(async (session: { user?: { role?: string } } | null, key?: string) =>
+      allowed(session, key) ? null : deny(session),
+    ),
+    guardAccess: vi.fn(async (session: { user?: { role?: string } } | null, _req: unknown, key?: string) =>
+      allowed(session, key) ? null : deny(session),
+    ),
+    sessionHasPermissionAnywhere: vi.fn(async (session: { user?: { role?: string } } | null, key?: string) =>
+      allowed(session, key),
+    ),
+    staffHasPermission: vi.fn(async () => true),
+    canAccess: vi.fn(async (session: { user?: { role?: string } } | null, _req: unknown, key?: string) =>
+      allowed(session, key),
+    ),
+    canAccessAtVenue: vi.fn(async () => true),
+    resolveAccess: (grants: string[], key: string) => grants.includes(key),
+    effectiveGrants: vi.fn(async () => ({ grants: [] })),
+    guardFtpManage: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.integrations.manage') ? null : deny(session),
+    ),
+    canManageFtp: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.integrations.manage'),
+    ),
+    canManageVenueSharing: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.sharing.manage'),
+    ),
+    guardVenueSharingManage: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.sharing.manage') ? null : deny(session),
+    ),
+    sessionGrantedAreas: vi.fn(async () => []),
+  }
+})
 
 const params = { params: { id: 'a1' } }
 
@@ -96,6 +151,7 @@ function transactionImpl(arg: unknown): unknown {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue(ADMIN_SESSION)
   prisma.area.findFirst.mockImplementation(async (args: { where: Record<string, unknown> }) => {
     if ('ivvySpaceId' in args.where) return null
@@ -205,13 +261,13 @@ describe('POST /api/admin/areas/[id]/transfer', () => {
     expect(prisma.$transaction).not.toHaveBeenCalled()
   })
 
-  it('is ADMIN-only — a MANAGER gets 403 even with team.roster.edit', async () => {
+  it('requires settings.sharing.manage — a manager without it gets 403', async () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', name: 'MANAGER', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2', 'v3'] },
     })
     const res = await POST(postRequest({ targetVenueId: 'v2' }), params)
     expect(res.status).toBe(403)
-    expect((await res.json()).error).toBe('ONLY AN ADMIN CAN TRANSFER A ROOM')
+    expect((await res.json()).error).toBe('ONLY A SHARING MANAGER CAN TRANSFER A ROOM')
     expect(prisma.area.findFirst).not.toHaveBeenCalled()
     expect(prisma.$transaction).not.toHaveBeenCalled()
   })
@@ -245,6 +301,49 @@ describe('POST /api/admin/areas/[id]/transfer', () => {
     expect(res.status).toBe(403)
     expect((await res.json()).error).toBe('VENUE NOT AVAILABLE TO THIS SESSION')
     expect(prisma.venue.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('403s a source room venue outside the session venues', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', name: 'ADMIN', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    prisma.area.findFirst.mockImplementation(async (args: { where: Record<string, unknown> }) => {
+      if ('ivvySpaceId' in args.where) return null
+      return { ...ROOM, venueId: 'v2' }
+    })
+    const res = await POST(postRequest({ targetVenueId: 'v1' }), params)
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('VENUE NOT AVAILABLE TO THIS SESSION')
+    expect(prisma.venue.findFirst).not.toHaveBeenCalled()
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('requires the sharing key at both the source and target venues', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, venueId, key) => key === 'settings.sharing.manage' && venueId === 'v2',
+    )
+    const sourceDenied = await POST(postRequest({ targetVenueId: 'v2' }), params)
+    expect(sourceDenied.status).toBe(403)
+    expect((await sourceDenied.json()).error).toBe(
+      'ONLY A SHARING MANAGER CAN TRANSFER A ROOM',
+    )
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, venueId, key) => key === 'settings.sharing.manage' && venueId === 'v1',
+    )
+    const targetDenied = await POST(postRequest({ targetVenueId: 'v2' }), params)
+    expect(targetDenied.status).toBe(403)
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('allows a system manager holding settings.system.manage at both venues', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) => key === 'settings.system.manage',
+    )
+    const res = await POST(postRequest({ targetVenueId: 'v2' }), params)
+    expect(res.status).toBe(200)
+    expect(prisma.$transaction).toHaveBeenCalled()
   })
 
   it('422s an unknown or inactive target venue', async () => {

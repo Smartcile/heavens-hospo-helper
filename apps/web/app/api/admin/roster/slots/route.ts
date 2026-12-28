@@ -5,7 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { validateRosterSlot } from '@/lib/roster-slot'
 import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 
 // Reusable working slots (shift presets: role + time window + headcount).
 export async function GET(req: NextRequest) {
@@ -16,6 +16,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const { venueId } = scoped
 
   const [slots, positions] = await Promise.all([
@@ -57,6 +60,9 @@ export async function POST(req: NextRequest) {
 
   const scoped = requireScopedVenueId(session, req, requestedVenueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const { venueId } = scoped
 
   const errors = validateRosterSlot({ name, startTime, endTime, breakMinutes, headcount })

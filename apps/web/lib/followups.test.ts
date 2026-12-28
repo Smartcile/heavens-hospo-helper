@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
-  staff: { findMany: vi.fn() },
+  staff: { findUnique: vi.fn(), findMany: vi.fn() },
   taskGuide: { findMany: vi.fn() },
   guideCompletion: { findMany: vi.fn() },
   task: { findUnique: vi.fn(), findMany: vi.fn() },

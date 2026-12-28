@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
-import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { resolveScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { buildClerkRows } from '@/lib/swiftpos-staff'
 import {
   bulkLinkSuggested,
@@ -35,6 +35,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.staff.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   const [lookup, history, staff, ignored, clerkGroupMap] = await Promise.all([
@@ -123,7 +126,7 @@ export async function POST(req: NextRequest) {
   const venueId = scoped.venueId
   const { actorId, actorName } = actorOf(session)
   // Receiving-venue edits to shared staff are read-only unless ADMIN (#423).
-  const allowSharedStaff = session.user.role === 'ADMIN'
+  const allowSharedStaff = !isVenueLocked(session)
 
   if (action === 'REFRESH') {
     const result = await runVenueStaffSync(venueId, {

@@ -7,7 +7,7 @@ import { resolveStepLinks } from '@/lib/guide-links.server'
 import { loadMenuItemIndex } from '@/lib/reference-table.server'
 import type { ReferenceColumn } from '@/lib/reference-table'
 import { prisma } from '@hospo-ops/db'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { isSupplierInfo } from '@/lib/guide-types'
 import {
   cleanAudiences,
@@ -27,6 +27,7 @@ import {
   tableRowsWrite,
   type GuideStepInput,
 } from '@/lib/guides.server'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -50,6 +51,12 @@ export async function GET(_req: NextRequest, { params }: Params) {
   })
   if (!guide || guide.deletedAt) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  }
+  if (!sessionCanAccessVenue(session, guide.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, guide.venueId, 'training.playbook.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   // One batched resolve for the whole guide rather than per step.
@@ -88,7 +95,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (!existing || existing.deletedAt) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
-  if (session.user.role === 'MANAGER' && existing.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, existing.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'training.playbook.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -237,7 +247,10 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   if (!existing || existing.deletedAt) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
-  if (session.user.role === 'MANAGER' && existing.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, existing.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'training.playbook.delete'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { salesDateRangeError } from '@/lib/swiftpos'
 import { parseLocationValues, parseTerminalValues } from '@/lib/swiftpos-multi'
@@ -49,6 +49,9 @@ export async function GET(req: NextRequest) {
   // bound to the active venue cookie, an ADMIN must name an accessible venue.
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'ops.inventory.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   const venue = await prisma.venue.findUnique({

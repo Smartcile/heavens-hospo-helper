@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveClockPosition } from '@/lib/clock-position.server'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { shiftDay } from '@/lib/date-nav'
@@ -46,6 +46,9 @@ export async function GET(req: NextRequest) {
       { error: scoped.error === 'VENUE_REQUIRED' ? 'VENUE IS REQUIRED' : 'Forbidden' },
       { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 },
     )
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.clocks.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   const venueId = scoped.venueId
   const from = url.searchParams.get('from')
@@ -155,6 +158,9 @@ export async function POST(req: Request) {
       { error: scoped.error === 'VENUE_REQUIRED' ? 'VENUE IS REQUIRED' : 'Forbidden' },
       { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 },
     )
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.clocks.manual'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   const venueId = scoped.venueId
 

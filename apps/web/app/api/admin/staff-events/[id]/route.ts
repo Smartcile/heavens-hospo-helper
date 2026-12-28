@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { cleanNoticeAudiences } from '@/lib/notice-audience'
 import { operationalStaffWhere } from '@/lib/staff-profile'
 import { attendanceFor, buildStaffEventFields } from '@/lib/staff-events'
@@ -11,13 +11,14 @@ import {
   syncStaffEventNotice,
   type StaffEventWithAudiences,
 } from '@/lib/staff-events.server'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
 }
 
-function managerBlocked(session: { user: { role: string; venueId: string } }, venueId: string): boolean {
-  return session.user.role === 'MANAGER' && venueId !== session.user.venueId
+function managerBlocked(session: { user: { venueId: string } }, venueId: string): boolean {
+  return !sessionCanAccessVenue(session, venueId)
 }
 
 export async function GET(req: NextRequest, { params }: Params) {
@@ -54,6 +55,9 @@ export async function GET(req: NextRequest, { params }: Params) {
     },
   })
   if (!event) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })
+  if (event.venueId && !(await staffHasPermission(session.user.id, event.venueId, 'notices.notices.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (managerBlocked(session, event.venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   return NextResponse.json({
@@ -102,6 +106,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
     include: { audiences: { select: { kind: true, targetId: true } } },
   })
   if (!existing) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })
+  if (existing.venueId && !(await staffHasPermission(session.user.id, existing.venueId, 'notices.notices.post'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (managerBlocked(session, existing.venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const body = await req.json().catch(() => null) as Record<string, unknown> | null
@@ -158,6 +165,9 @@ export async function DELETE(req: NextRequest, { params }: Params) {
 
   const existing = await prisma.staffEvent.findFirst({ where: { id: params.id, deletedAt: null }, select: { id: true, venueId: true } })
   if (!existing) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })
+  if (existing.venueId && !(await staffHasPermission(session.user.id, existing.venueId, 'notices.notices.delete'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (managerBlocked(session, existing.venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const now = new Date()

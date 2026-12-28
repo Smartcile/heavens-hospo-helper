@@ -10,8 +10,10 @@ const { getServerSession, scanRoomClashes, listRoomClashes } = vi.hoisted(() => 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/room-clashes.server', () => ({ scanRoomClashes, listRoomClashes }))
+vi.mock('@/lib/permissions', () => ({ staffHasPermission: vi.fn(async () => true) }))
 
 import { POST } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const WIDGET = { count: 1, unacknowledged: 0, truncated: false, items: [] }
 
@@ -23,6 +25,7 @@ function request(query = ''): NextRequest {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue({
     user: { id: 'u1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
   })
@@ -53,10 +56,21 @@ describe('POST /api/admin/room-clashes/scan', () => {
     expect((await POST(request('?venueId=v9'))).status).toBe(403)
     expect(scanRoomClashes).not.toHaveBeenCalled()
 
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v2')
     const ok = await POST(request('?venueId=v2'))
     expect(ok.status).toBe(200)
     expect(scanRoomClashes).toHaveBeenCalledWith('v2', {
       reliableKinds: ['SESSION', 'BLOCKOUT'],
     })
+  })
+
+  it('refuses a venue where the caller lacks both bookings and events view', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    vi.mocked(staffHasPermission).mockResolvedValue(false)
+    const res = await POST(request('?venueId=v2'))
+    expect(res.status).toBe(403)
+    expect(scanRoomClashes).not.toHaveBeenCalled()
   })
 })

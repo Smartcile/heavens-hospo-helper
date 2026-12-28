@@ -1,7 +1,6 @@
-// Worker-side task/checklist authoring. Mirrors `worker-guide-access.ts`: an
-// unrestricted ADMIN/MANAGER always passes; a restricted manager (including a
-// custom access role) and floor STAFF need the matching `execution.tasks.*`
-// grants set on the Staff page (ACCESS → DAILY TASKS).
+// Worker-side task/checklist authoring (#631). Profile-only: the assigned
+// Worker Profile's `worker.tasks.author` key grants full authoring; view alone
+// is read-only.
 //
 // Pure on purpose — the worker task list is a client component and must not
 // drag the pg driver into the browser bundle. The DB half is
@@ -38,37 +37,8 @@ export const FULL_WORKER_TASK_ACCESS: WorkerTaskAccess = {
   canAuthor: true,
 }
 
-/**
- * Resolve a worker's authoring flags from their role + grants.
- *
- * List create accepts CREATE **or** EDIT: the admin API has always guarded
- * checklist creation with `execution.tasks.edit`, and product approved the OR
- * so an editor can build a list without also being a task creator.
- */
-export function resolveWorkerTaskAccess(
-  role: string | null | undefined,
-  grants: readonly string[],
-  restricted = false,
-): WorkerTaskAccess {
-  if (role === 'ADMIN') return { ...FULL_WORKER_TASK_ACCESS }
-  if (role === 'MANAGER' && !restricted) return { ...FULL_WORKER_TASK_ACCESS }
-
-  const set = new Set(grants)
-  const canCreateTask = set.has('execution.tasks.create')
-  const canEditTask = set.has('execution.tasks.edit')
-  const canDeleteTask = set.has('execution.tasks.delete')
-  const canEditList = canEditTask
-  const canCreateList = canCreateTask || canEditTask
-  const canDeleteList = canDeleteTask
-
-  return {
-    canCreateTask,
-    canEditTask,
-    canDeleteTask,
-    canCreateList,
-    canEditList,
-    canDeleteList,
-    canAuthor:
-      canCreateTask || canEditTask || canDeleteTask || canCreateList || canEditList || canDeleteList,
-  }
+/** Resolve a worker's authoring flags from the assigned profile's keys. */
+export function resolveWorkerTaskAccess(allowedKeys: readonly string[]): WorkerTaskAccess {
+  if (!allowedKeys.includes('worker.tasks.author')) return { ...EMPTY_WORKER_TASK_ACCESS }
+  return { ...FULL_WORKER_TASK_ACCESS }
 }

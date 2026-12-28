@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { cleanNoticeAudiences } from '@/lib/notice-audience'
 import { normaliseOutcomes } from '@/lib/task-outcomes'
 import { parseTaskGroups } from '@/lib/task-groups'
@@ -13,6 +13,7 @@ import {
   syncChecklistEvents,
   validateChecklistEventIds,
 } from '@/lib/checklist-events.server'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -61,7 +62,10 @@ export async function GET(req: NextRequest, { params }: Params) {
     },
   })
   if (!c) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && c.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, c.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, c.venueId, 'execution.tasks.view'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -95,7 +99,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   const existing = await prisma.checklist.findUnique({ where: { id: params.id }, select: { venueId: true } })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && existing.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, existing.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'execution.tasks.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -162,7 +169,10 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
 
   const existing = await prisma.checklist.findUnique({ where: { id: params.id }, select: { venueId: true } })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && existing.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, existing.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'execution.tasks.delete'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

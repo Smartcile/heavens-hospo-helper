@@ -10,7 +10,7 @@ const { prisma } = vi.hoisted(() => ({
       update: vi.fn(),
       updateMany: vi.fn(),
     },
-    staff: { findFirst: vi.fn(), findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
     venue: { findMany: vi.fn() },
     guide: { findFirst: vi.fn(), findMany: vi.fn() },
     guideAssignment: { upsert: vi.fn() },

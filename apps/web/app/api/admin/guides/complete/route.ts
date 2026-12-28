@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { reconcileSectionWork } from '@/lib/section-work.server'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -22,7 +23,10 @@ export async function POST(req: NextRequest) {
     select: { venueId: true },
   })
   if (!staff) return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && staff.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, staff.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, staff.venueId, 'training.playbook.signoff'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -63,7 +67,10 @@ export async function DELETE(req: NextRequest) {
     select: { venueId: true },
   })
   if (!staff) return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && staff.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, staff.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, staff.venueId, 'training.playbook.signoff'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

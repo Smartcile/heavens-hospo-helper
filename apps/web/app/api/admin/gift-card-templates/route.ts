@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { discoverPdfFields, proposeFieldMapping } from '@/lib/gift-card-template'
 import { writeFile, mkdir } from 'fs/promises'
 import { existsSync, readFileSync } from 'fs'
@@ -24,6 +24,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const templates = await prisma.giftCardTemplate.findMany({
     where: { venueId: scoped.venueId, deletedAt: null },
@@ -58,6 +61,9 @@ export async function POST(req: NextRequest) {
   const name = String(form.get('name') || '').trim()
   const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.issue'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   if (!file || file.size === 0) return NextResponse.json({ error: 'No file provided' }, { status: 400 })
   if (file.size > MAX_UPLOAD_BYTES) return NextResponse.json({ error: 'PDF must be under 25MB' }, { status: 400 })

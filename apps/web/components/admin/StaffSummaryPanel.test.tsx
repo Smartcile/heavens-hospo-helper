@@ -20,7 +20,6 @@ function makeSummary(over: Partial<StaffSummaryDraft> = {}): StaffSummary {
       firstName: 'JANE',
       lastName: 'SMITH',
       name: 'JANE SMITH',
-      role: 'MANAGER',
       workProfile: 'OPERATIONAL',
       isActive: true,
       venueId: 'v1',
@@ -29,9 +28,7 @@ function makeSummary(over: Partial<StaffSummaryDraft> = {}): StaffSummary {
       positions: [{ id: 'p1', name: 'DUTY MANAGER', colour: '#0F0' }],
     },
     permissions: summaryBoxPermissions({
-      viewerRole: 'ADMIN',
-      viewerRestricted: false,
-      viewerGrants: [],
+      viewerGrants: ["team.staff.view","training.playbook.view","team.roster.view","team.availability.view","performance.reports.view","team.staffbreaches.view","team.licences.view","settings.integrations.manage"],
       staffParkingEnabled: true,
     }),
     training: {
@@ -100,10 +97,8 @@ function makeSummary(over: Partial<StaffSummaryDraft> = {}): StaffSummary {
       ],
     },
     access: summariseStaffAccess({
-      role: 'MANAGER',
       workProfile: 'OPERATIONAL',
-      staffRestricted: true,
-      viewerRole: 'ADMIN',
+      canEdit: true,
       venues: [
         {
           venueId: 'v1',
@@ -111,10 +106,8 @@ function makeSummary(over: Partial<StaffSummaryDraft> = {}): StaffSummary {
           isHome: true,
           operationalShare: false,
           adminAccessLink: true,
-          manualGrants: ['team.staff.view'],
           customRole: { id: 'r1', name: 'ROSTER ONLY', permissionKeys: ['team.roster.view'] },
           workerProfile: { id: 'wp1', name: 'FLOOR ESSENTIALS', permissionKeys: ['worker.tasks.view'] },
-          anyRoleAssigned: true,
         },
       ],
     }),
@@ -187,10 +180,8 @@ describe('StaffSummaryPanel', () => {
     // A non-ADMIN viewer gets the same information read-only (no edit button).
     const managerSummary = makeSummary({
       access: summariseStaffAccess({
-        role: 'MANAGER',
         workProfile: 'OPERATIONAL',
-        staffRestricted: false,
-        viewerRole: 'MANAGER',
+        canEdit: false,
         venues: [
           {
             venueId: 'v1',
@@ -198,10 +189,8 @@ describe('StaffSummaryPanel', () => {
             isHome: true,
             operationalShare: false,
             adminAccessLink: true,
-            manualGrants: [],
             customRole: null,
             workerProfile: null,
-            anyRoleAssigned: false,
           },
         ],
       }),
@@ -216,8 +205,6 @@ describe('StaffSummaryPanel', () => {
   it('renders denied boxes as NO ACCESS (never hidden) with no tap target', () => {
     const summary = makeSummary({
       permissions: summaryBoxPermissions({
-        viewerRole: 'MANAGER',
-        viewerRestricted: true,
         viewerGrants: ['team.roster.view'],
         staffParkingEnabled: true,
       }),

@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { hashApiKey } from '@/lib/public-api'
 import { generateShareToken, logEventEvent } from '@/lib/events.server'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 
 type Params = { params: { id: string } }
 
@@ -25,11 +26,14 @@ export async function POST(req: NextRequest, { params }: Params) {
     where: {
       id: params.id,
       deletedAt: null,
-      ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+      venueId: { in: getAccessibleVenueIds(session) },
     },
-    select: { id: true },
+    select: { id: true, venueId: true },
   })
   if (!event) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, event.venueId, 'events.events.share'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   let expiresAt: Date | null = null
@@ -71,11 +75,14 @@ export async function DELETE(req: NextRequest, { params }: Params) {
     where: {
       id: params.id,
       deletedAt: null,
-      ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+      venueId: { in: getAccessibleVenueIds(session) },
     },
-    select: { id: true },
+    select: { id: true, venueId: true },
   })
   if (!event) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, event.venueId, 'events.events.share'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   await prisma.event.update({
     where: { id: params.id },

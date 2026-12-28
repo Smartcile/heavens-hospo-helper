@@ -1,3 +1,4 @@
+import { mockFullStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { existsSync } from 'fs'
@@ -29,10 +30,10 @@ const getUrl = 'http://localhost/api/admin/availability/series?staffId=st1&serie
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue({
-    user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] },
+    user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v3'] },
   })
   db.staff.findFirst.mockResolvedValue({ id: 'st1' })
-  db.staff.findUnique.mockResolvedValue({ restricted: false })
+  db.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   db.staffAvailability.findMany.mockResolvedValue([])
 })
 

@@ -1,3 +1,4 @@
+import { mockFullStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -15,8 +16,15 @@ const { db, getServerSession, guardAccess, getManagerVenueId, unlockAvailability
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
-vi.mock('@/lib/venue-scope', () => ({ getManagerVenueId }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
+vi.mock('@/lib/venue-scope', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/venue-scope')>()
+  return { ...actual,
+  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, getManagerVenueId  }
+})
 vi.mock('@hospo-ops/db', () => ({ prisma: db }))
 vi.mock('@/lib/availability.server', () => ({ unlockAvailabilityDays }))
 
@@ -41,7 +49,7 @@ beforeEach(() => {
     { id: 'r2', staffId: 'st1' },
   ])
   db.staff.findFirst.mockResolvedValue({ id: 'st1' })
-  db.staff.findUnique.mockResolvedValue({ restricted: false })
+  db.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   db.staffPermission.findUnique.mockResolvedValue(null)
   unlockAvailabilityDays.mockResolvedValue({ unlocked: ['2026-12-10', '2026-12-17'], count: 2 })
 })
@@ -95,14 +103,17 @@ describe('POST /api/admin/availability/locks/unlock', () => {
     expect(json).toMatchObject({ success: true, count: 2 })
   })
 
-  it('locks a MANAGER to their own venue', async () => {
+  it('rejects a single-venue MANAGER naming another venue, and locks an unscoped request to their own venue', async () => {
     getManagerVenueId.mockReturnValue('v1')
     getServerSession.mockResolvedValueOnce({
       user: { id: 'mu1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
 
-    await POST(req({ ids: ['r1'], venueId: 'v2' }))
+    const blocked = await POST(req({ ids: ['r1'], venueId: 'v2' }))
+    expect(blocked.status).toBe(403)
+    expect(db.staffAvailability.findMany).not.toHaveBeenCalled()
 
+    await POST(req({ ids: ['r1'] }))
     expect(db.staffAvailability.findMany.mock.calls[0][0].where.venueId).toBe('v1')
   })
 

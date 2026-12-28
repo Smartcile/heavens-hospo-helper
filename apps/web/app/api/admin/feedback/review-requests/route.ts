@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { resolveFeedbackReadVenueIds } from '@/lib/feedback.server'
@@ -64,6 +64,16 @@ export async function GET(req: NextRequest) {
 
   const scope = resolveFeedbackReadVenueIds(session, req)
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'feedback.requests.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
 
   const { searchParams } = new URL(req.url)
   const statusRaw = (searchParams.get('status') ?? '').trim().toUpperCase()
@@ -163,6 +173,9 @@ export async function POST(req: NextRequest) {
   )
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   const venueId = scoped.venueId
+  if (!(await staffHasPermission(session.user.id, venueId, 'feedback.requests.manage'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const settings = await loadReviewRequestVenueSettings(venueId)
   if (!settings) return NextResponse.json({ error: 'VENUE NOT FOUND' }, { status: 404 })
@@ -666,12 +679,22 @@ export async function POST(req: NextRequest) {
   if (voucherMode === 'EXISTING') {
     const voucherDenied = await guardAccess(session, req, 'performance.giftcards.view')
     if (voucherDenied) return voucherDenied
+    if (
+      !(await staffHasPermission(session.user.id, venueId, 'performance.giftcards.view'))
+    ) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
     const loaded = await loadVoucherForReviewRequest(venueId, voucherInput.giftCardId)
     if (!loaded.ok) return NextResponse.json({ error: loaded.error }, { status: loaded.status })
     linkedVoucher = loaded.card
   } else if (voucherMode === 'ISSUE_NEW') {
     const issueDenied = await guardAccess(session, req, 'performance.giftcards.issue')
     if (issueDenied) return issueDenied
+    if (
+      !(await staffHasPermission(session.user.id, venueId, 'performance.giftcards.issue'))
+    ) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
     if (voucherInput.confirmIssue !== true) {
       return NextResponse.json(
         { error: 'EXPLICIT CONFIRMATION IS REQUIRED TO ISSUE A NEW VOUCHER' },

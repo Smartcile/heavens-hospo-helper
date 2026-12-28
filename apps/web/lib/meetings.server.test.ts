@@ -1,5 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+function accessForTier(tier: 'ADMIN' | 'MANAGER' | 'STAFF') {
+  if (tier === 'STAFF') return []
+  return [
+    {
+      deletedAt: null,
+      role: {
+        deletedAt: null,
+        isActive: true,
+        permissions: [
+          { permissionKey: tier === 'ADMIN' ? 'settings.system.manage' : 'team.roster.view' },
+        ],
+      },
+    },
+  ]
+}
+
 const { db, capture } = vi.hoisted(() => ({
   db: {
     managerMeeting: {
@@ -19,7 +35,7 @@ const { db, capture } = vi.hoisted(() => ({
     meetingAttendee: { create: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() },
     meetingTemplate: { count: vi.fn(), findFirst: vi.fn() },
     meetingAction: { updateMany: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     $transaction: vi.fn(),
   },
   capture: vi.fn(),
@@ -81,21 +97,21 @@ beforeEach(() => {
   db.staff.findMany.mockResolvedValue([
     {
       id: 'admin',
-      role: 'ADMIN',
+      accessRoles: accessForTier('ADMIN'),
       departmentId: 'dept-1',
       sections: [{ sectionId: 'sec-1' }],
       positions: [{ positionId: 'pos-1' }],
     },
     {
       id: 'manager',
-      role: 'MANAGER',
+      accessRoles: accessForTier('MANAGER'),
       departmentId: 'dept-1',
       sections: [],
       positions: [],
     },
     {
       id: 'floor',
-      role: 'STAFF',
+      accessRoles: accessForTier('STAFF'),
       departmentId: 'dept-2',
       sections: [{ sectionId: 'sec-2' }],
       positions: [],
@@ -287,8 +303,8 @@ describe('createMeeting', () => {
 
   it('honours an empty template instead of falling back to default blocks', async () => {
     db.staff.findMany.mockResolvedValue([
-      { id: 'admin', role: 'ADMIN', departmentId: null, sections: [], positions: [] },
-      { id: 'manager', role: 'MANAGER', departmentId: null, sections: [], positions: [] },
+      { id: 'admin', accessRoles: accessForTier('ADMIN'), departmentId: null, sections: [], positions: [] },
+      { id: 'manager', accessRoles: accessForTier('MANAGER'), departmentId: null, sections: [], positions: [] },
     ])
     db.meetingTemplate.findFirst.mockResolvedValue({
       blocks: [],
@@ -539,8 +555,8 @@ describe('updateMeeting', () => {
       attendees: [{ staffId: 'manager' }],
     })
     const active = [
-      { id: 'admin', role: 'ADMIN', departmentId: null, sections: [], positions: [] },
-      { id: 'manager', role: 'MANAGER', departmentId: null, sections: [], positions: [] },
+      { id: 'admin', accessRoles: accessForTier('ADMIN'), departmentId: null, sections: [], positions: [] },
+      { id: 'manager', accessRoles: accessForTier('MANAGER'), departmentId: null, sections: [], positions: [] },
     ]
     db.staff.findMany.mockImplementation(async (args: { where?: { id?: unknown } }) => {
       if (args?.where?.id) return [{ firstName: 'GONE', lastName: 'PERSON' }]

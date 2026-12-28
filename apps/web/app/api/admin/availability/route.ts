@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { getManagerVenueId } from '@/lib/venue-scope'
-import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
 import { parseAvailabilityCutoff, requestTargetDates, resolveAvailabilityPresets, venueNow } from '@/lib/availability'
@@ -20,15 +20,9 @@ import { isOperationalWorkProfile, operationalStaffWhere } from '@/lib/staff-pro
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/
 
 type SessionLike = {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
-function resolveVenueId(session: SessionLike, req: NextRequest): string | null {
-  return getManagerVenueId(session, req)
-    ?? new URL(req.url).searchParams.get('venueId')
-    ?? session.user.venueId
-    ?? null
-}
 
 // The admin availability page payload: venue staff, the range's entries +
 // series, every pending row awaiting confirmation, and pending edit requests.
@@ -39,8 +33,12 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const url = req.nextUrl
-  const venueId = resolveVenueId(session, req)
-  if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  const scoped = resolveScopedVenueId(session, req, url.searchParams.get('venueId'))
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.availability.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const venueId = scoped.venueId
   const startKey = url.searchParams.get('start') || formatDateKey(new Date())
   const endKey = url.searchParams.get('end') || startKey
   const start = new Date(`${startKey}T00:00:00Z`)
@@ -185,8 +183,12 @@ export async function POST(req: NextRequest) {
     unlockOnly?: boolean
   } | null
 
-  const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
-  if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  const scopedVenue = requireScopedVenueId(session, req, typeof body?.venueId === 'string' ? body.venueId : null)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: scopedVenue.error === 'VENUE_REQUIRED' ? 400 : 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'team.availability.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const venueId = scopedVenue.venueId
   if (!body?.staffId) return NextResponse.json({ error: 'staffId is required' }, { status: 400 })
   if (!body.date || !DATE_KEY.test(body.date)) return NextResponse.json({ error: 'PICK A DAY' }, { status: 400 })
 

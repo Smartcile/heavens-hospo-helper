@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import {
   shapeWorkerProfile,
@@ -46,6 +46,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
   const scoped = resolveScopedVenueId(session, req, profile.venueId)
   if ('error' in scoped || scoped.venueId !== profile.venueId) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.staff.access'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -116,6 +119,9 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
 
   const scoped = resolveScopedVenueId(session, req, profile.venueId)
   if ('error' in scoped || scoped.venueId !== profile.venueId) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.staff.access'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

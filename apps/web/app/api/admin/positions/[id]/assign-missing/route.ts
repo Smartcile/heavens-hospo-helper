@@ -2,10 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requiredGuideIds } from '@/lib/position-requirements'
 import { loadPositionRequirements, sectionGuidesFor } from '@/lib/position-requirements.server'
 import { operationalStaffWhere } from '@/lib/staff-profile'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -24,7 +25,10 @@ export async function POST(_req: NextRequest, { params }: Params) {
     select: { venueId: true, deletedAt: true },
   })
   if (!position || position.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && position.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, position.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, position.venueId, 'training.playbook.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

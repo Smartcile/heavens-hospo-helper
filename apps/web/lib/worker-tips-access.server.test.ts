@@ -1,61 +1,64 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkerSession } from '@hospo-ops/types'
 
-const { effectiveGrants, resolveWorkerAccessForSession } = vi.hoisted(() => ({
-  effectiveGrants: vi.fn(),
+const { resolveWorkerAccessForSession } = vi.hoisted(() => ({
   resolveWorkerAccessForSession: vi.fn(),
 }))
-vi.mock('@/lib/permissions', () => ({ effectiveGrants }))
 vi.mock('@/lib/worker-access.server', () => ({ resolveWorkerAccessForSession }))
 
 import { workerTipsAccess } from './worker-tips-access.server'
 
-function session(role: WorkerSession['role']): WorkerSession {
+function session(): WorkerSession {
   return {
     staffId: 's1',
     venueId: 'v1',
     departmentId: null,
     firstName: 'SAM',
-    role,
     expiresAt: 0,
   }
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
-  effectiveGrants.mockResolvedValue({ restricted: false, grants: [] })
   resolveWorkerAccessForSession.mockResolvedValue({
     allowedKeys: ['worker.tips.view', 'worker.tips.approve', 'worker.tips.issue'],
-    profileName: null,
-    isDefault: true,
+    profileName: 'TIPS',
+    isDefault: false,
     isAdminOverride: false,
   })
 })
 
 describe('workerTipsAccess', () => {
-  it('lets an unrestricted manager see and act on tips', async () => {
-    expect(await workerTipsAccess(session('MANAGER'))).toEqual({
+  it('resolves capabilities from the assigned profile keys', async () => {
+    expect(await workerTipsAccess(session())).toEqual({
       allowed: true,
       canApprove: true,
       canIssue: true,
     })
   })
 
-  it('honours role-derived effective grants for a custom-role manager (#451)', async () => {
-    effectiveGrants.mockResolvedValue({
-      restricted: true,
-      grants: ['calendar.calendar.view', 'performance.tips.view'],
+  it('honours a view-only or partial profile', async () => {
+    resolveWorkerAccessForSession.mockResolvedValue({
+      allowedKeys: ['worker.tips.view', 'worker.tips.approve'],
+      profileName: 'TIPS + APPROVE',
+      isDefault: false,
+      isAdminOverride: false,
     })
-    expect(await workerTipsAccess(session('MANAGER'))).toEqual({
+    expect(await workerTipsAccess(session())).toEqual({
       allowed: true,
-      canApprove: false,
+      canApprove: true,
       canIssue: false,
     })
-    expect(effectiveGrants).toHaveBeenCalledWith('s1', 'v1')
   })
 
-  it('denies floor staff and signed-out sessions', async () => {
-    expect(await workerTipsAccess(session('STAFF'))).toEqual({
+  it('denies with no profile keys and no session', async () => {
+    resolveWorkerAccessForSession.mockResolvedValue({
+      allowedKeys: [],
+      profileName: null,
+      isDefault: false,
+      isAdminOverride: false,
+    })
+    expect(await workerTipsAccess(session())).toEqual({
       allowed: false,
       canApprove: false,
       canIssue: false,
@@ -63,24 +66,6 @@ describe('workerTipsAccess', () => {
     expect(await workerTipsAccess(null)).toEqual({
       allowed: false,
       canApprove: false,
-      canIssue: false,
-    })
-  })
-
-  it('intersects the restricted manager capabilities with the worker profile (#450)', async () => {
-    effectiveGrants.mockResolvedValue({
-      restricted: true,
-      grants: ['performance.tips.view', 'performance.tips.approve', 'performance.tips.issue'],
-    })
-    resolveWorkerAccessForSession.mockResolvedValue({
-      allowedKeys: ['worker.tips.view', 'worker.tips.approve'],
-      profileName: 'TIPS + APPROVE',
-      isDefault: false,
-      isAdminOverride: false,
-    })
-    expect(await workerTipsAccess(session('MANAGER'))).toEqual({
-      allowed: true,
-      canApprove: true,
       canIssue: false,
     })
   })

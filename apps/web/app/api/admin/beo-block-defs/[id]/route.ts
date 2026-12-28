@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { buildCustomDefData } from '@/lib/beo-block-defs.server'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 
 /**
  * GET    /api/admin/beo-block-defs/[id] — one custom def.
@@ -14,12 +15,12 @@ import { buildCustomDefData } from '@/lib/beo-block-defs.server'
  * controls how they render, so deleting a def leaves existing events readable
  * (their type falls back to the raw key).
  */
-async function scopedDef(session: { user: { role: string; venueId: string } }, id: string) {
+async function scopedDef(session: { user: { venueId: string; availableVenueIds?: string[] } }, id: string) {
   return prisma.beoBlockDef.findFirst({
     where: {
       id,
       deletedAt: null,
-      ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+      venueId: { in: getAccessibleVenueIds(session) },
     },
   })
 }
@@ -32,6 +33,9 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 
   const def = await scopedDef(session, params.id)
   if (!def) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, def.venueId, 'events.blocks'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   return NextResponse.json(def)
 }
 
@@ -43,6 +47,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
   const existing = await scopedDef(session, params.id)
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'events.blocks'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   const { data, error } = buildCustomDefData(body, { requireKey: false })
@@ -63,6 +70,9 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
 
   const existing = await scopedDef(session, params.id)
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'events.blocks'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   await prisma.beoBlockDef.update({
     where: { id: params.id },

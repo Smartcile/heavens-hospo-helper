@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { loadBackupSettings, defaultBackupTimezone, type BackupPrismaClient, type BackupSettingsRow } from '@/lib/backup.server'
 import { parseBackupTime } from '@/lib/backup-schedule'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 // Scheduled backups are install-wide (the database is shared by every venue),
 // so they are ADMIN-only exactly like the backup download itself.
@@ -34,9 +35,8 @@ function normaliseTime(value: string): string {
 
 export async function GET() {
   const session = await getServerSession(authOptions)
-  if (!session || session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
+  const denied = await guardGlobalAccess(session, 'settings.backups.manage')
+  if (denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const settings = await loadBackupSettings(prisma as unknown as BackupPrismaClient)
   return NextResponse.json({
@@ -47,9 +47,8 @@ export async function GET() {
 
 export async function PUT(req: NextRequest) {
   const session = await getServerSession(authOptions)
-  if (!session || session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
+  const denied = await guardGlobalAccess(session, 'settings.backups.manage')
+  if (denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const body = await req.json().catch(() => null)
   if (!body || typeof body !== 'object' || Array.isArray(body)) {

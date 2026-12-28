@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 
 export async function POST(_req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -14,6 +14,9 @@ export async function POST(_req: NextRequest, { params }: { params: { id: string
     where: { id: params.id, deletedAt: { not: null } },
   })
   if (!item) return NextResponse.json({ error: 'Not found or not deleted' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, item.venueId, 'ops.inventory.restore'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   await prisma.inventoryItem.update({
     where: { id: params.id },

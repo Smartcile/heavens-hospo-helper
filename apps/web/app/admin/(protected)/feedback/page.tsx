@@ -7,6 +7,7 @@ import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { canAccessAtVenue } from '@/lib/permissions'
 import { getTodayDate } from '@/lib/utils'
 import { FeedbackClient } from '@/components/admin/FeedbackClient'
+import { uiAccessRole } from '@/lib/access-tier.server'
 
 export const dynamic = 'force-dynamic'
 
@@ -54,7 +55,7 @@ export default async function FeedbackPage({
         venueId={pageVenueId}
         venues={venueRows.map((venue) => ({ id: venue.id, name: venue.name }))}
         today={today}
-        role={session.user.role}
+        role={uiAccessRole(session)}
         initialTab={initialTab}
         initialCanViewRequests={canViewRequests}
         initialCanManageRequests={canManageRequests}

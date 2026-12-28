@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { isVenueLocked, requireScopedVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 export async function GET(req: NextRequest) {
@@ -12,10 +12,16 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'ops.inventory.view')
   if (denied) return denied
 
-  const venueId = session.user.role === 'MANAGER'
+  const venueId = isVenueLocked(session)
     ? session.user.venueId
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
 
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.inventory.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const refs = await prisma.ingredientReference.findMany({
     where: {
       deletedAt: null,
@@ -37,6 +43,9 @@ export async function POST(req: NextRequest) {
 
   const scoped = requireScopedVenueId(session, req, typeof bodyVenueId === 'string' ? bodyVenueId : null)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'ops.inventory.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
   const upper = name.toUpperCase().trim()
 
@@ -73,7 +82,10 @@ export async function DELETE(req: NextRequest) {
   })
   if (!ref) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (ref.isBuiltIn) return NextResponse.json({ error: 'Built-in references cannot be deleted' }, { status: 403 })
-  if (session.user.role === 'MANAGER' && ref.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, ref.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (ref.venueId && !(await staffHasPermission(session.user.id, ref.venueId, 'ops.inventory.delete'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

@@ -3,9 +3,10 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { monthDays, formatDateKey } from '@/lib/calendar'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { summariseBudgetEvents } from '@/lib/budget-events'
+import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 function flattenAllocations(period: {
   categories: { id: string; name: string; allocations: { budgetDayId: string; amount: number; note: string | null; day: { date: Date } }[] }[]
@@ -44,7 +45,18 @@ export async function GET(req: NextRequest) {
   const month = Number(searchParams.get('month') ?? now.getUTCMonth() + 1)
   const venueId = searchParams.get('venueId')
   const listMonths = searchParams.get('listMonths') === '1'
-  const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId || undefined
+  let venueScope: string | undefined
+  if (isVenueLocked(session)) {
+    venueScope = session.user.venueId
+  } else if (venueId) {
+    if (!sessionCanAccessVenue(session, venueId)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    if (!(await staffHasPermission(session.user.id, venueId, 'performance.budget.view'))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    venueScope = venueId
+  }
 
   if (!venueScope) {
     return listMonths ? NextResponse.json({ months: [] }) : NextResponse.json({ period: null })
@@ -156,9 +168,15 @@ export async function POST(req: NextRequest) {
     month: number
     totalBudget: number
   }
-  const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId
+  const venueScope = isVenueLocked(session) ? session.user.venueId : venueId
   if (!venueScope || !year || !month) {
     return NextResponse.json({ error: 'venue, year and month are required' }, { status: 400 })
+  }
+  if (!sessionCanAccessVenue(session, venueScope)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueScope, 'performance.budget.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   const period = await prisma.budgetPeriod.upsert({

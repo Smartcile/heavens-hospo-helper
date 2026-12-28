@@ -1,6 +1,6 @@
 import { WorkerBreachesClient } from '@/components/worker/WorkerBreachesClient'
 import { getWorkerSession } from '@/lib/worker-session'
-import { workerPageAllowed } from '@/lib/worker-access.server'
+import { workerStaffBreachAccess } from '@/lib/worker-staff-breach-access.server'
 import { WorkerAccessDenied } from '@/components/worker/WorkerAccessDenied'
 
 export default async function WorkerBreachesPage({
@@ -9,7 +9,8 @@ export default async function WorkerBreachesPage({
   searchParams: Record<string, string | string[] | undefined>
 }) {
   const session = await getWorkerSession()
-  if (!(await workerPageAllowed(session, 'worker.breaches.view'))) {
+  const access = await workerStaffBreachAccess(session)
+  if (!access.allowed) {
     return <WorkerAccessDenied title="STAFF BREACHES" />
   }
   const rawStaffId = searchParams?.staffId

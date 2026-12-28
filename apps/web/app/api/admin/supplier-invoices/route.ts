@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { invoiceTotals, lineTotals, resolvePurchasingVenue, round2, toFiniteNumber } from '@/lib/purchasing-api'
 
 interface RawLine {
@@ -24,6 +24,9 @@ export async function GET(req: NextRequest) {
 
   const venueId = resolvePurchasingVenue(session.user, req.nextUrl.searchParams.get('venueId'))
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.purchasing.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const status = req.nextUrl.searchParams.get('status')
   const from = req.nextUrl.searchParams.get('from')
@@ -71,6 +74,9 @@ export async function POST(req: NextRequest) {
 
   const venueId = resolvePurchasingVenue(session.user, body?.venueId)
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.purchasing.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const number = String(body?.number ?? '').trim()
   if (!number) return NextResponse.json({ error: 'number is required' }, { status: 400 })

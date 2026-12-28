@@ -4,7 +4,7 @@ import { NextRequest } from 'next/server'
 const { prisma, bcrypt, createWorkerSession, staffShareSourceVenueIds, staffVenueAccessWhere } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
   },
   bcrypt: { compare: vi.fn() },
   createWorkerSession: vi.fn(),
@@ -49,16 +49,16 @@ beforeEach(() => {
   createWorkerSession.mockResolvedValue('token')
 })
 
-describe('POST /api/worker/login (#421)', () => {
-  it('excludes ADMIN_ONLY profiles from the PIN lookup', async () => {
+describe('POST /api/worker/login (#421/#631)', () => {
+  it('allows a not-rostered ADMIN_ONLY profile with a PIN to log in (profile decides access)', async () => {
     const res = await POST(req({ venueId: 'v1', pin: '2222' }))
-    expect(res.status).toBe(401)
-    expect(prisma.staff.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ workProfile: 'OPERATIONAL' }),
-      }),
+    expect(res.status).toBe(200)
+    const call = prisma.staff.findMany.mock.calls[0][0] as { where: Record<string, unknown> }
+    expect(call.where.workProfile).toBeUndefined()
+    expect(createWorkerSession).toHaveBeenCalledWith(
+      expect.objectContaining({ staffId: 's2', venueId: 'v1' }),
+      15,
     )
-    expect(createWorkerSession).not.toHaveBeenCalled()
   })
 
   it('still logs in an operational staff member', async () => {

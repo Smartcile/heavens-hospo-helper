@@ -52,7 +52,7 @@ describe('roomSetupPayload', () => {
 describe('RoomSetupModal', () => {
   beforeEach(() => {
     globalThis.fetch = vi.fn(() =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve({ user: { role: 'STAFF' } }) }),
+      Promise.resolve({ ok: true, json: () => Promise.resolve({ user: { id: 'u1', role: 'STAFF', venueId: 'v1', availableVenueIds: ['v1'] } }) }),
     ) as unknown as typeof fetch
   })
   afterEach(() => { vi.restoreAllMocks() })

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import {
@@ -38,6 +38,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return json({ error: 'Forbidden' }, 403)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'training.playbook.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   try {
@@ -135,6 +138,9 @@ export async function POST(req: NextRequest) {
     const res = venueScopeErrorResponse(scoped.error)
     res.headers.set('Cache-Control', 'no-store')
     return res
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'training.playbook.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   const guideId = typeof body?.guideId === 'string' ? body.guideId.trim() : ''

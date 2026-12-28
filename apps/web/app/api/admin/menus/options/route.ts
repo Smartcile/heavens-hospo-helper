@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { isGiftCardCategorized } from '@/lib/gift-cards-woo'
 import { optionGroupInclude } from '@/lib/menu-lines.server'
 import { effectiveMenuPrice, venueSharesScope } from '@/lib/venue-sharing'
 import type { SharingVenueRow } from '@/lib/venue-sharing.server'
+import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 /**
  * Everything the menu builder can add to a menu, in one call: products
@@ -20,10 +21,16 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'ops.menus.view')
   if (denied) return denied
 
-  const venueId = session.user.role === 'MANAGER'
+  const venueId = isVenueLocked(session)
     ? session.user.venueId
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
 
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.menus.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const [local, shared, inventory] = await Promise.all([
     prisma.menuItem.findMany({
       where: { venueId, deletedAt: null },

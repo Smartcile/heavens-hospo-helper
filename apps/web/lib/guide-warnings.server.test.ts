@@ -6,7 +6,7 @@ const { prisma, tx } = vi.hoisted(() => {
     guideRetrainRequest: { create: vi.fn() },
   }
   const prisma = {
-    staff: { findFirst: vi.fn() },
+    staff: { findUnique: vi.fn(), findFirst: vi.fn() },
     guide: { findMany: vi.fn() },
     guideRetrainRequest: {
       findMany: vi.fn(),

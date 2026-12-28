@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { attachTargets, type StepLinkRow } from '@/lib/guide-links'
 import { buildTargetIndex } from '@/lib/guide-links.server'
 import { mergeStepImages } from '@/lib/guide-media'
@@ -20,6 +20,7 @@ import {
   type GuidePdfLink,
 } from '@/lib/guide-pdf'
 import { mergePdfBuffers } from '@/lib/gift-card-template'
+import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 // PDF export for a GROUP of guides — `?ids=a,b,c` (or every published guide
 // for the venue when ids is omitted). One merged PDF, each guide on its own
@@ -31,10 +32,16 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const venueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? session.user.venueId
       : new URL(req.url).searchParams.get('venueId')
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'training.playbook.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const ids = (new URL(req.url).searchParams.get('ids') ?? '')
     .split(',')

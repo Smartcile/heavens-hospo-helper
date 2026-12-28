@@ -11,8 +11,10 @@ vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/room-clashes.server', () => ({ acknowledgeRoomClash }))
+vi.mock('@/lib/permissions', () => ({ staffHasPermission: vi.fn(async () => true) }))
 
 import { POST } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const params = { params: { id: 'c1' } }
 
@@ -26,6 +28,7 @@ function request(body: unknown): NextRequest {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue({
     user: {
       id: 'u1',

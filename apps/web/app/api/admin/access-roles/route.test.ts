@@ -24,6 +24,16 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 
 import { GET, POST } from './route'
+import { staffHasPermission } from '@/lib/permissions'
+
+vi.mock('@/lib/permissions', () => ({
+  guardAccess: vi.fn(async (session: { user?: { role?: string } } | null) =>
+    session?.user?.role === 'ADMIN'
+      ? null
+      : { status: session ? 403 : 401, json: async () => ({ error: session ? 'Forbidden' : 'Unauthorized' }) },
+  ),
+  staffHasPermission: vi.fn(async () => true),
+}))
 
 const ADMIN = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] } }
 const MANAGER = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } }
@@ -50,6 +60,7 @@ function request(path: string, body?: unknown): NextRequest {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   mocks.getServerSession.mockResolvedValue(ADMIN)
   mocks.prisma.accessRole.findMany.mockResolvedValue([])
   mocks.prisma.accessRole.findUnique.mockResolvedValue(null)
@@ -94,11 +105,31 @@ describe('GET /api/admin/access-roles', () => {
     )
   })
 
-  it('lists all venues when no venueId is supplied', async () => {
+  it('scopes to the only accessible venue when no venueId is supplied', async () => {
     await GET(request('/api/admin/access-roles'))
     expect(mocks.prisma.accessRole.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { deletedAt: null } }),
+      expect.objectContaining({ where: { deletedAt: null, venueId: 'v1' } }),
     )
+  })
+
+  it('lists all accessible venues for a multi-venue session and rejects inaccessible venueId', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    await GET(request('/api/admin/access-roles'))
+    expect(mocks.prisma.accessRole.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { deletedAt: null, venueId: { in: ['v1', 'v2'] } } }),
+    )
+    mocks.prisma.accessRole.findMany.mockClear()
+    const res = await GET(request('/api/admin/access-roles?venueId=v3'))
+    expect(res.status).toBe(403)
+    expect(mocks.prisma.accessRole.findMany).not.toHaveBeenCalled()
+  })
+
+  it('rejects a venueId the session cannot access', async () => {
+    const res = await GET(request('/api/admin/access-roles?venueId=v2'))
+    expect(res.status).toBe(403)
+    expect(mocks.prisma.accessRole.findMany).not.toHaveBeenCalled()
   })
 })
 
@@ -109,15 +140,47 @@ describe('POST /api/admin/access-roles', () => {
     expect(res.status).toBe(403)
   })
 
-  it('requires a known venue and a name', async () => {
+  it('requires an accessible known venue and a name', async () => {
     expect((await POST(request('/api/admin/access-roles', { name: 'X' }))).status).toBe(400)
 
+    // Inaccessible venue is forbidden before any write/lookup.
+    expect((await POST(request('/api/admin/access-roles', { venueId: 'v2', name: 'X' }))).status).toBe(403)
+
     mocks.prisma.venue.findUnique.mockResolvedValueOnce(null)
-    expect((await POST(request('/api/admin/access-roles', { venueId: 'v9', name: 'X' }))).status).toBe(400)
+    expect((await POST(request('/api/admin/access-roles', { venueId: 'v1', name: 'X' }))).status).toBe(400)
 
     const missingName = await POST(request('/api/admin/access-roles', { venueId: 'v1' }))
     expect(missingName.status).toBe(422)
     expect((await missingName.json()).error).toBe('ROLE NAME IS REQUIRED')
+  })
+
+  it('cannot mint permission keys the caller does not hold', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, _venueId, key) => key === 'team.staff.access')
+    const res = await POST(
+      request('/api/admin/access-roles', {
+        venueId: 'v1',
+        name: 'BAD',
+        permissionKeys: ['settings.system.manage'],
+      }),
+    )
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('CANNOT GRANT PERMISSIONS YOU DO NOT HOLD')
+    expect(mocks.prisma.accessRole.create).not.toHaveBeenCalled()
+  })
+
+  it('allows any key set for a caller holding settings.system.manage', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) => key === 'team.staff.access' || key === 'settings.system.manage',
+    )
+    const res = await POST(
+      request('/api/admin/access-roles', {
+        venueId: 'v1',
+        name: 'OWNER 2',
+        permissionKeys: ['settings.system.manage'],
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect(mocks.prisma.accessRole.create).toHaveBeenCalled()
   })
 
   it('normalises the name, drops unknown keys and brings implied views along', async () => {

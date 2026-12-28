@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { generatePayPeriod } from '@/lib/payroll'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { canViewHiddenPay } from '@/lib/pay-visibility.server'
@@ -24,6 +24,9 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   // accessible venue (#326).
   const scoped = requireScopedVenueId(session, _req, period.venueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.payroll.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const canSeeHiddenPay = await canViewHiddenPay(session, period.venueId)
   const entries = await prisma.payrollEntry.findMany({
@@ -89,6 +92,9 @@ export async function PUT(_req: NextRequest, { params }: { params: { id: string 
   if (!period || period.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const scoped = requireScopedVenueId(session, _req, period.venueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.payroll.close'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const startDate = new Date(period.startDate)
   const endDate = new Date(period.endDate)
@@ -109,6 +115,9 @@ export async function POST(_req: NextRequest, { params }: { params: { id: string
   if (!period || period.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const scoped = requireScopedVenueId(session, _req, period.venueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.payroll.markpaid'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (period.status !== 'CLOSED') return NextResponse.json({ error: 'CLOSE THE PERIOD FIRST' }, { status: 409 })
 
   const updated = await prisma.payPeriod.update({

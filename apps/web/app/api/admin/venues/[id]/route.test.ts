@@ -16,7 +16,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/permissions', () => ({ canManageVenueSharing: mocks.canManageVenueSharing }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), canManageVenueSharing: mocks.canManageVenueSharing }))
 vi.mock('@/lib/venue-sharing.server', () => ({
   canShareFromVenue: mocks.canShareFromVenue,
   recordVenueShareEvent: mocks.recordVenueShareEvent,
@@ -51,7 +54,7 @@ const params = { params: { id: 'venue-1' } }
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.getServerSession.mockResolvedValue({
-    user: { role: 'ADMIN', venueId: 'venue-1', availableVenueIds: [] },
+    user: { role: 'ADMIN', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
   })
   mocks.venueUpdate.mockResolvedValue({ id: 'venue-1', workerSessionTimeoutMinutes: 15 })
   // Default: the stored URL already matches the normalised form used in the
@@ -275,7 +278,7 @@ describe('PUT /api/admin/venues/[id] — docket refresh setting (#312)', () => {
 
   it("lets the venue's own manager save it", async () => {
     mocks.getServerSession.mockResolvedValue({
-      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
     })
     const res = await PUT(request({ swiftPosDocketRefreshSeconds: 15 }), params)
     expect(res.status).toBe(200)
@@ -364,7 +367,7 @@ describe('PUT /api/admin/venues/[id] — licence notification emails (#417)', ()
 
   it("lets the venue's own manager save the emails", async () => {
     mocks.getServerSession.mockResolvedValue({
-      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
     })
     const res = await PUT(request({ dlcNotificationEmail: 'dlc@example.org' }), params)
     expect(res.status).toBe(200)
@@ -421,7 +424,7 @@ describe('PUT /api/admin/venues/[id] — sells alcohol toggle (#431)', () => {
 
   it("lets the venue's own manager save sellsAlcohol", async () => {
     mocks.getServerSession.mockResolvedValue({
-      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
     })
     const res = await PUT(request({ sellsAlcohol: true }), params)
     expect(res.status).toBe(200)
@@ -461,7 +464,7 @@ describe('PUT /api/admin/venues/[id] — worker food-safety screen toggle (#406)
 
   it("lets the venue's own manager save workerFoodSafetyEnabled", async () => {
     mocks.getServerSession.mockResolvedValue({
-      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
     })
     const res = await PUT(request({ workerFoodSafetyEnabled: true }), params)
     expect(res.status).toBe(200)
@@ -517,7 +520,7 @@ describe('PUT /api/admin/venues/[id] — worker food-safety temperature picker (
 
   it("lets the venue's own manager save the setting", async () => {
     mocks.getServerSession.mockResolvedValue({
-      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
     })
     const res = await PUT(request({ foodSafetyTemperaturePicker: SETTING }), params)
     expect(res.status).toBe(200)
@@ -585,7 +588,7 @@ describe('PUT /api/admin/venues/[id] — council form contact/signatory settings
 
   it("lets the venue's own manager save the settings", async () => {
     mocks.getServerSession.mockResolvedValue({
-      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
     })
     const res = await PUT(
       request({ alcoholContactPhone: '09 555 0100', alcoholSignatoryName: 'JANE LICENSEE' }),
@@ -647,7 +650,7 @@ describe('PUT /api/admin/venues/[id] — calendar import switch', () => {
 
   it("lets the venue's own manager save it", async () => {
     mocks.getServerSession.mockResolvedValue({
-      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
     })
     const res = await PUT(request({ calendarImportEnabled: true }), params)
     expect(res.status).toBe(200)
@@ -826,7 +829,7 @@ describe('PUT /api/admin/venues/[id] — SwiftPOS sales refresh minutes (#315)',
 
   it("lets the venue's own manager save it", async () => {
     mocks.getServerSession.mockResolvedValue({
-      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
     })
     const res = await PUT(request({ swiftPosSalesRefreshMinutes: 10 }), params)
     expect(res.status).toBe(200)
@@ -1759,7 +1762,7 @@ describe('PUT /api/admin/venues/[id] — print branding (#538)', () => {
 
   it("lets the venue's own manager save the branding and returns the fields", async () => {
     mocks.getServerSession.mockResolvedValue({
-      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
     })
     mocks.venueUpdate.mockResolvedValue({
       id: 'venue-1',

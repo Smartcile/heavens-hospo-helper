@@ -17,7 +17,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess: mocks.guardAccess }))
 vi.mock('@/lib/swiftpos-members.server', () => ({
   loadGiftCardPosLinkReport: mocks.loadGiftCardPosLinkReport,
 }))
@@ -209,8 +212,8 @@ describe('GET /api/admin/gift-cards/reconcile-pos', () => {
     expect(mocks.loadGiftCardPosLinkReport).not.toHaveBeenCalled()
   })
 
-  it('locks a MANAGER to the validated active-venue cookie', async () => {
-    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'v1', ['v1', 'v2']))
+  it('locks a single-venue MANAGER to the validated active-venue cookie', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'v1', ['v1']))
     const res = await GET(
       getReq('/api/admin/gift-cards/reconcile-pos?venueId=v2', 'admin-active-venue=v1'),
     )
@@ -370,8 +373,8 @@ describe('POST /api/admin/gift-cards/reconcile-pos', () => {
     expect(mocks.reconcileGiftCardsWithSwiftPos).not.toHaveBeenCalled()
   })
 
-  it('locks a MANAGER to the active venue and refuses another venue (403)', async () => {
-    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'v1', ['v1', 'v2']))
+  it('locks a single-venue MANAGER to the active venue and refuses another venue (403)', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'v1', ['v1']))
     const res = await POST(
       postReq(
         '/api/admin/gift-cards/reconcile-pos?venueId=v2',

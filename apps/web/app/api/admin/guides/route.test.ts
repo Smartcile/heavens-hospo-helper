@@ -10,7 +10,10 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 vi.mock('@/lib/reference-table.server', () => ({ loadMenuItemIndex: vi.fn(async () => new Map()) }))
 vi.mock('@/lib/guides.server', () => ({
   cleanAudiences: vi.fn((a: unknown) => a ?? []),
@@ -27,12 +30,14 @@ vi.mock('@/lib/guides.server', () => ({
 }))
 
 import { POST } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const req = (body: unknown) => ({ json: async () => body } as unknown as NextRequest)
 
 describe('POST /api/admin/guides reference-only supplier guides', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(staffHasPermission).mockResolvedValue(true)
     getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
     guardAccess.mockResolvedValue(null)
     prisma.guide.create.mockResolvedValue({ id: 'g1' })
@@ -60,5 +65,24 @@ describe('POST /api/admin/guides reference-only supplier guides', () => {
         }),
       }),
     )
+  })
+})
+
+describe('POST /api/admin/guides per-venue target permission (#631)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    guardAccess.mockResolvedValue(null)
+    vi.mocked(staffHasPermission).mockResolvedValue(true)
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.guide.create.mockResolvedValue({ id: 'g1' })
+  })
+
+  it('refuses a guide at a venue where the caller lacks training.playbook.create', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await POST(req({ title: 'MENU', venueId: 'v2' }))
+    expect(res.status).toBe(403)
+    expect(prisma.guide.create).not.toHaveBeenCalled()
   })
 })

@@ -17,7 +17,7 @@ export type StaffSummaryMode = 'worker' | 'admin'
 interface StaffSummaryPanelProps {
   summary: StaffSummary
   mode: StaffSummaryMode
-  /** ADMIN only: open the existing editable StaffAccessDrawer. */
+  /** Access managers only: open the access editors. */
   onOpenAccessControls?: () => void
 }
 
@@ -104,32 +104,15 @@ function AccessDetail({
 }) {
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-xs uppercase border border-grey-mid px-2 py-0.5 text-white">
-          {access.role}
-        </span>
+      <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-xs uppercase border border-warning/60 px-2 py-0.5 text-warning">
           {workProfileBadgeLabel(access.workProfile)}
-        </span>
-        <span
-          className={`font-mono text-xs uppercase border px-2 py-0.5 ${
-            access.effectivelyRestricted
-              ? 'border-danger text-danger'
-              : 'border-success text-success'
-          }`}
-        >
-          {access.effectivelyRestricted ? 'RESTRICTED' : 'FULL ACCESS'}
-        </span>
+        </span>
       </div>
       {access.workProfile === 'ADMIN_ONLY' && (
         <p className="font-mono text-2xs uppercase text-grey-light">
           {WORK_PROFILE_LABELS.ADMIN_ONLY} — EXCLUDED FROM ROSTER, AVAILABILITY, CLOCKS, PAYROLL,
           TRAINING, TASKS, TIPS AND STAFF EVENTS.
-        </p>
-      )}
-      {access.role === 'ADMIN' && (
-        <p className="font-mono text-2xs uppercase text-grey-light">
-          ADMINS ALWAYS PASS EVERY GUARD — GRANTS DO NOT APPLY.
         </p>
       )}
       {access.venues.map((venue) => (
@@ -141,24 +124,14 @@ function AccessDetail({
             </span>
             {venue.isHome && (
               <span className="font-mono text-2xs uppercase text-grey-light">HOME VENUE</span>
-            )}
-            <span
-              className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${
-                venue.restricted ? 'border-danger/60 text-danger' : 'border-success/60 text-success'
-              }`}
-            >
-              {venue.restricted ? 'RESTRICTED' : 'FULL ACCESS'}
-            </span>
+            )}
           </div>
           <div className="font-mono text-2xs uppercase text-grey-light">
             CUSTOM ROLE:{' '}
             <span className="text-white">
               {venue.customRoleName ? `${venue.customRoleName} (${venue.customRoleKeys.length} KEYS)` : 'NONE'}
             </span>
-          </div>
-          <div className="font-mono text-2xs uppercase text-grey-light">
-            MANUAL GRANTS: <span className="text-white">{venue.manualGrantCount}</span>
-          </div>
+          </div>
           <div className="font-mono text-2xs uppercase text-grey-light">
             ADMIN AREAS:{' '}
             <span className="text-white">
@@ -174,17 +147,12 @@ function AccessDetail({
             <span className="text-white">
               {venue.workerDenied
                 ? 'NO ACCESS'
-                : venue.workerProfileName
-                  ? venue.workerProfileName
-                  : 'DEFAULT — ALL ALLOWED'}
+                : venue.workerProfileName ?? 'NO PROFILE'}
             </span>
             {!venue.workerDenied && (
               <>
                 {' · '}
-                <span className="text-white">{venue.workerKeyCount} KEYS</span>
-                {venue.workerIsAdminOverride && (
-                  <span className="text-grey-light"> — ADMIN / UNRESTRICTED OVERRIDE</span>
-                )}
+                <span className="text-white">{venue.workerKeyCount} KEYS</span>
               </>
             )}
           </div>
@@ -390,13 +358,6 @@ export function StaffSummaryPanel({ summary, mode, onOpenAccessControls }: Staff
     <div className="space-y-3" data-testid="staff-summary-panel">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="font-mono text-xs font-bold uppercase text-white">{person.name}</span>
-        <span
-          className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${
-            person.role === 'ADMIN' ? 'border-warning text-warning' : 'border-grey-mid text-grey-light'
-          }`}
-        >
-          {person.role}
-        </span>
         {workProfile === 'ADMIN_ONLY' && (
           <span className="font-mono text-2xs uppercase border border-warning text-warning px-1.5 py-0.5">
             {workProfileBadgeLabel(workProfile)}

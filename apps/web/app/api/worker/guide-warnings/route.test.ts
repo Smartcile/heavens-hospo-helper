@@ -13,7 +13,7 @@ const {
   workerMayAssignTraining: vi.fn(),
   guideWarningsForVenue: vi.fn(),
   prisma: {
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     guide: { findMany: vi.fn() },
     guideFolder: { findMany: vi.fn() },
   },

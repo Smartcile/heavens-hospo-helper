@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { guideWarningsForVenue } from '@/lib/guide-warnings.server'
+import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 // The actionable "needs attention" list that sits beside the training board.
 // Read-only GET — actions reuse the existing sign-off/retrain routes.
@@ -13,9 +14,15 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const venueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? session.user.venueId
       : new URL(req.url).searchParams.get('venueId') || session.user.venueId
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'training.playbook.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const data = await guideWarningsForVenue(venueId)
   if (!data) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })

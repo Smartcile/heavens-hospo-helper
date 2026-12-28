@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolvePurchasingVenue } from '@/lib/purchasing-api'
 import { auditEventData } from '@/lib/automation/audit'
 import { parseJobScope } from '@/lib/automation/job'
@@ -22,6 +22,9 @@ export async function GET(req: NextRequest) {
 
   const venueId = resolvePurchasingVenue(session.user, req.nextUrl.searchParams.get('venueId'))
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.automation.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const jobs = await prisma.automationJob.findMany({
     where: { venueId, deletedAt: null },
@@ -56,6 +59,9 @@ export async function POST(req: NextRequest) {
 
   const venueId = resolvePurchasingVenue(session.user, body?.venueId)
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.automation.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const name = String(body?.name ?? '').trim()
   if (!name) return NextResponse.json({ error: 'name is required' }, { status: 400 })

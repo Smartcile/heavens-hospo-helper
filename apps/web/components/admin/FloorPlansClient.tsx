@@ -26,7 +26,7 @@ interface FullPlan {
   roomWidth: number; roomDepth: number; gridUnit: number
 }
 
-export function FloorPlansClient({ venueId }: { role: string; venueId: string }) {
+export function FloorPlansClient({ venueId }: { role?: string; venueId: string }) {
   const [plans, setPlans] = useState<PlanSummary[]>([])
   const [sections, setSections] = useState<Section[]>([])
   const [editingPlan, setEditingPlan] = useState<FullPlan | null>(null)

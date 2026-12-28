@@ -32,7 +32,7 @@ function putRequest(body: unknown) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.getServerSession.mockResolvedValue({ user: { id: 'staff-1', role: 'ADMIN' } })
+  mocks.getServerSession.mockResolvedValue({ user: { id: 'staff-1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] } })
   mocks.staffFindUnique.mockResolvedValue({ dashboardLayout: null })
   mocks.staffUpdate.mockResolvedValue({})
 })

@@ -3,8 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { ensureDefaultSetup } from '@/lib/furniture-server'
-import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { getAccessibleVenueIds, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { normaliseRoomSetupInput } from '@/lib/room-setup'
 
 interface Params { params: { id: string } }
@@ -25,6 +25,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
   // default-layout creation below, which would otherwise write into a foreign
   // venue's plan.
   if (!getAccessibleVenueIds(session).includes(plan.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, plan.venueId, 'floorplans.plans.view'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -55,7 +58,10 @@ export async function POST(req: NextRequest, { params }: Params) {
     select: { id: true, venueId: true },
   })
   if (!plan) return NextResponse.json({ error: 'Floor plan not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && plan.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, plan.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, plan.venueId, 'floorplans.plans.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

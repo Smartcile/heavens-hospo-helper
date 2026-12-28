@@ -76,7 +76,7 @@ describe('content pack', () => {
     expect(article?.audience).toBe('ADMIN')
     expect(article?.bodyHtml).toContain('WORKER PROFILES')
     expect(article?.bodyHtml).toContain('MARK REVIEWED')
-    expect(article?.bodyHtml).toContain('literal override')
+    expect(article?.bodyHtml).toContain('There is no ADMIN bypass')
     const workerArticle = HELP_ARTICLES.find((a) => a.slug === 'worker-app')
     expect(workerArticle?.bodyHtml).toContain('Worker access profile')
   })

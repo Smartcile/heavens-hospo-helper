@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { readFile } from 'fs/promises'
 import { storageRootPath, resolveWithinRoot, STORAGE_ROOTS, type StorageRoot } from '@/lib/storage'
 import path from 'path'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 const MIME: Record<string, string> = {
   pdf: 'application/pdf',
@@ -25,9 +26,8 @@ const MIME: Record<string, string> = {
  *  instead of downloading (the file browser's OPEN action). */
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
-  if (!session || session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
+  const denied = await guardGlobalAccess(session, 'settings.files.view')
+  if (denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const p = new URL(req.url)
   const rootParam = p.searchParams.get('root')

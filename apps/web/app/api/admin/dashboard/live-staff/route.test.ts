@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
     venue: { findUnique: vi.fn(), findMany: vi.fn() },
     timeClock: { findMany: vi.fn() },
     shift: { findMany: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     swiftPosIgnoredClerk: { findMany: vi.fn() },
   },
 }))
@@ -26,7 +26,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
-vi.mock('@/lib/permissions', () => ({ canAccessAtVenue: mocks.canAccessAtVenue }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), canAccessAtVenue: mocks.canAccessAtVenue }))
 vi.mock('@/lib/pay-visibility.server', () => ({ canViewHiddenPay: mocks.canViewHiddenPay }))
 vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/swiftpos.server')>()
@@ -212,12 +215,12 @@ describe('GET /api/admin/dashboard/live-staff auth + venue scoping', () => {
     mocks.getServerSession.mockResolvedValueOnce(null)
     expect((await GET(request('/api/admin/dashboard/live-staff'))).status).toBe(401)
 
-    mocks.getServerSession.mockResolvedValue(session('STAFF', 'A', ['A']))
+    mocks.getServerSession.mockResolvedValue(session('STAFF', 'A', []))
     expect((await GET(request('/api/admin/dashboard/live-staff'))).status).toBe(403)
     expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
   })
 
-  it('locks a manager to the active-venue cookie and refuses another venue', async () => {
+  it('uses the active-venue cookie and lets a multi-venue session name another accessible venue', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
 
     const ok = await GET(
@@ -234,8 +237,17 @@ describe('GET /api/admin/dashboard/live-staff auth + venue scoping', () => {
     expect(mocks.canAccessAtVenue.mock.calls.every((call) => call[1] === 'B')).toBe(true)
 
     mocks.prisma.venue.findUnique.mockClear()
-    const forbidden = await GET(
+    const explicit = await GET(
       request('/api/admin/dashboard/live-staff?venueId=A', { 'admin-active-venue': 'B' }),
+    )
+    expect(explicit.status).toBe(200)
+    expect((await explicit.json()).venueId).toBe('A')
+
+    // A single-venue session stays locked to its own venue.
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
+    mocks.prisma.venue.findUnique.mockClear()
+    const forbidden = await GET(
+      request('/api/admin/dashboard/live-staff?venueId=B', { 'admin-active-venue': 'B' }),
     )
     expect(forbidden.status).toBe(403)
     expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
@@ -2467,6 +2479,20 @@ describe('GET /api/admin/dashboard/live-staff ALL VENUES (#494)', () => {
     )
   })
 
+
+  it('keeps a single-venue manager on their home venue under the ALL cookie', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
+    const res = await GET(request(url, ALL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBeUndefined()
+    expect(body.venueId).toBe('A')
+    expect(mocks.prisma.venue.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'A' } }),
+    )
+  })
+
+
   it("adds combined unconfirmed sales and predicted labour % from each venue's pending sales (#629)", async () => {
     mockVenues()
     twoVenueData()
@@ -2560,15 +2586,13 @@ describe('GET /api/admin/dashboard/live-staff ALL VENUES (#494)', () => {
     expect(body.totals).not.toHaveProperty('unconfirmedSalesGross')
   })
 
-  it('never takes a manager into ALL VENUES — their home venue is used', async () => {
+  it('lets a two-venue manager use ALL VENUES now that access roles decide venues (#631)', async () => {
+    mockVenues()
+    twoVenueData()
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
     const res = await GET(request(url, ALL))
     const body = await res.json()
     expect(res.status).toBe(200)
-    expect(body.state).toBeUndefined()
-    expect(body.venueId).toBe('A')
-    expect(mocks.prisma.venue.findUnique).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'A' } }),
-    )
+    expect(body.state).toBe('ALL_VENUES')
   })
 })

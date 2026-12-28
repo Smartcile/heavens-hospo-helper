@@ -10,6 +10,7 @@ import {
   loadTransferVenue,
   type RoomTransferSession,
 } from '@/lib/room-transfer.server'
+import { sessionHasPermissionAnywhere, staffHasPermission } from '@/lib/permissions'
 
 // Room ownership transfer (#458) — ADMIN ONLY (same gate as the iVvy room map).
 //   GET  ?targetVenueId=&keepSourceAsShare=&clearIvvyMapping=  -> { plan }
@@ -42,9 +43,27 @@ async function prepareTransfer(
       ),
     }
   }
-  if (!getAccessibleVenueIds(session).includes(input.targetVenueId)) {
+  const accessibleVenueIds = getAccessibleVenueIds(session)
+  if (
+    !accessibleVenueIds.includes(room.venueId) ||
+    !accessibleVenueIds.includes(input.targetVenueId)
+  ) {
     return {
       response: NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 }),
+    }
+  }
+  const actorId = session.user.id ?? ''
+  for (const venueId of [room.venueId, input.targetVenueId]) {
+    const allowed =
+      (await staffHasPermission(actorId, venueId, 'settings.sharing.manage')) ||
+      (await staffHasPermission(actorId, venueId, 'settings.system.manage'))
+    if (!allowed) {
+      return {
+        response: NextResponse.json(
+          { error: 'ONLY A SHARING MANAGER CAN TRANSFER A ROOM' },
+          { status: 403 },
+        ),
+      }
     }
   }
   const targetVenue = await loadTransferVenue(input.targetVenueId)
@@ -73,8 +92,11 @@ async function prepareTransfer(
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'ONLY AN ADMIN CAN TRANSFER A ROOM' }, { status: 403 })
+  if (
+    !(await sessionHasPermissionAnywhere(session, 'settings.sharing.manage')) &&
+    !(await sessionHasPermissionAnywhere(session, 'settings.system.manage'))
+  ) {
+    return NextResponse.json({ error: 'ONLY A SHARING MANAGER CAN TRANSFER A ROOM' }, { status: 403 })
   }
   const sp = req.nextUrl.searchParams
   const targetVenueId = (sp.get('targetVenueId') ?? '').trim()
@@ -93,8 +115,11 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'ONLY AN ADMIN CAN TRANSFER A ROOM' }, { status: 403 })
+  if (
+    !(await sessionHasPermissionAnywhere(session, 'settings.sharing.manage')) &&
+    !(await sessionHasPermissionAnywhere(session, 'settings.system.manage'))
+  ) {
+    return NextResponse.json({ error: 'ONLY A SHARING MANAGER CAN TRANSFER A ROOM' }, { status: 403 })
   }
   const body = (await req.json().catch(() => null)) as {
     targetVenueId?: unknown

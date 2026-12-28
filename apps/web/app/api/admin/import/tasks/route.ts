@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { isVenueLocked, requireScopedVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { normaliseImportKey } from '@/lib/import/similarity'
 import { sanitiseRichText } from '@/lib/rich-text'
@@ -98,10 +98,16 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'execution.tasks.view')
   if (denied) return denied
 
-  const venueId = session.user.role === 'MANAGER'
+  const venueId = isVenueLocked(session)
     ? session.user.venueId
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'execution.tasks.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const refs = await loadRefs(prisma as Tx, venueId)
   const tasks = await prisma.task.findMany({
@@ -125,6 +131,9 @@ export async function POST(req: NextRequest) {
   const scoped = requireScopedVenueId(session, req, typeof body?.venueId === 'string' ? body.venueId : null)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   const venueId = scoped.venueId
+  if (!(await staffHasPermission(session.user.id, venueId, 'execution.tasks.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!Array.isArray(body?.rows) || body.rows.length === 0) {
     return NextResponse.json({ error: 'NO ROWS TO IMPORT' }, { status: 400 })
   }
@@ -136,6 +145,9 @@ export async function POST(req: NextRequest) {
   if (touchesExisting) {
     const deniedEdit = await guardAccess(session, req, 'execution.tasks.edit')
     if (deniedEdit) return deniedEdit
+    if (!(await staffHasPermission(session.user.id, venueId, 'execution.tasks.edit'))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
   }
 
   try {

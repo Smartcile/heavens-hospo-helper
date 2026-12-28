@@ -13,7 +13,6 @@ const session: WorkerSession = {
   venueId: 'v1',
   departmentId: null,
   firstName: 'ALEX',
-  role: 'STAFF',
   expiresAt: 0,
 }
 

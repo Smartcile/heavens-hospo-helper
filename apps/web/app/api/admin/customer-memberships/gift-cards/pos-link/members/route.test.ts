@@ -9,7 +9,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess: mocks.guardAccess }))
 vi.mock('@/lib/swiftpos-members.server', () => ({
   searchSwiftPosGiftCardMembers: mocks.searchSwiftPosGiftCardMembers,
 }))
@@ -82,8 +85,8 @@ describe('GET /api/admin/customer-memberships/gift-cards/pos-link/members', () =
     expect(mocks.searchSwiftPosGiftCardMembers).not.toHaveBeenCalled()
   })
 
-  it('locks a MANAGER to their active venue even when another venueId is requested', async () => {
-    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'v1', ['v1', 'v2']))
+  it('locks a single-venue MANAGER to their active venue even when another venueId is requested', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'v1', ['v1']))
     const res = await GET(
       request(
         '/api/admin/customer-memberships/gift-cards/pos-link/members?venueId=v2&q=2026',

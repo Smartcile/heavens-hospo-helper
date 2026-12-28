@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { guardVenueSharingManage } from '@/lib/permissions'
+import { guardVenueSharingManage, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { normaliseSharingScopes, resolveSharingScopes, SHARE_SCOPES, type ShareScope } from '@/lib/venue-sharing'
@@ -30,6 +30,9 @@ export async function GET(req: NextRequest) {
     req.nextUrl.searchParams.get('venueId'),
   )
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'settings.sharing.manage'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const summary = await buildVenueShareSummary(scoped.venueId).catch((error) => {
     console.error('Venue sharing summary failed:', error)
@@ -53,6 +56,9 @@ export async function PUT(req: NextRequest) {
   } | null
   const scoped = requireScopedVenueId(session, req, body?.venueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'settings.sharing.manage'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const current = await prisma.venue.findUnique({
     where: { id: scoped.venueId },
@@ -133,6 +139,9 @@ export async function POST(req: NextRequest) {
 
   const scoped = requireScopedVenueId(session, req, payload.venueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'settings.sharing.manage'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const direction = payload.direction === 'INCOMING' || payload.direction === 'OUTGOING'
     ? payload.direction

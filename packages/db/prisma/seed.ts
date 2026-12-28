@@ -1,10 +1,105 @@
 import { prisma } from '../index'
 import { Role, CompletionType, ScheduleType, HsCategory, StorageType, TipsShareStatus, Prisma } from '@prisma/client'
 import bcrypt from 'bcryptjs'
+import {
+  defaultWorkerProfilesPlan,
+  FULL_MANAGER_ROLE_NAME,
+  fullManagerPermissionKeys,
+  markWorkerProfileMigrationComplete,
+  OWNER_ROLE_NAME,
+} from './access-unification-migration'
+import { allPermissionKeys, PERMISSION_PRESETS } from '../../../apps/web/lib/permissions/registry'
 
 // ── UUID helpers ──
 function d(id: string) {
   return `00000000-0000-0000-00d0-${id.padStart(12, '0')}`
+}
+
+/**
+ * Ensure a seeded venue has the named Access Role. A freshly created role gets
+ * `permissionKeys`; an existing row (live or soft-deleted) is revived without
+ * rewriting its keys, so an owner's later removal always survives a re-seed.
+ */
+async function ensureSeedAccessRole(
+  venueId: string,
+  name: string,
+  description: string,
+  permissionKeys: string[],
+) {
+  const existing = await prisma.accessRole.findUnique({
+    where: { venueId_name: { venueId, name } },
+    select: { id: true, isActive: true, deletedAt: true },
+  })
+  if (existing) {
+    if (!existing.isActive || existing.deletedAt) {
+      await prisma.accessRole.update({
+        where: { id: existing.id },
+        data: { isActive: true, deletedAt: null },
+      })
+    }
+    return existing
+  }
+  return prisma.accessRole.create({
+    data: {
+      venueId,
+      name,
+      description,
+      permissions: {
+        create: permissionKeys.map((permissionKey) => ({ permissionKey })),
+      },
+    },
+    select: { id: true },
+  })
+}
+
+async function ensureSeedWorkerProfile(
+  venueId: string,
+  name: string,
+  description: string,
+  permissionKeys: string[],
+) {
+  const existing = await prisma.workerProfile.findUnique({
+    where: { venueId_name: { venueId, name } },
+    select: { id: true, isActive: true, deletedAt: true },
+  })
+  if (existing) {
+    if (!existing.isActive || existing.deletedAt) {
+      await prisma.workerProfile.update({
+        where: { id: existing.id },
+        data: { isActive: true, deletedAt: null },
+      })
+    }
+    return existing
+  }
+  return prisma.workerProfile.create({
+    data: {
+      venueId,
+      name,
+      description,
+      permissions: {
+        create: permissionKeys.map((permissionKey) => ({ permissionKey })),
+      },
+    },
+    select: { id: true },
+  })
+}
+
+/** Assign once; a later manual reassignment is never overwritten by a re-seed. */
+async function ensureSeedStaffAccessRole(staffId: string, venueId: string, roleId: string) {
+  await prisma.staffAccessRole.upsert({
+    where: { staffId_venueId: { staffId, venueId } },
+    update: {},
+    create: { staffId, venueId, roleId },
+  })
+}
+
+/** Assign once; a later manual reassignment is never overwritten by a re-seed. */
+async function ensureSeedStaffWorkerProfile(staffId: string, venueId: string, profileId: string) {
+  await prisma.staffWorkerProfile.upsert({
+    where: { staffId_venueId: { staffId, venueId } },
+    update: {},
+    create: { staffId, venueId, profileId },
+  })
 }
 
 // Legacy seeded entity prefixes (from the original seed — cleaned up from any
@@ -166,6 +261,7 @@ async function main() {
       isDemo: true,
     },
   })
+  await markWorkerProfileMigrationComplete(prisma, demoVenue.id)
 
   // ─── Phase 2: Bootstrap admin ────────────────────────────────────────
   // Always seeded; NEVER credential-reset on re-deploy. update: {} preserves
@@ -373,6 +469,57 @@ async function main() {
       isActive: true,
     },
   })
+
+  // Access Roles + Worker Profiles (#631). Fresh databases run the data
+  // migration before this seed (on an empty DB), so the seed creates the
+  // default roles/profiles and assignments that let the demo accounts sign in.
+  const ownerRole = await ensureSeedAccessRole(
+    demoVenue.id,
+    OWNER_ROLE_NAME,
+    'VENUE OWNER — ALL ADMIN PERMISSIONS',
+    allPermissionKeys(),
+  )
+  const fullManagerRole = await ensureSeedAccessRole(
+    demoVenue.id,
+    FULL_MANAGER_ROLE_NAME,
+    'FULL MANAGER ACCESS',
+    fullManagerPermissionKeys(),
+  )
+  const hsPreset = PERMISSION_PRESETS.find((preset) => preset.key === 'hs')
+  const hsRole = await ensureSeedAccessRole(
+    demoVenue.id,
+    'H&S OFFICER',
+    'COMPLIANCE & H&S ACCESS',
+    hsPreset ? [...hsPreset.keys] : [],
+  )
+
+  const demoWorkerProfiles = new Map<string, { id: string }>()
+  for (const preset of defaultWorkerProfilesPlan()) {
+    const profile = await ensureSeedWorkerProfile(
+      demoVenue.id,
+      preset.name,
+      preset.description,
+      preset.permissionKeys,
+    )
+    demoWorkerProfiles.set(preset.name, profile)
+  }
+  const fullWorkerProfile = demoWorkerProfiles.get('ALL WORKER SCREENS')!
+  const floorWorkerProfile = demoWorkerProfiles.get('FLOOR ESSENTIALS')!
+
+  await ensureSeedStaffAccessRole(adminStaff.id, demoVenue.id, ownerRole.id)
+  await ensureSeedStaffAccessRole(bohManager.id, demoVenue.id, fullManagerRole.id)
+  await ensureSeedStaffAccessRole(fohManager.id, demoVenue.id, fullManagerRole.id)
+  await ensureSeedStaffAccessRole(hsManager.id, demoVenue.id, hsRole.id)
+
+  await ensureSeedStaffWorkerProfile(adminStaff.id, demoVenue.id, fullWorkerProfile.id)
+  await ensureSeedStaffWorkerProfile(bohManager.id, demoVenue.id, fullWorkerProfile.id)
+  await ensureSeedStaffWorkerProfile(fohManager.id, demoVenue.id, fullWorkerProfile.id)
+  // Restricted H&S manager: no tips (FLOOR ESSENTIALS), never ALL WORKER SCREENS.
+  await ensureSeedStaffWorkerProfile(hsManager.id, demoVenue.id, floorWorkerProfile.id)
+  await ensureSeedStaffWorkerProfile(staffBoh1.id, demoVenue.id, floorWorkerProfile.id)
+  await ensureSeedStaffWorkerProfile(staffBoh2.id, demoVenue.id, floorWorkerProfile.id)
+  await ensureSeedStaffWorkerProfile(staffFoh1.id, demoVenue.id, floorWorkerProfile.id)
+  await ensureSeedStaffWorkerProfile(staffFoh2.id, demoVenue.id, floorWorkerProfile.id)
 
   // ─── Phase 5: Demo tasks ────────────────────────────────────────────
 

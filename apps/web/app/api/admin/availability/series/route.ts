@@ -2,23 +2,24 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
-import { guardAccess } from '@/lib/permissions'
+import { getAccessibleVenueIds, resolveScopedVenueId } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { formatDateKey } from '@/lib/scheduling'
 import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 type SessionLike = {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
 function resolveVenueId(session: SessionLike, req: NextRequest, requested?: string | null): string | null {
-  return getManagerVenueId(session, req) ?? requested ?? session.user.venueId ?? null
+  const scoped = resolveScopedVenueId(session, req, requested)
+  return 'error' in scoped ? null : scoped.venueId
 }
 
 /** An ADMIN may only act on a venue they can access; a MANAGER is locked by
  *  `getManagerVenueId` above. */
 function forbiddenVenue(session: SessionLike, venueId: string): boolean {
-  return session.user.role === 'ADMIN' && !getAccessibleVenueIds(session).includes(venueId)
+  return !getAccessibleVenueIds(session).includes(venueId)
 }
 
 /**
@@ -38,8 +39,17 @@ export async function GET(req: NextRequest) {
   const url = req.nextUrl
   const staffId = url.searchParams.get('staffId')
   const seriesId = url.searchParams.get('seriesId')
-  const venueId = resolveVenueId(session, req, url.searchParams.get('venueId'))
-  if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  const requestedVenueId = url.searchParams.get('venueId')
+  const venueId = resolveVenueId(session, req, requestedVenueId)
+  if (!venueId) {
+    if (requestedVenueId && forbiddenVenue(session, requestedVenueId)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.availability.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (forbiddenVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   if (!staffId) return NextResponse.json({ error: 'staffId is required' }, { status: 400 })
   if (!seriesId) return NextResponse.json({ error: 'seriesId is required' }, { status: 400 })

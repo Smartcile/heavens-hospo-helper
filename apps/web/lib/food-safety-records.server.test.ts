@@ -6,7 +6,7 @@ const { prisma } = vi.hoisted(() => ({
     foodSafetyRecord: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
     menuItem: { findFirst: vi.fn(), findMany: vi.fn() },
     supplier: { findMany: vi.fn() },
-    staff: { findMany: vi.fn(), findFirst: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn(), findFirst: vi.fn() },
     inventoryItem: { findMany: vi.fn() },
     foodSafetyMethod: { findMany: vi.fn() },
     hsAlert: { create: vi.fn() },

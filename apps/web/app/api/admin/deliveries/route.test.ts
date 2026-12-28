@@ -19,7 +19,10 @@ const { getServerSession, guardAccess, prisma } = vi.hoisted(() => ({
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 
 import { GET, POST } from './route'
@@ -244,13 +247,10 @@ describe('POST /api/admin/deliveries (capture completion)', () => {
     expect(prisma.deliveryCapture.updateMany).not.toHaveBeenCalled()
   })
 
-  it('binds a manager to their own venue', async () => {
+  it('refuses a manager posting to another venue', async () => {
     getServerSession.mockResolvedValue({ user: { ...SESSION.user, role: 'MANAGER' } })
     const res = await POST(post({ venueId: 'v2', items: [line()] }))
-    // A MANAGER is forced onto their own venue, never the posted one.
-    expect(res.status).toBe(201)
-    expect(prisma.delivery.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ venueId: 'v1' }),
-    })
+    expect(res.status).toBe(403)
+    expect(prisma.delivery.create).not.toHaveBeenCalled()
   })
 })

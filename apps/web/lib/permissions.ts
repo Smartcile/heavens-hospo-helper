@@ -1,37 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server'
 import type { Session } from 'next-auth'
 import { prisma } from '@hospo-ops/db'
-import { getManagerVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { ALL_VENUES } from '@/lib/active-venue'
 import { areaKeyOfPermissionKey, PERMISSION_TREE } from '@/lib/permissions/registry'
 
 /**
  * Pure access decision — the single brain behind the admin UI gating and the
- * route guards, so they cannot diverge:
- *
- *   ADMIN        → always allowed (role-level bypass)
- *   STAFF        → never allowed (admin routes are not for floor staff)
- *   MANAGER      → unrestricted (`restricted: false`) keeps legacy full access
- *                  (opt-in restriction — nothing locks out on deploy)
- *   MANAGER +    → allowed only when `grants` contains the key
- *   restricted
+ * route guards, so they cannot diverge (#631). Admin-side access is purely the
+ * set of permission keys granted by the staff member's live Access Role at the
+ * venue; there is no role-level bypass.
  */
-export function resolveAccess(
-  args: { role: string; restricted: boolean; grants: string[] },
-  key: string,
-): boolean {
-  if (args.role === 'ADMIN') return true
-  if (args.role !== 'MANAGER') return false
-  if (!args.restricted) return true
-  return args.grants.includes(key)
+export function resolveAccess(grants: readonly string[], key: string): boolean {
+  return grants.includes(key)
 }
 
 export interface EffectiveGrants {
-  restricted: boolean
   grants: string[]
 }
 
 interface LoadedEffectiveGrants extends EffectiveGrants {
-  role: string | null
   exists: boolean
 }
 
@@ -39,19 +27,15 @@ async function loadEffectiveGrants(
   staffId: string,
   venueId: string | null | undefined,
 ): Promise<LoadedEffectiveGrants> {
+  if (!staffId || !venueId) return { exists: false, grants: [] }
   const staff = await prisma.staff.findUnique({
     where: { id: staffId },
     select: {
-      role: true,
-      restricted: true,
-      permissions: {
-        where: { venueId: venueId ?? '', deletedAt: null },
-        select: { permissionKey: true },
-      },
+      isActive: true,
+      deletedAt: true,
       accessRoles: {
-        where: { deletedAt: null },
+        where: { deletedAt: null, venueId },
         select: {
-          venueId: true,
           role: {
             select: {
               deletedAt: true,
@@ -63,118 +47,102 @@ async function loadEffectiveGrants(
       },
     },
   })
-  if (!staff) return { role: null, exists: false, restricted: true, grants: [] }
-  if (staff.role === 'ADMIN') {
-    return { role: staff.role, exists: true, restricted: false, grants: [] }
-  }
+  if (!staff || staff.deletedAt || !staff.isActive) return { exists: false, grants: [] }
 
-  const manual = (staff.permissions ?? []).map((grant) => grant.permissionKey)
-  if (staff.role === 'MANAGER') {
-    const liveAssignments = (staff.accessRoles ?? []).filter(
-      (assignment) =>
-        assignment.role &&
-        assignment.role.deletedAt === null &&
-        assignment.role.isActive,
-    )
-    // Any live role assignment makes the account effectively restricted (even
-    // at a venue where no role is assigned), so a custom role can never leave
-    // another venue unexpectedly unrestricted. Unassigning every role restores
-    // the legacy `Staff.restricted` behaviour.
-    const restricted = staff.restricted || liveAssignments.length > 0
-    if (!venueId) {
-      return {
-        role: staff.role,
-        exists: true,
-        restricted,
-        grants: [],
-      }
-    }
-    // Role keys only apply at the venue the role is assigned for; manual
-    // StaffPermission rows stay venue-scoped too. The two union.
-    const roleKeys = liveAssignments
-      .filter((assignment) => assignment.venueId === venueId)
-      .flatMap((assignment) =>
-        (assignment.role?.permissions ?? []).map((permission) => permission.permissionKey),
-      )
-    return {
-      role: staff.role,
-      exists: true,
-      restricted,
-      grants: restricted ? [...new Set([...roleKeys, ...manual])] : [],
-    }
+  const grants = new Set<string>()
+  for (const assignment of staff.accessRoles ?? []) {
+    const role = assignment.role
+    if (!role || role.deletedAt !== null || !role.isActive) continue
+    for (const permission of role.permissions ?? []) grants.add(permission.permissionKey)
   }
-
-  // Floor STAFF stay worker-app only: their grants unlock worker modules and
-  // are returned verbatim. Custom access roles never apply to them.
-  return {
-    role: staff.role,
-    exists: true,
-    restricted: staff.restricted,
-    grants: [...new Set(manual)],
-  }
+  return { exists: true, grants: [...grants] }
 }
 
 /**
- * The single resolver for a staff member's effective admin/worker grants at a
- * venue (#451): a live `StaffAccessRole` makes a MANAGER effectively restricted
- * without writing `Staff.restricted`, and its role keys union the manual
- * `StaffPermission` rows. ADMIN bypasses; a floor STAFF returns their manual
- * worker grants. Everything that gates access must go through this.
+ * The single resolver for a staff member's effective admin grants at a venue
+ * (#451/#631): the union of permission keys on their live Access Role assigned
+ * at that venue. No live role assignment = no access. Manual StaffPermission
+ * rows and Staff.role are no longer read.
  */
 export async function effectiveGrants(
   staffId: string,
   venueId: string | null | undefined,
 ): Promise<EffectiveGrants> {
-  const { restricted, grants } = await loadEffectiveGrants(staffId, venueId)
-  return { restricted, grants }
+  const { grants } = await loadEffectiveGrants(staffId, venueId)
+  return { grants }
 }
 
-/**
- * Whether the staff member has the function grant at a venue (DB-backed).
- */
+/** Whether the staff member has the function grant at a venue (DB-backed). */
 export async function staffHasPermission(staffId: string, venueId: string, key: string): Promise<boolean> {
   const loaded = await loadEffectiveGrants(staffId, venueId)
   if (!loaded.exists) return false
-  return resolveAccess(
-    { role: loaded.role ?? '', restricted: loaded.restricted, grants: loaded.grants },
-    key,
-  )
+  return resolveAccess(loaded.grants, key)
+}
+
+type SessionLike = {
+  user: { id: string; venueId?: string; availableVenueIds?: string[] }
+} | null
+
+/**
+ * The venues a session is allowed to act on. A worker-only session (no
+ * accessible admin venue) gets an empty list and fails closed.
+ */
+function sessionVenueIds(session: SessionLike): string[] {
+  if (!session) return []
+  const user = session.user
+  const ids = [
+    ...(user?.availableVenueIds ?? []),
+    ...(user?.availableVenueIds === undefined && user?.venueId ? [user.venueId] : []),
+  ].filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+  return [...new Set(ids)]
 }
 
 /**
  * Can this session perform `key` at a SPECIFIC venue? Unlike `canAccess` this
  * does not resolve the `admin-active-venue` cookie — callers pass the venue
- * whose data they are about to return, so a restricted multi-venue manager is
- * checked against THAT venue rather than whichever venue the sidebar happens to
- * be on. Grant writes are per venue, so the two must be the same venue.
+ * whose data they are about to return.
  */
 export async function canAccessAtVenue(
   session: Session | null,
   venueId: string | null | undefined,
   key: string,
 ): Promise<boolean> {
-  if (!session) return false
-  if (session.user.role === 'ADMIN') return true
-  if (session.user.role !== 'MANAGER') return false
+  if (!session || !venueId) return false
+  return staffHasPermission(session.user.id, venueId, key)
+}
 
-  const access = await effectiveGrants(session.user.id, venueId)
-  return resolveAccess({ role: session.user.role, ...access }, key)
+/** True when the session holds `key` at ANY of its accessible venues. */
+export async function sessionHasPermissionAnywhere(
+  session: SessionLike | Session | null,
+  key: string,
+): Promise<boolean> {
+  if (!session) return false
+  const venueIds = sessionVenueIds(session)
+  if (venueIds.length === 0) return false
+  const results = await Promise.all(
+    venueIds.map((venueId) => staffHasPermission(session.user.id, venueId, key)),
+  )
+  return results.some(Boolean)
 }
 
 /**
  * Can this session perform `key`? Resolves the effective venue from the
- * `admin-active-venue` cookie (MANAGER) — grants are per venue.
+ * `admin-active-venue` cookie; under a multi-venue ALL scope it is allowed when
+ * the key is granted at any accessible venue.
  */
 export async function canAccess(session: Session | null, req: NextRequest, key: string): Promise<boolean> {
   if (!session) return false
-  if (session.user.role === 'ADMIN') return true
-  if (session.user.role !== 'MANAGER') return false
-
-  const venueId = getManagerVenueId(session, req)
-  if (!venueId) return false
-
-  const access = await effectiveGrants(session.user.id, venueId)
-  return resolveAccess({ role: session.user.role, ...access }, key)
+  const ticket = req?.cookies?.get?.('admin-active-venue')?.value
+  const cookie = typeof ticket === 'string' ? ticket : null
+  const venueIds = sessionVenueIds(session)
+  if (venueIds.length === 0) return false
+  if (cookie && cookie !== ALL_VENUES && venueIds.includes(cookie)) {
+    return staffHasPermission(session.user.id, cookie, key)
+  }
+  if (venueIds.length === 1) {
+    return staffHasPermission(session.user.id, venueIds[0], key)
+  }
+  return sessionHasPermissionAnywhere(session, key)
 }
 
 /** Route guard: returns a 403 NextResponse when denied, null when allowed. */
@@ -189,18 +157,26 @@ export async function guardAccess(
 }
 
 /**
- * FTP / Free the Parking settings are ADMIN + unrestricted MANAGER only. There
- * is deliberately no permission key: a restricted manager never manages the
- * car park (settings, kiosk, parking types, staff plates or the plate log).
- * A custom access role makes the account effectively restricted too (#451).
+ * Route guard for install-wide / system actions gated by a single permission
+ * key (backups, files, venue CRUD, integration settings, …). Allowed when the
+ * session grants the key at any of its accessible venues.
  */
-export async function canManageFtp(session: Session | null): Promise<boolean> {
-  if (!session) return false
-  if (session.user.role === 'ADMIN') return true
-  if (session.user.role !== 'MANAGER') return false
+export async function guardGlobalAccess(
+  session: Session | null,
+  key: string,
+  options: { status?: number } = {},
+): Promise<NextResponse | null> {
+  if (!session) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  const allowed = await sessionHasPermissionAnywhere(session, key)
+  if (allowed) return null
+  return NextResponse.json({ error: 'Forbidden' }, { status: options.status ?? 403 })
+}
 
-  const access = await effectiveGrants(session.user.id, null)
-  return !access.restricted
+/** FTP / Free the Parking settings require the integrations manage key. */
+export async function canManageFtp(session: Session | null): Promise<boolean> {
+  return sessionHasPermissionAnywhere(session, 'settings.integrations.manage')
 }
 
 /** Route guard for FTP: returns a 403 NextResponse when denied, null when allowed. */
@@ -209,16 +185,12 @@ export async function guardFtpManage(session: Session | null): Promise<NextRespo
   return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 }
 
-/**
- * Venue-to-venue sharing (#322) is ADMIN + unrestricted MANAGER only. There is
- * deliberately no permission key: sharing moves another venue's staff, products
- * and rooms, so a restricted manager never controls it.
- */
+/** Venue-to-venue sharing requires the sharing manage key (#322/#631). */
 export async function canManageVenueSharing(session: Session | null): Promise<boolean> {
-  return canManageFtp(session)
+  return sessionHasPermissionAnywhere(session, 'settings.sharing.manage')
 }
 
-/** Route guard for venue sharing: 403 unless ADMIN / unrestricted MANAGER. */
+/** Route guard for venue sharing: 403 unless the sharing manage key is held. */
 export async function guardVenueSharingManage(session: Session | null): Promise<NextResponse | null> {
   if (await canManageVenueSharing(session)) return null
   return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -226,28 +198,25 @@ export async function guardVenueSharingManage(session: Session | null): Promise<
 
 /**
  * The AREAS this session can see at the given venue (for nav/page gating).
- * ADMIN and unrestricted MANAGER get everything; a restricted MANAGER gets
- * the distinct areas of their granted keys.
+ * Derived from the venue's granted permission keys; no resolved venue falls
+ * back to the union of every accessible venue.
  */
 export async function sessionGrantedAreas(
   session: Session | null,
   venueId: string | null,
 ): Promise<string[]> {
   if (!session) return []
-  if (session.user.role === 'ADMIN') return PERMISSION_TREE.map((a) => a.key)
-  if (session.user.role !== 'MANAGER') return PERMISSION_TREE.map((a) => a.key)
-
-  const access = await effectiveGrants(session.user.id, venueId)
-  if (!access.restricted) return PERMISSION_TREE.map((a) => a.key)
-  // A restricted manager's grants are per venue. With no resolved venue we
-  // cannot know what they were granted, so fail closed rather than showing
-  // every area (#323).
-  if (!venueId) return []
-
+  const venueIds = venueId ? [venueId] : sessionVenueIds(session)
+  if (venueIds.length === 0) return []
+  const grantSets = await Promise.all(
+    venueIds.map((id) => effectiveGrants(session.user.id, id)),
+  )
   const areas = new Set<string>()
-  for (const key of access.grants) {
-    const area = areaKeyOfPermissionKey(key)
-    if (area) areas.add(area)
+  for (const { grants } of grantSets) {
+    for (const key of grants) {
+      const area = areaKeyOfPermissionKey(key)
+      if (area) areas.add(area)
+    }
   }
-  return [...areas]
+  return PERMISSION_TREE.filter((area) => areas.has(area.key)).map((area) => area.key)
 }

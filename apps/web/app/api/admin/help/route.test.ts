@@ -19,7 +19,7 @@ const rows = [
 
 beforeEach(() => {
   vi.clearAllMocks()
-  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'MANAGER' } })
+  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } })
   db.helpArticle.findMany.mockResolvedValue(rows)
 })
 

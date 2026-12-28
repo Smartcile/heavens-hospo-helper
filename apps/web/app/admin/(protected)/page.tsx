@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { DashboardClient } from '@/components/admin/DashboardClient'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenueScope } from '@/lib/active-venue'
 import { canAccessAtVenue } from '@/lib/permissions'
+import { uiAccessRole } from '@/lib/access-tier.server'
 
 export default async function AdminDashboardPage() {
   const session = await getServerSession(authOptions)
@@ -19,7 +20,7 @@ export default async function AdminDashboardPage() {
     : ['SWIFTPOS_SALES', 'SALES_PACE', 'COVERS']
   return (
     <DashboardClient
-      role={session!.user.role}
+      role={uiAccessRole(session)}
       unavailableWidgetIds={unavailableWidgetIds}
     />
   )

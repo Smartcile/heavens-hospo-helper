@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { getAccessibleVenueIds, getManagerVenueId, resolveScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { isAvailabilityDateKey } from '@/lib/availability-comments'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
@@ -22,7 +22,7 @@ import {
 } from '@/lib/availability-locks'
 
 type SessionLike = {
-  user: { id: string; role: string; venueId: string; availableVenueIds: string[] }
+  user: { id: string; venueId: string; availableVenueIds: string[] }
 }
 
 const utcDay = (key: string) => new Date(`${key}T00:00:00Z`)
@@ -30,7 +30,7 @@ const LOCKED_WINDOW_DAYS = 90
 
 /** ADMIN works in the cookie's active venue; MANAGER is locked to their own. */
 function activeVenueId(session: SessionLike, req: NextRequest): string {
-  if (session.user.role === 'MANAGER') return getManagerVenueId(session, req) ?? session.user.venueId
+  if (isVenueLocked(session)) return getManagerVenueId(session, req) ?? session.user.venueId
   const cookieVenueId = req.cookies.get('admin-active-venue')?.value
   return cookieVenueId && getAccessibleVenueIds(session).includes(cookieVenueId)
     ? cookieVenueId
@@ -61,6 +61,9 @@ export async function GET(req: NextRequest) {
   const requested = req.nextUrl.searchParams.get('venueId') ?? activeVenueId(session, req)
   const scoped = resolveScopedVenueId(session, req, requested)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.availability.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   const params = req.nextUrl.searchParams

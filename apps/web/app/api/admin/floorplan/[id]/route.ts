@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { UNDERLAY_MAX_SCALE, UNDERLAY_MIN_SCALE } from '@/lib/floorplan-underlay'
 import { FLOORPLAN_IN_USE_ERROR } from '@/lib/floorplan-usage'
@@ -35,6 +35,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
   if (!getAccessibleVenueIds(session).includes(plan.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
+  if (!(await staffHasPermission(session.user.id, plan.venueId, 'floorplans.plans.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   return NextResponse.json(plan)
 }
@@ -58,6 +61,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
   // ADMIN sees their available venues; a MANAGER is limited to the venues they
   // are assigned to, so a plan from another venue is refused.
   if (!getAccessibleVenueIds(session).includes(existing.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'floorplans.plans.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -129,6 +135,9 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
 
   // Same venue check as PUT: a plan from an inaccessible venue is refused.
   if (!getAccessibleVenueIds(session).includes(existing.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'floorplans.plans.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

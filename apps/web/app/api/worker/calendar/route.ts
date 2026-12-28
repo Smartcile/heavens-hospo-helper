@@ -9,6 +9,7 @@ import {
   calendarNotificationOccurrences,
   type CalendarVisibilityValue,
 } from '@/lib/calendar-notifications'
+import { staffAccessTier } from '@/lib/access-tier.server'
 
 // A worker's own upcoming (published) shifts. Time off now lives on the unified
 // availability calendar (`/w/availability`).
@@ -104,10 +105,11 @@ export async function GET() {
     sectionIds: new Set((staff?.sections ?? []).map((s) => s.sectionId)),
     positionIds: new Set((staff?.positions ?? []).map((p) => p.positionId)),
   }
+  const accessTier = await staffAccessTier(session.staffId, session.venueId)
   const visibleVisibilities: CalendarVisibilityValue[] = [
     'EVERYONE',
-    ...(session.role === 'MANAGER' || session.role === 'ADMIN' ? (['MANAGERS'] as const) : []),
-    ...(session.role === 'ADMIN' ? (['ADMIN'] as const) : []),
+    ...(accessTier === 'MANAGER' || accessTier === 'ADMIN' ? (['MANAGERS'] as const) : []),
+    ...(accessTier === 'ADMIN' ? (['ADMIN'] as const) : []),
   ]
   const notificationWindowEnd = new Date(today.getTime() + 60 * 86400000)
   const notificationRows = await prisma.calendarNotification.findMany({

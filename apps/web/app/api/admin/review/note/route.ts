@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 // Create an end-of-day note. If assignGuideId is given, also assign that guide
 // to the person (reason = the note category) and link it.
@@ -30,7 +31,10 @@ export async function POST(req: NextRequest) {
     select: { venueId: true },
   })
   if (!staff) return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && staff.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, staff.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, staff.venueId, 'execution.review.signoff'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

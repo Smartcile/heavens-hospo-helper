@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { getServerSession, findFirst, venueFindMany, decryptSecret } = vi.hoisted(() => ({
+const { getServerSession, findFirst, venueFindMany, decryptSecret, staffHasPermission } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   findFirst: vi.fn(),
   venueFindMany: vi.fn(),
   decryptSecret: vi.fn(),
+  staffHasPermission: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -16,6 +17,8 @@ vi.mock('@hospo-ops/db', () => ({
 vi.mock('@/lib/secret-encryption.server', () => ({ decryptSecret }))
 
 import { GET } from './route'
+
+vi.mock('@/lib/permissions', () => ({ staffHasPermission }))
 
 const ADMIN = {
   user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
@@ -28,6 +31,7 @@ function req() {
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(ADMIN)
+  staffHasPermission.mockResolvedValue(true)
   findFirst.mockResolvedValue({ pin: 'bcrypt-hash', pinEncrypted: 'v1:encrypted' })
   venueFindMany.mockResolvedValue([
     { id: 'v2', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: null },
@@ -41,29 +45,28 @@ describe('GET /api/admin/staff/[id]/pin', () => {
     expect((await GET(req(), { params: { id: 's1' } })).status).toBe(401)
   })
 
-  it('is ADMIN only', async () => {
-    getServerSession.mockResolvedValue({
-      user: { id: 'u2', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
-    })
+  it('requires team.staff.access at the acting venue', async () => {
+    staffHasPermission.mockResolvedValue(false)
     const res = await GET(req(), { params: { id: 's1' } })
     expect(res.status).toBe(403)
     expect(findFirst).not.toHaveBeenCalled()
   })
 
-  it('is scoped to the venues the admin can access', async () => {
+  it('scopes the target to the venue where the grant was checked', async () => {
     const res = await GET(req(), { params: { id: 's1' } })
     expect(res.status).toBe(200)
+    expect(staffHasPermission).toHaveBeenCalledWith('u1', 'v1', 'team.staff.access')
     expect(findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           id: 's1',
           deletedAt: null,
           OR: [
-            { venueId: { in: ['v1', 'v2'] } },
+            { venueId: { in: ['v1'] } },
             {
               staffVenues: {
                 some: {
-                  venueId: { in: ['v1', 'v2'] },
+                  venueId: { in: ['v1'] },
                   deletedAt: null,
                   staff: { venueId: { in: ['v2'] } },
                 },
@@ -72,7 +75,7 @@ describe('GET /api/admin/staff/[id]/pin', () => {
             {
               staffVenues: {
                 some: {
-                  venueId: { in: ['v1', 'v2'] },
+                  venueId: { in: ['v1'] },
                   deletedAt: null,
                   staff: { workProfile: 'ADMIN_ONLY' },
                 },
@@ -82,6 +85,31 @@ describe('GET /api/admin/staff/[id]/pin', () => {
         }),
       }),
     )
+  })
+
+  it('checks the active cookie venue and scopes targets to it', async () => {
+    const res = await GET(
+      new NextRequest('http://localhost/api/admin/staff/s1/pin', {
+        headers: { cookie: 'admin-active-venue=v2' },
+      }),
+      { params: { id: 's1' } },
+    )
+    expect(res.status).toBe(200)
+    expect(staffHasPermission).toHaveBeenCalledWith('u1', 'v2', 'team.staff.access')
+    const where = findFirst.mock.calls[0][0].where
+    expect(where.OR[0]).toEqual({ venueId: { in: ['v2'] } })
+  })
+
+  it('refuses when the grant exists only at another venue', async () => {
+    staffHasPermission.mockImplementation(async (_id: string, venueId: string) => venueId === 'v1')
+    const res = await GET(
+      new NextRequest('http://localhost/api/admin/staff/s1/pin', {
+        headers: { cookie: 'admin-active-venue=v2' },
+      }),
+      { params: { id: 's1' } },
+    )
+    expect(res.status).toBe(403)
+    expect(findFirst).not.toHaveBeenCalled()
   })
 
   it('reveals the PIN without caching', async () => {

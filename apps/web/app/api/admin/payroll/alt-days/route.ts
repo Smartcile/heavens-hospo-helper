@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
@@ -18,6 +18,9 @@ export async function GET(req: NextRequest) {
   // A manager lists only their active venue; an admin only an accessible one (#326).
   const scopedVenue = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scopedVenue) return venueScopeErrorResponse(scopedVenue.error)
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'team.payroll.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scopedVenue.venueId
   const taken = req.nextUrl.searchParams.get('taken')
 
@@ -58,6 +61,9 @@ export async function PATCH(req: NextRequest) {
   // accessible venue (#326).
   const scopedVenue = requireScopedVenueId(session, req, day.venueId)
   if ('error' in scopedVenue) return venueScopeErrorResponse(scopedVenue.error)
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'team.payroll.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const updated = await prisma.alternativeDay.update({
     where: { id },

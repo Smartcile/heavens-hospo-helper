@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import type { Prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { feedbackDayKey, parseFeedbackHistory, type FeedbackHistoryEntry } from '@/lib/feedback'
 import {
   FEEDBACK_LINK_FIELDS,
@@ -68,6 +68,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   })
   if (!item) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })
   if (!feedbackVenueAllowed(session, req, item.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, item.venueId, 'feedback.inbox.triage'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

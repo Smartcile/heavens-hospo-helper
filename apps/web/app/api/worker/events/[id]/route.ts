@@ -144,8 +144,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
         eventIds: [existing.id],
         bookingIds: existing.bookingId ? [existing.bookingId] : [],
       },
-      role: session!.role,
-      allowOverride: false,
+        allowOverride: false,
     })
     if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
   }

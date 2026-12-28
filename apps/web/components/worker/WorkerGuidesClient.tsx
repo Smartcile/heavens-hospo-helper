@@ -78,7 +78,8 @@ function nearestKey(refs: Record<string, HTMLElement | null>, x: number, y: numb
   return idx === null ? null : keys[idx]
 }
 
-function GuidesInner({ role }: { role: string }) {
+function GuidesInner({ role }: { role?: string }) {
+  void role
   const router = useRouter()
   const searchParams = useSearchParams()
   const [items, setItems] = useState<GuideItem[]>([])
@@ -598,6 +599,7 @@ function GuidesInner({ role }: { role: string }) {
 }
 
 export function WorkerGuidesClient({ role = 'STAFF' }: { role?: string }) {
+  void role
   return (
     <Suspense fallback={<div className="min-h-screen bg-black flex items-center justify-center"><p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p></div>}>
       <GuidesInner role={role} />

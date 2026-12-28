@@ -23,7 +23,11 @@ const { prisma, getServerSession, guardAccess, guardRoomOccupancy, findSetupForV
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async (staffId: string, _venueId: string, key: string) =>
+    key === 'bookings.bookings.override' ? staffId === 'u1' : true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
 vi.mock('@/lib/floorplan-scope.server', () => ({
   findSetupForVenue,
@@ -31,7 +35,8 @@ vi.mock('@/lib/floorplan-scope.server', () => ({
   setupItemsUsableByVenue,
 }))
 
-import { POST } from '@/app/api/admin/bookings/route'
+import { GET, POST } from '@/app/api/admin/bookings/route'
+import { staffHasPermission } from '@/lib/permissions'
 
 function holdRequest(
   areaId: string | null,
@@ -57,6 +62,9 @@ function holdRequest(
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockImplementation(async (staffId: string, _venueId: string, key: string) =>
+    key === 'bookings.bookings.override' ? staffId === 'u1' : true,
+  )
   guardAccess.mockResolvedValue(null)
   getServerSession.mockResolvedValue({
     user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'], name: 'MANAGER ONE' },
@@ -190,7 +198,7 @@ describe('POST /api/admin/bookings — room occupancy (#305)', () => {
     expect(guardRoomOccupancy).toHaveBeenCalledWith(
       expect.objectContaining({
         areaId: 'a1',
-        role: 'ADMIN',
+        canOverride: true,
         reason: 'APPROVED BY THE OWNER',
       }),
     )
@@ -209,7 +217,7 @@ describe('POST /api/admin/bookings — room occupancy (#305)', () => {
     const res = await POST(holdRequest('a1', 'A perfectly long manager reason'))
     expect(res.status).toBe(409)
     expect(guardRoomOccupancy).toHaveBeenCalledWith(
-      expect.objectContaining({ role: 'MANAGER', reason: 'A perfectly long manager reason' }),
+      expect.objectContaining({ canOverride: false, reason: 'A perfectly long manager reason' }),
     )
     expect(prisma.booking.create).not.toHaveBeenCalled()
   })
@@ -435,5 +443,28 @@ describe('POST /api/admin/bookings — customer link (#119)', () => {
     const res = await POST(normalRequest())
     expect(res.status).toBe(201)
     expect(prisma.booking.create.mock.calls[0][0].data.customerId).toBeNull()
+  })
+})
+
+describe('per-venue target permission (#631)', () => {
+  it('refuses a booking POST when the caller lacks the key at the target venue', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId, key) =>
+      key === 'bookings.bookings.override' ? true : venueId === 'v1',
+    )
+    const res = await POST(holdRequest(null, undefined, { venueId: 'v2' }))
+    expect(res.status).toBe(403)
+    expect(prisma.booking.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses a list request for a venue where the caller lacks view', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await GET(new NextRequest('http://localhost/api/admin/bookings?venueId=v2'))
+    expect(res.status).toBe(403)
   })
 })

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { MAX_BULK_LINKS } from '@/lib/swiftpos-link-planner'
@@ -130,6 +130,27 @@ export async function POST(req: NextRequest) {
   )
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   const venueId = scoped.venueId
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.menus.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (
+    anyRecipe &&
+    !(await staffHasPermission(session.user.id, venueId, 'ops.recipes.create'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (
+    anyStock &&
+    !(await staffHasPermission(session.user.id, venueId, 'ops.inventory.create'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (
+    anyRetail &&
+    !(await staffHasPermission(session.user.id, venueId, 'ops.menus.edit'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   try {
     const result = await prisma.$transaction(async (tx) => {

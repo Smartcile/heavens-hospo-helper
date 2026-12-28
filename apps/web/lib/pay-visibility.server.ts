@@ -1,13 +1,11 @@
-// Server half of hidden pay visibility (#453).
+// Server half of hidden pay visibility (#453/#631).
 //
-// Deliberately NOT `resolveAccess` / `effectiveGrants`: an unrestricted
-// MANAGER passes every ordinary permission key, but hidden pay stays hidden
-// until the person is explicitly granted `team.payroll.viewhidden` at this
-// venue (a live StaffPermission row, or a live custom AccessRole carrying the
-// key). ADMIN always sees/toggles hidden pay; floor STAFF never do.
+// Hidden pay stays hidden until the person's live Access Role at this venue
+// explicitly carries `team.payroll.viewhidden`. There is no ADMIN bypass — the
+// seeded OWNER role includes the key, and any other role can be granted it.
 
 import type { Session } from 'next-auth'
-import { prisma } from '@hospo-ops/db'
+import { staffHasPermission } from '@/lib/permissions'
 import { HIDDEN_PAY_PERMISSION_KEY } from '@/lib/pay-visibility'
 
 export async function hasHiddenPayGrant(
@@ -15,35 +13,14 @@ export async function hasHiddenPayGrant(
   venueId: string | null | undefined,
 ): Promise<boolean> {
   if (!staffId || !venueId) return false
-  const [manual, roleAssignment] = await Promise.all([
-    prisma.staffPermission.findFirst({
-      where: { staffId, venueId, permissionKey: HIDDEN_PAY_PERMISSION_KEY, deletedAt: null },
-      select: { id: true },
-    }),
-    prisma.staffAccessRole.findFirst({
-      where: {
-        staffId,
-        venueId,
-        deletedAt: null,
-        role: {
-          deletedAt: null,
-          isActive: true,
-          permissions: { some: { permissionKey: HIDDEN_PAY_PERMISSION_KEY } },
-        },
-      },
-      select: { id: true },
-    }),
-  ])
-  return Boolean(manual || roleAssignment)
+  return staffHasPermission(staffId, venueId, HIDDEN_PAY_PERMISSION_KEY)
 }
 
-/** ADMIN, or a MANAGER explicitly granted hidden-pay access at this venue. */
+/** True when the session's Access Role at this venue carries hidden-pay access. */
 export async function canViewHiddenPay(
   session: Session | null,
   venueId: string | null | undefined,
 ): Promise<boolean> {
-  if (!session) return false
-  if (session.user.role === 'ADMIN') return true
-  if (session.user.role !== 'MANAGER') return false
+  if (!session || !venueId) return false
   return hasHiddenPayGrant(session.user.id, venueId)
 }

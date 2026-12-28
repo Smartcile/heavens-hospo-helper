@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import {
   type EventBlockInput,
   logEventEvent,
@@ -10,6 +10,7 @@ import {
   validateBlockPayload,
 } from '@/lib/events.server'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 
 type Params = { params: { id: string } }
 
@@ -21,12 +22,15 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (denied) return denied
 
   const scoped =
-    session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}
+    { venueId: { in: getAccessibleVenueIds(session) } }
   const event = await prisma.event.findFirst({
     where: { id: params.id, deletedAt: null, ...scoped },
     select: { id: true, venueId: true },
   })
   if (!event) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (event.venueId && !(await staffHasPermission(session.user.id, event.venueId, 'events.events.blocks'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = (await req.json().catch(() => ({}))) as { blocks?: EventBlockInput[]; historyNote?: string }
   const blocks = Array.isArray(body.blocks) ? body.blocks : []

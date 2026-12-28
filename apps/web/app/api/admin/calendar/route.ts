@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { monthDays, formatDateKey, dateKeysBetween } from '@/lib/calendar'
 import { isTaskDueOnDate } from '@/lib/scheduling'
-import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
+import { canAccessAtVenue, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { bookingIdFromUid, IVVY_BLOCKOUT_UID_PREFIX, IVVY_SESSION_UID_PREFIX } from '@/lib/ivvy'
 import { licenceExpiryLane, type LicenceExpiryEntry } from '@/lib/licences.server'
 import { venueLicenceExpiryLane } from '@/lib/venue-licences.server'
@@ -22,6 +22,7 @@ import {
 import { meetingAccessFor } from '@/lib/meetings-access.server'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { redactSharedRoomEvent } from '@/lib/room-sharing'
+import { isVenueLocked, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 interface DayData {
   shifts: { id: string; staffId: string; staffName: string; departmentName: string | null; startTime: string; endTime: string }[]
@@ -113,7 +114,24 @@ export async function GET(req: NextRequest) {
   const month = Number(searchParams.get('month') ?? now.getUTCMonth() + 1)
   const venueId = searchParams.get('venueId')
 
-  const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId || undefined
+  const scope = resolveVenueScopeIds(session, venueId)
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'calendar.calendar.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
+  const venueFilter = venueIdFilter(scope.venueIds)
+  const venueScope = isVenueLocked(session)
+    ? session.user.venueId
+    : venueId && scope.venueIds.length === 1
+      ? scope.venueIds[0]!
+      : undefined
 
   const { first, last, days } = monthDays(year, month)
   const areaScope = venueScope ? await areaScopeWhereForVenue(venueScope) : null
@@ -128,7 +146,7 @@ export async function GET(req: NextRequest) {
           deletedAt: null,
           status: { not: 'CANCELLED' },
           startsAt: { lte: new Date(last.getTime() + 86400000) },
-          ...(venueScope ? { venueId: venueScope } : {}),
+          venueId: venueFilter,
           OR: [{ endsAt: null, startsAt: { gte: first } }, { endsAt: { gte: first } }],
         },
         orderBy: { startsAt: 'asc' },
@@ -185,7 +203,7 @@ export async function GET(req: NextRequest) {
     managerChangeLane,
   ] = await Promise.all([
     prisma.shift.findMany({
-      where: { deletedAt: null, date: { gte: first, lte: last }, ...(venueScope ? { venueId: venueScope } : {}) },
+      where: { deletedAt: null, date: { gte: first, lte: last }, venueId: venueFilter },
       include: {
         staff: { select: { firstName: true, lastName: true } },
         department: { select: { name: true } },
@@ -198,12 +216,12 @@ export async function GET(req: NextRequest) {
         timeOff: true,
         status: { in: ['APPROVED', 'PENDING'] },
         date: { gte: first, lte: last },
-        ...(venueScope ? { venueId: venueScope } : {}),
+        venueId: venueFilter,
       },
       include: { staff: { select: { firstName: true, lastName: true } } },
     }),
     prisma.task.findMany({
-      where: { deletedAt: null, isActive: true, ...(venueScope ? { venueId: venueScope } : {}) },
+      where: { deletedAt: null, isActive: true, venueId: venueFilter },
       select: { scheduleType: true, scheduleDays: true, customCron: true, intervalMonths: true, monthlyOption: true, monthlyDay: true, createdAt: true },
     }),
     prisma.calendarEvent.findMany({
@@ -221,7 +239,7 @@ export async function GET(req: NextRequest) {
                   : []),
               ],
             }
-          : {}),
+          : { venueId: venueFilter }),
       },
       orderBy: { startsAt: 'asc' },
       include: {
@@ -234,7 +252,7 @@ export async function GET(req: NextRequest) {
         deletedAt: null,
         status: 'PUBLISHED',
         startsAt: { lte: new Date(last.getTime() + 86400000) },
-        ...(venueScope ? { venueId: venueScope } : {}),
+        venueId: venueFilter,
         OR: [{ endsAt: null, startsAt: { gte: first } }, { endsAt: { gte: first } }],
       },
       orderBy: { startsAt: 'asc' },
@@ -243,7 +261,7 @@ export async function GET(req: NextRequest) {
       where: {
         deletedAt: null,
         startsAt: { lte: new Date(last.getTime() + 86400000) },
-        ...(venueScope ? { venueId: venueScope } : {}),
+        venueId: venueFilter,
         notice: { deletedAt: null, isActive: true },
         OR: [
           { recurrenceRule: { not: null } },
@@ -421,7 +439,7 @@ export async function GET(req: NextRequest) {
   const notificationWindowEnd = new Date(last.getTime() + 86400000)
   for (const n of notifications) {
     const visibility = n.visibility as CalendarVisibilityValue
-    if (!notificationVisibleToRole(visibility, session.user.role)) continue
+    if (!notificationVisibleToRole(visibility, session.user.systemAccess ? 'ADMIN' : 'MANAGER')) continue
     const occurrences = calendarNotificationOccurrences(
       { startsAt: n.startsAt, endsAt: n.endsAt, recurrenceRule: n.recurrenceRule },
       first,

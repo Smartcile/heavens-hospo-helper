@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockStaffWithAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -41,7 +42,7 @@ function put(body: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(ADMIN)
-  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
+  prisma.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   prisma.staffPermission.findUnique.mockResolvedValue(null)
   prisma.areaVenue.findMany.mockResolvedValue([])
   prisma.venue.findMany.mockResolvedValue([])
@@ -136,8 +137,9 @@ describe('GET /api/admin/ivvy/rooms', () => {
 })
 
 describe('PUT /api/admin/ivvy/rooms', () => {
-  it('is ADMIN only', async () => {
+  it('requires settings.integrations.manage', async () => {
     getServerSession.mockResolvedValue(MANAGER)
+    prisma.staff.findUnique.mockResolvedValue(mockStaffWithAccess([]))
     expect((await PUT(put({ mapping: [] }))).status).toBe(403)
   })
 

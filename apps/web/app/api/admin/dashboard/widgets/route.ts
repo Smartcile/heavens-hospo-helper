@@ -15,7 +15,7 @@ import { swiftPosDataHealthForVenue } from '@/lib/data-health.server'
 import { getVenueWeather } from '@/lib/weather.server'
 import { localDateKey } from '@/lib/weather'
 import { backupStaleness } from '@/lib/backup-schedule'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, resolveScopedVenueId } from '@/lib/venue-scope'
 import { listRoomClashes } from '@/lib/room-clashes.server'
 import { venueSwiftPosLocations } from '@/lib/swiftpos-location-filter.server'
 import { mergeSwiftPosLocationOptions } from '@/lib/swiftpos-location-filter'
@@ -34,10 +34,9 @@ export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const venueId =
-    session.user.role === 'MANAGER'
-      ? session.user.venueId
-      : new URL(req.url).searchParams.get('venueId') || session.user.venueId
+  const scoped = resolveScopedVenueId(session, req, new URL(req.url).searchParams.get('venueId'))
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scoped.venueId
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
@@ -123,7 +122,7 @@ export async function GET(req: NextRequest) {
     // Install-wide backup health is ADMIN-only (#296 Phase 2). Managers must
     // never receive the field, so it is not fetched for them at all. A missing
     // table during a rolling deploy must not take the dashboard down.
-    session.user.role === 'ADMIN'
+    (await canAccess(session, req, 'settings.backups.view'))
       ? prisma.backupSettings.findUnique({ where: { id: 'global' } }).catch(() => null)
       : Promise.resolve(null),
     // Room clashes (#306): dashboard reads revalidate only OPEN rows and never
@@ -221,7 +220,7 @@ export async function GET(req: NextRequest) {
     stale: boolean
     daysSince: number | null
   } | null = null
-  if (session.user.role === 'ADMIN') {
+  if (await canAccess(session, req, 'settings.backups.view')) {
     const enabled = backupSettings?.enabled ?? false
     const staleness = backupStaleness(
       enabled,

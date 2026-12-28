@@ -49,9 +49,9 @@ interface FormState {
 const EMPTY_FORM: FormState = { name: '', description: '', permissionKeys: [] }
 
 /**
- * Venue-owned worker-app access profiles (#450). Profiles narrow the existing
- * worker role/grant baseline; assigning one happens per venue in the Staff
- * ACCESS drawer. No sidebar entry — opened from Team → STAFF.
+ * Venue-owned worker-app access profiles (#450/#631). A profile GRANTS exactly
+ * the worker screens/actions it lists; assigning one happens per venue in the
+ * Staff form. No sidebar entry — opened from Team → STAFF.
  */
 export function WorkerProfilesPanel({ venueId, venues, onClose }: WorkerProfilesPanelProps) {
   const [profiles, setProfiles] = useState<ProfileRow[]>([])
@@ -236,10 +236,9 @@ export function WorkerProfilesPanel({ venueId, venues, onClose }: WorkerProfiles
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
               <p className="font-mono text-xs text-grey-light">
-                WORKER APP PROFILES — NAMED ALLOW-LISTS OF WORKER SCREENS AND ACTIONS. PROFILES ONLY
-                NARROW THE EXISTING ROLE/GRANT ACCESS; ADMIN AND UNRESTRICTED MANAGERS ALWAYS KEEP
-                FULL WORKER ACCESS. ASSIGN ONE PROFILE PER STAFF MEMBER PER VENUE FROM THE STAFF
-                ACCESS DRAWER.
+                WORKER APP PROFILES — NAMED ALLOW-LISTS OF WORKER SCREENS AND ACTIONS. A PROFILE
+                GRANTS EXACTLY THE WORKER ACCESS IT LISTS; NO PROFILE MEANS NO WORKER ACCESS.
+                ASSIGN ONE PROFILE PER STAFF MEMBER PER VENUE IN THE STAFF FORM.
               </p>
               <p className="font-mono text-2xs uppercase text-grey-light">
                 {activeVenueId ? (

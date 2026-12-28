@@ -8,9 +8,10 @@ import { areaVisibleToVenue } from '@/lib/area-scope.server'
 import { findSetupForVenue, type VenueSetup } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { resolveEventCustomerId } from '@/lib/customer-link.server'
+import { staffHasPermission } from '@/lib/permissions'
 
 /** GET /api/admin/events — list events for a venue, optionally date/status filtered. */
 export async function GET(req: NextRequest) {
@@ -20,7 +21,19 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const params = new URL(req.url).searchParams
-  const venueId = params.get('venueId')
+  const scope = resolveVenueScopeIds(session, params.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'events.events.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
+  const venueId = venueIdFilter(scope.venueIds)
   const status = params.get('status')
   const from = params.get('from')
   const to = params.get('to')
@@ -29,8 +42,7 @@ export async function GET(req: NextRequest) {
   const events = await prisma.event.findMany({
     where: {
       deletedAt: null,
-      ...(venueId ? { venueId } : {}),
-      ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+      venueId,
       ...(status && (EVENT_STATUS_VALUES as readonly string[]).includes(status)
         ? { status: status as (typeof EVENT_STATUS_VALUES)[number] }
         : {}),
@@ -75,6 +87,9 @@ export async function POST(req: NextRequest) {
     typeof body.venueId === 'string' ? body.venueId : null,
   )
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'events.events.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const scopedVenueId = scoped.venueId
 
   const { data, error } = buildEventData(body)
@@ -118,7 +133,7 @@ export async function POST(req: NextRequest) {
       dateKey: (data.eventDate as Date).toISOString().slice(0, 10),
       startTime: data.startTime == null ? null : String(data.startTime),
       endTime: data.endTime == null ? null : String(data.endTime),
-      role: session.user.role,
+      canOverride: await staffHasPermission(session.user.id, scoped.venueId, 'bookings.bookings.override'),
       actorId: session.user.id,
       actorName: session.user.name ?? null,
       reason: body.occupancyOverrideReason,

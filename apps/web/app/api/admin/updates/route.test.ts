@@ -24,6 +24,60 @@ vi.mock('@/lib/release-updates.server', () => ({ releaseSnapshot: snapshot }))
 
 import { GET } from './route'
 
+vi.mock('@/lib/permissions', async () => {
+  const { NextResponse } = await import('next/server')
+  const systemKey = (key?: string) =>
+    String(key ?? '').startsWith('settings.') ||
+    key === 'team.staff.purge' ||
+    key === 'bookings.bookings.override'
+  const allowed = (
+    session: { user?: { role?: string } } | null | undefined,
+    key?: string,
+  ) => {
+    if (!session) return false
+    const role = session.user?.role
+    if (role === 'ADMIN') return true
+    if (role === 'MANAGER') return !systemKey(key)
+    return false
+  }
+  const deny = (session: unknown) =>
+    NextResponse.json(
+      { error: session ? 'Forbidden' : 'Unauthorized' },
+      { status: session ? 403 : 401 },
+    )
+  return {
+    guardGlobalAccess: vi.fn(async (session: { user?: { role?: string } } | null, key?: string) =>
+      allowed(session, key) ? null : deny(session),
+    ),
+    guardAccess: vi.fn(async (session: { user?: { role?: string } } | null, _req: unknown, key?: string) =>
+      allowed(session, key) ? null : deny(session),
+    ),
+    sessionHasPermissionAnywhere: vi.fn(async (session: { user?: { role?: string } } | null, key?: string) =>
+      allowed(session, key),
+    ),
+    staffHasPermission: vi.fn(async () => true),
+    canAccess: vi.fn(async (session: { user?: { role?: string } } | null, _req: unknown, key?: string) =>
+      allowed(session, key),
+    ),
+    canAccessAtVenue: vi.fn(async () => true),
+    resolveAccess: (grants: string[], key: string) => grants.includes(key),
+    effectiveGrants: vi.fn(async () => ({ grants: [] })),
+    guardFtpManage: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.integrations.manage') ? null : deny(session),
+    ),
+    canManageFtp: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.integrations.manage'),
+    ),
+    canManageVenueSharing: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.sharing.manage'),
+    ),
+    guardVenueSharingManage: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.sharing.manage') ? null : deny(session),
+    ),
+    sessionGrantedAreas: vi.fn(async () => []),
+  }
+})
+
 const req = (url = 'https://app.test/api/admin/updates') =>
   new NextRequest(url)
 
@@ -45,7 +99,7 @@ describe('GET /api/admin/updates', () => {
   })
 
   it('returns 403 for a manager', async () => {
-    getServerSession.mockResolvedValueOnce({ user: { id: 'm1', role: 'MANAGER' } })
+    getServerSession.mockResolvedValueOnce({ user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } })
     const res = await GET(req())
     expect(res.status).toBe(403)
     expect(prisma.updateConfirmation.findMany).not.toHaveBeenCalled()

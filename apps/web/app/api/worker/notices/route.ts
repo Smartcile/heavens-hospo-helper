@@ -13,6 +13,7 @@ import { validateNoticeTargets } from '@/lib/notice-audiences.server'
 import { workerNoticeAccess } from '@/lib/worker-notice-access.server'
 import { allowedResponses, isResponseOpen, isStaffEventOver, responseDeadlineAt, wallClockNow } from '@/lib/staff-events'
 import { operationalStaffWhere } from '@/lib/staff-profile'
+import { staffAccessTier } from '@/lib/access-tier.server'
 
 const PRIORITIES = ['INFO', 'IMPORTANT', 'URGENT'] as const
 type Priority = (typeof PRIORITIES)[number]
@@ -56,9 +57,10 @@ export async function GET(req: NextRequest) {
     positionIds: new Set((staff?.positions ?? []).map((p) => p.positionId)),
   }
   const responseVisibility = parseNoticeResponseVisibility(venue?.noticeResponseVisibility)
+  const accessTier = await staffAccessTier(session.staffId, session.venueId)
   const canViewResponses = {
-    noticeAcks: canViewNoticeResponses(session.role, 'NOTICE_ACKS', responseVisibility),
-    staffEventRsvps: canViewNoticeResponses(session.role, 'STAFF_EVENT_RSVPS', responseVisibility),
+    noticeAcks: canViewNoticeResponses(accessTier, 'NOTICE_ACKS', responseVisibility),
+    staffEventRsvps: canViewNoticeResponses(accessTier, 'STAFF_EVENT_RSVPS', responseVisibility),
   }
 
   if (new URL(req.url).searchParams.get('manage') === '1') {

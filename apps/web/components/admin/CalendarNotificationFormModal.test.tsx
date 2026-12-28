@@ -7,9 +7,9 @@ const PICKERS: Record<string, unknown> = {
   '/api/admin/sections': [{ id: 's1', name: 'FRONT', venueId: 'v1' }],
   '/api/admin/positions': [{ id: 'p1', name: 'BARISTA', venueId: 'v1' }],
   '/api/admin/staff': [
-    { id: 'admin', firstName: 'ADA', lastName: 'ADMIN', venueId: 'v1', role: 'ADMIN' },
-    { id: 'mgr', firstName: 'MIA', lastName: 'MANAGER', venueId: 'v1', role: 'MANAGER' },
-    { id: 'floor', firstName: 'FLO', lastName: 'FLOOR', venueId: 'v1', role: 'STAFF' },
+    { id: 'admin', firstName: 'ADA', lastName: 'ADMIN', venueId: 'v1', accessTier: 'ADMIN' },
+    { id: 'mgr', firstName: 'MIA', lastName: 'MANAGER', venueId: 'v1', accessTier: 'MANAGER' },
+    { id: 'floor', firstName: 'FLO', lastName: 'FLOOR', venueId: 'v1', accessTier: 'STAFF' },
   ],
 }
 

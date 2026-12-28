@@ -3,7 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { resolvePlacedFurniture } from '@/lib/furniture-server'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { isVenueLocked, resolveScopedVenueId } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -12,7 +13,16 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = new URL(req.url)
-  const venueId = searchParams.get('venueId') ?? (session.user.role === 'MANAGER' ? session.user.venueId : undefined)
+  const requestedVenue = searchParams.get('venueId')
+  if (!isVenueLocked(session) && !requestedVenue) {
+    return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  }
+  const scopedVenue = resolveScopedVenueId(session, req, requestedVenue)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'bookings.bookings.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const venueId = scopedVenue.venueId
   const date = searchParams.get('date')
   if (!venueId) return NextResponse.json({ error: 'venueId required' }, { status: 400 })
 

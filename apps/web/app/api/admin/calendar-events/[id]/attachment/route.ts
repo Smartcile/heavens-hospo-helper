@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
-import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { mkdir, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { storageRoot } from '@/lib/storage'
@@ -11,17 +11,13 @@ import { storageRoot } from '@/lib/storage'
 const MAX_BYTES = 25 * 1024 * 1024
 
 type SessionLike = {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
 async function loadManualEvent(session: SessionLike, req: NextRequest, id: string) {
   const event = await prisma.calendarEvent.findFirst({ where: { id, deletedAt: null } })
   if (!event) return { error: NextResponse.json({ error: 'NOT FOUND' }, { status: 404 }) }
-  const managerVenue = getManagerVenueId(session, req)
-  if (managerVenue && event.venueId !== managerVenue) {
-    return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
-  }
-  if (session.user.role !== 'ADMIN' && !getAccessibleVenueIds(session).includes(event.venueId)) {
+  if (!getAccessibleVenueIds(session).includes(event.venueId)) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   if (event.source !== 'MANUAL') {
@@ -43,6 +39,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const loaded = await loadManualEvent(session, req, params.id)
   if ('error' in loaded) return loaded.error
   const { event } = loaded
+  if (!(await staffHasPermission(session.user.id, event.venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const form = await req.formData()
   const file = form.get('file')
@@ -78,6 +77,9 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   const loaded = await loadManualEvent(session, req, params.id)
   if ('error' in loaded) return loaded.error
   const { event } = loaded
+  if (!(await staffHasPermission(session.user.id, event.venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   await prisma.calendarEvent.update({ where: { id: event.id }, data: { pdfPath: null } })
   return NextResponse.json({ success: true })
