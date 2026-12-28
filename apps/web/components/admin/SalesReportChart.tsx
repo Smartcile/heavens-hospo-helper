@@ -16,17 +16,47 @@ function money(value: number): string {
   return `$${value.toFixed(2)}`
 }
 
+function ChartVenueCaption({
+  venueLabel,
+  sharedLabel,
+}: {
+  venueLabel: string
+  sharedLabel: string
+}) {
+  if (!venueLabel && !sharedLabel) return null
+  return (
+    <p className="flex flex-wrap items-center gap-1.5 font-mono text-2xs uppercase text-grey-light">
+      {venueLabel && <span className="text-white">{venueLabel}</span>}
+      {sharedLabel && (
+        <span className="font-mono text-2xs uppercase border border-info/60 text-info px-1 py-0.5">
+          SHARED FROM {sharedLabel}
+        </span>
+      )}
+    </p>
+  )
+}
+
 export function SalesReportChart({
   rows,
   groupBy,
+  venueName,
+  sharedFrom,
 }: {
   rows: readonly SwiftPosGroupedSalesRow[]
   groupBy: string
+  venueName?: string | null
+  sharedFrom?: string | null
 }) {
   const series = buildSalesReportChart(rows, groupBy)
   if (series.points.length === 0) return null
   const groupLabel = salesReportGroupLabel(groupBy)
-  const title = `${groupLabel} gross: ${series.points
+  const venueLabel = (venueName ?? '').trim()
+  const sharedLabel = (sharedFrom ?? '').trim()
+  const venuePrefix = venueLabel
+    ? `${venueLabel}${sharedLabel ? ` (SHARED FROM ${sharedLabel})` : ''}`
+    : ''
+  const chartLabel = `${venuePrefix ? `${venuePrefix} — ` : ''}SALES BY ${groupLabel} — GROSS CHART`
+  const title = `${venuePrefix ? `${venuePrefix} — ` : ''}${groupLabel} gross: ${series.points
     .map((point) => `${point.label}=${money(point.gross)}`)
     .join(', ')}`
 
@@ -45,10 +75,11 @@ export function SalesReportChart({
 
     return (
       <div className="space-y-1">
+        <ChartVenueCaption venueLabel={venueLabel} sharedLabel={sharedLabel} />
         <div className="overflow-x-auto">
           <svg
             role="img"
-            aria-label={`SALES BY ${groupLabel} — GROSS CHART`}
+            aria-label={chartLabel}
             viewBox={`0 0 ${width} ${height}`}
             className="w-full h-auto block"
             style={{ minWidth: Math.max(320, width) }}
@@ -115,10 +146,11 @@ export function SalesReportChart({
 
   return (
     <div className="space-y-1">
+      <ChartVenueCaption venueLabel={venueLabel} sharedLabel={sharedLabel} />
       <div className="overflow-x-auto">
         <svg
           role="img"
-          aria-label={`SALES BY ${groupLabel} — GROSS CHART`}
+          aria-label={chartLabel}
           viewBox={`0 0 ${width} ${height}`}
           className="w-full h-auto block"
         >

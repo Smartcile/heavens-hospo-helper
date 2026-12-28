@@ -86,6 +86,49 @@ describe('SalesReportChart', () => {
     )
   })
 
+  it('shows the venue and SHARED FROM source in the chart block and accessible label (#626)', () => {
+    render(
+      <SalesReportChart
+        rows={[row('14', '14:00', 20), row('9', '09:00', 10)]}
+        groupBy="hour"
+        venueName="EVENTS VENUE"
+        sharedFrom="AKARANA EATERY"
+      />,
+    )
+    expect(screen.getByText('EVENTS VENUE')).toBeTruthy()
+    const badge = screen.getByText('SHARED FROM AKARANA EATERY')
+    expect(badge.className).toContain('border-info/60')
+    expect(badge.className).toContain('text-info')
+    const svg = screen.getByRole('img', {
+      name: 'EVENTS VENUE (SHARED FROM AKARANA EATERY) — SALES BY HOUR — GROSS CHART',
+    })
+    expect(svg.querySelector('title')?.textContent).toContain('EVENTS VENUE')
+    expect(svg.querySelector('title')?.textContent).toContain('SHARED FROM AKARANA EATERY')
+  })
+
+  it('shows the venue without a shared label on the ranked chart when sharedFrom is null (#626)', () => {
+    render(
+      <SalesReportChart
+        rows={[row('a', 'CHEAP', 10)]}
+        groupBy="product"
+        venueName="EVENTS VENUE"
+        sharedFrom={null}
+      />,
+    )
+    expect(screen.getByText('EVENTS VENUE')).toBeTruthy()
+    expect(screen.queryByText(/SHARED FROM/)).toBeNull()
+    const svg = screen.getByRole('img', { name: 'EVENTS VENUE — SALES BY PRODUCT — GROSS CHART' })
+    expect(svg.querySelector('title')?.textContent).toContain('EVENTS VENUE')
+  })
+
+  it('omits the venue caption when venue props are not provided', () => {
+    render(<SalesReportChart rows={[row('a', 'CHEAP', 10)]} groupBy="product" />)
+    expect(screen.queryByText(/SHARED FROM/)).toBeNull()
+    expect(
+      screen.getByRole('img', { name: 'SALES BY PRODUCT — GROSS CHART' }),
+    ).toBeTruthy()
+  })
+
   it('renders negative ranked values with the real figure in the label and title', () => {
     render(
       <SalesReportChart

@@ -574,7 +574,12 @@ function ReportViewPanel({ view }: { view: SalesReportView }) {
           <h3 className="font-mono text-xs uppercase tracking-wider text-white">
             GROSS BY {groupLabel} — CHART
           </h3>
-          <SalesReportChart rows={chartRows} groupBy={view.groupBy} />
+          <SalesReportChart
+            rows={chartRows}
+            groupBy={view.groupBy}
+            venueName={view.venueName || view.venueId}
+            sharedFrom={view.sharedFrom}
+          />
         </div>
       )}
 
