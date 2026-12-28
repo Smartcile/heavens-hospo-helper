@@ -4,6 +4,7 @@
 // staff rates/swiftPosId) and a guarded, short-cached SwiftPOS read:
 //   - clerk sales (`GET /api/analytics/sales?groupBy=clerk&from=tradingDay&to=tradingDay`)
 //   - clerks from `GET /api/lookups` for the unlinked count (team.staff.view)
+//   - today's pending sales (`loadPendingSales`) for the predicted labour % (#629)
 // The window is the venue trading day (`Venue.swiftPosTradingDayStart` /
 // shared source config, default 06:00–06:00). The POS pull is cached ~60 s in
 // the shared #374 route cache keyed by resolved venue + trading-day key +
@@ -32,6 +33,7 @@ import {
   stripLiveStaffView,
   type LiveStaffAccess,
   type LiveStaffClerkInput,
+  type LiveStaffPendingSalesInput,
   type LiveStaffPerson,
   type LiveStaffPosStatus,
   type LiveStaffSalesInput,
@@ -55,6 +57,7 @@ import {
   isSwiftPosAuthFailure,
   swiftPosFailureResponse,
 } from '@/lib/swiftpos.server'
+import { loadPendingSales } from '@/lib/swiftpos-pending-sales.server'
 import { SWIFTPOS_AUTH_FAILED_MESSAGE } from '@/lib/swiftpos-connection'
 import { filterClerksForLocations, parseClerks } from '@/lib/swiftpos-staff'
 import { loadIgnoredClerkKeys } from '@/lib/swiftpos-staff.server'
@@ -68,7 +71,10 @@ import {
   mergeClerkSalesCalls,
   type ClerkSalesCallResult,
 } from '@/lib/swiftpos-location-filter'
-import { venueSwiftPosLookupLocations } from '@/lib/swiftpos-location-filter.server'
+import {
+  venueSwiftPosExcludedTableNumbers,
+  venueSwiftPosLookupLocations,
+} from '@/lib/swiftpos-location-filter.server'
 import { SWIFTPOS_REPORT_CONCURRENCY, mapWithConcurrency } from '@/lib/swiftpos-multi'
 
 export interface LoadLiveStaffInput {
@@ -170,6 +176,8 @@ async function loadStaffRows(venueId: string) {
 
 interface PosVenue {
   id: string
+  timezone?: string | null
+  swiftPosExcludedTableNumbers?: unknown
 }
 
 type ResolvedSwiftPosVenue = Awaited<ReturnType<typeof resolveSwiftPosVenue>>
@@ -178,6 +186,8 @@ interface LiveStaffPosValue {
   posStatus: LiveStaffPosStatus
   posMessage: string | null
   sales: LiveStaffSalesInput | null
+  /** Today-only pending sales summary for the predicted labour % (#629). */
+  pendingSales: LiveStaffPendingSalesInput | null
   lookups: LiveStaffClerkInput[] | null
   fetchedAt: string | null
 }
@@ -186,11 +196,13 @@ async function loadLiveStaffPos(args: {
   venue: PosVenue
   resolved: ResolvedSwiftPosVenue
   dayKey: string
+  timezone: string
+  now: Date
   access: LiveStaffAccess
   refresh: boolean
   locations: number[]
 }): Promise<LiveStaffPosValue> {
-  const { venue, dayKey, access, refresh, locations } = args
+  const { venue, dayKey, timezone, now, access, refresh, locations } = args
   const empty = (
     posStatus: LiveStaffPosStatus,
     posMessage: string | null = null,
@@ -198,6 +210,7 @@ async function loadLiveStaffPos(args: {
     posStatus,
     posMessage,
     sales: null,
+    pendingSales: null,
     lookups: null,
     fetchedAt: null,
   })
@@ -223,6 +236,7 @@ async function loadLiveStaffPos(args: {
     return empty(identity.status === 'AUTH_REQUIRED' ? 'AUTH_FAILED' : 'IDENTITY_BLOCKED', identity.message)
   }
 
+  const resolvedContext = args.resolved.context
   const cacheKey = buildCacheKey({
     scope: 'swiftpos:live-staff',
     venueId: venue.id,
@@ -232,13 +246,39 @@ async function loadLiveStaffPos(args: {
       sales: needsSales ? '1' : '0',
       locations: locations.join(','),
     },
-    fingerprint: args.resolved.context.fingerprint,
+    fingerprint: resolvedContext.fingerprint,
   })
   const loaded = await swiftPosLiveStaffCache.getOrLoad(
     cacheKey,
     SWIFTPOS_LIVE_STAFF_CACHE_TTL_MS,
     async (): Promise<LiveStaffPosValue> => {
       try {
+        // Today-only pending sales (#629) run in parallel with clerk sales
+        // inside the same cached POS load so both labour % halves share the
+        // trading-day window, fetch moment and `?refresh=1` bypass. Pending
+        // fails soft (null) so confirmed sales still render.
+        const pendingSalesPromise: Promise<LiveStaffPendingSalesInput | null> = needsSales
+          ? loadPendingSales({
+              connection: linked,
+              venueId: venue.id,
+              fingerprint: resolvedContext.fingerprint,
+              locationScope: {
+                source: locations.length > 0 ? 'EXPLICIT' : 'ALL',
+                locations,
+              },
+              excludedTableNumbers: venueSwiftPosExcludedTableNumbers(venue),
+              timezone,
+              tradingDayStart: resolvedContext.config.tradingDayStart,
+              now: () => now.getTime(),
+              force: refresh,
+            })
+              .then((summary) => ({
+                total: summary.total,
+                available: summary.available,
+                freshnessLevel: summary.freshness.level,
+              }))
+              .catch(() => null)
+          : Promise.resolve(null)
         let sales: LiveStaffSalesInput | null = null
         let fetchedAt: string | null = null
         if (needsSales) {
@@ -305,10 +345,12 @@ async function loadLiveStaffPos(args: {
             lookups = null
           }
         }
+        const pendingSales = await pendingSalesPromise
         return {
           posStatus: needsSales ? 'OK' : 'NO_ACCESS',
           posMessage: null,
           sales,
+          pendingSales,
           lookups,
           fetchedAt,
         }
@@ -394,6 +436,7 @@ export async function loadLiveStaffDashboard(
             swiftPosLastCheck: true,
             swiftPosClerkGroupMap: true,
             swiftPosLocationIds: true,
+            swiftPosExcludedTableNumbers: true,
           },
         })
       : input.venue
@@ -440,6 +483,8 @@ export async function loadLiveStaffDashboard(
       venue,
       resolved,
       dayKey,
+      timezone,
+      now,
       access,
       refresh: input.refresh === true,
       locations,
@@ -597,6 +642,7 @@ export async function loadLiveStaffDashboard(
     shifts,
     staff: staffPeople,
     sales: access.pos ? pos.sales : null,
+    pendingSales: access.pos ? pos.pendingSales : null,
     lookups: visibleLookups,
     access,
     swiftPosClocks,

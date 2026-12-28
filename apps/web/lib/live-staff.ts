@@ -8,7 +8,8 @@
 //   estimated cost; per-row hours/cost use the full span, totals clip/prorate
 //   to the trading day),
 // - the trading day's PUBLISHED roster (LATE / NO_SHOW / OUTSIDE ROSTER flags),
-// - rostered vs actual hours/cost, variance, labour % of sales,
+// - rostered vs actual hours/cost, variance, labour % of confirmed sales and a
+//   predicted labour % including today's unconfirmed (pending) sales (#629),
 // - clerk sales matched to staff by SwiftPOS id (SPLH = attributed sales /
 //   actual paid hours) and the unlinked-clerk count.
 //
@@ -193,6 +194,10 @@ export interface LiveStaffTotals {
   varianceHours?: number
   varianceCost?: number | null
   labourPercent?: number | null
+  /** Labour % including today's unconfirmed (pending) sales (#629, additive). */
+  labourPercentIncludingUnconfirmed?: number | null
+  /** Today's unconfirmed (pending) sales gross included in the predicted % (#629, additive). */
+  unconfirmedSalesGross?: number
 }
 
 export interface LiveStaffSalesRow {
@@ -283,6 +288,10 @@ export interface LiveStaffAllVenuesTotals {
   varianceHours?: number
   varianceCost?: number | null
   labourPercent?: number | null
+  /** Labour % including today's unconfirmed (pending) sales (#629, additive). */
+  labourPercentIncludingUnconfirmed?: number | null
+  /** Today's unconfirmed (pending) sales gross included in the predicted % (#629, additive). */
+  unconfirmedSalesGross?: number
   salesGross?: number
 }
 
@@ -374,6 +383,18 @@ export interface LiveStaffSalesInput {
   fetchedAt?: string | null
 }
 
+/**
+ * Today-only unconfirmed/pending sales snapshot fed into the live-staff view
+ * (#629). Pending sales are venue/POS-location wide, never per clerk.
+ */
+export interface LiveStaffPendingSalesInput {
+  /** Today's pending sales gross (trading-day window, exclusions + location scope applied). */
+  total: number
+  available: boolean
+  /** Docket freshness level, e.g. `LIVE`, `SNAPSHOT`, `STALE` or `UNKNOWN`. */
+  freshnessLevel?: string | null
+}
+
 export interface LiveStaffClerkInput {
   clerkId: string
   name: string
@@ -414,6 +435,8 @@ export interface BuildLiveStaffInput {
   shifts?: LiveStaffShiftInput[]
   staff?: LiveStaffPerson[]
   sales?: LiveStaffSalesInput | null
+  /** Today-only pending sales summary for the predicted labour % (#629). */
+  pendingSales?: LiveStaffPendingSalesInput | null
   lookups?: LiveStaffClerkInput[] | null
   access?: LiveStaffAccess
   swiftPosClocks?: LiveStaffSwiftPosClockInput[]
@@ -434,6 +457,20 @@ function round2(value: number): number {
 function safeNumber(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value)
   return Number.isFinite(n) ? n : 0
+}
+
+/**
+ * Pending sales are usable for the predicted labour % only when the feed is
+ * available AND live — a stale / unknown / snapshot figure is never presented
+ * as a prediction (#629).
+ */
+function usablePendingSalesTotal(
+  pending: LiveStaffPendingSalesInput | null | undefined,
+): number | null {
+  if (!pending || pending.available !== true) return null
+  const level = String(pending.freshnessLevel ?? '').trim().toUpperCase()
+  if (level !== 'LIVE') return null
+  return round2(safeNumber(pending.total))
 }
 
 function toDate(value: Date | string | number | null | undefined): Date | null {
@@ -1023,6 +1060,16 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     labourPercent:
       sales && sales.gross > 0 ? round2((actualCostRaw / sales.gross) * 100) : null,
   }
+  // Predicted labour %: same wage cost against confirmed + today's unconfirmed
+  // (pending) sales (#629). Only emitted when the pending figure is usable and
+  // confirmed sales exist; a zero confirmed gross still predicts from pending.
+  const pendingSalesTotal = usablePendingSalesTotal(input.pendingSales)
+  if (sales && pendingSalesTotal !== null) {
+    const denominator = sales.gross + pendingSalesTotal
+    totals.unconfirmedSalesGross = pendingSalesTotal
+    totals.labourPercentIncludingUnconfirmed =
+      denominator > 0 ? round2((actualCostRaw / denominator) * 100) : null
+  }
 
   const ignoredKeys = ignoredClerkKeySet(input.ignoredClerkIds)
 
@@ -1198,6 +1245,13 @@ export function stripLiveStaffView(
   }
   if (access.wages && access.clocks && access.pos && view.sales !== null) {
     totals.labourPercent = view.totals.labourPercent ?? null
+    if (view.totals.labourPercentIncludingUnconfirmed !== undefined) {
+      totals.labourPercentIncludingUnconfirmed =
+        view.totals.labourPercentIncludingUnconfirmed
+    }
+    if (view.totals.unconfirmedSalesGross !== undefined) {
+      totals.unconfirmedSalesGross = view.totals.unconfirmedSalesGross
+    }
   }
 
   const sales: LiveStaffSales | null =
@@ -1354,6 +1408,19 @@ export function summariseLiveStaffCompactTotals(
   ) {
     totals.labourPercent =
       totals.salesGross > 0 ? round2((totals.actualCost / totals.salesGross) * 100) : null
+    // ALL VENUES predicted labour % is emitted only when EVERY contributing
+    // venue has usable pending sales — never a partial prediction (#629).
+    if (views.every((view) => typeof view.totals.unconfirmedSalesGross === 'number')) {
+      const unconfirmed = sumFiniteNumbers(
+        views.map((view) => view.totals.unconfirmedSalesGross),
+      )
+      if (unconfirmed !== null) {
+        const denominator = totals.salesGross + unconfirmed
+        totals.unconfirmedSalesGross = unconfirmed
+        totals.labourPercentIncludingUnconfirmed =
+          denominator > 0 ? round2((totals.actualCost / denominator) * 100) : null
+      }
+    }
   }
   return totals
 }
@@ -1543,6 +1610,14 @@ function normaliseLiveStaffTotals(raw: unknown): LiveStaffTotals {
   if ('varianceHours' in totalsRaw) totals.varianceHours = num(totalsRaw.varianceHours)
   if ('varianceCost' in totalsRaw) totals.varianceCost = numOrNull(totalsRaw.varianceCost)
   if ('labourPercent' in totalsRaw) totals.labourPercent = numOrNull(totalsRaw.labourPercent)
+  if ('labourPercentIncludingUnconfirmed' in totalsRaw) {
+    totals.labourPercentIncludingUnconfirmed = numOrNull(
+      totalsRaw.labourPercentIncludingUnconfirmed,
+    )
+  }
+  if ('unconfirmedSalesGross' in totalsRaw) {
+    totals.unconfirmedSalesGross = num(totalsRaw.unconfirmedSalesGross)
+  }
   return totals
 }
 
@@ -1592,6 +1667,14 @@ function parseAllVenuesLiveStaffTotals(raw: Record<string, unknown>): LiveStaffA
   if ('varianceHours' in raw) totals.varianceHours = num(raw.varianceHours)
   if ('varianceCost' in raw) totals.varianceCost = numOrNull(raw.varianceCost)
   if ('labourPercent' in raw) totals.labourPercent = numOrNull(raw.labourPercent)
+  if ('labourPercentIncludingUnconfirmed' in raw) {
+    totals.labourPercentIncludingUnconfirmed = numOrNull(
+      raw.labourPercentIncludingUnconfirmed,
+    )
+  }
+  if ('unconfirmedSalesGross' in raw) {
+    totals.unconfirmedSalesGross = num(raw.unconfirmedSalesGross)
+  }
   if ('salesGross' in raw) totals.salesGross = num(raw.salesGross)
   return totals
 }

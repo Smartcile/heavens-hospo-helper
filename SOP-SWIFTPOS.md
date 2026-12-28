@@ -1280,6 +1280,20 @@ discounts.
   `lib/swiftpos-sales-summary.ts` (`combineAllVenuesPendingSales` for ALL
   VENUES). Read-only: no SwiftPOS writes, no schema change, and no change to
   finalised sales/budget maths.
+- **LIVE STAFF predicted labour % (#629).** The dashboard **LIVE STAFF** widget
+  consumes the same today-only pending total inside its cached POS load (same
+  resolved connection/fingerprint, trading-day boundary, location scope,
+  excluded table numbers, request clock and `?refresh=1` bypass) and shows
+  **LABOUR % — CONFIRMED** (finalised clerk sales, as before) beside a predicted
+  **LABOUR % — INCL. UNCONFIRMED** = actual wage cost ÷ (confirmed gross + today's
+  pending total). The predicted figure is emitted only when the pending snapshot
+  is `available` **and** `freshness.level === 'LIVE'`; `STALE` / `UNKNOWN` /
+  `SNAPSHOT` / unavailable leaves the confirmed-only % and shows no predicted
+  metric. It is additive on the live-staff API (`totals.labourPercentIncludingUnconfirmed`,
+  `totals.unconfirmedSalesGross`; compact rows and ALL VENUES totals only when
+  every contributing venue has usable pending) behind the existing
+  `wages + clocks + pos` strip gate. Pending sales are never fed into SPLH or
+  per-clerk rows (they are POS-location wide, not per clerk).
 
 ### Dashboard sales vs budget pace + budget achievement (#370, #442)
 
@@ -1475,11 +1489,12 @@ refresh.
   sales while the budget stays venue-wide (`SALES: <locations> · BUDGET:
   VENUE-WIDE (NO PER-LOCATION BUDGET)`); `COVERS VS BOOKINGS` scopes POS covers
   while local booked pax stays venue-wide (`POS COVERS: <locations> · BOOKED
-  PAX: VENUE-WIDE`); `LIVE STAFF` scopes SwiftPOS clocks, clerk sales, SPLH and
-  unlinked clerks (ignored clerks from #444 and the venue location ↔ clerk
-  group mapping apply; a SwiftPOS clock with no location tag stays visible with
-  a note and is never dropped) while local HOSPO clocks, roster and cost stay
-  venue-wide (the SPLH/labour % caption states the mix); `LIVE DOCKETS` filters
+  PAX: VENUE-WIDE`); `LIVE STAFF` scopes SwiftPOS clocks, clerk sales, SPLH,
+  unlinked clerks and the pending sales used for the predicted labour %
+  (ignored clerks from #444 and the venue location ↔ clerk group mapping apply;
+  a SwiftPOS clock with no location tag stays visible with a note and is never
+  dropped) while local HOSPO clocks, roster and cost stay venue-wide (the
+  SPLH/labour % caption states the mix); `LIVE DOCKETS` filters
   paid/straight dockets by `Receipt.LocationNumber` while open-table dockets
   stay unfiltered with an `OPEN DOCKETS NOT LOCATION-SCOPED` note
   (SwiftDOSnet#82 adds vendor location to `kitchen-dockets`); `DATA HEALTH` is
@@ -2312,7 +2327,12 @@ no live venue data leaves the site.
   venue trading day (`Venue.swiftPosTradingDayStart` / shared source config,
   default 06:00–06:00): roster, clock window, clerk sales (`from=<tradingDay>&
   to=<tradingDay>`), SPLH and labour % all cover the whole trading day, so cost
-  and % remain after everyone clocks out. The session list shows ACTIVE and
+  and % remain after everyone clocks out. Two labour % figures render side by
+  side (#629): **LABOUR % — CONFIRMED** against finalised clerk sales and
+  **LABOUR % — INCL. UNCONFIRMED** (predicted) against confirmed sales plus
+  today's unconfirmed pending sales, shown only while the pending feed is live
+  and available (stale/unknown/snapshot/unavailable hides it); SPLH and
+  per-clerk rows stay confirmed-only. The session list shows ACTIVE and
   COMPLETED sessions (local HOSPO + SwiftPOS Touch live / open committed /
   closed committed / finished Touch awaiting commit); closed vendor rows
   already imported locally (`TimeClock.swiftPosClockId`, own or shared-family

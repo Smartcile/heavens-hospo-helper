@@ -505,10 +505,25 @@ function TotalsSection({ view }: { view: LiveStaffView }) {
             helpId="LIVE_STAFF.LABOUR_PCT"
             className="font-mono text-2xs uppercase text-grey-light mb-0.5"
           >
-            LABOUR %
+            LABOUR % — CONFIRMED
           </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">
             {totals.labourPercent === null ? '—' : `${totals.labourPercent.toFixed(1)}%`}
+          </div>
+        </div>
+      )}
+      {totals.labourPercentIncludingUnconfirmed !== undefined && (
+        <div>
+          <MetricLabel
+            helpId="LIVE_STAFF.LABOUR_PCT_INCL_UNCONFIRMED"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            LABOUR % — INCL. UNCONFIRMED
+          </MetricLabel>
+          <div className="font-mono text-sm text-white font-bold">
+            {totals.labourPercentIncludingUnconfirmed === null
+              ? '—'
+              : `${totals.labourPercentIncludingUnconfirmed.toFixed(1)}%`}
           </div>
         </div>
       )}
@@ -670,10 +685,25 @@ function AllVenuesLiveStaffPanel({
                 helpId="LIVE_STAFF.LABOUR_PCT"
                 className="font-mono text-2xs uppercase text-grey-light mb-0.5"
               >
-                LABOUR %
+                LABOUR % — CONFIRMED
               </MetricLabel>
               <div className="font-mono text-sm text-white font-bold">
                 {totals.labourPercent === null ? '—' : `${totals.labourPercent.toFixed(1)}%`}
+              </div>
+            </div>
+          )}
+          {totals.labourPercentIncludingUnconfirmed !== undefined && (
+            <div>
+              <MetricLabel
+                helpId="LIVE_STAFF.LABOUR_PCT_INCL_UNCONFIRMED"
+                className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+              >
+                LABOUR % — INCL. UNCONFIRMED
+              </MetricLabel>
+              <div className="font-mono text-sm text-white font-bold">
+                {totals.labourPercentIncludingUnconfirmed === null
+                  ? '—'
+                  : `${totals.labourPercentIncludingUnconfirmed.toFixed(1)}%`}
               </div>
             </div>
           )}
@@ -797,11 +827,25 @@ function AllVenuesLiveStaffPanel({
                   )}
                   {venueView.totals.labourPercent !== undefined && (
                     <div>
-                      <div className="font-mono text-2xs uppercase text-grey-light">LABOUR %</div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        LABOUR % — CONFIRMED
+                      </div>
                       <div className="font-mono text-xs text-white">
                         {venueView.totals.labourPercent === null
                           ? '—'
                           : `${venueView.totals.labourPercent.toFixed(1)}%`}
+                      </div>
+                    </div>
+                  )}
+                  {venueView.totals.labourPercentIncludingUnconfirmed !== undefined && (
+                    <div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        LABOUR % — INCL. UNCONFIRMED
+                      </div>
+                      <div className="font-mono text-xs text-white">
+                        {venueView.totals.labourPercentIncludingUnconfirmed === null
+                          ? '—'
+                          : `${venueView.totals.labourPercentIncludingUnconfirmed.toFixed(1)}%`}
                       </div>
                     </div>
                   )}

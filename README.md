@@ -973,8 +973,12 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   and excluded subtotal. `PUT /api/admin/venues/[id]` validates whole positive
   table numbers strictly (422 on bad input, deduped/sorted). Under ADMIN ALL
   VENUES each OK venue card has its own block plus a combined PENDING SALES
-  total excluding `SHARED FROM` receivers. No SwiftDOSnet change is required;
-  `/api/health` freshness still flags a mirrored/stale snapshot.
+  total excluding `SHARED FROM` receivers. The dashboard **LIVE STAFF** widget
+  also uses today's pending total to show a predicted **LABOUR % — INCL.
+  UNCONFIRMED** beside **LABOUR % — CONFIRMED** (same trading-day window,
+  location scope and excluded tables; hidden when the pending feed is stale,
+  unknown or unavailable; no per-clerk SPLH change). No SwiftDOSnet change is
+  required; `/api/health` freshness still flags a mirrored/stale snapshot.
 - **Master group attribution** — Settings → SWIFT POS → SALES → **VENUE
   LOCATIONS** also has a **MASTER GROUP ATTRIBUTION** block: map SwiftPOS
   master groups (from the product master via `GET /api/admin/swiftpos/master-groups`)
