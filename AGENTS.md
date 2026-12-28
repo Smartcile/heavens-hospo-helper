@@ -7928,3 +7928,14 @@ Plugin v0.8.0 adds a per-product **Custom amount gift card** setting (`_hospo_cu
 - Additive optional `name`/`unit` on `FurnitureView.bomItems` / `TableProfileBomItem`, populated by `toFurnitureView`; existing clients ignore them and the saved BOM payload is unchanged.
 - Shared `components/TableTopPreview.tsx` used by `FurnitureShapeEditor` and the planner's selected single-table card; chairs use the canvas offset `max(4, chair depth / 2)`.
 - Planner right panel shows live `INVENTORY TOTALS` via `SetupInventoryPanel({ activeSetupId, totals })` (required/available/shortage updated live as tables change); `calculateSetupInventory` signature/output unchanged.
+
+## 2026-12-29 - SWIFTPOS PRINT-GROUP DOCKET SCOPING (#630 - PR #650)
+
+### SwiftPOS print-group docket scoping (#630 - PR #650)
+
+- Additive consumer-venue-scoped models `SwiftPosPrintGroup`, `SwiftPosPrintGroupCategory`, `SwiftPosPrinter`, `SwiftPosPrinterPrintGroup` (+ `Venue` relations; guards `ops.menus.view` / `ops.menus.edit`; `prisma db push` only, no backfill).
+- Routes `/api/admin/swiftpos/print-groups` (GET/POST, `/[id]` PUT/DELETE, `/[id]/categories` POST, `/[id]/categories/[categoryId]` DELETE, `/import` POST) and `/api/admin/swiftpos/printers` (GET/POST, `/[id]` PUT/DELETE).
+- Dockets API stays backward compatible: additive `printGroups` + per-line `printGroupId`; resolution order manual category (via short-cached product catalogue, fetched only when category mappings exist) -> raw `printGroupNumber` -> raw label -> `UNMAPPED`; instructions follow their dish.
+- Print-group scope is stored per device/venue in localStorage `hospo:dockets:printGroup:<venueId>` (`ALL / PASS`, HOSPO groups, `UNMAPPED`); the `UNMAPPED` bucket is kept visible so orders are never lost; removed groups fall back to `ALL`.
+- Board location filter is client-side only on `locationNumber` and keeps untagged tickets visible (`NO LOCATION` badge + `UNTAGGED KEPT` note); the dashboard location filter is unchanged with new note wording `OPEN DOCKETS SHOW ALL LOCATIONS`.
+- SwiftDOSnet `GET /api/print-groups` (§5.12) is the primary print-group source with a tolerant old-build fallback to `/api/lookups` + `/api/product-filters` + `/api/products`; `printerMapping.available` is false, so printers are managed locally.
