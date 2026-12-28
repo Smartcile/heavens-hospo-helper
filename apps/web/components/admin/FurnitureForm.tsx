@@ -118,6 +118,8 @@ export function FurnitureForm({ furnitureId, onSaved, onCancel, onDeleted }: Pro
         setBom(
           f.bomItems.map((b) => ({
             inventoryItemId: b.inventoryItemId,
+            name: b.name ?? undefined,
+            unit: b.unit ?? undefined,
             quantity: b.quantity,
             perChair: b.perChair,
           })),
@@ -172,7 +174,12 @@ export function FurnitureForm({ furnitureId, onSaved, onCancel, onDeleted }: Pro
       // A chair doesn't get seated by another chair.
       chairItemId: isChair ? null : chairItemId || null,
       tableNumbers,
-      bomItems: bom,
+      // Preview-only name/unit stay client-side; the save payload is unchanged.
+      bomItems: bom.map((b) => ({
+        inventoryItemId: b.inventoryItemId,
+        quantity: b.quantity,
+        perChair: b.perChair,
+      })),
     }
 
     const res = await fetch(
@@ -211,6 +218,12 @@ export function FurnitureForm({ furnitureId, onSaved, onCancel, onDeleted }: Pro
       </div>
     )
   }
+
+  const selectedChair = chairOptions.find((c) => c.id === chairItemId)
+  const bomForPreview = bom.map((b) => ({
+    ...b,
+    name: b.name ?? inventoryItems.find((i) => i.id === b.inventoryItemId)?.name ?? b.inventoryItemId,
+  }))
 
   return (
     <div className="space-y-4">
@@ -334,6 +347,9 @@ export function FurnitureForm({ furnitureId, onSaved, onCancel, onDeleted }: Pro
             vertices={vertices}
             seatingDensity={seatingDensity ? parseFloat(seatingDensity) : null}
             maxHeadChairs={parseInt(maxHeadChairs) || 1}
+            bomItems={bomForPreview}
+            chairWidth={selectedChair?.width}
+            chairDepth={selectedChair?.depth}
             onChange={({ vertices: v, width: w, depth: d }) => {
               setVertices(v)
               setWidth(String(w))

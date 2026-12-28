@@ -391,9 +391,13 @@ per-table chairs).
 toolbar shows the grand total — both update as you drag tables in and out. A table auto-tags to
 the zone its centre lands in.
 
-**Inventory Check:** The right panel INVENTORY CHECK runs `calculateSetupInventory` for the
-active setup — comparing required items (from each profile's BOM) against total venue stock and
-showing shortages in red.
+**Inventory Totals + Table-Top Preview:** The right panel INVENTORY TOTALS updates live as
+tables are placed, moved or removed — every required BOM item (per-chair × seats, per-table ×
+tables, using the same grouped-table chair rules as the canvas) shows required / available with
+shortages highlighted in red. Selecting a single table shows a to-scale TABLE TOP preview of its
+chairs, place settings and centre items; the furniture editor shows the same preview with chairs
+drawn to their real footprint. Positions are auto-arranged from the BOM `perChair` flag — no
+stored positions or schema change.
 
 **Worker View:** Staff see floor plans at **Menu → Floor Plan** with a read-only PixiJS
 canvas. A setup switcher dropdown (alongside the view switcher) lets them switch between
