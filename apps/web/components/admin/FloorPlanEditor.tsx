@@ -174,26 +174,40 @@ function CommitTextField({
   onCommit: (value: string) => void
 }) {
   const [draft, setDraft] = useState(value)
-  const cancelBlurRef = useRef(false)
+  const handledRef = useRef<'commit' | 'cancel' | null>(null)
   useEffect(() => setDraft(value), [value])
   return (
     <label className="block">
       <span className="font-mono text-xs text-grey-light uppercase tracking-wider block mb-1">{label}</span>
       <input
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          handledRef.current = null
+          setDraft(e.target.value)
+        }}
         onBlur={() => {
-          if (cancelBlurRef.current) {
-            cancelBlurRef.current = false
+          if (handledRef.current === 'cancel') {
+            handledRef.current = null
             setDraft(value)
+            return
+          }
+          if (handledRef.current === 'commit') {
+            handledRef.current = null
             return
           }
           if (draft !== value) onCommit(draft)
         }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-          else if (e.key === 'Escape') {
-            cancelBlurRef.current = true
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            handledRef.current = 'commit'
+            if (draft !== value) onCommit(draft)
+            else setDraft(value)
+            ;(e.target as HTMLInputElement).blur()
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            handledRef.current = 'cancel'
+            setDraft(value)
             ;(e.target as HTMLInputElement).blur()
           }
         }}
@@ -956,8 +970,10 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
   function handleSetupItemResizeStart(id: string) {
     const item = setupItems.find(i => i.id === id)
     if (!item) return
+    // Capture the pre-resize placement for live polygon scaling + cancel/revert.
+    // No history push: SAVE updates the furniture master (all placements), so a
+    // layout-only undo snapshot would be misleading; cancel/confirm covers it.
     resizeOriginRef.current = { item: JSON.parse(JSON.stringify(item)) as SetupItemInput }
-    pushHistory('RESIZED')
   }
 
   function handleSetupItemResize(id: string, x: number, y: number, width: number, depth: number) {
@@ -965,8 +981,12 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     setSetupItems(prev => prev.map(i => {
       if (i.id !== id) return i
       const next: SetupItemInput = { ...i, x, y, width, depth }
-      if (i.shape === 'POLYGON' && i.vertices && origin) {
-        next.vertices = scaleVertices(origin.vertices ?? i.vertices, origin.width, origin.depth, width, depth)
+      const f = furnitureFor(i)
+      const shape = (i.shape ?? f?.shape ?? 'RECTANGLE').toUpperCase()
+      if (shape === 'POLYGON' && origin) {
+        const sourceVerts = origin.vertices ?? f?.vertices ?? i.vertices ?? null
+        const scaled = scaleVertices(sourceVerts, origin.width, origin.depth, width, depth)
+        if (scaled) next.vertices = scaled
       }
       return next
     }))
@@ -1031,12 +1051,17 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
         const belongs = (i.furnitureItemId ?? i.tableProfileId) === f.id
         if (!belongs) return i
         const isSelected = i.id === id
-        const fromW = isSelected ? origin.item.width : oldWidth
-        const fromD = isSelected ? origin.item.depth : oldDepth
+        // The selected item was live-scaled during the drag, so its vertices
+        // are already at the new size. Re-scale from the pre-drag origin (never
+        // from `i.vertices`) or the shape would double-scale on confirm.
+        const fromW = isSelected ? origin.item.width : i.width
+        const fromD = isSelected ? origin.item.depth : i.depth
         const shape = (i.shape ?? f.shape ?? 'RECTANGLE') as FurnitureShape
         let vertices = i.vertices ?? null
         if (polygon) {
-          const sourceVerts = i.vertices ?? origin.item.vertices ?? f.vertices ?? null
+          const sourceVerts = isSelected
+            ? (origin.item.vertices ?? f.vertices ?? i.vertices ?? null)
+            : (i.vertices ?? f.vertices ?? null)
           vertices = scaleVertices(sourceVerts, fromW, fromD, width, depth)
         }
         const geom = { shape, width, depth, vertices }
@@ -1066,10 +1091,12 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
 
   // ── Polygon zone vertex edit ──────────────────────────────────────────────
   function handleZoneVertexMove(id: string, index: number, worldX: number, worldY: number) {
+    const clampedX = Math.max(0, Math.min(planDims.roomWidth, worldX))
+    const clampedY = Math.max(0, Math.min(planDims.roomDepth, worldY))
     setDirty(true)
     setZones(prev => prev.map(z => {
       if (z.id !== id) return z
-      return moveZoneVertex(z, index, worldX, worldY, 0) ?? z
+      return moveZoneVertex(z, index, clampedX, clampedY, 0) ?? z
     }))
   }
 
@@ -1096,7 +1123,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     const used = new Set(existing.map(i => i.assignedNumber).filter(Boolean) as string[])
     const need = new Map<string, number>()
     for (const item of source) {
-      const f = item.furnitureItemId ? furnitureById.get(item.furnitureItemId) : undefined
+      const f = furnitureFor(item)
       if (f && Array.isArray(f.tableNumbers) && f.tableNumbers.length > 0) {
         need.set(f.id, (need.get(f.id) ?? 0) + 1)
       }
@@ -1114,7 +1141,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
   }
 
   function nextNumberForClone(item: SetupItemInput, existing: SetupItemInput[]): string | null | undefined {
-    const f = item.furnitureItemId ? furnitureById.get(item.furnitureItemId) : undefined
+    const f = furnitureFor(item)
     if (f && Array.isArray(f.tableNumbers) && f.tableNumbers.length > 0) {
       return assignTableNumber(f.id, existing)
     }
@@ -2074,22 +2101,22 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
         ) : (
           <>
             <button onClick={() => {
-              if (zoneDrawing) { setZoneDrawing(false); setZoneDrawStart(null); setZoneDrawRect(null) }
-              else { setZoneDrawing(true); setZonePolyMode(false); setZonePolyPoints([]) }
+              if (zoneDrawing) { setZoneDrawing(false); setZoneDrawStart(null); setZoneDrawRect(null); setSelectedZoneId(null) }
+              else { setZoneDrawing(true); setZonePolyMode(false); setZonePolyPoints([]); setSelectedZoneId(null) }
             }}
               className={`font-mono text-xs uppercase px-2 py-1 border ${zoneDrawing && !zonePolyMode ? 'border-accent text-accent bg-accent/10' : 'border-grey-mid text-grey-light'} hover:border-accent transition-colors`}>
               SECTIONS {zoneDrawing && !zonePolyMode ? '· ON' : ''}
             </button>
             <button onClick={() => {
-              if (zonePolyMode) { setZonePolyMode(false); setZonePolyPoints([]); setZoneDrawing(false) }
-              else { setZonePolyMode(true); setZoneDrawing(false); setZonePolyPoints([]) }
+              if (zonePolyMode) { setZonePolyMode(false); setZonePolyPoints([]); setZoneDrawing(false); setSelectedZoneId(null) }
+              else { setZonePolyMode(true); setZoneDrawing(false); setZonePolyPoints([]); setSelectedZoneId(null) }
             }}
               className={`font-mono text-xs uppercase px-2 py-1 border ${zonePolyMode ? 'border-accent text-accent bg-accent/10' : 'border-grey-mid text-grey-light'} hover:border-accent transition-colors`}>
               POLYGON {zonePolyMode ? '· ON' : ''}
             </button>
             <button onClick={() => {
               if (wallDrawing) { setWallDrawing(false); setWallPoints([]) }
-              else { setWallDrawing(true); setZoneDrawing(false) }
+              else { setWallDrawing(true); setZoneDrawing(false); setSelectedZoneId(null) }
             }}
               className={`font-mono text-xs uppercase px-2 py-1 border ${wallDrawing ? 'border-accent text-accent bg-accent/10' : 'border-grey-mid text-grey-light'} hover:border-accent transition-colors`}>
               WALLS {wallDrawing ? '· ON' : ''}
@@ -2477,7 +2504,13 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                   return (
                     <div
                       key={z.id}
-                      onClick={() => { setSelectedZoneId(z.id); setSelectedIds([]) }}
+                      onClick={() => {
+                        setZoneDrawing(true)
+                        setZonePolyMode(false)
+                        setZonePolyPoints([])
+                        setSelectedZoneId(z.id)
+                        setSelectedIds([])
+                      }}
                       className={`flex items-center gap-2 p-1.5 cursor-pointer font-mono text-xs ${z.id === selectedZoneId ? 'bg-grey-mid text-white' : 'text-grey-light hover:text-white'}`}
                     >
                       <div className="w-3 h-3 flex-shrink-0" style={{ backgroundColor: sec?.colour ?? '#666' }} />

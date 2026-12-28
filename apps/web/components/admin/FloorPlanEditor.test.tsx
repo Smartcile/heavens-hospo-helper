@@ -995,6 +995,12 @@ describe('FloorPlanEditor', () => {
     fireEvent.change(input2, { target: { value: 'ZZ' } })
     fireEvent.keyDown(input2, { key: 'Escape' })
     expect(canvas.props.setupItems[0].assignedNumber).toBe('T7')
+
+    // Enter commits the draft too.
+    fireEvent.change(input2, { target: { value: 'T8' } })
+    fireEvent.keyDown(input2, { key: 'Enter' })
+    await waitFor(() => expect(canvas.props.setupItems[0].assignedNumber).toBe('T8'))
+    expect(canvas.props.setupItems[0].label).toBe('T8')
   })
 
   it('resizes via handles, confirms the furniture master and resizes every placement', async () => {
@@ -1171,5 +1177,144 @@ describe('FloorPlanEditor', () => {
     fireEvent.keyDown(canvasRoot(container), { key: 'z', ctrlKey: true })
     await waitFor(() => expect(canvas.props.setupItems[0].x).toBe(0))
     expect(canvas.props.setupItems[0].id).toBe('db-a')
+  })
+
+  // ── Review follow-ups: polygon resize, cancel, legacy numbering, menus, zones
+
+  it('resizes polygon furniture once across live preview + confirm (no double-scale)', async () => {
+    canvas.props = null
+    const polyVerts = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }, { x: 0, y: 50 }]
+    const polyFurniture = {
+      ...roundFurniture, id: 'f-poly', name: 'TRI', shape: 'POLYGON',
+      width: 100, depth: 50, vertices: polyVerts,
+    }
+    const makePoly = (id: string, x: number) => {
+      const it = setupItem(id, x, 0, 'f-poly') as any
+      it.furnitureItem = {
+        ...it.furnitureItem,
+        elementWidth: 100, elementDepth: 50, elementShape: 'POLYGON', elementVertices: polyVerts,
+      }
+      return it
+    }
+    const mock = mockSetupEditor({
+      items: [makePoly('a', 0), makePoly('b', 300)],
+      furniture: [polyFurniture],
+    })
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    await loadDefaultSetup(2)
+    expect(canvas.props.setupItems[0].vertices).toEqual(polyVerts)
+
+    act(() => canvas.props.onSetupItemResizeStart('a'))
+    act(() => canvas.props.onSetupItemResize('a', 0, 0, 200, 100))
+    await waitFor(() => expect(canvas.props.setupItems[0].width).toBe(200))
+    // Live preview scales the polygon once to the new bounding box.
+    expect(canvas.props.setupItems[0].vertices).toEqual([
+      { x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 100 }, { x: 0, y: 100 },
+    ])
+
+    await act(async () => { await canvas.props.onSetupItemResizeEnd('a', 200, 100) })
+    await waitFor(() => expect(mock.furniturePuts).toHaveLength(1))
+    expect(mock.furniturePuts[0].body).toMatchObject({ width: 200, depth: 100, shape: 'POLYGON' })
+    expect(mock.furniturePuts[0].body.vertices).toEqual([
+      { x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 100 }, { x: 0, y: 100 },
+    ])
+    await waitFor(() => expect(canvas.props.setupItems[1].width).toBe(200))
+    // Confirm must not scale the already-scaled preview vertices again (400 would be the bug).
+    expect(canvas.props.setupItems[0].vertices).toEqual([
+      { x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 100 }, { x: 0, y: 100 },
+    ])
+    expect(canvas.props.setupItems[1].vertices).toEqual([
+      { x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 100 }, { x: 0, y: 100 },
+    ])
+  })
+
+  it('reverts polygon resize vertices when the resize is cancelled', async () => {
+    canvas.props = null
+    const polyVerts = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }, { x: 0, y: 50 }]
+    const polyFurniture = {
+      ...roundFurniture, id: 'f-poly', name: 'TRI', shape: 'POLYGON',
+      width: 100, depth: 50, vertices: polyVerts,
+    }
+    const it = setupItem('a', 0, 0, 'f-poly') as any
+    it.furnitureItem = {
+      ...it.furnitureItem,
+      elementWidth: 100, elementDepth: 50, elementShape: 'POLYGON', elementVertices: polyVerts,
+    }
+    mockSetupEditor({ items: [it], furniture: [polyFurniture] })
+    await loadDefaultSetup(1)
+    act(() => canvas.props.onSetupItemResizeStart('a'))
+    act(() => canvas.props.onSetupItemResize('a', 0, 0, 150, 75))
+    await waitFor(() => expect(canvas.props.setupItems[0].width).toBe(150))
+    expect(canvas.props.setupItems[0].vertices).toEqual([
+      { x: 0, y: 0 }, { x: 150, y: 0 }, { x: 150, y: 75 }, { x: 0, y: 75 },
+    ])
+    act(() => canvas.props.onSetupItemResizeCancel('a'))
+    await waitFor(() => expect(canvas.props.setupItems[0].width).toBe(100))
+    expect(canvas.props.setupItems[0].depth).toBe(50)
+    expect(canvas.props.setupItems[0].vertices).toEqual(polyVerts)
+  })
+
+  it('allocates fresh table numbers for legacy tableProfileId-only placements', async () => {
+    canvas.props = null
+    const legacy = setupItem('a', 0, 0, 'f-legacy') as any
+    legacy.furnitureItemId = null
+    legacy.tableProfileId = 'f-legacy'
+    legacy.assignedNumber = '1'
+    legacy.label = '1'
+    mockSetupEditor({
+      items: [legacy],
+      furniture: [{ ...roundFurniture, id: 'f-legacy', name: 'LEGACY', tableNumbers: ['1', '2'] }],
+    })
+    const { container } = await loadDefaultSetup(1)
+    fireEvent.keyDown(canvasRoot(container), { key: 'a', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupSelectedIds).toEqual(['a']))
+    fireEvent.keyDown(canvasRoot(container), { key: 'd', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupItems).toHaveLength(2))
+    expect(canvas.props.setupItems[1].assignedNumber).toBe('2')
+    expect(canvas.props.setupItems[1].label).toBe('2')
+  })
+
+  it('context menu can group, ungroup and delete a selection', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0), setupItem('b', 200, 100)] })
+    const { findByTestId, getByTestId } = await loadDefaultSetup(2)
+    act(() => canvas.props.onSetupItemClick('a', false))
+    act(() => canvas.props.onSetupItemClick('b', true))
+    act(() => canvas.props.onContextMenu({ kind: 'setup', id: 'a', clientX: 10, clientY: 10 }))
+    let menu = await findByTestId('canvas-context-menu')
+    fireEvent.click(Array.from(menu.querySelectorAll('button')).find((b) => b.textContent === 'GROUP')!)
+    await waitFor(() => expect(canvas.props.setupItems[0].tableGroupId).toBeTruthy())
+
+    act(() => canvas.props.onSetupItemClick('a', false))
+    act(() => canvas.props.onContextMenu({ kind: 'setup', id: 'a', clientX: 10, clientY: 10 }))
+    menu = await findByTestId('canvas-context-menu')
+    fireEvent.click(Array.from(menu.querySelectorAll('button')).find((b) => b.textContent === 'UNGROUP')!)
+    await waitFor(() => expect(canvas.props.setupItems[0].tableGroupId).toBeNull())
+
+    act(() => canvas.props.onSetupItemClick('a', false))
+    act(() => canvas.props.onContextMenu({ kind: 'setup', id: 'a', clientX: 10, clientY: 10 }))
+    menu = await findByTestId('canvas-context-menu')
+    fireEvent.click(Array.from(menu.querySelectorAll('button')).find((b) => b.textContent === 'DELETE')!)
+    await waitFor(() => expect(canvas.props.setupItems).toHaveLength(1))
+    expect(getByTestId('status-bar')).toBeTruthy()
+  })
+
+  it('selecting a zone from the base-plan zones list enters zone mode so inspector/delete work', async () => {
+    canvas.props = null
+    mockSetupEditor({
+      items: [],
+      zones: [{
+        id: 'z1', x: 100, y: 100, width: 100, height: 80, sectionId: 'sec1',
+        vertices: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 80 }, { x: 0, y: 80 }],
+      }],
+    })
+    const { getByTestId } = render(
+      <FloorPlanEditor plan={mockPlan} sections={mockSections} onBack={vi.fn()} />,
+    )
+    await waitFor(() => expect(canvas.props.zones).toHaveLength(1))
+    const section = getByTestId('zones-section')
+    fireEvent.click(section.querySelector('div.cursor-pointer')!)
+    await waitFor(() => expect(canvas.props.zoneDrawing).toBe(true))
+    expect(canvas.props.selectedZoneId).toBe('z1')
   })
 })

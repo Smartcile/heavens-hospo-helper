@@ -9,6 +9,8 @@ import {
   resizePlacement,
   scaleVertices,
   moveZoneVertex,
+  labelResolution,
+  rotationSnapStep,
 } from './floorplan-render'
 
 describe('labelFontPx', () => {
@@ -27,6 +29,28 @@ describe('labelFontPx', () => {
   it('treats a zero/invalid view scale as 1', () => {
     expect(labelFontPx(14, 0)).toBe(14)
     expect(labelFontPx(14, -3)).toBe(14)
+  })
+
+  it('compensates texture resolution at high zoom so rebuilt labels stay crisp', () => {
+    // At 4× the raster canvas is targetPx * device px, not targetPx / pxScale.
+    expect(labelResolution(4, 1)).toBe(4)
+    expect(labelResolution(4, 2)).toBe(8)
+    // Never below 1× at fit zoom; invalid inputs fall back to 1.
+    expect(labelResolution(0.25, 1)).toBe(1)
+    expect(labelResolution(0, 0)).toBe(1)
+    // fontSize (room units) * resolution is constant screen px * device px.
+    const pxScale = 4
+    const targetPx = 14
+    expect(labelFontPx(targetPx, pxScale) * labelResolution(pxScale, 1)).toBeCloseTo(targetPx, 10)
+  })
+})
+
+describe('rotationSnapStep', () => {
+  it('snaps 15° by default and 45° when enabled', () => {
+    expect(rotationSnapStep(false)).toBe(15)
+    expect(rotationSnapStep(true)).toBe(45)
+    expect(Math.round(37 / rotationSnapStep(true)) * rotationSnapStep(true)).toBe(45)
+    expect(Math.round(37 / rotationSnapStep(false)) * rotationSnapStep(false)).toBe(30)
   })
 })
 

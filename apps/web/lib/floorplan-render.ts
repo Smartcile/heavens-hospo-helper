@@ -26,6 +26,27 @@ export function labelFontPx(targetScreenPx: number, pxScale: number): number {
   return clamped / scale
 }
 
+/**
+ * Manual texture resolution for a label created while the scene is zoomed.
+ *
+ * `labelFontPx` expresses the font in room units (screen px / pxScale), so a
+ * rebuild at 5× would rasterise the text canvas at ~1/5 its intended size and
+ * the room transform would stretch it 5× (pixelated). Multiplying the texture
+ * resolution by `pxScale * rendererResolution` makes the raster canvas
+ * `targetScreenPx * rendererResolution` pixels at every zoom, so the same
+ * label stays sharp at fit zoom and at 5×.
+ */
+export function labelResolution(pxScale: number, rendererResolution = 1): number {
+  const scale = Number.isFinite(pxScale) && pxScale > 0 ? pxScale : 1
+  const device = Number.isFinite(rendererResolution) && rendererResolution > 0 ? rendererResolution : 1
+  return Math.max(1, scale * device)
+}
+
+/** Rotation handle snap step: 45° when the 45° toggle is on, else 15°. */
+export function rotationSnapStep(snap45Enabled: boolean): number {
+  return snap45Enabled ? 45 : 15
+}
+
 // ── Chairs ──────────────────────────────────────────────────────────────────
 
 export const DEFAULT_CHAIR_CM = 45

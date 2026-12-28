@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useEffect } from 'react'
+import { useRef, useEffect, useState } from 'react'
 import * as PIXI from 'pixi.js'
 import { isFixture, type ElementData } from '@/components/admin/floorplan-elements'
 import { pointInPolygon } from '@/lib/floorplan-inventory'
@@ -12,6 +12,8 @@ import {
 } from '@/lib/furniture'
 import {
   labelFontPx,
+  labelResolution,
+  rotationSnapStep,
   uniformChairSize,
   baseTableChairRects,
   resizePlacement,
@@ -49,7 +51,12 @@ import {
   type Point,
 } from '@/lib/floorplan-pointer'
 
-interface ZoneP { id: string; x: number; y: number; width: number; height: number; sectionId: string; label?: string }
+interface ZoneP {
+  id: string; x: number; y: number; width: number; height: number; sectionId: string
+  label?: string
+  labelScale?: number
+  vertices?: { x: number; y: number }[] | null
+}
 
 export interface ViewState {
   baseScale: number; ox: number; oy: number
@@ -134,7 +141,7 @@ interface PixiCanvasProps {
   onSelRectMove?: (x: number, y: number) => void
   onSelRectEnd?: (x: number, y: number) => void
   onViewChange?: (zoom: number) => void
-  /** Bump to apply the editor-written `viewRef` transform + rescale labels. */
+  /** Bump when the editor changes `viewRef` (toolbar zoom/fit/selection). */
   viewVersion?: number
   showDimensions?: boolean
   rebuildKey?: number
@@ -251,6 +258,8 @@ export function FloorPlanPixiCanvas({
   const textNodesRef = useRef<PIXI.Text[]>([])
   /** pxScale the current scene (and its text font sizes) was built for. */
   const builtPxScaleRef = useRef(1)
+  /** Bumped on wheel zoom so pxScale-baked strokes/handles/labels re-derive. */
+  const [zoomRebuildTick, setZoomRebuildTick] = useState(0)
   /** Last click on a setup item, for manual double-click detection. */
   const lastSetupClickRef = useRef<{ id: string; at: number } | null>(null)
   // Keep current room dimensions available to the init-effect handlers (which have [] deps)
@@ -295,6 +304,11 @@ export function FloorPlanPixiCanvas({
       fontFamily: 'monospace',
       align: 'center',
     })
+    // Room-unit font sizes shrink as pxScale grows; raise the raster
+    // resolution to compensate so rebuilt labels stay sharp at high zoom.
+    const rendererRes = appRef.current?.renderer?.resolution
+      ?? (typeof window !== 'undefined' && window.devicePixelRatio ? window.devicePixelRatio : 1)
+    t.resolution = labelResolution(pxScale, rendererRes)
     t.eventMode = 'none'
     textNodesRef.current.push(t)
     return t
@@ -617,6 +631,9 @@ export function FloorPlanPixiCanvas({
       view.panY = next.panY
       applyRoomTransform(room, view)
       rescaleLabels(view.baseScale * view.zoom || 1)
+      // Re-derive pxScale-baked strokes, hit areas and handle sizes for the new
+      // zoom (otherwise 1/pxScale widths drift with zoom after this rebuild).
+      setZoomRebuildTick((t) => t + 1)
       cbRef.current.onViewChange?.(next.zoom)
     })
 
@@ -714,17 +731,9 @@ export function FloorPlanPixiCanvas({
     }
   }, [])
 
-  // Apply a view written by the editor (toolbar zoom slider, zoom-to-fit,
-  // zoom-to-selection). Zooming never needs a scene rebuild; labels rescale.
-  useEffect(() => {
-    const room = roomRef.current
-    if (!room) return
-    const vs = viewRef.current
-    applyRoomTransform(room, vs)
-    rescaleLabels(vs.baseScale * vs.zoom || 1)
-  }, [viewVersion])
-
-  // Rebuild scene
+  // Rebuild scene. Zoom changes (viewVersion from the toolbar/fit/selection,
+  // zoomRebuildTick from the wheel) rebuild pxScale-baked strokes/handles and
+  // rasterise labels at the new scale resolution so nothing drifts with zoom.
   useEffect(() => {
     const app = appRef.current; const room = roomRef.current
     const baseLayer = baseRef.current; const setupLayer = setupRef.current
@@ -737,7 +746,9 @@ export function FloorPlanPixiCanvas({
     Object.assign(vs, nv)
     applyRoomTransform(room, vs)
     stateRef.current = { snap: snapEnabled, gu: gridUnit, snap45: snap45Enabled }
-    // Fresh scene -> fresh text nodes, built for this pxScale.
+    // Fresh scene -> fresh text nodes, built for this pxScale. Destroy the old
+    // label textures so zoom rebuilds never leak GPU canvases.
+    const previousTextNodes = textNodesRef.current
     textNodesRef.current = []
     builtPxScaleRef.current = vs.baseScale * vs.zoom || 1
 
@@ -745,6 +756,15 @@ export function FloorPlanPixiCanvas({
     if (baseLayer) { baseLayer.removeChildren(); room.addChild(baseLayer) }
     if (boundaryLayer) { boundaryLayer.removeChildren(); room.addChild(boundaryLayer) }
     if (setupLayer) { setupLayer.removeChildren(); room.addChild(setupLayer) }
+    for (const old of previousTextNodes) {
+      if (!old.destroyed) {
+        try {
+          old.destroy(true)
+        } catch {
+          // Already released by Pixi.
+        }
+      }
+    }
     // The snap guide survives a rebuild and sits above every layer.
     if (guideRef.current) { guideRef.current.clear(); room.addChild(guideRef.current) }
 
@@ -899,8 +919,8 @@ export function FloorPlanPixiCanvas({
       const g = new PIXI.Graphics()
       const isSelected = z.id === selectedZoneId
       g.lineStyle((isSelected ? 2 : 1) / pxScale, isSelected ? 0xFFFFFF : nc, isSelected ? 0.6 : 0.4)
-      if ((z as any).vertices && Array.isArray((z as any).vertices) && (z as any).vertices.length >= 3) {
-        const verts = (z as any).vertices
+      if (z.vertices && Array.isArray(z.vertices) && z.vertices.length >= 3) {
+        const verts = z.vertices
         g.beginFill(nc, 0.06); g.moveTo(verts[0].x, verts[0].y)
         for (let i = 1; i < verts.length; i++) g.lineTo(verts[i].x, verts[i].y)
         g.closePath(); g.endFill()
@@ -912,7 +932,7 @@ export function FloorPlanPixiCanvas({
       const secName = sectionNames.get(z.sectionId)
       if (secName) {
         const isPortrait = z.height > z.width * 1.2
-        const lblScale = (z as any).labelScale ?? 1
+        const lblScale = z.labelScale ?? 1
         const targetPx = (isPortrait ? Math.max(z.width, z.height) : Math.min(z.width, z.height)) * 0.25 * textScale * lblScale
         const wm = createLabel(secName, targetPx, pxScale, 0xFFFFFF)
         wm.anchor.set(0.5); wm.x = z.width / 2; wm.y = z.height / 2; wm.alpha = 0.15
@@ -929,8 +949,8 @@ export function FloorPlanPixiCanvas({
       if (zoneDrawing) attachZoneDrag(c, z)
       if (zoneDrawing && isSelected) addZoneResizeHandles(c, z, pxScale)
       // Draggable vertex handles on the selected polygon zone (min 3 vertices)
-      const zoneVerts = (z as any).vertices as { x: number; y: number }[] | undefined
-      if (isSelected && Array.isArray(zoneVerts) && zoneVerts.length >= 3 && cbRef.current.onZoneVertexMove) {
+      const zoneVerts = z.vertices
+      if (zoneDrawing && isSelected && Array.isArray(zoneVerts) && zoneVerts.length >= 3 && cbRef.current.onZoneVertexMove) {
         addZoneVertexHandles(c, z, zoneVerts, pxScale)
       }
       baseLayer?.addChild(c)
@@ -1312,7 +1332,7 @@ export function FloorPlanPixiCanvas({
         setupLayer.addChild(c)
       })
     }
-  }, [elements, zones, selectedIds, selectedZoneId, zoneDrawing, zoneDrawRect, selRect, roomWidth, roomDepth, gridUnit, snapEnabled, snap45Enabled, rebuildKey, showDimensions, setupItems, setupSelectedIds, setupGroups, zoneTotals, setupActive, textScale, background, backgroundVisible, calibrating, calibrationPoints])
+  }, [elements, zones, selectedIds, selectedZoneId, zoneDrawing, zoneDrawRect, selRect, roomWidth, roomDepth, gridUnit, snapEnabled, snap45Enabled, rebuildKey, showDimensions, setupItems, setupSelectedIds, setupGroups, zoneTotals, setupActive, textScale, background, backgroundVisible, calibrating, calibrationPoints, viewVersion, zoomRebuildTick])
 
   /**
    * The section zone a dropped item's centre lands in, if any.
@@ -1815,7 +1835,7 @@ export function FloorPlanPixiCanvas({
           const ang = Math.atan2(ev.globalY - origin.y, ev.globalX - origin.x)
           let delta = (ang - startAng) * (180 / Math.PI)
           if (stateRef.current.snap) {
-            const step = stateRef.current.snap45 ? 45 : 15
+            const step = rotationSnapStep(stateRef.current.snap45)
             delta = Math.round(delta / step) * step
           }
           latest = delta
@@ -1934,7 +1954,7 @@ export function FloorPlanPixiCanvas({
       if (e.button !== 0) return
       if (panRequested()) return
       e.stopPropagation()
-      const verts = (z as any).vertices as { x: number; y: number }[] | undefined
+      const verts = z.vertices
       const vert = verts?.[index]
       if (!vert) return
       const origin = { x: e.globalX, y: e.globalY }
@@ -1954,6 +1974,9 @@ export function FloorPlanPixiCanvas({
           wx = gridSnap(wx, gu)
           wy = gridSnap(wy, gu)
         }
+        // Keep the vertex inside the room.
+        wx = Math.max(0, Math.min(dimsRef.current.roomWidth, wx))
+        wy = Math.max(0, Math.min(dimsRef.current.roomDepth, wy))
         cbRef.current.onZoneVertexMove?.(z.id, index, wx, wy)
       }
 
