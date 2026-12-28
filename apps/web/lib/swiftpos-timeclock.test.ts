@@ -579,6 +579,8 @@ describe('classifyTimeClockReport', () => {
             { start: '2026-12-16 15:00:00', end: '2026-12-16 15:15:00' },
           ],
           shiftNotes: '  note here  ',
+          role: 'BARISTA',
+          payRate: 26.5,
         },
         {
           // No GUID → fallback to vendor ID. Still open → pending, not imported.
@@ -607,6 +609,9 @@ describe('classifyTimeClockReport', () => {
       staffId: 's1',
       breaksMinutes: 45,
       note: 'note here',
+      // Additive completed-row fields for the live-staff widget (#627).
+      role: 'BARISTA',
+      payRate: 26.5,
     })
     expect(out.committed[0].clockIn.toISOString()).toBe('2026-12-15T19:00:00.000Z')
     expect(out.committed[0].clockOut?.toISOString()).toBe('2026-12-16T03:30:00.000Z')
@@ -837,6 +842,7 @@ describe('finished Touch clocks awaiting commit (#445)', () => {
           location: 1,
           locationName: 'MAIN BAR',
           role: 'BARISTA',
+          payRate: 23.75,
         },
         {
           // Entirely yesterday — outside the selected day.
@@ -895,6 +901,7 @@ describe('finished Touch clocks awaiting commit (#445)', () => {
       location: '1',
       locationName: 'MAIN BAR',
       role: 'BARISTA',
+      payRate: 23.75,
       noGuid: false,
     })
     // Finished rows are display-only: never import candidates.

@@ -606,17 +606,22 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
 ### Built (live staff widget, #369)
 
 - **Dashboard → LIVE STAFF** (replaces `LIVE_FLOOR`; legacy saved layouts map
-  `LIVE_FLOOR` → `LIVE_STAFF`): who is clocked in right now (name, role,
-  venue-local clock-in, elapsed/paid hours, estimated wage cost), today's
-  PUBLISHED roster (LATE / NO SHOW / OUTSIDE ROSTER flags), rostered vs actual
-  hours/cost + variance + labour % of sales, linked SwiftPOS clerk sales/SPLH
-  and the unlinked-clerk count with a Settings → SWIFT POS → STAFF SYNC
-  shortcut.
-- `lib/live-staff.ts` (pure): clock/roster shaping, rate precedence
-  (`StaffPosition → Position → Staff`), midnight-clipped actual totals,
-  case-insensitive `Staff.swiftPosId` clerk matching, SPLH = attributed sales ÷
-  actual paid hours (null at 0 hours), labour % = actual cost ÷ total sales,
-  unlinked clerk count, and server-side permission stripping (`stripLiveStaffView`).
+  `LIVE_FLOOR` → `LIVE_STAFF`): the venue trading day's sessions — ACTIVE and
+  COMPLETED — with name, role, venue-local clock in/out, elapsed/paid hours and
+  estimated wage cost, the trading day's PUBLISHED roster (LATE / NO SHOW /
+  OUTSIDE ROSTER flags), whole-trading-day rostered vs actual hours/cost +
+  variance + labour % of sales, linked SwiftPOS clerk sales/SPLH for the
+  trading day (including completed SwiftPOS committed rows and finished Touch
+  shifts awaiting commit, read-only) and the unlinked-clerk count with a
+  Settings → SWIFT POS → STAFF SYNC shortcut. A local active clock still wins
+  over an active SwiftPOS row; closed vendor rows already in a local
+  `TimeClock` are suppressed.
+- `lib/live-staff.ts` (pure): trading-day clock/roster shaping, rate precedence
+  (`StaffPosition → Position → Staff`), trading-day-window-clipped and
+  break-prorated actual totals, case-insensitive `Staff.swiftPosId` clerk
+  matching, SPLH = attributed sales ÷ actual paid hours (null at 0 hours),
+  labour % = actual cost ÷ total sales, unlinked clerk count, and server-side
+  permission stripping (`stripLiveStaffView`).
 - `lib/swiftpos.ts` `parseClerkSalesReport` + `lib/swiftpos.server.ts`
   `fetchClerkSales` call `GET /api/analytics/sales?groupBy=clerk&from=day&to=day`
   (default ALL locations/terminals; 1,000-row cap + `truncated`; vendor `totals`

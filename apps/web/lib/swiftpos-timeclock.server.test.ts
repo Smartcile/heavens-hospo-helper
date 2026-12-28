@@ -129,17 +129,26 @@ afterEach(() => {
 })
 
 describe('loadSwiftPosLiveStaffClocks — read-only live staff clocks (#419)', () => {
-  it('maps matched live + open committed clocks and never writes TimeClock or resolves positions', async () => {
+  it('maps matched live + open/closed committed clocks and never writes TimeClock or resolves positions', async () => {
     const result = await loadSwiftPosLiveStaffClocks(baseArgs())
 
-    expect(mocks.fetchTimeClock).toHaveBeenCalledWith(CONNECTION, DAY, DAY)
+    expect(mocks.fetchTimeClock).toHaveBeenCalledWith(CONNECTION, DAY, '2026-12-17')
     expect(mocks.resolveClockPosition).not.toHaveBeenCalled()
     expect(mocks.prisma.timeClock.create).not.toHaveBeenCalled()
     expect(mocks.prisma.timeClock.update).not.toHaveBeenCalled()
-    expect(mocks.prisma.timeClock.findMany).not.toHaveBeenCalled()
     expect(mocks.prisma.$transaction).not.toHaveBeenCalled()
+    expect(mocks.prisma.timeClock.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          venueId: { in: ['v1'] },
+          swiftPosClockId: { in: ['guid-closed'] },
+          deletedAt: null,
+        },
+        select: { swiftPosClockId: true },
+      }),
+    )
 
-    expect(result.clocks).toHaveLength(2)
+    expect(result.clocks).toHaveLength(3)
     expect(result.clocks[0]).toMatchObject({
       key: 'guid-live',
       staffId: 's1',
@@ -164,13 +173,27 @@ describe('loadSwiftPosLiveStaffClocks — read-only live staff clocks (#419)', (
       locationName: null,
       payRate: null,
     })
+    expect(result.clocks[2]).toMatchObject({
+      key: 'guid-closed',
+      staffId: 's1',
+      source: 'COMMITTED',
+      clockIn: new Date('2026-12-15T19:00:00.000Z'),
+      clockOut: new Date('2026-12-15T23:00:00.000Z'),
+      breaksMinutes: 0,
+      role: null,
+      location: null,
+      locationName: null,
+      payRate: null,
+    })
     expect(result.timeClock).toMatchObject({
       status: 'OK',
       touchState: 'live',
       touchNote: null,
       liveCount: 1,
       committedOpenCount: 1,
-      matchedCount: 2,
+      committedClosedCount: 1,
+      finishedCount: 0,
+      matchedCount: 3,
       truncatedLive: true,
     })
     expect(result.timeClock.unmatchedClerks).toEqual([
@@ -473,6 +496,160 @@ describe('loadSwiftPosLiveStaffClocks — read-only live staff clocks (#419)', (
     expect(result.timeClock.unmatchedClerks).toEqual([])
     expect(result.timeClock.outOfLocationCount).toBe(2)
     expect(result.timeClock.unmappedLocationCount).toBe(0)
+  })
+
+  it('maps finished Touch + closed committed clocks and suppresses keys present in a local TimeClock (own or shared-family venue) (#627)', async () => {
+    const VENUE_A = {
+      id: 'venue-a',
+      name: 'EATERY',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: null,
+      swiftPosLocationIds: ['1'],
+      swiftPosLastCheck: null,
+    }
+    const VENUE_B = {
+      id: 'venue-b',
+      name: 'EVENTS UPSTAIRS',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: 'venue-a',
+      swiftPosLocationIds: ['2'],
+      swiftPosLastCheck: null,
+    }
+    mocks.prisma.venue.findMany.mockImplementation(
+      async (args: { where?: Record<string, unknown>; take?: number }) => {
+        if (args?.take === 1 && args?.where?.id === 'venue-a') return [VENUE_A]
+        if (args?.where?.OR) return [VENUE_A, VENUE_B]
+        return []
+      },
+    )
+    mocks.prisma.timeClock.findMany.mockResolvedValue([
+      { swiftPosClockId: 'guid-closed-local' },
+      { swiftPosClockId: 'guid-fin-local' },
+    ])
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: { touch: { state: 'live' } },
+        committed: [
+          {
+            id: 1,
+            clockingGuid: 'GUID-CLOSED-LOCAL',
+            clerk: 17,
+            clockOn: '2026-12-16 08:00:00',
+            clockOff: '2026-12-16 12:00:00',
+            location: 1,
+            role: 'BARISTA',
+            payRate: 26,
+          },
+          {
+            id: 2,
+            clockingGuid: 'GUID-CLOSED-KEEP',
+            clerk: 17,
+            clockOn: '2026-12-16 08:30:00',
+            clockOff: '2026-12-16 12:30:00',
+            location: 1,
+            role: 'BARISTA',
+            payRate: 26,
+          },
+        ],
+        finished: [
+          {
+            id: 50,
+            clockingGuid: 'GUID-FIN-LOCAL',
+            clerk: 18,
+            clockOn: '2026-12-16 09:00:00',
+            clockOff: '2026-12-16 11:00:00',
+            location: 1,
+            locationName: 'MAIN BAR',
+            role: 'FLOOR',
+            payRate: 22,
+          },
+          {
+            id: 51,
+            clockingGuid: 'GUID-FIN-KEEP',
+            source: 'snapshot',
+            clerk: 18,
+            clockOn: '2026-12-16 12:00:00',
+            clockOff: '2026-12-16 13:00:00',
+            location: 1,
+            locationName: 'MAIN BAR',
+            role: 'FLOOR',
+            payRate: 22,
+          },
+          {
+            id: 52,
+            clockingGuid: null,
+            clerk: 18,
+            clockOn: '2026-12-16 13:00:00',
+            clockOff: '2026-12-16 14:00:00',
+            location: 1,
+          },
+        ],
+      }),
+    )
+
+    const result = await loadSwiftPosLiveStaffClocks(
+      baseArgs({ venueId: 'venue-a' }),
+    )
+
+    expect(mocks.prisma.timeClock.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          venueId: { in: ['venue-a', 'venue-b'] },
+          swiftPosClockId: {
+            in: ['guid-closed-local', 'guid-closed-keep', 'guid-fin-keep', 'guid-fin-local'],
+          },
+          deletedAt: null,
+        },
+      }),
+    )
+    expect(result.clocks.map((row) => row.key).sort()).toEqual([
+      '18:2026-12-16T00:00:00.000Z',
+      'guid-closed-keep',
+      'guid-fin-keep',
+    ])
+    const closedKeep = result.clocks.find((row) => row.key === 'guid-closed-keep')
+    expect(closedKeep).toMatchObject({
+      source: 'COMMITTED',
+      staffId: 's1',
+      clockIn: new Date('2026-12-15T19:30:00.000Z'),
+      clockOut: new Date('2026-12-15T23:30:00.000Z'),
+      role: 'BARISTA',
+      payRate: 26,
+    })
+    const finKeep = result.clocks.find((row) => row.key === 'guid-fin-keep')
+    expect(finKeep).toMatchObject({
+      source: 'SNAPSHOT',
+      staffId: 's2',
+      clockIn: '2026-12-15T23:00:00.000Z',
+      clockOut: '2026-12-16T00:00:00.000Z',
+      awaitingCommit: true,
+      locationName: 'MAIN BAR',
+      role: 'FLOOR',
+      payRate: 22,
+    })
+    const noGuid = result.clocks.find((row) => row.key === '18:2026-12-16T00:00:00.000Z')
+    expect(noGuid).toMatchObject({
+      source: 'LIVE',
+      staffId: 's2',
+      awaitingCommit: true,
+      location: '1',
+      clockOut: '2026-12-16T01:00:00.000Z',
+    })
+    expect(result.timeClock).toMatchObject({
+      status: 'OK',
+      committedClosedCount: 1,
+      finishedCount: 2,
+      matchedCount: 3,
+    })
+    expect(mocks.prisma.timeClock.create).not.toHaveBeenCalled()
+    expect(mocks.prisma.timeClock.update).not.toHaveBeenCalled()
+    expect(mocks.resolveClockPosition).not.toHaveBeenCalled()
   })
 })
 

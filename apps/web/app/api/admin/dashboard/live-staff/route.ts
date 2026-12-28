@@ -26,8 +26,9 @@ import { parseLocationFilterParams } from '@/lib/swiftpos-location-filter'
 
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
-// Live staff-on-floor dashboard widget (#369): clocked-in people, today's
-// published roster, estimated wage cost and linked SwiftPOS clerk sales/SPLH.
+// Live staff-on-floor dashboard widget (#369/#627): the venue trading day's
+// sessions (active + completed), the trading day's published roster, estimated
+// wage cost, labour % and linked SwiftPOS clerk sales/SPLH for the trading day.
 // Wages/POS/clock/roster/staff fields are stripped server-side at each venue.
 // Under ADMIN ALL VENUES (#494) the route returns an additive 200
 // `state: ALL_VENUES` payload with a compact row per accessible venue, per-venue
