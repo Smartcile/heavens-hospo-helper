@@ -1316,7 +1316,208 @@ describe('stripLiveStaffView — server-side permission stripping', () => {
   })
 })
 
+describe('buildLiveStaffView — unconfirmed sales in labour % (#629)', () => {
+  const ACTUAL_CLOCKS = [
+    {
+      id: 'c1',
+      staffId: 's1',
+      positionId: 'p1',
+      clockIn: '2026-12-15T08:00:00.000Z',
+      clockOut: null,
+      isActive: true,
+      breaksMinutes: 0,
+    },
+  ]
+
+  function keys(value: unknown, out: string[] = []): string[] {
+    if (!value || typeof value !== 'object') return out
+    if (Array.isArray(value)) {
+      for (const item of value) keys(item, out)
+      return out
+    }
+    for (const [key, child] of Object.entries(value)) {
+      out.push(key)
+      keys(child, out)
+    }
+    return out
+  }
+
+  it('keeps confirmed labour % and adds a predicted % including usable pending sales', () => {
+    const view = base({
+      clocks: ACTUAL_CLOCKS,
+      sales: { rows: [], totals: { gross: 200, net: 173.91, receipts: 5 } },
+      pendingSales: { total: 50, available: true, freshnessLevel: 'LIVE' },
+    })
+    // 2h × $25 = $50 cost; confirmed 50/200 = 25%; predicted 50/(200+50) = 20%.
+    expect(view.totals.labourPercent).toBe(25)
+    expect(view.totals.unconfirmedSalesGross).toBe(50)
+    expect(view.totals.labourPercentIncludingUnconfirmed).toBe(20)
+  })
+
+  it('predicts from pending when confirmed gross is zero, and returns null for a zero denominator', () => {
+    const pendingOnly = base({
+      clocks: ACTUAL_CLOCKS,
+      sales: { rows: [], totals: { gross: 0, net: 0, receipts: 0 } },
+      pendingSales: { total: 200, available: true, freshnessLevel: 'LIVE' },
+    })
+    expect(pendingOnly.totals.labourPercent).toBeNull()
+    expect(pendingOnly.totals.unconfirmedSalesGross).toBe(200)
+    expect(pendingOnly.totals.labourPercentIncludingUnconfirmed).toBe(25)
+
+    const zero = base({
+      clocks: ACTUAL_CLOCKS,
+      sales: { rows: [], totals: { gross: 0, net: 0, receipts: 0 } },
+      pendingSales: { total: 0, available: true, freshnessLevel: 'LIVE' },
+    })
+    expect(zero.totals.labourPercent).toBeNull()
+    expect(zero.totals.unconfirmedSalesGross).toBe(0)
+    expect('labourPercentIncludingUnconfirmed' in zero.totals).toBe(true)
+    expect(zero.totals.labourPercentIncludingUnconfirmed).toBeNull()
+  })
+
+  it('omits the predicted fields when pending is unavailable, stale, snapshot, unknown or absent', () => {
+    const cases = [
+      { total: 100, available: false, freshnessLevel: 'LIVE' },
+      { total: 100, available: true, freshnessLevel: 'STALE' },
+      { total: 100, available: true, freshnessLevel: 'SNAPSHOT' },
+      { total: 100, available: true, freshnessLevel: 'UNKNOWN' },
+      { total: 100, available: true, freshnessLevel: null },
+      null,
+      undefined,
+    ]
+    for (const pendingSales of cases) {
+      const view = base({
+        clocks: ACTUAL_CLOCKS,
+        sales: { rows: [], totals: { gross: 200, net: 173.91, receipts: 5 } },
+        pendingSales,
+      })
+      expect(view.totals.labourPercent).toBe(25)
+      expect('labourPercentIncludingUnconfirmed' in view.totals).toBe(false)
+      expect('unconfirmedSalesGross' in view.totals).toBe(false)
+    }
+  })
+
+  it('omits the predicted fields when there is no confirmed sales input', () => {
+    const view = base({
+      clocks: ACTUAL_CLOCKS,
+      pendingSales: { total: 50, available: true, freshnessLevel: 'LIVE' },
+    })
+    expect(view.sales).toBeNull()
+    expect(view.totals.labourPercent).toBeNull()
+    expect('labourPercentIncludingUnconfirmed' in view.totals).toBe(false)
+    expect('unconfirmedSalesGross' in view.totals).toBe(false)
+  })
+
+  it('strips both additive fields under the existing wages + clocks + pos gate', () => {
+    const built = base({
+      clocks: ACTUAL_CLOCKS,
+      sales: { rows: [], totals: { gross: 200, net: 173.91, receipts: 5 } },
+      pendingSales: { total: 50, available: true, freshnessLevel: 'LIVE' },
+    })
+    const kept = stripLiveStaffView(built, ALL_ACCESS)
+    expect(kept.totals).toMatchObject({
+      labourPercent: 25,
+      labourPercentIncludingUnconfirmed: 20,
+      unconfirmedSalesGross: 50,
+    })
+    for (const access of [
+      { ...ALL_ACCESS, wages: false },
+      { ...ALL_ACCESS, clocks: false },
+      { ...ALL_ACCESS, pos: false },
+    ]) {
+      const stripped = stripLiveStaffView(built, access)
+      const allKeys = keys(stripped)
+      expect(allKeys).not.toContain('labourPercent')
+      expect(allKeys).not.toContain('labourPercentIncludingUnconfirmed')
+      expect(allKeys).not.toContain('unconfirmedSalesGross')
+    }
+    const zero = base({
+      clocks: ACTUAL_CLOCKS,
+      sales: { rows: [], totals: { gross: 0, net: 0, receipts: 0 } },
+      pendingSales: { total: 0, available: true, freshnessLevel: 'LIVE' },
+    })
+    const strippedZero = stripLiveStaffView(zero, ALL_ACCESS)
+    expect('labourPercentIncludingUnconfirmed' in strippedZero.totals).toBe(true)
+    expect(strippedZero.totals.labourPercentIncludingUnconfirmed).toBeNull()
+  })
+
+  it('carries the additive totals through compactLiveStaffView', () => {
+    const compact = compactLiveStaffView(
+      base({
+        clocks: ACTUAL_CLOCKS,
+        sales: { rows: [], totals: { gross: 200, net: 173.91, receipts: 5 } },
+        pendingSales: { total: 50, available: true, freshnessLevel: 'LIVE' },
+      }),
+    )
+    expect(compact.totals).toMatchObject({
+      labourPercent: 25,
+      labourPercentIncludingUnconfirmed: 20,
+      unconfirmedSalesGross: 50,
+    })
+  })
+})
+
 describe('parseLiveStaffResponse', () => {
+  it('parses the additive unconfirmed labour % totals and leaves legacy payloads unchanged (#629)', () => {
+    const basePayload = {
+      venueId: 'v1',
+      venueName: 'TEST VENUE',
+      date: '2026-12-15',
+      timezone: 'UTC',
+      generatedAt: NOW.toISOString(),
+      fetchedAt: null,
+      posStatus: 'OK',
+      access: { clocks: true, roster: true, wages: true, pos: true, staff: true },
+      clockedIn: [],
+      roster: [],
+      sales: null,
+    }
+    const parsed = parseLiveStaffResponse(200, {
+      ...basePayload,
+      totals: {
+        actualCost: 50,
+        labourPercent: 25,
+        labourPercentIncludingUnconfirmed: 20,
+        unconfirmedSalesGross: 50,
+      },
+    })
+    expect(parsed.status).toBe('OK')
+    if (parsed.status === 'OK') {
+      expect(parsed.view.totals).toEqual({
+        actualCost: 50,
+        labourPercent: 25,
+        labourPercentIncludingUnconfirmed: 20,
+        unconfirmedSalesGross: 50,
+      })
+    }
+    const legacy = parseLiveStaffResponse(200, {
+      ...basePayload,
+      totals: { actualCost: 50, labourPercent: 25 },
+    })
+    expect(legacy.status).toBe('OK')
+    if (legacy.status === 'OK') {
+      expect(legacy.view.totals).toEqual({ actualCost: 50, labourPercent: 25 })
+    }
+    const predictedNull = parseLiveStaffResponse(200, {
+      ...basePayload,
+      totals: {
+        actualCost: 50,
+        labourPercent: null,
+        labourPercentIncludingUnconfirmed: null,
+        unconfirmedSalesGross: 0,
+      },
+    })
+    expect(predictedNull.status).toBe('OK')
+    if (predictedNull.status === 'OK') {
+      expect(predictedNull.view.totals).toEqual({
+        actualCost: 50,
+        labourPercent: null,
+        labourPercentIncludingUnconfirmed: null,
+        unconfirmedSalesGross: 0,
+      })
+    }
+  })
+
   it('parses an OK view and preserves permitted/omitted fields', () => {
     const result = parseLiveStaffResponse(200, {
       venueId: 'v1',
@@ -2163,6 +2364,101 @@ describe('summariseLiveStaffCompactTotals (#494)', () => {
     expect(totals.salesGross).toBe(0)
     expect(totals.labourPercent).toBeNull()
   })
+
+  it('adds combined unconfirmed sales and predicted labour % only when every venue has usable pending (#629)', () => {
+    const totals = summariseLiveStaffCompactTotals([
+      compactView({
+        totals: {
+          rosteredHours: 15.5,
+          rosteredCost: 347.5,
+          actualHours: 4,
+          actualCost: 100,
+          varianceHours: -11.5,
+          varianceCost: -247.5,
+          labourPercent: 20,
+          labourPercentIncludingUnconfirmed: 13.33,
+          unconfirmedSalesGross: 250,
+        },
+      }),
+      compactView({
+        venueId: 'v2',
+        venueName: 'VENUE TWO',
+        clockedInCount: 1,
+        rosterCount: 2,
+        totals: {
+          rosteredHours: 8,
+          rosteredCost: 180,
+          actualHours: 2,
+          actualCost: 50,
+          varianceHours: -6,
+          varianceCost: -130,
+          labourPercent: 20,
+          labourPercentIncludingUnconfirmed: 16.67,
+          unconfirmedSalesGross: 50,
+        },
+        salesGross: 250,
+      }),
+    ])
+    expect(totals).toEqual({
+      clockedInCount: 3,
+      rosteredHours: 23.5,
+      rosteredCost: 527.5,
+      actualHours: 6,
+      actualCost: 150,
+      varianceHours: -17.5,
+      varianceCost: -377.5,
+      salesGross: 750,
+      labourPercent: 20,
+      // 150 / (750 + 300) × 100
+      labourPercentIncludingUnconfirmed: 14.29,
+      unconfirmedSalesGross: 300,
+    })
+  })
+
+  it('omits the ALL VENUES predicted % when one contributing venue lacks usable pending', () => {
+    const totals = summariseLiveStaffCompactTotals([
+      compactView({
+        totals: {
+          ...compactView().totals,
+          labourPercentIncludingUnconfirmed: 13.33,
+          unconfirmedSalesGross: 250,
+        },
+      }),
+      compactView({
+        venueId: 'v2',
+        totals: {
+          rosteredHours: 8,
+          rosteredCost: 180,
+          actualHours: 2,
+          actualCost: 50,
+          varianceHours: -6,
+          varianceCost: -130,
+          labourPercent: 20,
+        },
+        salesGross: 250,
+      }),
+    ])
+    expect(totals.labourPercent).toBe(20)
+    expect('labourPercentIncludingUnconfirmed' in totals).toBe(false)
+    expect('unconfirmedSalesGross' in totals).toBe(false)
+  })
+
+  it('reports null ALL VENUES predicted labour % when combined confirmed + pending sales are zero', () => {
+    const zeroTotals = {
+      ...compactView().totals,
+      actualCost: 50,
+      labourPercent: null,
+      labourPercentIncludingUnconfirmed: null,
+      unconfirmedSalesGross: 0,
+    }
+    const totals = summariseLiveStaffCompactTotals([
+      compactView({ totals: zeroTotals, salesGross: 0 }),
+      compactView({ venueId: 'v2', totals: zeroTotals, salesGross: 0 }),
+    ])
+    expect(totals.unconfirmedSalesGross).toBe(0)
+    expect('labourPercentIncludingUnconfirmed' in totals).toBe(true)
+    expect(totals.labourPercentIncludingUnconfirmed).toBeNull()
+  })
 })
 
 describe('parseLiveStaffResponse ALL VENUES (#494)', () => {
@@ -2265,6 +2561,52 @@ describe('parseLiveStaffResponse ALL VENUES (#494)', () => {
     const metrics = liveStaffAllVenuesMetrics(parsed.view.venues)
     expect(aggregateStatus(metrics)).toBe('PARTIAL')
     expect(allVenuesTotalNote(metrics)).toBe('PARTIAL TOTAL — 2 VENUES UNAVAILABLE')
+  })
+
+  it('parses additive unconfirmed labour % fields on compact rows and ALL VENUES totals (#629)', () => {
+    const parsed = parseLiveStaffResponse(200, {
+      state: 'ALL_VENUES',
+      venues: [
+        compactRow('A', {
+          totals: {
+            actualHours: 2.5,
+            actualCost: 57.5,
+            labourPercent: 11.5,
+            labourPercentIncludingUnconfirmed: 9.58,
+            unconfirmedSalesGross: 100,
+          },
+        }),
+      ],
+      totals: {
+        clockedInCount: 2,
+        actualHours: 2.5,
+        actualCost: 57.5,
+        labourPercent: 11.5,
+        labourPercentIncludingUnconfirmed: 9.58,
+        unconfirmedSalesGross: 100,
+      },
+    })
+    expect(parsed.status).toBe('ALL_VENUES')
+    if (parsed.status !== 'ALL_VENUES') return
+    expect(parsed.view.totals).toEqual({
+      clockedInCount: 2,
+      actualHours: 2.5,
+      actualCost: 57.5,
+      labourPercent: 11.5,
+      labourPercentIncludingUnconfirmed: 9.58,
+      unconfirmedSalesGross: 100,
+    })
+    const [a] = parsed.view.venues
+    expect(a.state).toBe('OK')
+    if (a.state === 'OK') {
+      expect(a.view.totals).toEqual({
+        actualHours: 2.5,
+        actualCost: 57.5,
+        labourPercent: 11.5,
+        labourPercentIncludingUnconfirmed: 9.58,
+        unconfirmedSalesGross: 100,
+      })
+    }
   })
 
   it('derives totals from non-shared OK rows and omits absent wage keys', () => {

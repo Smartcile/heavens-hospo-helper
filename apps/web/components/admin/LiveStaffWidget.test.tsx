@@ -160,6 +160,7 @@ describe('LiveStaffWidget', () => {
 
     expect(screen.getByText('LIVE STAFF')).toBeTruthy()
     expect(screen.getByText('UPDATED 10:00')).toBeTruthy()
+    expect(screen.queryByText('LABOUR % — INCL. UNCONFIRMED')).toBeNull()
     expect(screen.getAllByText('JANE DOE').length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText('BARISTA · IN 08:00')).toBeTruthy()
     expect(screen.getByText('~$37.50 EST.')).toBeTruthy()
@@ -168,7 +169,7 @@ describe('LiveStaffWidget', () => {
     expect(screen.getByText('LATE')).toBeTruthy()
     expect(screen.getByText('NO SHOW')).toBeTruthy()
     expect(screen.getByText('ROSTERED')).toBeTruthy()
-    expect(screen.getByText('LABOUR %')).toBeTruthy()
+    expect(screen.getByText('LABOUR % — CONFIRMED')).toBeTruthy()
     expect(screen.getByText('20.0%')).toBeTruthy()
     expect(screen.getByText('TRUNCATED')).toBeTruthy()
     expect(screen.getAllByText('$250.00').length).toBeGreaterThanOrEqual(2)
@@ -180,6 +181,44 @@ describe('LiveStaffWidget', () => {
     expect(link.getAttribute('href')).toBe('/admin/settings?tab=swiftpos')
     expect(screen.getByText(/WAGE COSTS ARE ESTIMATES/)).toBeTruthy()
     expect(screen.getByText('POS DATA 09:55')).toBeTruthy()
+  })
+
+  it('shows confirmed and predicted labour % side by side when unconfirmed sales are available (#629)', () => {
+    const withPending = makeView({
+      ...FULL,
+      totals: {
+        ...FULL.totals,
+        labourPercentIncludingUnconfirmed: 16.67,
+        unconfirmedSalesGross: 50,
+      },
+    })
+    render(<LiveStaffWidget result={{ status: 'OK', view: withPending }} />)
+    expect(screen.getByText('LABOUR % — CONFIRMED')).toBeTruthy()
+    expect(screen.getByText('20.0%')).toBeTruthy()
+    expect(screen.getByText('LABOUR % — INCL. UNCONFIRMED')).toBeTruthy()
+    expect(screen.getByText('16.7%')).toBeTruthy()
+    const button = screen.getByRole('button', { name: 'WHAT IS LABOUR % — INCL. UNCONFIRMED?' })
+    fireEvent.click(button)
+    const tip = screen.getByRole('tooltip')
+    expect(tip.textContent).toContain(
+      WIDGET_HELP['LIVE_STAFF.LABOUR_PCT_INCL_UNCONFIRMED'].body,
+    )
+  })
+
+  it('shows only confirmed labour % when unconfirmed sales are unavailable/stale (#629)', () => {
+    const confirmedOnly = makeView({
+      ...FULL,
+      totals: {
+        rosteredHours: 15.5,
+        actualHours: 2,
+        actualCost: 50,
+        labourPercent: 20,
+      },
+    })
+    render(<LiveStaffWidget result={{ status: 'OK', view: confirmedOnly }} />)
+    expect(screen.getByText('LABOUR % — CONFIRMED')).toBeTruthy()
+    expect(screen.queryByText('LABOUR % — INCL. UNCONFIRMED')).toBeNull()
+    expect(screen.queryByRole('button', { name: /INCL\. UNCONFIRMED/ })).toBeNull()
   })
 
   it('renders no wage fields or labour % when the server stripped them', () => {
@@ -218,7 +257,7 @@ describe('LiveStaffWidget', () => {
     expect(screen.getByText('BARISTA · IN 08:00')).toBeTruthy()
     expect(screen.getByText('08:00–16:00 · 7.5H')).toBeTruthy()
     expect(screen.queryByText(/EST\./)).toBeNull()
-    expect(screen.queryByText('LABOUR %')).toBeNull()
+    expect(screen.queryByText(/LABOUR %/)).toBeNull()
     expect(screen.queryByText(/WAGE COSTS/)).toBeNull()
     expect(container.textContent ?? '').not.toContain('$')
   })
@@ -841,7 +880,8 @@ describe('LiveStaffWidget — ALL VENUES (#494)', () => {
     expect(screen.getAllByText('ROSTERED').length).toBeGreaterThan(0)
     expect(screen.getAllByText('ACTUAL').length).toBeGreaterThan(0)
     expect(screen.getAllByText('VARIANCE').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('LABOUR %').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('LABOUR % — CONFIRMED').length).toBeGreaterThan(0)
+    expect(screen.queryByText('LABOUR % — INCL. UNCONFIRMED')).toBeNull()
     expect(screen.getAllByText('20.0%').length).toBeGreaterThan(0)
     expect(screen.getByText('15.5H')).toBeTruthy()
     expect(screen.getByText('$347.50')).toBeTruthy()
@@ -889,7 +929,7 @@ describe('LiveStaffWidget — ALL VENUES (#494)', () => {
     expect(screen.getAllByText('ACTUAL').length).toBeGreaterThan(0)
     expect(screen.queryByText('ROSTERED')).toBeNull()
     expect(screen.queryByText('VARIANCE')).toBeNull()
-    expect(screen.queryByText('LABOUR %')).toBeNull()
+    expect(screen.queryByText(/LABOUR %/)).toBeNull()
     expect(screen.queryByText('SALES')).toBeNull()
     expect(screen.queryByText(/WAGE COSTS/)).toBeNull()
     expect(screen.getByText('POS: NO ACCESS')).toBeTruthy()
@@ -934,6 +974,51 @@ describe('LiveStaffWidget — ALL VENUES (#494)', () => {
     )
     expect(screen.getByText('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')).toBeTruthy()
     expect(screen.getByText('PARTIAL TOTAL — 1 VENUE UNAVAILABLE')).toBeTruthy()
+  })
+
+  it('shows both labour % figures on the combined strip and per-venue cards when pending is usable (#629)', () => {
+    const view = allVenuesView({
+      venues: [
+        {
+          state: 'OK',
+          sharedFrom: null,
+          view: compact({
+            totals: {
+              rosteredHours: 15.5,
+              rosteredCost: 347.5,
+              actualHours: 4,
+              actualCost: 100,
+              varianceHours: -11.5,
+              varianceCost: -247.5,
+              labourPercent: 20,
+              labourPercentIncludingUnconfirmed: 13.33,
+              unconfirmedSalesGross: 250,
+            },
+          }),
+        },
+      ],
+      totals: {
+        clockedInCount: 2,
+        rosteredHours: 15.5,
+        rosteredCost: 347.5,
+        actualHours: 4,
+        actualCost: 100,
+        varianceHours: -11.5,
+        varianceCost: -247.5,
+        labourPercent: 20,
+        labourPercentIncludingUnconfirmed: 13.33,
+        unconfirmedSalesGross: 250,
+        salesGross: 500,
+      },
+    })
+    render(<LiveStaffWidget result={{ status: 'ALL_VENUES', view }} />)
+    expect(screen.getAllByText('LABOUR % — CONFIRMED').length).toBe(2)
+    expect(screen.getAllByText('LABOUR % — INCL. UNCONFIRMED').length).toBe(2)
+    expect(screen.getAllByText('20.0%').length).toBe(2)
+    expect(screen.getAllByText('13.3%').length).toBe(2)
+    expect(
+      screen.getByRole('button', { name: 'WHAT IS LABOUR % — INCL. UNCONFIRMED?' }),
+    ).toBeTruthy()
   })
 
   it('keeps the single-venue rendering unchanged', () => {

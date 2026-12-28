@@ -150,7 +150,12 @@ export const WIDGET_HELP = {
   'LIVE_STAFF.LABOUR_PCT': {
     id: 'LIVE_STAFF.LABOUR_PCT',
     term: 'LABOUR %',
-    body: 'Estimated actual wage cost for the trading day ÷ total clerk sales (gross) for the trading day, as a percentage. Shows — when sales are zero or wages are hidden.',
+    body: 'LABOUR % — CONFIRMED: estimated actual wage cost for the trading day ÷ total confirmed clerk sales (gross) for the trading day, as a percentage. Shows — when confirmed sales are zero or wages are hidden.',
+  },
+  'LIVE_STAFF.LABOUR_PCT_INCL_UNCONFIRMED': {
+    id: 'LIVE_STAFF.LABOUR_PCT_INCL_UNCONFIRMED',
+    term: 'LABOUR % — INCL. UNCONFIRMED',
+    body: "LABOUR % — INCL. UNCONFIRMED (predicted): the same estimated actual wage cost ÷ (confirmed clerk sales + today's unconfirmed pending sales on open tables), using the same trading day. Shown only while the pending sales feed is live and available; — when the combined sales are zero.",
   },
   'LIVE_STAFF.ATTRIBUTED': {
     id: 'LIVE_STAFF.ATTRIBUTED',
