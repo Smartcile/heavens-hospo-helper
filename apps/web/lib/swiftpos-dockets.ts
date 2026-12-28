@@ -44,6 +44,10 @@ export const DOCKET_LINE_STATE_RETENTION_DAYS = 7
 
 export const DOCKET_ALL_STATIONS = '__ALL__'
 export const DOCKET_UNSTATIONED = '__UNSTATIONED__'
+export const DOCKET_ALL_LOCATIONS = '__ALL__'
+/** Shown when the dashboard location filter is active: open dockets now carry a
+ * location (shown on cards) but are still not filtered by that selection. */
+export const OPEN_DOCKETS_NOT_LOCATION_FILTERED_NOTE = 'OPEN DOCKETS SHOW ALL LOCATIONS'
 export type DocketTicketFilter = 'ALL' | 'OPEN' | 'DONE'
 
 export interface DocketLine {
@@ -59,6 +63,10 @@ export interface DocketLine {
   seat: number | null
   clerk: number | null
   printGroup: string
+  /** Raw SwiftPOS print-group number (#630) — stable matching key (0/20 kept). */
+  printGroupNumber?: number | null
+  /** HHH-local resolved HOSPO print-group id (#630); `null` = UNMAPPED. */
+  printGroupId?: string | null
   pluText: string
   system: boolean
   /** A modifier / instruction ("No ice", "Large") — nested under the item above. */
@@ -324,6 +332,14 @@ function parseLine(raw: unknown): DocketLine | null {
   const inventoryCode = str(pick(r, 'inventoryCode', 'InventoryCode'))
   if (!description && !inventoryCode) return null
   const detailId = num(pick(r, 'detailId', 'DetailId', 'DetailID'))
+  // Keep the additive HOSPO-resolved print-group id when re-parsing a route
+  // payload (#630); raw vendor rows do not carry it.
+  const hasPrintGroupId = Object.prototype.hasOwnProperty.call(r, 'printGroupId')
+  const rawPrintGroupId = r.printGroupId
+  const printGroupId =
+    typeof rawPrintGroupId === 'string' && rawPrintGroupId.trim()
+      ? rawPrintGroupId.trim()
+      : null
   return {
     detailId,
     lineKey: String(detailId),
@@ -335,6 +351,8 @@ function parseLine(raw: unknown): DocketLine | null {
     seat: nullableInt(pick(r, 'seat', 'Seat')),
     clerk: nullableInt(pick(r, 'clerk', 'Clerk')),
     printGroup: str(pick(r, 'printGroup', 'PrintGroup')),
+    printGroupNumber: rawNumber(pick(r, 'printGroupNumber', 'PrintGroupNumber')),
+    ...(hasPrintGroupId ? { printGroupId } : {}),
     pluText: str(pick(r, 'pluText', 'PluText')),
     system: bool(pick(r, 'system', 'System')),
     instruction: bool(pick(r, 'instruction', 'Instruction')),
@@ -511,6 +529,7 @@ function classifyPaidLine(
       printGroup: str(
         pick(r, 'printGroupDescription', 'PrintGroupDescription', 'printGroup', 'PrintGroup'),
       ),
+      printGroupNumber: printGroupValue,
       pluText: stringValue || stringPlu,
       system: false,
       instruction,
@@ -594,6 +613,7 @@ export function parsePaidReceipt(raw: unknown): KitchenDocket | null {
     saleCompleted,
     receiptNumber: nullableInt(pick(r, 'receiptNumber', 'ReceiptNumber')),
     locationNumber: nullableInt(pick(r, 'locationNumber', 'LocationNumber')),
+    locationName: str(pick(r, 'locationName', 'LocationName')).trim() || null,
     lines,
     hiddenReversals,
   }
@@ -984,6 +1004,62 @@ export function docketTicketLabel(
     return STRAIGHT_DOCKET_LABEL
   }
   return docket.booking || docket.tableName || `TABLE ${docket.tableNumber}`
+}
+
+/** Display label for a docket's location (#630): name when present, else LOCATION <n>. */
+export function docketLocationLabel(
+  docket: Pick<KitchenDocket, 'locationNumber' | 'locationName'>,
+): string {
+  const name = (docket.locationName ?? '').trim()
+  if (name) return name
+  return docket.locationNumber !== null && docket.locationNumber !== undefined
+    ? `LOCATION ${docket.locationNumber}`
+    : ''
+}
+
+export interface DocketLocationOption {
+  value: string
+  number: number
+  label: string
+}
+
+/** Distinct locations present on the tickets for the DOCKETS board filter (#630). */
+export function docketLocationOptions(
+  dockets: readonly Pick<KitchenDocket, 'locationNumber' | 'locationName'>[],
+): DocketLocationOption[] {
+  const labels = new Map<number, string>()
+  for (const docket of dockets) {
+    const number = docket.locationNumber
+    if (number === null || number === undefined || !Number.isFinite(number)) continue
+    const n = Math.trunc(number)
+    if (n <= 0) continue
+    const name = (docket.locationName ?? '').trim()
+    if (!labels.has(n) || (name && !labels.get(n))) labels.set(n, name)
+  }
+  return [...labels.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([number, name]) => ({
+      value: String(number),
+      number,
+      label: name || `LOCATION ${number}`,
+    }))
+}
+
+/**
+ * Board-only location filter (#630): matching tickets plus untagged tickets
+ * (`locationNumber` null) are kept so nothing is silently dropped; the UI
+ * flags the untagged ones with a NO LOCATION badge.
+ */
+export function filterDocketsByBoardLocation<
+  T extends Pick<KitchenDocket, 'locationNumber'>,
+>(dockets: readonly T[], locationNumber: number | null): T[] {
+  if (locationNumber === null) return [...dockets]
+  return dockets.filter(
+    (docket) =>
+      docket.locationNumber === null ||
+      docket.locationNumber === undefined ||
+      docket.locationNumber === locationNumber,
+  )
 }
 
 /** Ordered dish lines (modifier/instruction and system rows are not dishes). */

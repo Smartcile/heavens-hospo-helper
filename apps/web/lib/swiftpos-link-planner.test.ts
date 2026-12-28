@@ -17,6 +17,8 @@ function product(over: Partial<SwiftPosProduct> & { inventoryCode: string }): Sw
   return {
     description: over.inventoryCode,
     category: 'BEER',
+    categoryNumber: null,
+    printGroupNumber: null,
     printGroupName: 'BAR',
     masterGroupName: 'BEVERAGE',
     active: true,

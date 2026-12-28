@@ -12,6 +12,8 @@ function product(over: Partial<SwiftPosProduct> & { inventoryCode: string }): Sw
   return {
     description: over.inventoryCode,
     category: 'BEER',
+    categoryNumber: null,
+    printGroupNumber: null,
     printGroupName: '',
     masterGroupName: '',
     active: true,
@@ -38,12 +40,46 @@ describe('parseProducts', () => {
       inventoryCode: 'TAP ASAHI',
       description: 'Asahi',
       category: 'BEER',
+      categoryNumber: null,
+      printGroupNumber: null,
       printGroupName: 'BAR',
       masterGroup: '',
       masterGroupName: 'BEV',
       active: false,
       discontinued: false,
       price: 12.5,
+    })
+  })
+
+  it('reads the numeric printGroup + stockCategory category number (#630)', () => {
+    const page = parseProducts({
+      rows: [
+        {
+          inventoryCode: 'PIZZA-MARG',
+          description: 'Margherita',
+          category: 'Pizzas',
+          stockCategory: 12,
+          printGroup: 4,
+          printGroupName: 'Pizzas',
+        },
+        {
+          InventoryCode: 'COFFEE',
+          Category: 'Hot Drinks',
+          StockCategory: '7',
+          PrintGroup: '2',
+          PrintGroupName: 'Bar',
+        },
+      ],
+    })
+    expect(page.rows[0]).toMatchObject({
+      categoryNumber: 12,
+      printGroupNumber: 4,
+      category: 'Pizzas',
+      printGroupName: 'Pizzas',
+    })
+    expect(page.rows[1]).toMatchObject({
+      categoryNumber: 7,
+      printGroupNumber: 2,
     })
   })
 
