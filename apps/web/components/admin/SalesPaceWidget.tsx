@@ -26,6 +26,7 @@ import {
   buildHourlySalesSeries,
   computeBudgetAchievement,
   computeSalesPace,
+  computeWholeMonthBudget,
   monthToDateCaption,
   salesPaceAssumption,
   salesPaceElapsedCaption,
@@ -70,6 +71,12 @@ function signedMoney(value: number | null | undefined): string {
   return `${sign}$${Math.abs(value).toFixed(2)}`
 }
 
+function remainingMoney(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  if (value < 0) return `-$${Math.abs(value).toFixed(2)}`
+  return `$${value.toFixed(2)}`
+}
+
 function signedPercent(value: number | null | undefined): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
   const sign = value > 0 ? '+' : value < 0 ? '-' : ''
@@ -97,9 +104,13 @@ type WidgetStatus = 'COMPLETE' | 'PARTIAL' | 'TRUNCATED'
 function Header({
   updated,
   status,
+  venueName,
+  sharedFrom,
 }: {
   updated?: string | null
   status?: WidgetStatus
+  venueName?: string
+  sharedFrom?: string | null
 }) {
   const statusClass =
     status === 'COMPLETE'
@@ -113,6 +124,16 @@ function Header({
         <h3 className="font-mono text-sm uppercase tracking-wider text-grey-light">
           SALES VS BUDGET
         </h3>
+        {(venueName || sharedFrom) && (
+          <p className="font-mono text-2xs uppercase mt-0.5 flex flex-wrap items-center gap-1.5 text-grey-light">
+            {venueName && <span className="text-white">{venueName}</span>}
+            {sharedFrom && (
+              <span className="font-mono text-2xs uppercase border border-info/60 text-info px-1 py-0.5">
+                SHARED FROM {sharedFrom}
+              </span>
+            )}
+          </p>
+        )}
         {updated && (
           <p className="font-mono text-2xs uppercase mt-0.5 text-grey-light">LAST UPDATED {updated}</p>
         )}
@@ -264,6 +285,61 @@ function formatMonthToDateCell(
   return `${caption} · ${money(monthToDate.actualGross)} / ${money(monthToDate.budgetAmount)}${achieved}`
 }
 
+/**
+ * Whole-month line for the compact ALL VENUES month-to-date cell (#624):
+ * target vs month-to-date actual sales, % achieved, $ remaining and the
+ * allocated total when it differs from the target.
+ */
+function formatWholeMonthCell(
+  monthToDate: SalesPaceMonthToDate | null,
+  budgetAccess: boolean,
+): string | null {
+  if (!budgetAccess || !monthToDate || monthToDate.budgetAmount === null) return null
+  const whole = computeWholeMonthBudget(monthToDate)
+  if (!whole) return null
+  const caption = monthToDate.monthEnd
+    ? monthToDateCaption(monthToDate.from, monthToDate.monthEnd)
+    : monthToDateCaption(monthToDate.from, monthToDate.to)
+  const parts: string[] = [caption]
+  const actual =
+    monthToDate.salesOk && monthToDate.actualGross !== null ? monthToDate.actualGross : null
+  if (whole.target !== null) {
+    if (actual === null) {
+      parts.push(`${money(whole.target)} TARGET`, 'SALES UNAVAILABLE')
+    } else {
+      parts.push(`${money(actual)} / ${money(whole.target)}`)
+      if (whole.achievedPercent !== null) parts.push(`${whole.achievedPercent.toFixed(1)}%`)
+      if (whole.remaining !== null) parts.push(`${remainingMoney(whole.remaining)} REMAINING`)
+    }
+  } else if (actual !== null) {
+    parts.push(money(actual))
+  }
+  if (whole.allocated !== null && (whole.target === null || whole.allocatedDiffers)) {
+    parts.push(
+      whole.allocatedDiffers
+        ? `${money(whole.allocated)} ALLOCATED (DIFFERS)`
+        : `${money(whole.allocated)} ALLOCATED`,
+    )
+  }
+  return parts.join(' · ')
+}
+
+function MonthToDateCell({
+  monthToDate,
+  budgetAccess,
+}: {
+  monthToDate: SalesPaceMonthToDate | null
+  budgetAccess: boolean
+}) {
+  const wholeLine = formatWholeMonthCell(monthToDate, budgetAccess)
+  return (
+    <div className="font-mono text-2xs uppercase text-grey-light">
+      <div>{formatMonthToDateCell(monthToDate, budgetAccess)}</div>
+      {wholeLine && <div>{wholeLine}</div>}
+    </div>
+  )
+}
+
 function firstOkPaceVenue(view: SwiftPosSalesSummaryAllVenuesView): SwiftPosSalesSummaryView | null {
   for (const row of view.venues) {
     if (row.state === 'OK') return row.view
@@ -302,7 +378,10 @@ function AllVenuesSalesPacePanel({
     ? {
         from: summary.monthToDate.from,
         to: summary.monthToDate.to,
+        monthEnd: summary.monthToDate.monthEnd,
         budgetAmount: summary.monthToDate.budgetAmount,
+        monthTarget: summary.monthToDate.monthTarget,
+        monthAllocated: summary.monthToDate.monthAllocated,
         actualGross: summary.monthToDate.actualGross,
         salesOk: summary.monthToDate.salesOk,
         ...(summary.monthToDate.salesPartial ? { salesPartial: true } : {}),
@@ -445,12 +524,10 @@ function AllVenuesSalesPacePanel({
                       ? achievementPercentLabel(details.achievement.achievedPercent)
                       : '—'}
                   </span>
-                  <span className="font-mono text-2xs uppercase text-grey-light">
-                    {formatMonthToDateCell(
-                      details.monthToDate,
-                      details.pace?.budgetAccess === true,
-                    )}
-                  </span>
+                  <MonthToDateCell
+                    monthToDate={details.monthToDate}
+                    budgetAccess={details.pace?.budgetAccess === true}
+                  />
                 </div>
               )
             })}
@@ -471,9 +548,7 @@ function AllVenuesSalesPacePanel({
                   ? `${summary.todayAchievementPercent.toFixed(1)}%`
                   : '—'}
               </span>
-              <span className="font-mono text-2xs uppercase text-grey-light">
-                {formatMonthToDateCell(overallMonthToDate, true)}
-              </span>
+              <MonthToDateCell monthToDate={overallMonthToDate} budgetAccess />
             </div>
           </div>
         </div>
@@ -577,6 +652,7 @@ export function SalesPaceWidget({
   }
 
   const view = result.view
+  const venueLabel = view.venueName || view.venueId
   const pace = view.pace
   const openHours = pace?.openHours ?? null
   const serviceHours = openHours?.mode === 'SERVICES' ? openHours : null
@@ -624,6 +700,14 @@ export function SalesPaceWidget({
           budgetAmount: monthToDate.budgetAmount,
         })
       : null
+  const wholeMonth =
+    monthToDate && monthToDate.budgetAmount !== null
+      ? computeWholeMonthBudget(monthToDate)
+      : null
+  const showAllocated =
+    wholeMonth !== null &&
+    wholeMonth.allocated !== null &&
+    (wholeMonth.target === null || wholeMonth.allocatedDiffers)
   const elapsedCaption =
     pace && !closedToday
       ? salesPaceElapsedCaption({
@@ -638,7 +722,12 @@ export function SalesPaceWidget({
 
   return (
     <Panel padding="lg" className="h-full space-y-4">
-      <Header updated={updated} status={status} />
+      <Header
+        updated={updated}
+        status={status}
+        venueName={venueLabel}
+        sharedFrom={view.sharedFrom}
+      />
 
       {error && (
         <p role="status" className="font-mono text-2xs uppercase text-warning">
@@ -971,6 +1060,74 @@ export function SalesPaceWidget({
                   LOCATION CALL FAILED.
                 </p>
               )}
+              {wholeMonth && (
+                <div className="border-t border-grey-mid pt-2 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+                      WHOLE MONTH
+                    </span>
+                    <span className="font-mono text-2xs uppercase text-grey-light">
+                      {monthToDate.monthEnd
+                        ? monthToDateCaption(monthToDate.from, monthToDate.monthEnd)
+                        : monthToDateCaption(monthToDate.from, monthToDate.to)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    <div>
+                      <MetricLabel
+                        helpId="SALES_PACE.MONTH_TARGET"
+                        className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+                      >
+                        MONTH TARGET
+                      </MetricLabel>
+                      <div className="font-mono text-sm text-white font-bold">
+                        {money(wholeMonth.target)}
+                      </div>
+                    </div>
+                    {showAllocated && (
+                      <div>
+                        <MetricLabel
+                          helpId="SALES_PACE.MONTH_ALLOCATED"
+                          className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+                        >
+                          MONTH ALLOCATED
+                        </MetricLabel>
+                        <div className="font-mono text-sm text-white font-bold">
+                          {money(wholeMonth.allocated)}
+                        </div>
+                      </div>
+                    )}
+                    <div>
+                      <MetricLabel
+                        helpId="SALES_PACE.MONTH_ACHIEVED"
+                        className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+                      >
+                        % OF MONTH ACHIEVED
+                      </MetricLabel>
+                      <div className="font-mono text-sm text-white font-bold">
+                        {achievementPercentLabel(wholeMonth.achievedPercent)}
+                      </div>
+                    </div>
+                    <div>
+                      <MetricLabel
+                        helpId="SALES_PACE.MONTH_REMAINING"
+                        className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+                      >
+                        $ REMAINING
+                      </MetricLabel>
+                      <div className="font-mono text-sm text-white font-bold">
+                        {remainingMoney(wholeMonth.remaining)}
+                      </div>
+                    </div>
+                  </div>
+                  {wholeMonth.allocatedDiffers && (
+                    <p className="font-mono text-2xs uppercase text-warning">
+                      MONTH ALLOCATED DIFFERS FROM MONTH TARGET — DAILY BUDGETS ROUND TO THE
+                      NEAREST $100 AND PINNED DAYS ARE EXACT.
+                    </p>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>
@@ -988,6 +1145,9 @@ export function SalesPaceWidget({
               </span>
             )}
           </div>
+          {venueLabel && (
+            <p className="font-mono text-2xs uppercase text-grey-light">{venueLabel}</p>
+          )}
           {!pace.hourOk ? (
             <p className="font-mono text-2xs uppercase text-warning">
               PARTIAL — HOURLY TREND UNAVAILABLE.
@@ -1002,6 +1162,15 @@ export function SalesPaceWidget({
                 preserveAspectRatio="none"
                 data-chart-framing={serviceHours ? 'SERVICE_HOURS' : 'TRADING_DAY'}
               >
+                <title>
+                  {`${
+                    venueLabel
+                      ? `${venueLabel}${
+                          view.sharedFrom ? ` (SHARED FROM ${view.sharedFrom})` : ''
+                        } — `
+                      : ''
+                  }HOURLY SALES — GROSS`}
+                </title>
                 {serviceHours?.windows.map((window, index) => (
                   <rect
                     key={`service-window-${index}`}

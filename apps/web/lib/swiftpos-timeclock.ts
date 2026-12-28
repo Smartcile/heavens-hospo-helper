@@ -614,6 +614,8 @@ export interface SwiftPosFinishedClock {
   locationName: string | null
   role: string | null
   roleId: string | null
+  /** Vendor pay rate when supplied (additive; live-staff fallback only, #627). */
+  payRate?: number | null
   /** No usable ClockingGUID — dedupe used clerk + clockOn; may duplicate. */
   noGuid: boolean
 }
@@ -633,6 +635,9 @@ export interface SwiftPosCommittedClockCandidate {
   /** Vendor location snapshot from the clock row (#483). */
   location?: string | null
   locationName?: string | null
+  /** Vendor role/rate for the completed live-staff row (#627, additive). */
+  role?: string | null
+  payRate?: number | null
 }
 
 /** A matched committed row still open at the POS — waits for ClockOff before import. */
@@ -1069,6 +1074,8 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
       note: row.shiftNotes?.trim() || null,
       location: row.location?.trim() || null,
       locationName: row.locationName?.trim() || null,
+      role: row.role?.trim() || null,
+      payRate: row.payRate,
     })
   }
 
@@ -1142,6 +1149,7 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
       locationName: row.locationName,
       role: row.role,
       roleId: row.roleId,
+      payRate: row.payRate,
       noGuid: !guid,
     })
   }

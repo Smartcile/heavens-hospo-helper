@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   resolveSwiftPosIdentity: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn() },
+    budgetDay: { findMany: vi.fn() },
   },
 }))
 
@@ -155,6 +156,7 @@ beforeEach(() => {
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
     Promise.resolve(venue(where.id, { swiftPosLastCheck: LOOKUP_CHECK })),
   )
+  mocks.prisma.budgetDay.findMany.mockResolvedValue([])
 })
 
 afterEach(() => {
@@ -1269,6 +1271,209 @@ describe('GET /api/admin/swiftpos/sales/report day-row range clip (#578)', () =>
     expect(body.outsideRange).toEqual({ count: 2, gross: 35 })
     expect(body.totals.gross).toBe(535)
     expect(body.totalsSource).toBe('VENDOR')
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales/report actual vs budget (#625)', () => {
+  const budgetDayRow = (
+    date: string,
+    isWorkingDay: boolean,
+    allocations: Array<{ name: string; amount: number }>,
+  ) => ({
+    date: new Date(`${date}T00:00:00.000Z`),
+    isWorkingDay,
+    allocations: allocations.map((entry) => ({
+      amount: entry.amount,
+      category: { name: entry.name },
+    })),
+  })
+
+  const dayRow = (key: string, gross: number) => ({
+    key,
+    label: key,
+    gross,
+    net: gross,
+    gst: 0,
+    receipts: 1,
+    qty: 1,
+    avg: gross,
+  })
+
+  it('returns budget only for groupBy=day, reads live venue budgets after the vendor cache and echoes days', async () => {
+    mocks.prisma.budgetDay.findMany.mockResolvedValue([
+      budgetDayRow('2026-12-15', true, [
+        { name: 'REVENUE', amount: 800 },
+        { name: 'COGS', amount: 200 },
+      ]),
+    ])
+    const res = await GET(request(`${REPORT_URL}?from=2026-12-14&to=2026-12-15&groupBy=day`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.budget).toMatchObject({
+      access: true,
+      state: 'OK',
+      from: '2026-12-14',
+      to: '2026-12-15',
+      total: 800,
+      missingDayCount: 1,
+    })
+    expect(body.budget.days).toEqual([
+      { date: '2026-12-14', amount: null, closed: false },
+      { date: '2026-12-15', amount: 800, closed: false },
+    ])
+    expect(mocks.canAccessAtVenue).toHaveBeenCalledWith(
+      expect.anything(),
+      'A',
+      'performance.budget.view',
+    )
+    expect(mocks.prisma.budgetDay.findMany).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.budgetDay.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          date: {
+            gte: new Date('2026-12-14T00:00:00.000Z'),
+            lte: new Date('2026-12-15T00:00:00.000Z'),
+          },
+          period: { venueId: 'A', deletedAt: null },
+        },
+      }),
+    )
+
+    resetSwiftPosRouteCaches()
+    mocks.prisma.budgetDay.findMany.mockClear()
+    mocks.canAccessAtVenue.mockClear()
+    const nonDay = await GET(request(`${REPORT_URL}?groupBy=product`))
+    const nonDayBody = await nonDay.json()
+    expect(nonDayBody.state).toBe('OK')
+    expect(nonDayBody).not.toHaveProperty('budget')
+    expect(mocks.prisma.budgetDay.findMany).not.toHaveBeenCalled()
+    expect(mocks.canAccessAtVenue).not.toHaveBeenCalledWith(
+      expect.anything(),
+      'A',
+      'performance.budget.view',
+    )
+  })
+
+  it('returns NO_ACCESS with no amounts when performance.budget.view is missing', async () => {
+    mocks.canAccessAtVenue.mockImplementation(
+      (_session: unknown, _venueId: string, key: string) =>
+        Promise.resolve(key !== 'performance.budget.view'),
+    )
+    mocks.prisma.budgetDay.findMany.mockResolvedValue([
+      budgetDayRow('2026-12-15', true, [{ name: 'REVENUE', amount: 987.65 }]),
+    ])
+    const res = await GET(request(REPORT_URL))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.rows).toEqual(ROWS)
+    expect(body.budget).toEqual({ access: false, state: 'NO_ACCESS' })
+    expect(JSON.stringify(body.budget)).not.toContain('987.65')
+    expect(mocks.prisma.budgetDay.findMany).not.toHaveBeenCalled()
+  })
+
+  it('fails soft to NO_ACCESS without breaking sales when the permission check or budget read throws', async () => {
+    const original = mocks.canAccessAtVenue.getMockImplementation()
+    mocks.canAccessAtVenue.mockImplementation(
+      (_session: unknown, _venueId: string, key: string) =>
+        key === 'performance.budget.view'
+          ? Promise.reject(new Error('permission lookup failed'))
+          : Promise.resolve(true),
+    )
+    const permissionFailed = await GET(request(REPORT_URL))
+    const permissionBody = await permissionFailed.json()
+    expect(permissionFailed.status).toBe(200)
+    expect(permissionBody.state).toBe('OK')
+    expect(permissionBody.rows).toEqual(ROWS)
+    expect(permissionBody.budget).toEqual({ access: false, state: 'NO_ACCESS' })
+    expect(mocks.prisma.budgetDay.findMany).not.toHaveBeenCalled()
+
+    if (original) mocks.canAccessAtVenue.mockImplementation(original)
+    else mocks.canAccessAtVenue.mockResolvedValue(true)
+    resetSwiftPosRouteCaches()
+    mocks.prisma.budgetDay.findMany.mockRejectedValue(new Error('budget db down'))
+    const dbFailed = await GET(request(REPORT_URL))
+    const dbBody = await dbFailed.json()
+    expect(dbFailed.status).toBe(200)
+    expect(dbBody.state).toBe('OK')
+    expect(dbBody.totals).toEqual(TOTALS)
+    expect(dbBody.budget).toEqual({ access: false, state: 'NO_ACCESS' })
+  })
+
+  it('reads budgets fresh on cached sales responses and on ?refresh=1', async () => {
+    mocks.prisma.budgetDay.findMany.mockResolvedValueOnce([
+      budgetDayRow('2026-12-15', true, [{ name: 'REVENUE', amount: 500 }]),
+    ])
+    const first = await GET(request(REPORT_URL))
+    const firstBody = await first.json()
+    expect(firstBody.cached).toBe(false)
+    expect(firstBody.budget.total).toBe(500)
+
+    mocks.prisma.budgetDay.findMany.mockResolvedValueOnce([
+      budgetDayRow('2026-12-15', true, [{ name: 'REVENUE', amount: 700 }]),
+    ])
+    const second = await GET(request(REPORT_URL))
+    const secondBody = await second.json()
+    expect(secondBody.cached).toBe(true)
+    expect(secondBody.fetchedAt).toBe(firstBody.fetchedAt)
+    expect(secondBody.budget.total).toBe(700)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.budgetDay.findMany).toHaveBeenCalledTimes(2)
+
+    mocks.prisma.budgetDay.findMany.mockResolvedValueOnce([
+      budgetDayRow('2026-12-15', false, [{ name: 'REVENUE', amount: 900 }]),
+    ])
+    const refreshed = await GET(request(`${REPORT_URL}?refresh=1`))
+    const refreshedBody = await refreshed.json()
+    expect(refreshedBody.cached).toBe(false)
+    expect(refreshedBody.budget.total).toBe(0)
+    expect(refreshedBody.budget.state).toBe('ZERO_BUDGET')
+    expect(refreshedBody.budget.days[0]).toMatchObject({ date: '2026-12-15', amount: 0, closed: true })
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+    expect(mocks.prisma.budgetDay.findMany).toHaveBeenCalledTimes(3)
+  })
+
+  it('returns NO_BUDGET with missingDayCount when the venue has no live BudgetDay rows in range', async () => {
+    const res = await GET(request(`${REPORT_URL}?from=2026-12-14&to=2026-12-15`))
+    const body = await res.json()
+    expect(body.budget).toMatchObject({
+      access: true,
+      state: 'NO_BUDGET',
+      from: '2026-12-14',
+      to: '2026-12-15',
+      total: null,
+      missingDayCount: 2,
+    })
+    expect(body.budget.days).toEqual([
+      { date: '2026-12-14', amount: null, closed: false },
+      { date: '2026-12-15', amount: null, closed: false },
+    ])
+  })
+
+  it('keeps day rows clipped and totals untouched while comparison uses vendor totals', async () => {
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      groupBy: 'day',
+      rows: [dayRow('2026-12-14', 100), dayRow('2026-12-15', 400), dayRow('2026-12-16', 999)],
+      totals: TOTALS,
+    })
+    mocks.prisma.budgetDay.findMany.mockResolvedValue([
+      budgetDayRow('2026-12-14', true, [{ name: 'REVENUE', amount: 1000 }]),
+      budgetDayRow('2026-12-15', true, [{ name: 'REVENUE', amount: 1000 }]),
+    ])
+    const res = await GET(request(`${REPORT_URL}?from=2026-12-14&to=2026-12-15`))
+    const body = await res.json()
+    expect(body.rows.map((row: { key: string }) => row.key)).toEqual([
+      '2026-12-14',
+      '2026-12-15',
+    ])
+    expect(body.outsideRange).toEqual({ count: 1, gross: 999 })
+    expect(body.totals).toEqual(TOTALS)
+    expect(body.budget.total).toBe(2000)
+    expect(body.budget.days).toHaveLength(2)
   })
 })
 

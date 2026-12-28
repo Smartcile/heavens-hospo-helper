@@ -144,6 +144,15 @@ describe('content pack', () => {
     expect(article?.bodyHtml).not.toContain('Team &amp; pay')
   })
 
+  it('documents the sales report actual-vs-budget comparison (#625)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'sales-reports')
+    expect(article?.audience).toBe('ADMIN')
+    expect(article?.bodyHtml).toContain('BUDGET IS VENUE-WIDE — NOT SPLIT BY SWIFT POS LOCATION')
+    expect(article?.bodyHtml).toContain('NO BUDGET ACCESS — NEEDS THE BUDGET VIEW PERMISSION.')
+    expect(article?.bodyHtml).toContain('ZERO BUDGET FOR THIS RANGE — NO ACHIEVED % TO COMPARE.')
+    expect(article?.bodyHtml).toContain('Closed days')
+  })
+
   it('uses lists, not tables, in every body (the sanitiser drops table tags)', () => {
     for (const article of HELP_ARTICLES) {
       expect(article.bodyHtml).not.toMatch(/<table|<thead|<td/i)

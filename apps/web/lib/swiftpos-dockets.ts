@@ -128,6 +128,11 @@ export interface KitchenDocket {
    * as ordered items. Optional so hand-built/legacy payloads stay type-safe.
    */
   hiddenReversals?: number
+  /**
+   * Open-table reversal/void lines retained for day-scoped pending sales
+   * (#628) — additive only, `lines` stays kitchen-visible items only.
+   */
+  reversalLines?: DocketLine[]
 }
 
 export interface DocketWindow {
@@ -361,6 +366,7 @@ export function parseKitchenDockets(raw: unknown): KitchenDocket[] {
     // reversals has nothing to cook, so it is dropped entirely.
     const lines = parsedLines.filter((line) => line.quantity >= 0)
     if (parsedLines.length > 0 && lines.length === 0) continue
+    const reversalLines = parsedLines.filter((line) => line.quantity < 0)
     const locationName = str(pick(r, 'locationName', 'LocationName')).trim()
     out.push({
       transactionId,
@@ -378,7 +384,8 @@ export function parseKitchenDockets(raw: unknown): KitchenDocket[] {
       locationNumber: nullableInt(pick(r, 'locationNumber', 'LocationNumber', 'Location_Number')),
       locationName: locationName || null,
       lines,
-      hiddenReversals: parsedLines.length - lines.length,
+      hiddenReversals: reversalLines.length,
+      ...(reversalLines.length > 0 ? { reversalLines } : {}),
     })
   }
   return out
@@ -716,7 +723,7 @@ export function wallClockNow(tz: string | null | undefined, ms: number = Date.no
   return formatWallClock(ms, tz ?? undefined) ?? formatWallClock(ms, 'UTC') ?? '1970-01-01 00:00:00'
 }
 
-function wallClockMs(value: string | null | undefined): number | null {
+export function wallClockMs(value: string | null | undefined): number | null {
   if (typeof value !== 'string') return null
   const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?$/.exec(
     value.trim(),

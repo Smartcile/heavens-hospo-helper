@@ -13,6 +13,7 @@ function view(overrides: Partial<SwiftPosSalesSummaryView> = {}): SwiftPosSalesS
   return {
     venueId: 'v1',
     venueName: 'TEST VENUE',
+    sharedFrom: null,
     date: '2026-12-15',
     timezone: 'UTC',
     tradingDay: {
@@ -481,6 +482,7 @@ describe('SwiftPosSalesWidget — ALL VENUES (#494)', () => {
 function pendingSales(overrides: Partial<PendingSalesSummary> = {}): PendingSalesSummary {
   return {
     available: true,
+    tradingDay: { date: '2026-12-15', start: '06:00' },
     total: 150.5,
     tableCount: 2,
     excludedTotal: 20,
@@ -499,7 +501,7 @@ function pendingSales(overrides: Partial<PendingSalesSummary> = {}): PendingSale
         opened: '2026-12-15 18:00:00',
         covers: 2,
         clerk: 'Jane',
-        saleTotal: 150.5,
+        todayValue: 150.5,
         excluded: false,
         ticketCount: 2,
       },
@@ -514,7 +516,7 @@ function pendingSales(overrides: Partial<PendingSalesSummary> = {}): PendingSale
         opened: '2026-12-14 22:15:00',
         covers: 0,
         clerk: 'Staff',
-        saleTotal: 20,
+        todayValue: 20,
         excluded: true,
         ticketCount: 1,
       },
@@ -531,16 +533,19 @@ function pendingSales(overrides: Partial<PendingSalesSummary> = {}): PendingSale
   }
 }
 
-describe('SwiftPosSalesWidget — PENDING SALES (#558)', () => {
+describe('SwiftPosSalesWidget — PENDING SALES (#558/#628)', () => {
   it('renders a separate PENDING SALES block, expandable breakdown and excluded group', () => {
     renderOk({ pendingSales: pendingSales() })
 
     expect(screen.getByText('PENDING SALES')).toBeTruthy()
     expect(screen.getByText('$150.50')).toBeTruthy()
-    expect(screen.getByText('2 OPEN TABLES')).toBeTruthy()
+    expect(screen.getByText("2 TABLES WITH TODAY'S ITEMS")).toBeTruthy()
+    expect(
+      screen.getByText("TODAY'S ITEMS SINCE 06:00 · TRADING DAY 2026-12-15"),
+    ).toBeTruthy()
     expect(
       screen.getByText(
-        'OPEN TABLES — UNFINALISED · NOT INCLUDED IN SALES ABOVE · MAY STILL RECEIVE DISCOUNTS',
+        "TODAY'S ITEMS ON OPEN TABLES — UNFINALISED · NOT INCLUDED IN SALES ABOVE · MAY STILL RECEIVE DISCOUNTS",
       ),
     ).toBeTruthy()
     expect(screen.getByText('POS-LOCATION ONLY — NOT MASTER-GROUP ATTRIBUTED')).toBeTruthy()
@@ -550,7 +555,7 @@ describe('SwiftPosSalesWidget — PENDING SALES (#558)', () => {
 
     // Breakdown is collapsed until expanded.
     expect(screen.queryByText('TABLE 5 · SMITH')).toBeNull()
-    const toggle = screen.getByRole('button', { name: 'VIEW 2 OPEN TABLES' })
+    const toggle = screen.getByRole('button', { name: "VIEW 2 TABLES WITH TODAY'S ITEMS" })
     fireEvent.click(toggle)
     expect(screen.getByText('TABLE 5 · SMITH')).toBeTruthy()
     expect(screen.getByText(/2 TICKETS/)).toBeTruthy()
@@ -563,11 +568,36 @@ describe('SwiftPosSalesWidget — PENDING SALES (#558)', () => {
     expect(screen.queryByText('PENDING SALES MAY BE STALE — SYNCED 1 MIN AGO')).toBeNull()
   })
 
-  it('notes open tables with no POS location when a location scope is active', () => {
+  it('shows the empty state when no open table has today items', () => {
+    renderOk({
+      pendingSales: pendingSales({
+        total: 0,
+        tableCount: 0,
+        excludedTotal: 0,
+        excludedTableCount: 0,
+        tables: [],
+      }),
+    })
+    expect(screen.getByText("0 TABLES WITH TODAY'S ITEMS")).toBeTruthy()
+    expect(screen.getByText("NO OPEN TABLES WITH TODAY'S ITEMS.")).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /VIEW/ })).toBeNull()
+  })
+
+  it('omits the day caption for a legacy pending block without tradingDay', () => {
+    renderOk({ pendingSales: pendingSales({ tradingDay: undefined }) })
+    expect(screen.queryByText(/TODAY'S ITEMS SINCE 06:00/)).toBeNull()
+    expect(
+      screen.getByText(
+        "TODAY'S ITEMS ON OPEN TABLES — UNFINALISED · NOT INCLUDED IN SALES ABOVE · MAY STILL RECEIVE DISCOUNTS",
+      ),
+    ).toBeTruthy()
+  })
+
+  it('notes open tables with today items and no POS location when a scope is active', () => {
     renderOk({ pendingSales: pendingSales({ noLocationCount: 1 }) })
     expect(
       screen.getByText(
-        '1 OPEN TABLE HAS NO POS LOCATION — NOT INCLUDED IN THIS LOCATION-SCOPED TOTAL.',
+        "1 TABLE WITH TODAY'S ITEMS HAS NO POS LOCATION — NOT INCLUDED IN THIS LOCATION-SCOPED TOTAL.",
       ),
     ).toBeTruthy()
   })

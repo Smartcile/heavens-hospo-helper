@@ -22,7 +22,11 @@ import {
   parseSalesReportQuery,
   salesReportWarnings,
 } from '@/lib/swiftpos-sales-report'
-import { runSwiftPosGroupedSales } from '@/lib/swiftpos-sales-summary.server'
+import {
+  loadSwiftPosBudgetRange,
+  runSwiftPosGroupedSales,
+} from '@/lib/swiftpos-sales-summary.server'
+import type { SalesReportBudgetBlock } from '@/lib/swiftpos-sales-report-budget'
 import {
   mergeGroupedSalesCalls,
   parseLocationFilterParams,
@@ -418,6 +422,24 @@ export async function GET(req: NextRequest) {
   rows = clipped.rows
   const outsideRange = clipped.outsideRange
 
+  // Actual-vs-budget (#625): local DB only, read AFTER the vendor cache so
+  // budget edits show immediately and never enter the ~60 s vendor cache.
+  // Gated separately at the resolved venue; no permission or a permission/DB
+  // failure degrades to NO_ACCESS with no amounts and never breaks sales.
+  let budget: SalesReportBudgetBlock | null = null
+  if (query.groupBy === 'day') {
+    const noAccess: SalesReportBudgetBlock = { access: false, state: 'NO_ACCESS' }
+    try {
+      if (await canAccessAtVenue(session, venueId, 'performance.budget.view')) {
+        budget = await loadSwiftPosBudgetRange(venueId, query.from, query.to)
+      } else {
+        budget = noAccess
+      }
+    } catch {
+      budget = noAccess
+    }
+  }
+
   const warnings = salesReportWarnings({
     from: query.from,
     to: query.to,
@@ -441,6 +463,7 @@ export async function GET(req: NextRequest) {
     masterGroupAttribution,
     filter: { locations: appliedLocations },
     outsideRange,
+    ...(budget ? { budget } : {}),
     rows,
     totals,
     totalsSource,

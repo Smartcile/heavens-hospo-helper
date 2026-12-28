@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   fetchClerkSales: vi.fn(),
   fetchLookups: vi.fn(),
   fetchTimeClock: vi.fn(),
+  fetchKitchenDockets: vi.fn(),
+  fetchSwiftPosProbe: vi.fn(),
   resolveSwiftPosIdentity: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn(), findMany: vi.fn() },
@@ -36,6 +38,15 @@ vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
     fetchClerkSales: mocks.fetchClerkSales,
     fetchLookups: mocks.fetchLookups,
     fetchTimeClock: mocks.fetchTimeClock,
+    fetchKitchenDockets: mocks.fetchKitchenDockets,
+    fetchSwiftPosProbe: mocks.fetchSwiftPosProbe,
+  }
+})
+vi.mock('@/lib/swiftpos-pending-sales.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/swiftpos-pending-sales.server')>()
+  return {
+    ...actual,
+    loadPendingSales: vi.fn(actual.loadPendingSales),
   }
 })
 vi.mock('@/lib/swiftpos-identity.server', () => ({
@@ -44,6 +55,7 @@ vi.mock('@/lib/swiftpos-identity.server', () => ({
 
 import { GET } from './route'
 import { parseTimeClockReport } from '@/lib/swiftpos-timeclock'
+import { loadPendingSales } from '@/lib/swiftpos-pending-sales.server'
 
 const ALL_KEYS = [
   'team.clocks.view',
@@ -174,6 +186,10 @@ beforeEach(() => {
   mocks.fetchClerkSales.mockResolvedValue({ rows: [], totals: null, truncated: false })
   mocks.fetchLookups.mockResolvedValue({ clerks: [] })
   mocks.fetchTimeClock.mockResolvedValue(EMPTY_TIME_CLOCK_REPORT)
+  mocks.fetchKitchenDockets.mockResolvedValue([])
+  // Probe unanswered → docket freshness UNKNOWN, so predicted labour % is
+  // omitted by default and legacy assertions stay unchanged (#629).
+  mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 200, body: null })
 })
 
 afterEach(() => {
@@ -395,6 +411,8 @@ describe('GET /api/admin/dashboard/live-staff data + permissions', () => {
       'actualCost',
       'varianceCost',
       'labourPercent',
+      'labourPercentIncludingUnconfirmed',
+      'unconfirmedSalesGross',
     ]) {
       expect(keys).not.toContain(forbidden)
     }
@@ -501,7 +519,7 @@ describe('GET /api/admin/dashboard/live-staff data + permissions', () => {
     expect(mocks.fetchTimeClock).toHaveBeenCalledWith(
       expect.objectContaining({ authMode: 'TOKEN', authToken: token }),
       '2026-12-15',
-      '2026-12-15',
+      '2026-12-16',
     )
     const serialised = JSON.stringify(body)
     expect(serialised).not.toContain(token)
@@ -674,8 +692,8 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS states + cache', () => {
     await GET(request('/api/admin/dashboard/live-staff?venueId=A'))
     expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(4)
 
-    // Another local day misses (clock jumps past midnight UTC).
-    vi.setSystemTime(new Date('2026-12-16T00:00:01.000Z'))
+    // Another trading day misses (clock jumps past the 06:00 UTC boundary).
+    vi.setSystemTime(new Date('2026-12-16T06:00:01.000Z'))
     await GET(request('/api/admin/dashboard/live-staff?venueId=A'))
     expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(5)
     expect(mocks.fetchClerkSales).toHaveBeenLastCalledWith(
@@ -756,15 +774,38 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS clocks (#419)', () => {
     expect(mocks.fetchTimeClock).toHaveBeenCalledWith(
       expect.objectContaining({ baseUrl: 'http://swift-a:5080' }),
       '2026-12-15',
-      '2026-12-15',
+      '2026-12-16',
     )
-    expect(body.clockedIn).toHaveLength(2)
-    expect(body.clockedIn[0]).toMatchObject({
-      id: 'swiftpos:live:guid-live',
+    // The closed committed row is now a completed session alongside the two
+    // active rows (sorted by clock-in).
+    expect(body.clockedIn).toHaveLength(3)
+    const closed = body.clockedIn.find(
+      (row: { id: string }) => row.id === 'swiftpos:committed:guid-closed',
+    )
+    expect(closed).toMatchObject({
+      staffId: 's1',
+      name: 'JANE DOE',
+      source: 'SWIFTPOS',
+      posSource: 'COMMITTED',
+      status: 'COMPLETED',
+      clockInLocal: '07:00',
+      clockOutAt: '2026-12-15T08:00:00.000Z',
+      clockOutLocal: '08:00',
+      elapsedHours: 1,
+      paidHours: 1,
+      hourlyRate: 20,
+      estimatedCost: 20,
+      flags: ['OUTSIDE_ROSTER'],
+    })
+    const live = body.clockedIn.find(
+      (row: { id: string }) => row.id === 'swiftpos:live:guid-live',
+    )
+    expect(live).toMatchObject({
       staffId: 's1',
       name: 'JANE DOE',
       source: 'SWIFTPOS',
       posSource: 'LIVE',
+      status: 'ACTIVE',
       breakState: 'ON_BREAK',
       breakSinceLocal: '10:00',
       locationName: 'MAIN BAR',
@@ -777,12 +818,15 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS clocks (#419)', () => {
       estimatedCost: 37.5,
       flags: ['OUTSIDE_ROSTER'],
     })
-    expect(body.clockedIn[1]).toMatchObject({
-      id: 'swiftpos:committed:guid-open',
+    const open = body.clockedIn.find(
+      (row: { id: string }) => row.id === 'swiftpos:committed:guid-open',
+    )
+    expect(open).toMatchObject({
       staffId: 's2',
       name: 'BOB SMITH',
       source: 'SWIFTPOS',
       posSource: 'COMMITTED',
+      status: 'ACTIVE',
       breakState: 'WORKING',
       role: 'FLOOR',
       clockInLocal: '09:00',
@@ -791,13 +835,20 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS clocks (#419)', () => {
       hourlyRate: 20,
       estimatedCost: 20,
     })
-    expect(body.totals).toMatchObject({ actualHours: 2.5, actualCost: 57.5 })
+    expect(body.clockedIn.map((row: { id: string }) => row.id)).toEqual([
+      'swiftpos:committed:guid-closed',
+      'swiftpos:live:guid-live',
+      'swiftpos:committed:guid-open',
+    ])
+    expect(body.totals).toMatchObject({ actualHours: 3.5, actualCost: 77.5 })
     expect(body.timeClock).toMatchObject({
       status: 'OK',
       touchState: 'live',
       liveCount: 1,
       committedOpenCount: 1,
-      matchedCount: 2,
+      committedClosedCount: 1,
+      finishedCount: 0,
+      matchedCount: 3,
       truncatedLive: false,
     })
     expect(body.timeClock.unmatchedClerks).toEqual([
@@ -1000,8 +1051,8 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS clocks (#419)', () => {
     expect(res.status).toBe(200)
     expect(body.posStatus).toBe('UNAVAILABLE')
     expect(body.sales).toBeNull()
-    expect(body.timeClock).toMatchObject({ status: 'OK', matchedCount: 2 })
-    expect(body.clockedIn.filter((row: { source: string }) => row.source === 'SWIFTPOS')).toHaveLength(2)
+    expect(body.timeClock).toMatchObject({ status: 'OK', matchedCount: 3 })
+    expect(body.clockedIn.filter((row: { source: string }) => row.source === 'SWIFTPOS')).toHaveLength(3)
   })
 
   it('omits timeClock and skips the timeclock fetch without team.clocks.view', async () => {
@@ -1033,6 +1084,344 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS clocks (#419)', () => {
     vi.setSystemTime(new Date('2026-12-15T10:00:31.000Z'))
     await GET(request(url))
     expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('GET /api/admin/dashboard/live-staff trading day + completed sessions (#627)', () => {
+  const LOC_OPTIONS = {
+    swiftPosLastCheck: {
+      options: {
+        locations: [
+          { id: '1', name: 'EATERY' },
+          { id: '2', name: 'EVENTS' },
+        ],
+        terminals: [],
+      },
+    },
+  }
+
+  it('uses the trading-day window for sales, clock bounds, roster date and the timeclock range', async () => {
+    const response = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await response.json()
+
+    expect(body.date).toBe('2026-12-15')
+    expect(body.tradingDay).toEqual({
+      date: '2026-12-15',
+      start: '06:00',
+      label: 'TRADING DAY 2026-12-15 · 06:00–06:00',
+    })
+    expect(mocks.fetchClerkSales).toHaveBeenLastCalledWith(
+      expect.anything(),
+      '2026-12-15',
+      '2026-12-15',
+    )
+    expect(mocks.fetchTimeClock).toHaveBeenLastCalledWith(
+      expect.anything(),
+      '2026-12-15',
+      '2026-12-16',
+    )
+    const clockWhere = mocks.prisma.timeClock.findMany.mock.calls.at(-1)?.[0]?.where
+    expect(clockWhere).toEqual(
+      expect.objectContaining({
+        clockIn: { lt: new Date('2026-12-16T06:00:00.000Z') },
+        OR: [{ clockOut: null }, { clockOut: { gt: new Date('2026-12-15T06:00:00.000Z') } }],
+      }),
+    )
+    const shiftWhere = mocks.prisma.shift.findMany.mock.calls.at(-1)?.[0]?.where
+    expect(shiftWhere?.date).toEqual(new Date('2026-12-15T00:00:00.000Z'))
+  })
+
+  it('resolves the previous trading day before 06:00 (pre-boundary dashboard)', async () => {
+    mocks.fetchTimeClock.mockResolvedValue(EMPTY_TIME_CLOCK_REPORT)
+    vi.setSystemTime(new Date('2026-12-16T03:00:00.000Z'))
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.date).toBe('2026-12-15')
+    expect(body.tradingDay).toEqual({
+      date: '2026-12-15',
+      start: '06:00',
+      label: 'TRADING DAY 2026-12-15 · 06:00–06:00',
+    })
+    expect(mocks.fetchClerkSales).toHaveBeenLastCalledWith(
+      expect.anything(),
+      '2026-12-15',
+      '2026-12-15',
+    )
+    expect(mocks.fetchTimeClock).toHaveBeenLastCalledWith(
+      expect.anything(),
+      '2026-12-15',
+      '2026-12-16',
+    )
+    const clockWhere = mocks.prisma.timeClock.findMany.mock.calls.at(-1)?.[0]?.where
+    expect(clockWhere).toEqual(
+      expect.objectContaining({
+        clockIn: { lt: new Date('2026-12-16T06:00:00.000Z') },
+        OR: [{ clockOut: null }, { clockOut: { gt: new Date('2026-12-15T06:00:00.000Z') } }],
+      }),
+    )
+    expect(mocks.prisma.shift.findMany.mock.calls.at(-1)?.[0]?.where?.date).toEqual(
+      new Date('2026-12-15T00:00:00.000Z'),
+    )
+  })
+
+  it('prefers the shared source venue tradingDayStart over the receiver, falling back to the venue setting', async () => {
+    const SOURCE = {
+      id: 'SRC',
+      name: 'SOURCE VENUE',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: null,
+      swiftPosBaseUrl: 'http://swift-source:5080',
+      swiftPosAuthMode: 'NONE',
+      swiftPosAuthToken: null,
+      swiftPosTokenUpdatedAt: null,
+      swiftPosTradingDayStart: '04:00',
+      swiftPosSalesPullTime: '06:05',
+      swiftPosSalesRefreshMinutes: 5,
+      swiftPosDocketRefreshSeconds: 5,
+    }
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharingScopes: { swiftpos: true },
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: SOURCE,
+        swiftPosTradingDayStart: '09:00',
+      }),
+    )
+    vi.setSystemTime(new Date('2026-12-15T05:00:00.000Z'))
+    let res = await GET(request('/api/admin/dashboard/live-staff'))
+    let body = await res.json()
+    expect(body.tradingDay).toEqual({
+      date: '2026-12-15',
+      start: '04:00',
+      label: 'TRADING DAY 2026-12-15 · 04:00–04:00',
+    })
+    expect(mocks.fetchClerkSales).toHaveBeenLastCalledWith(
+      expect.anything(),
+      '2026-12-15',
+      '2026-12-15',
+    )
+
+    // Source link fails closed → the receiver's own stored trading-day start.
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: { ...SOURCE, sharingScopes: null },
+        swiftPosTradingDayStart: '07:00',
+      }),
+    )
+    vi.setSystemTime(new Date('2026-12-15T06:30:00.000Z'))
+    res = await GET(request('/api/admin/dashboard/live-staff'))
+    body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('UNAVAILABLE')
+    expect(body.tradingDay).toEqual({
+      date: '2026-12-14',
+      start: '07:00',
+      label: 'TRADING DAY 2026-12-14 · 07:00–07:00',
+    })
+  })
+
+  it('lists finished Touch + unimported closed committed sessions as COMPLETED, dedupes local keys, and keeps end-of-day cost/labour %', async () => {
+    vi.setSystemTime(new Date('2026-12-15T17:00:00.000Z'))
+    const localImported = {
+      id: 'local-closed',
+      staffId: 's1',
+      positionId: 'p1',
+      clockIn: new Date('2026-12-15T06:00:00.000Z'),
+      clockOut: new Date('2026-12-15T08:00:00.000Z'),
+      isActive: false,
+      breaksMinutes: 0,
+      swiftPosClockId: 'guid-closed',
+      staff: { id: 's1', firstName: 'JANE', lastName: 'DOE' },
+      position: { name: 'BARISTA', hourlyRate: 30 },
+    }
+    mocks.prisma.timeClock.findMany.mockResolvedValue([localImported])
+    mocks.prisma.shift.findMany.mockResolvedValue([SHIFT_ROW])
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF_ROWS_WITH_CLERKS)
+    mocks.fetchClerkSales.mockResolvedValue({
+      rows: [],
+      totals: { gross: 1000, net: 869.57, receipts: 20 },
+      truncated: false,
+    })
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: { touch: { state: 'live' } },
+        committed: [
+          {
+            id: 9101,
+            clockingGuid: 'GUID-CLOSED',
+            clerk: 'CL1',
+            clockOn: '2026-12-15 06:00:00',
+            clockOff: '2026-12-15 08:00:00',
+            breaks: [],
+          },
+          {
+            id: 9102,
+            clockingGuid: 'GUID-UNIMPORTED',
+            clerk: 'CL1',
+            clockOn: '2026-12-15 09:00:00',
+            clockOff: '2026-12-15 12:00:00',
+            breaks: [],
+            role: 'BARISTA',
+          },
+        ],
+        finished: [
+          {
+            id: 9201,
+            clockingGuid: 'GUID-FINISHED',
+            clerk: 'CL2',
+            clockOn: '2026-12-15 10:00:00',
+            clockOff: '2026-12-15 14:00:00',
+            breaks: [{ start: '2026-12-15 12:00:00', end: '2026-12-15 12:30:00' }],
+            role: 'FLOOR',
+          },
+        ],
+      }),
+    )
+
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.clockedIn).toHaveLength(3)
+    const ids = body.clockedIn.map((row: { id: string }) => row.id)
+    expect(ids).toEqual(['local-closed', 'swiftpos:committed:guid-unimported', 'swiftpos:live:guid-finished'])
+    expect(body.clockedIn[0]).toMatchObject({
+      source: 'HOSPO',
+      status: 'COMPLETED',
+      clockOutLocal: '08:00',
+      paidHours: 2,
+      estimatedCost: 50,
+    })
+    expect(body.clockedIn[1]).toMatchObject({
+      source: 'SWIFTPOS',
+      posSource: 'COMMITTED',
+      status: 'COMPLETED',
+      clockInLocal: '09:00',
+      clockOutAt: '2026-12-15T12:00:00.000Z',
+      clockOutLocal: '12:00',
+      elapsedHours: 3,
+      paidHours: 3,
+      hourlyRate: 25,
+      estimatedCost: 75,
+    })
+    expect(body.clockedIn[2]).toMatchObject({
+      source: 'SWIFTPOS',
+      posSource: 'LIVE',
+      status: 'COMPLETED',
+      awaitingCommit: true,
+      clockInLocal: '10:00',
+      clockOutLocal: '14:00',
+      elapsedHours: 4,
+      paidHours: 3.5,
+      hourlyRate: 20,
+      estimatedCost: 70,
+    })
+    // The vendor GUID-CLOSED row is suppressed — only the imported local row counts.
+    expect(ids).not.toContain('swiftpos:committed:guid-closed')
+    expect(body.totals).toMatchObject({
+      actualHours: 8.5,
+      actualCost: 195,
+      labourPercent: 19.5,
+    })
+    expect(body.timeClock).toMatchObject({
+      status: 'OK',
+      liveCount: 0,
+      committedOpenCount: 0,
+      committedClosedCount: 1,
+      finishedCount: 1,
+      matchedCount: 2,
+    })
+    const localKeyLookup = mocks.prisma.timeClock.findMany.mock.calls.find(
+      (call: unknown[]) =>
+        (call[0] as { where?: { swiftPosClockId?: unknown } })?.where?.swiftPosClockId !== undefined,
+    )
+    expect(localKeyLookup?.[0]?.where).toEqual(
+      expect.objectContaining({
+        venueId: { in: ['A'] },
+        swiftPosClockId: { in: ['guid-closed', 'guid-unimported', 'guid-finished'] },
+      }),
+    )
+    expect(localKeyLookup?.[0]?.where).not.toHaveProperty('deletedAt')
+  })
+
+  it('applies the location filter to completed committed and finished Touch rows', async () => {
+    vi.setSystemTime(new Date('2026-12-15T17:00:00.000Z'))
+    mocks.prisma.venue.findUnique.mockResolvedValue(venue('A', LOC_OPTIONS))
+    mocks.prisma.timeClock.findMany.mockResolvedValue([])
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF_ROWS_WITH_CLERKS)
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: { touch: { state: 'live' } },
+        committed: [
+          {
+            id: 9301,
+            clockingGuid: 'GUID-LOC1',
+            clerk: 'CL1',
+            clockOn: '2026-12-15 08:00:00',
+            clockOff: '2026-12-15 10:00:00',
+            location: 1,
+            locationName: 'EATERY',
+          },
+          {
+            id: 9302,
+            clockingGuid: 'GUID-LOC2',
+            clerk: 'CL1',
+            clockOn: '2026-12-15 10:00:00',
+            clockOff: '2026-12-15 12:00:00',
+            location: 2,
+            locationName: 'EVENTS',
+          },
+        ],
+        finished: [
+          {
+            id: 9303,
+            clockingGuid: 'GUID-FIN1',
+            clerk: 'CL2',
+            clockOn: '2026-12-15 09:00:00',
+            clockOff: '2026-12-15 11:00:00',
+            location: 1,
+            locationName: 'EATERY',
+          },
+          {
+            id: 9304,
+            clockingGuid: 'GUID-FIN2',
+            clerk: 'CL2',
+            clockOn: '2026-12-15 11:00:00',
+            clockOff: '2026-12-15 13:00:00',
+            location: 2,
+            locationName: 'EVENTS',
+          },
+        ],
+      }),
+    )
+
+    const res = await GET(request('/api/admin/dashboard/live-staff?location=1'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.appliedLocations).toEqual([1])
+    expect(body.clockedIn.map((row: { id: string }) => row.id)).toEqual([
+      'swiftpos:committed:guid-loc1',
+      'swiftpos:live:guid-fin1',
+    ])
+    expect(body.clockedIn).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ locationName: 'EATERY', status: 'COMPLETED' }),
+      ]),
+    )
+    expect(body.timeClock).toMatchObject({
+      committedClosedCount: 2,
+      finishedCount: 2,
+      matchedCount: 2,
+    })
   })
 })
 
@@ -1517,6 +1906,219 @@ describe('GET /api/admin/dashboard/live-staff shared-family location + role attr
   })
 })
 
+const PENDING_FRESH_HEALTH = {
+  checkedAt: '2026-12-15T09:59:00Z',
+  ok: true,
+  sources: [
+    {
+      name: 'tabletracking',
+      state: 'fresh',
+      lastSuccess: { finishedAt: '2026-12-15T09:58:00Z' },
+    },
+  ],
+}
+
+const PENDING_STALE_HEALTH = {
+  checkedAt: '2026-12-15T09:59:00Z',
+  ok: false,
+  sources: [{ name: 'tabletracking', state: 'stale' }],
+}
+
+function pendingDocket(
+  tableNumber: number,
+  value: number,
+  options: { locationNumber?: number; addedAt?: string } = {},
+) {
+  const locationNumber = options.locationNumber ?? 1
+  const addedAt = options.addedAt ?? '2026-12-15 09:00:00'
+  return {
+    transactionId: 9000 + tableNumber,
+    transactionKey: String(9000 + tableNumber),
+    source: 'OPEN_TABLE' as const,
+    tableNumber,
+    tableName: `TABLE ${tableNumber}`,
+    booking: '',
+    covers: 2,
+    clerk: 'CL1',
+    terminal: 'BAR',
+    opened: addedAt,
+    saleTotal: value,
+    locationNumber,
+    locationName: locationNumber === 1 ? 'MAIN' : 'UPSTAIRS',
+    lines: [
+      {
+        detailId: 1,
+        addedAt,
+        inventoryCode: 'ITEM',
+        description: 'Item',
+        quantity: 1,
+        value,
+        seat: null,
+        clerk: null,
+        printGroup: 'BAR',
+        pluText: '',
+        system: false,
+        instruction: false,
+      },
+    ],
+  }
+}
+
+describe('GET /api/admin/dashboard/live-staff unconfirmed sales in labour % (#629)', () => {
+  function pendingSetup(venueOverrides: Record<string, unknown> = {}) {
+    mocks.prisma.timeClock.findMany.mockResolvedValue([CLOCK_ROW])
+    mocks.prisma.shift.findMany.mockResolvedValue([SHIFT_ROW])
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF_ROWS)
+    mocks.fetchClerkSales.mockResolvedValue({
+      rows: [{ clerkId: 'cl1', label: 'Jane', gross: 100, net: 86.96, receipts: 3 }],
+      totals: { gross: 120, net: 104.35, receipts: 4 },
+      truncated: false,
+    })
+    mocks.fetchLookups.mockResolvedValue({
+      clerks: [
+        { value: 'CL1', text: 'Jane Doe' },
+        { value: '99', text: 'Unlinked' },
+      ],
+    })
+    if (Object.keys(venueOverrides).length > 0) {
+      mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
+        Promise.resolve(venue(where.id, venueOverrides)),
+      )
+    }
+  }
+
+  it("shows both confirmed and predicted labour % from today's pending sales and passes the shared trading-day args", async () => {
+    pendingSetup()
+    mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 200, body: PENDING_FRESH_HEALTH })
+    mocks.fetchKitchenDockets.mockResolvedValue([pendingDocket(1, 80)])
+
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('OK')
+    expect(body.totals).toMatchObject({
+      actualCost: 37.5,
+      labourPercent: 31.25,
+      unconfirmedSalesGross: 80,
+      // 37.5 / (120 + 80) × 100
+      labourPercentIncludingUnconfirmed: 18.75,
+    })
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-a:5080' }),
+      null,
+      '',
+    )
+    const pendingCall = vi.mocked(loadPendingSales).mock.calls.at(-1)?.[0]
+    expect(pendingCall).toMatchObject({
+      venueId: 'A',
+      locationScope: { source: 'ALL', locations: [] },
+      excludedTableNumbers: [],
+      timezone: 'UTC',
+      tradingDayStart: '06:00',
+      force: false,
+    })
+    expect(pendingCall?.now?.()).toBe(new Date('2026-12-15T10:00:00.000Z').getTime())
+    // The single-venue loader selects the venue's excluded table numbers.
+    expect(mocks.prisma.venue.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ swiftPosExcludedTableNumbers: true }),
+      }),
+    )
+  })
+
+  it('uses the venue trading-day start, excluded table numbers and explicit location scope for pending sales (#629, #627)', async () => {
+    pendingSetup({
+      swiftPosTradingDayStart: '04:00',
+      swiftPosExcludedTableNumbers: ['12'],
+    })
+    mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 200, body: PENDING_FRESH_HEALTH })
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      pendingDocket(12, 40),
+      pendingDocket(5, 30),
+      pendingDocket(6, 25, { addedAt: '2026-12-15 03:00:00' }),
+      pendingDocket(7, 15, { addedAt: '2026-12-15 05:00:00' }),
+    ])
+
+    const res = await GET(request('/api/admin/dashboard/live-staff?location=1'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    // Excluded table 12 + pre-04:00 line dropped; custom 04:00 window keeps 05:00.
+    expect(body.totals).toMatchObject({
+      actualCost: 37.5,
+      labourPercent: 31.25,
+      unconfirmedSalesGross: 45,
+      // 37.5 / (120 + 45) × 100 = 22.727... → 22.73
+      labourPercentIncludingUnconfirmed: 22.73,
+    })
+    const pendingCall = vi.mocked(loadPendingSales).mock.calls.at(-1)?.[0]
+    expect(pendingCall).toMatchObject({
+      tradingDayStart: '04:00',
+      excludedTableNumbers: ['12'],
+      locationScope: { source: 'EXPLICIT', locations: [1] },
+    })
+  })
+
+  it('keeps confirmed-only labour % when pending sales fail or are stale (#629)', async () => {
+    pendingSetup()
+    mocks.fetchKitchenDockets.mockRejectedValueOnce(new Error('table tracking down'))
+
+    let res = await GET(request('/api/admin/dashboard/live-staff'))
+    let body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('OK')
+    expect(body.totals).toMatchObject({ actualCost: 37.5, labourPercent: 31.25 })
+    expect(body.totals).not.toHaveProperty('labourPercentIncludingUnconfirmed')
+    expect(body.totals).not.toHaveProperty('unconfirmedSalesGross')
+
+    resetSwiftPosRouteCaches()
+    mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 200, body: PENDING_STALE_HEALTH })
+    mocks.fetchKitchenDockets.mockResolvedValue([pendingDocket(1, 80)])
+    res = await GET(request('/api/admin/dashboard/live-staff'))
+    body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('OK')
+    expect(body.totals).toMatchObject({ actualCost: 37.5, labourPercent: 31.25 })
+    expect(body.totals).not.toHaveProperty('labourPercentIncludingUnconfirmed')
+    expect(body.totals).not.toHaveProperty('unconfirmedSalesGross')
+  })
+
+  it('strips the predicted labour % fields with the existing payroll/POS/clock grants (#629)', async () => {
+    pendingSetup()
+    mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 200, body: PENDING_FRESH_HEALTH })
+    mocks.fetchKitchenDockets.mockResolvedValue([pendingDocket(1, 80)])
+    allowedKeys = new Set(['team.clocks.view', 'team.roster.view'])
+
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    const keys = allKeys(body)
+    expect(keys).not.toContain('labourPercent')
+    expect(keys).not.toContain('labourPercentIncludingUnconfirmed')
+    expect(keys).not.toContain('unconfirmedSalesGross')
+    expect(mocks.fetchKitchenDockets).not.toHaveBeenCalled()
+  })
+
+  it('shares the cached POS snapshot for both halves and ?refresh=1 bypasses both (#629)', async () => {
+    pendingSetup()
+    mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 200, body: PENDING_FRESH_HEALTH })
+    mocks.fetchKitchenDockets.mockResolvedValue([pendingDocket(1, 80)])
+
+    await GET(request('/api/admin/dashboard/live-staff'))
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+
+    await GET(request('/api/admin/dashboard/live-staff'))
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+
+    await GET(request('/api/admin/dashboard/live-staff?refresh=1'))
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('GET /api/admin/dashboard/live-staff ALL VENUES (#494)', () => {
   const url = '/api/admin/dashboard/live-staff'
   const ALL = { 'admin-active-venue': 'all' }
@@ -1745,7 +2347,14 @@ describe('GET /api/admin/dashboard/live-staff ALL VENUES (#494)', () => {
       varianceHours: -6,
       salesGross: 170,
     })
-    for (const key of ['rosteredCost', 'actualCost', 'varianceCost', 'labourPercent']) {
+    for (const key of [
+      'rosteredCost',
+      'actualCost',
+      'varianceCost',
+      'labourPercent',
+      'labourPercentIncludingUnconfirmed',
+      'unconfirmedSalesGross',
+    ]) {
       expect(key in body.totals).toBe(false)
     }
   })
@@ -1870,6 +2479,7 @@ describe('GET /api/admin/dashboard/live-staff ALL VENUES (#494)', () => {
     )
   })
 
+
   it('keeps a single-venue manager on their home venue under the ALL cookie', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
     const res = await GET(request(url, ALL))
@@ -1880,5 +2490,109 @@ describe('GET /api/admin/dashboard/live-staff ALL VENUES (#494)', () => {
     expect(mocks.prisma.venue.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'A' } }),
     )
+  })
+
+
+  it("adds combined unconfirmed sales and predicted labour % from each venue's pending sales (#629)", async () => {
+    mockVenues()
+    twoVenueData()
+    mocks.fetchSwiftPosProbe.mockResolvedValue({
+      httpStatus: 200,
+      body: {
+        checkedAt: '2026-12-15T09:59:00Z',
+        ok: true,
+        sources: [
+          {
+            name: 'tabletracking',
+            state: 'fresh',
+            lastSuccess: { finishedAt: '2026-12-15T09:58:00Z' },
+          },
+        ],
+      },
+    })
+    mocks.fetchKitchenDockets.mockImplementation((connection: { baseUrl?: string }) =>
+      Promise.resolve(
+        connection.baseUrl?.includes('swift-a')
+          ? [pendingDocket(1, 80)]
+          : [pendingDocket(2, 20)],
+      ),
+    )
+
+    const res = await GET(request(url, ALL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('ALL_VENUES')
+    expect(body.venues[0].totals).toMatchObject({
+      actualCost: 37.5,
+      labourPercent: 31.25,
+      labourPercentIncludingUnconfirmed: 18.75,
+      unconfirmedSalesGross: 80,
+    })
+    expect(body.venues[1].totals).toMatchObject({
+      labourPercent: 0,
+      labourPercentIncludingUnconfirmed: 0,
+      unconfirmedSalesGross: 20,
+    })
+    expect(body.totals).toMatchObject({
+      salesGross: 170,
+      actualCost: 37.5,
+      labourPercent: 22.06,
+      unconfirmedSalesGross: 100,
+      // 37.5 / (170 + 100) × 100
+      labourPercentIncludingUnconfirmed: 13.89,
+    })
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(2)
+  })
+
+  it('omits the ALL VENUES predicted % when one venue pending feed is stale, keeping its per-venue confirmed % (#629)', async () => {
+    mockVenues()
+    twoVenueData()
+    mocks.fetchSwiftPosProbe.mockImplementation((connection: { baseUrl?: string }) =>
+      Promise.resolve({
+        httpStatus: 200,
+        body: connection.baseUrl?.includes('swift-a')
+          ? {
+              checkedAt: '2026-12-15T09:59:00Z',
+              ok: true,
+              sources: [
+                {
+                  name: 'tabletracking',
+                  state: 'fresh',
+                  lastSuccess: { finishedAt: '2026-12-15T09:58:00Z' },
+                },
+              ],
+            }
+          : {
+              checkedAt: '2026-12-15T09:59:00Z',
+              ok: false,
+              sources: [{ name: 'tabletracking', state: 'stale' }],
+            },
+      }),
+    )
+    mocks.fetchKitchenDockets.mockResolvedValue([pendingDocket(1, 30)])
+
+    const res = await GET(request(url, ALL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.venues[0].totals).toMatchObject({
+      labourPercent: 31.25,
+      unconfirmedSalesGross: 30,
+    })
+    expect(body.venues[0].totals).toHaveProperty('labourPercentIncludingUnconfirmed')
+    expect(body.venues[1].totals).not.toHaveProperty('labourPercentIncludingUnconfirmed')
+    expect(body.venues[1].totals).not.toHaveProperty('unconfirmedSalesGross')
+    expect(body.totals.labourPercent).toBe(22.06)
+    expect(body.totals).not.toHaveProperty('labourPercentIncludingUnconfirmed')
+    expect(body.totals).not.toHaveProperty('unconfirmedSalesGross')
+  })
+
+  it('lets a two-venue manager use ALL VENUES now that access roles decide venues (#631)', async () => {
+    mockVenues()
+    twoVenueData()
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+    const res = await GET(request(url, ALL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('ALL_VENUES')
   })
 })

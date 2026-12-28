@@ -1,15 +1,18 @@
-// Server-side loader for the dashboard PENDING SALES block (#558).
+// Server-side loader for the dashboard PENDING SALES block (#558, day-scoped
+// #628).
 //
 // Reads SwiftDOSnet's live `GET /api/table-tracking/kitchen-dockets` with no
 // date window ("all open" sales — carry-over tables opened earlier included).
 // The raw open-docket list is cached ~60 s in `swiftPosSalesCache` keyed by the
 // resolved venue + non-secret connection fingerprint (`?refresh=1` bypasses);
+// the trading-day window (venue timezone + trading-day start + request clock),
 // the effective location scope (#552) and the venue's excluded table numbers
-// are applied AFTER the vendor cache so saving settings is immediate.
+// are applied AFTER the vendor cache so a 06:00 reset or saving settings is
+// immediate with no cache-key churn.
 //
-// Only the block fails soft: a 404/500/timeout or a payload without `saleTotal`
-// returns `available: false` with a readable error and never throws into the
-// finalised sales route. Successful vendor reads are cached; failures are not.
+// Only the block fails soft: a 404/500/timeout returns `available: false` with
+// a readable error and never throws into the finalised sales route. Successful
+// vendor reads are cached; failures are not.
 // The best-effort `/api/health` probe reuses the dockets health cache (~10 s,
 // same key as `swiftpos-dockets.server.ts`) and `docketFreshness` so a mirrored
 // snapshot is flagged instead of presented as live.
@@ -33,6 +36,7 @@ import {
   aggregatePendingSales,
   normaliseSwiftPosExcludedTableNumbers,
   pendingSalesUnavailable,
+  resolvePendingSalesTradingDay,
   type PendingSalesSummary,
 } from '@/lib/swiftpos-pending-sales'
 import {
@@ -57,6 +61,10 @@ export interface LoadPendingSalesInput {
   locationScope?: { source?: string | null; locations?: readonly number[] | null } | null
   /** Consumer-scoped, venue-wide excluded SwiftPOS table numbers. */
   excludedTableNumbers?: readonly string[] | null
+  /** Venue IANA timezone (default `Pacific/Auckland`) for the trading-day window. */
+  timezone?: string | null
+  /** Venue trading-day start `HH:mm` (default `06:00`, shared-source config). */
+  tradingDayStart?: string | null
   /** Manual refresh (`?refresh=1`) — bypass the vendor + health caches. */
   force?: boolean
   /** Injectable clock in ms (default `Date.now`). */
@@ -92,9 +100,15 @@ export async function loadPendingSales(
   input: LoadPendingSalesInput,
 ): Promise<PendingSalesSummary> {
   const clock = input.now ?? Date.now
+  const requestNow = new Date(clock())
   const excludedTableNumbers = normaliseSwiftPosExcludedTableNumbers(
     input.excludedTableNumbers ?? [],
   )
+  const tradingDay = resolvePendingSalesTradingDay({
+    now: requestNow,
+    timezone: input.timezone,
+    tradingDayStart: input.tradingDayStart,
+  })
   const key = buildCacheKey({
     scope: 'swiftpos:pending-sales',
     venueId: input.venueId,
@@ -156,21 +170,22 @@ export async function loadPendingSales(
       error: value.error,
       excludedTableNumbers,
       freshness: value.freshness,
+      tradingDay,
     })
   }
+  // The raw open-docket payload is cached, but the trading-day window is
+  // applied post-cache with the request clock so the 06:00 reset (and a saved
+  // trading-day start) takes effect immediately.
   const aggregate = aggregatePendingSales(value.dockets, {
     excludedTableNumbers,
     locationScope: input.locationScope ?? null,
+    timezone: input.timezone,
+    tradingDayStart: input.tradingDayStart,
+    now: requestNow,
   })
-  if (!aggregate.available) {
-    return pendingSalesUnavailable({
-      error: aggregate.error,
-      excludedTableNumbers: aggregate.excludedTableNumbers,
-      freshness: value.freshness,
-    })
-  }
   return {
     available: true,
+    tradingDay: aggregate.tradingDay,
     total: aggregate.total,
     tableCount: aggregate.tableCount,
     excludedTotal: aggregate.excludedTotal,

@@ -1,6 +1,6 @@
 'use client'
 
-// Dashboard live staff-on-floor widget (#369). Purely presentational: the
+// Dashboard live staff-on-floor widget (#369/#627). Purely presentational: the
 // DashboardClient #374 coordinator fetches `GET /api/admin/dashboard/live-staff`
 // on the shared local cadence (paused when hidden, manual REFRESH sends
 // `?refresh=1`) and passes the classified result here. All wage/POS/clock
@@ -358,7 +358,10 @@ function TimeClockSection({ view }: { view: LiveStaffView }) {
   const matched =
     typeof state.matchedCount === 'number'
       ? state.matchedCount
-      : (state.liveCount ?? 0) + (state.committedOpenCount ?? 0)
+      : (state.liveCount ?? 0) +
+        (state.committedOpenCount ?? 0) +
+        (state.committedClosedCount ?? 0) +
+        (state.finishedCount ?? 0)
 
   return (
     <section className="space-y-2 border-t border-grey-mid pt-2">
@@ -378,11 +381,15 @@ function TimeClockSection({ view }: { view: LiveStaffView }) {
         </div>
       </div>
       <p className="font-mono text-2xs uppercase text-grey-light">
-        MATCHED ON SHIFT — {matched}
+        MATCHED CLOCKS — {matched}
         {typeof state.liveCount === 'number' ? ` · LIVE ${state.liveCount}` : ''}
         {typeof state.committedOpenCount === 'number'
           ? ` · OPEN COMMITTED ${state.committedOpenCount}`
           : ''}
+        {typeof state.committedClosedCount === 'number'
+          ? ` · CLOSED COMMITTED ${state.committedClosedCount}`
+          : ''}
+        {typeof state.finishedCount === 'number' ? ` · FINISHED ${state.finishedCount}` : ''}
       </p>
       {(typeof state.outOfLocationCount === 'number' && state.outOfLocationCount > 0) ||
       (typeof state.unmappedLocationCount === 'number' && state.unmappedLocationCount > 0) ? (
@@ -498,10 +505,25 @@ function TotalsSection({ view }: { view: LiveStaffView }) {
             helpId="LIVE_STAFF.LABOUR_PCT"
             className="font-mono text-2xs uppercase text-grey-light mb-0.5"
           >
-            LABOUR %
+            LABOUR % — CONFIRMED
           </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">
             {totals.labourPercent === null ? '—' : `${totals.labourPercent.toFixed(1)}%`}
+          </div>
+        </div>
+      )}
+      {totals.labourPercentIncludingUnconfirmed !== undefined && (
+        <div>
+          <MetricLabel
+            helpId="LIVE_STAFF.LABOUR_PCT_INCL_UNCONFIRMED"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            LABOUR % — INCL. UNCONFIRMED
+          </MetricLabel>
+          <div className="font-mono text-sm text-white font-bold">
+            {totals.labourPercentIncludingUnconfirmed === null
+              ? '—'
+              : `${totals.labourPercentIncludingUnconfirmed.toFixed(1)}%`}
           </div>
         </div>
       )}
@@ -663,10 +685,25 @@ function AllVenuesLiveStaffPanel({
                 helpId="LIVE_STAFF.LABOUR_PCT"
                 className="font-mono text-2xs uppercase text-grey-light mb-0.5"
               >
-                LABOUR %
+                LABOUR % — CONFIRMED
               </MetricLabel>
               <div className="font-mono text-sm text-white font-bold">
                 {totals.labourPercent === null ? '—' : `${totals.labourPercent.toFixed(1)}%`}
+              </div>
+            </div>
+          )}
+          {totals.labourPercentIncludingUnconfirmed !== undefined && (
+            <div>
+              <MetricLabel
+                helpId="LIVE_STAFF.LABOUR_PCT_INCL_UNCONFIRMED"
+                className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+              >
+                LABOUR % — INCL. UNCONFIRMED
+              </MetricLabel>
+              <div className="font-mono text-sm text-white font-bold">
+                {totals.labourPercentIncludingUnconfirmed === null
+                  ? '—'
+                  : `${totals.labourPercentIncludingUnconfirmed.toFixed(1)}%`}
               </div>
             </div>
           )}
@@ -790,11 +827,25 @@ function AllVenuesLiveStaffPanel({
                   )}
                   {venueView.totals.labourPercent !== undefined && (
                     <div>
-                      <div className="font-mono text-2xs uppercase text-grey-light">LABOUR %</div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        LABOUR % — CONFIRMED
+                      </div>
                       <div className="font-mono text-xs text-white">
                         {venueView.totals.labourPercent === null
                           ? '—'
                           : `${venueView.totals.labourPercent.toFixed(1)}%`}
+                      </div>
+                    </div>
+                  )}
+                  {venueView.totals.labourPercentIncludingUnconfirmed !== undefined && (
+                    <div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        LABOUR % — INCL. UNCONFIRMED
+                      </div>
+                      <div className="font-mono text-xs text-white">
+                        {venueView.totals.labourPercentIncludingUnconfirmed === null
+                          ? '—'
+                          : `${venueView.totals.labourPercentIncludingUnconfirmed.toFixed(1)}%`}
                       </div>
                     </div>
                   )}
@@ -911,10 +962,16 @@ export function LiveStaffWidget({
   }
 
   const updated = formatVenueClock(view.generatedAt, view.timezone)
+  const tradingDayLabel =
+    view.tradingDay?.label ?? (view.date ? `TRADING DAY ${view.date}` : null)
 
   return (
     <Panel padding="lg" className="h-full space-y-4">
       <Header updated={updated} onRefresh={onRefresh} />
+
+      {tradingDayLabel && (
+        <p className="font-mono text-2xs uppercase text-grey-light">{tradingDayLabel}</p>
+      )}
 
       {errorMessage && (
         <p className="font-mono text-2xs uppercase text-warning">
@@ -951,76 +1008,99 @@ export function LiveStaffWidget({
       {access.clocks && (
         <section className="space-y-2">
           <h4 className="font-mono text-2xs uppercase tracking-wider text-grey-light">
-            CLOCKED IN ({view.clockedIn.length})
+            TODAY&apos;S SESSIONS ({view.clockedIn.length})
           </h4>
           {view.clockedIn.length === 0 ? (
-            <p className="font-mono text-xs uppercase text-grey-light">NOBODY CLOCKED IN RIGHT NOW.</p>
+            <p className="font-mono text-xs uppercase text-grey-light">NO SESSIONS RECORDED TODAY.</p>
           ) : (
             <div className="space-y-1">
-              {view.clockedIn.map((row) => (
-                <div key={row.id} className="border border-grey-mid p-2 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-mono text-xs uppercase text-white truncate">
-                        {row.name}
-                      </span>
-                      {row.source === 'SWIFTPOS' && (
-                        <span className="font-mono text-2xs uppercase border border-info/60 text-info px-1 py-0.5 shrink-0">
-                          SWIFTPOS
+              {view.clockedIn.map((row) => {
+                const completed = row.status === 'COMPLETED'
+                return (
+                  <div key={row.id} className="border border-grey-mid p-2 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-mono text-xs uppercase text-white truncate">
+                          {row.name}
                         </span>
-                      )}
-                      {row.source === 'SWIFTPOS' && row.posSource && (
                         <span
                           className={`font-mono text-2xs uppercase border px-1 py-0.5 shrink-0 ${
-                            row.posSource === 'SNAPSHOT'
-                              ? 'border-warning text-warning'
-                              : 'border-grey-mid text-grey-light'
+                            completed
+                              ? 'border-grey-mid text-grey-light'
+                              : 'border-success/40 text-success'
                           }`}
                         >
-                          {row.posSource}
+                          {completed ? 'COMPLETED' : 'ACTIVE'}
                         </span>
-                      )}
-                    </span>
-                    <span className="font-mono text-2xs uppercase text-grey-light shrink-0">
-                      {formatHours(row.elapsedHours)}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-2xs uppercase text-grey-light">
-                    <span>
-                      {[row.role, row.locationName, `IN ${row.clockInLocal}`]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </span>
-                    {typeof row.estimatedCost === 'number' ? (
-                      <span className="text-warning">~{money(row.estimatedCost)} EST.</span>
-                    ) : row.payHidden ? (
-                      <span>PAY HIDDEN</span>
-                    ) : null}
-                  </div>
-                  {(row.breakState || row.flags.length > 0) && (
-                    <div className="flex flex-wrap gap-1">
-                      {row.breakState === 'ON_BREAK' && (
-                        <span className="font-mono text-2xs uppercase border border-warning px-1 py-0.5 text-warning">
-                          ON BREAK SINCE {row.breakSinceLocal ?? '—'}
-                        </span>
-                      )}
-                      {row.breakState === 'WORKING' && (
-                        <span className="font-mono text-2xs uppercase border border-success/40 px-1 py-0.5 text-success">
-                          WORKING
-                        </span>
-                      )}
-                      {row.flags.map((flag) => (
-                        <span
-                          key={flag}
-                          className="font-mono text-2xs uppercase border border-warning px-1 py-0.5 text-warning"
-                        >
-                          {flag === 'OUTSIDE_ROSTER' ? 'OUTSIDE ROSTER' : flag}
-                        </span>
-                      ))}
+                        {row.source === 'SWIFTPOS' && (
+                          <span className="font-mono text-2xs uppercase border border-info/60 text-info px-1 py-0.5 shrink-0">
+                            SWIFTPOS
+                          </span>
+                        )}
+                        {row.source === 'SWIFTPOS' && row.posSource && (
+                          <span
+                            className={`font-mono text-2xs uppercase border px-1 py-0.5 shrink-0 ${
+                              row.posSource === 'SNAPSHOT'
+                                ? 'border-warning text-warning'
+                                : 'border-grey-mid text-grey-light'
+                            }`}
+                          >
+                            {row.posSource}
+                          </span>
+                        )}
+                        {row.awaitingCommit && (
+                          <span className="font-mono text-2xs uppercase border border-warning px-1 py-0.5 text-warning shrink-0">
+                            AWAITING COMMIT
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono text-2xs uppercase text-grey-light shrink-0">
+                        {formatHours(row.elapsedHours)}
+                      </span>
                     </div>
-                  )}
-                </div>
-              ))}
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-2xs uppercase text-grey-light">
+                      <span>
+                        {[
+                          row.role,
+                          row.locationName,
+                          completed
+                            ? `IN ${row.clockInLocal} → OUT ${row.clockOutLocal ?? '—'}`
+                            : `IN ${row.clockInLocal}`,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                      {typeof row.estimatedCost === 'number' ? (
+                        <span className="text-warning">~{money(row.estimatedCost)} EST.</span>
+                      ) : row.payHidden ? (
+                        <span>PAY HIDDEN</span>
+                      ) : null}
+                    </div>
+                    {(row.breakState || row.flags.length > 0) && (
+                      <div className="flex flex-wrap gap-1">
+                        {row.breakState === 'ON_BREAK' && (
+                          <span className="font-mono text-2xs uppercase border border-warning px-1 py-0.5 text-warning">
+                            ON BREAK SINCE {row.breakSinceLocal ?? '—'}
+                          </span>
+                        )}
+                        {row.breakState === 'WORKING' && (
+                          <span className="font-mono text-2xs uppercase border border-success/40 px-1 py-0.5 text-success">
+                            WORKING
+                          </span>
+                        )}
+                        {row.flags.map((flag) => (
+                          <span
+                            key={flag}
+                            className="font-mono text-2xs uppercase border border-warning px-1 py-0.5 text-warning"
+                          >
+                            {flag === 'OUTSIDE_ROSTER' ? 'OUTSIDE ROSTER' : flag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           )}
         </section>

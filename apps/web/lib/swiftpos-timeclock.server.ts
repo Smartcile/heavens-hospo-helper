@@ -42,6 +42,7 @@ import {
   isSwiftPosAuthFailure,
 } from '@/lib/swiftpos.server'
 import { loadVenueLocationScope } from '@/lib/swiftpos-venue-locations.server'
+import { addTradingDays } from '@/lib/swiftpos-trading-day'
 import {
   emptySwiftPosLocationSkipSummary,
   type SwiftPosLocationScopeView,
@@ -52,6 +53,7 @@ import {
   clockingKey,
   filterFinishedAgainstLocal,
   finishedClockingKeys,
+  nonEmptyClockingGuid,
   planTimeClockImport,
   swiftPosTimeClockFailureMessage,
   type ExistingTimeClockImportRow,
@@ -192,7 +194,7 @@ export interface LoadSwiftPosLiveStaffClocksInput {
   connection: SwiftPosConnection | null
   fingerprint: string
   timezone: string
-  /** Venue-local YYYY-MM-DD — both `from` and `to` are this day (#419 decision). */
+  /** Venue-local trading-day YYYY-MM-DD — vendor range covers this day plus the next calendar day. */
   dayKey: string
   /** Already-loaded venue staff rows (matched by `Staff.swiftPosId`). */
   staff: readonly SwiftPosClockStaffRef[]
@@ -208,15 +210,20 @@ export interface SwiftPosLiveStaffClocks {
 /**
  * Read-only SwiftPOS clocks for the LIVE_STAFF widget (#419).
  *
- * Runs the identity guard, then one cached `GET /api/timeclock?from=day&to=day`
- * read, and maps matched live Touch clocks + matched open committed rows into
- * the widget's clock inputs. It NEVER imports rows, resolves positions or
- * writes `TimeClock` (no local mutations at all). Failures become a widget
- * status — never a throw — and never include tokens or base URLs.
+ * Runs the identity guard, then one cached `GET /api/timeclock?from=D&to=D+1`
+ * read (the trading day's date key plus the next calendar day, so shifts in
+ * the 00:00–start tail are returned), and maps matched live Touch clocks +
+ * matched open committed rows (active), plus closed committed rows and closed
+ * Touch `finished` rows awaiting commit (completed, #627). It NEVER imports
+ * rows, resolves positions or writes `TimeClock` (no local mutations at all;
+ * the local `TimeClock` lookup is read-only key suppression). Failures become
+ * a widget status — never a throw — and never include tokens or base URLs.
  *
- * Open committed rows are fetched for the venue-local today only: an open
- * committed shift that started before local midnight is not included (live
- * Touch clocks are not date-clipped).
+ * Closed vendor rows whose key already exists in a local `TimeClock` row
+ * (own venue or a shared-family venue, including soft-deleted rows) are
+ * suppressed so nothing double-counts and a manager-deleted import is never
+ * resurrected as a read-only vendor row; finished Touch rows only match on a
+ * real ClockingGUID.
  */
 export async function loadSwiftPosLiveStaffClocks(
   input: LoadSwiftPosLiveStaffClocksInput,
@@ -240,12 +247,14 @@ export async function loadSwiftPosLiveStaffClocks(
       }
     }
 
+    const fromKey = input.dayKey
+    const toKey = addTradingDays(input.dayKey, 1)
     const { report, fetchedAt } = await fetchSwiftPosTimeClockReport({
       venueId: input.venueId,
       connection: input.connection,
       fingerprint: input.fingerprint,
-      from: input.dayKey,
-      to: input.dayKey,
+      from: fromKey,
+      to: toKey,
       force: input.force === true,
     })
     const now = input.now ?? new Date()
@@ -257,12 +266,52 @@ export async function loadSwiftPosLiveStaffClocks(
       report,
       staff: input.staff,
       timezone: input.timezone,
-      from: input.dayKey,
-      to: input.dayKey,
+      from: fromKey,
+      to: toKey,
       now,
       ignoredClerkIds,
       locationScope: locationScope.context,
     })
+
+    // Closed vendor rows (closed committed + finished Touch) are suppressed
+    // when their key already exists in a local TimeClock row (own venue or a
+    // shared-family venue, including soft-deleted rows — the Clocks tab's
+    // import planner also treats a soft-deleted key as DELETED and never
+    // re-creates it) so the widget never double-counts an imported shift or
+    // resurrect a manager-deleted one (#627). Read-only lookup — never a write.
+    const localKeys = [
+      ...new Set([
+        ...classification.committed.map((row) => row.swiftPosClockId),
+        ...finishedClockingKeys(classification.finished),
+      ]),
+    ]
+    const familyVenueIds = [
+      ...new Set([
+        input.venueId,
+        ...(locationScope.ownership.venueIds.length > 0
+          ? locationScope.ownership.venueIds
+          : []),
+      ]),
+    ]
+    const localExisting =
+      localKeys.length === 0
+        ? []
+        : await prisma.timeClock.findMany({
+            where: {
+              venueId: { in: familyVenueIds },
+              swiftPosClockId: { in: localKeys },
+            },
+            select: { swiftPosClockId: true },
+          })
+    const localKeySet = new Set(
+      (Array.isArray(localExisting) ? localExisting : [])
+        .map((row) => (typeof row.swiftPosClockId === 'string' ? row.swiftPosClockId.trim().toLowerCase() : ''))
+        .filter(Boolean),
+    )
+    const closedCommitted = classification.committed.filter(
+      (row) => !localKeySet.has(row.swiftPosClockId.trim().toLowerCase()),
+    )
+    const finished = filterFinishedAgainstLocal(classification.finished, localKeySet)
 
     const clocks: LiveStaffSwiftPosClockInput[] = []
     for (const row of classification.live) {
@@ -295,6 +344,44 @@ export async function loadSwiftPosLiveStaffClocks(
         payRate: row.payRate ?? null,
       })
     }
+    let committedClosedCount = 0
+    for (const row of closedCommitted) {
+      if (!row.clockOut) continue
+      committedClosedCount += 1
+      clocks.push({
+        key: row.swiftPosClockId,
+        staffId: row.staffId,
+        source: 'COMMITTED',
+        clockIn: row.clockIn,
+        clockOut: row.clockOut,
+        breaksMinutes: row.breaksMinutes,
+        role: row.role ?? null,
+        location: row.location ?? null,
+        locationName: row.locationName ?? null,
+        payRate: row.payRate ?? null,
+      })
+    }
+    let finishedCount = 0
+    for (const row of finished) {
+      finishedCount += 1
+      // Finished Touch rows only compare a real ClockingGUID; without one the
+      // fallback key is clerk + clockOn (never the Touch id).
+      const key =
+        nonEmptyClockingGuid(row) ?? `${row.clerk}:${row.clockOn}`
+      clocks.push({
+        key,
+        staffId: row.staffId,
+        source: row.source === 'snapshot' ? 'SNAPSHOT' : 'LIVE',
+        clockIn: row.clockOn,
+        clockOut: row.clockOff,
+        awaitingCommit: true,
+        breaksMinutes: row.breaksMinutes,
+        role: row.role,
+        location: row.location,
+        locationName: row.locationName,
+        payRate: row.payRate ?? null,
+      })
+    }
 
     return {
       clocks,
@@ -306,6 +393,8 @@ export async function loadSwiftPosLiveStaffClocks(
         fetchedAt: new Date(fetchedAt).toISOString(),
         liveCount: classification.live.length,
         committedOpenCount: classification.pendingCommitted.length,
+        committedClosedCount,
+        finishedCount,
         matchedCount: clocks.length,
         truncatedLive: report.truncated.live,
         unmatchedClerks: classification.unmatchedClerks,

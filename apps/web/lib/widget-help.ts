@@ -91,12 +91,32 @@ export const WIDGET_HELP = {
   'SALES_PACE.MONTH_TO_DATE': {
     id: 'SALES_PACE.MONTH_TO_DATE',
     term: 'MONTH TO DATE',
-    body: "This month's budget from live REVENUE allocations through today's trading day compared with actual gross sales over the same range: BUDGET TO DATE, ACTUAL SALES, VARIANCE and ACHIEVED.",
+    body: "This month's budget from live REVENUE allocations through today's trading day compared with actual gross sales over the same range: BUDGET TO DATE, ACTUAL SALES, VARIANCE and ACHIEVED. The WHOLE MONTH section adds the month's target, the sum of its daily allocations when different, % OF MONTH ACHIEVED and $ REMAINING so you can see how close month-to-date sales are to the whole month's budget.",
   },
   'SALES_PACE.BUDGET_TO_DATE': {
     id: 'SALES_PACE.BUDGET_TO_DATE',
     term: 'BUDGET TO DATE',
     body: "This month's budgeted REVENUE from the 1st through today's trading day; closed days count as $0.",
+  },
+  'SALES_PACE.MONTH_TARGET': {
+    id: 'SALES_PACE.MONTH_TARGET',
+    term: 'MONTH TARGET',
+    body: "The whole month's budget target (BudgetPeriod total) including GST — the full amount the venue aims to take across the calendar month.",
+  },
+  'SALES_PACE.MONTH_ALLOCATED': {
+    id: 'SALES_PACE.MONTH_ALLOCATED',
+    term: 'MONTH ALLOCATED',
+    body: "The sum of live REVENUE allocations for every trading day in the month; closed days count as $0. It can differ from MONTH TARGET because daily budgets round to the nearest $100 and pinned days are exact.",
+  },
+  'SALES_PACE.MONTH_ACHIEVED': {
+    id: 'SALES_PACE.MONTH_ACHIEVED',
+    term: '% OF MONTH ACHIEVED',
+    body: "Month-to-date actual gross sales ÷ the whole-month budget target: how much of the whole month's target has been taken so far (not a pace). — at a zero target.",
+  },
+  'SALES_PACE.MONTH_REMAINING': {
+    id: 'SALES_PACE.MONTH_REMAINING',
+    term: '$ REMAINING',
+    body: 'The whole-month budget target minus month-to-date actual sales: how much more is needed to reach the target. Negative when sales are already above it.',
   },
   'SALES_PACE.NO_BUDGET': {
     id: 'SALES_PACE.NO_BUDGET',
@@ -145,37 +165,42 @@ export const WIDGET_HELP = {
   'LIVE_STAFF.SPLH': {
     id: 'LIVE_STAFF.SPLH',
     term: 'SPLH',
-    body: 'Sales per labour hour: attributed clerk sales ÷ actual paid hours today (— when no paid hours are recorded).',
+    body: 'Sales per labour hour: attributed clerk sales for the trading day ÷ actual paid hours for the trading day (— when no paid hours are recorded).',
   },
   'LIVE_STAFF.LABOUR_PCT': {
     id: 'LIVE_STAFF.LABOUR_PCT',
     term: 'LABOUR %',
-    body: 'Estimated actual wage cost ÷ total clerk sales (gross), as a percentage. Shows — when sales are zero or wages are hidden.',
+    body: 'LABOUR % — CONFIRMED: estimated actual wage cost for the trading day ÷ total confirmed clerk sales (gross) for the trading day, as a percentage. Shows — when confirmed sales are zero or wages are hidden.',
+  },
+  'LIVE_STAFF.LABOUR_PCT_INCL_UNCONFIRMED': {
+    id: 'LIVE_STAFF.LABOUR_PCT_INCL_UNCONFIRMED',
+    term: 'LABOUR % — INCL. UNCONFIRMED',
+    body: "LABOUR % — INCL. UNCONFIRMED (predicted): the same estimated actual wage cost ÷ (confirmed clerk sales + today's unconfirmed pending sales on open tables), using the same trading day. Shown only while the pending sales feed is live and available; — when the combined sales are zero.",
   },
   'LIVE_STAFF.ATTRIBUTED': {
     id: 'LIVE_STAFF.ATTRIBUTED',
     term: 'ATTRIBUTED',
-    body: 'Clerk sales matched to a staff member by SwiftPOS clerk link; SALES includes every clerk, linked or not.',
+    body: 'Clerk sales for the trading day matched to a staff member by SwiftPOS clerk link; SALES includes every clerk, linked or not.',
   },
   'LIVE_STAFF.ROSTERED': {
     id: 'LIVE_STAFF.ROSTERED',
     term: 'ROSTERED',
-    body: "Today's published roster: planned paid hours and planned wage cost.",
+    body: "The trading day's published roster: planned paid hours and planned wage cost.",
   },
   'LIVE_STAFF.ACTUAL': {
     id: 'LIVE_STAFF.ACTUAL',
     term: 'ACTUAL',
-    body: "Today's paid hours and estimated wage cost from active clocks (local HOSPO and SwiftPOS); wage costs are estimates, not payroll.",
+    body: "The trading day's paid hours and estimated wage cost from active and completed clocks (local HOSPO, SwiftPOS committed rows and finished Touch shifts awaiting commit); wage costs are estimates, not payroll.",
   },
   'LIVE_STAFF.VARIANCE': {
     id: 'LIVE_STAFF.VARIANCE',
     term: 'VARIANCE',
-    body: 'ACTUAL minus ROSTERED, in hours and estimated cost. Positive means more than rostered; negative means less.',
+    body: 'ACTUAL minus ROSTERED for the trading day, in hours and estimated cost. Positive means more than rostered; negative means less.',
   },
   'LIVE_STAFF.SALES': {
     id: 'LIVE_STAFF.SALES',
     term: 'SALES',
-    body: 'Total SwiftPOS clerk sales today in the selected location scope; ATTRIBUTED is the part matched to staff.',
+    body: 'Total SwiftPOS clerk sales for the trading day in the selected location scope; ATTRIBUTED is the part matched to staff.',
   },
 } as const satisfies Record<string, WidgetHelpEntry>
 

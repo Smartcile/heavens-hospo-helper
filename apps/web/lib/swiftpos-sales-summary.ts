@@ -62,6 +62,8 @@ export interface SwiftPosSalesSummaryTradingDay {
 export interface SwiftPosSalesSummaryView {
   venueId: string
   venueName: string
+  /** Shared SwiftPOS source venue name when this venue is a receiver (#626); else null. */
+  sharedFrom: string | null
   /** Venue-local trading-day date key (YYYY-MM-DD). */
   date: string
   timezone: string
@@ -138,7 +140,13 @@ export interface SwiftPosSalesSummaryAllVenuesView {
 export interface SalesSummaryAllVenuesMonthToDate {
   from: string
   to: string
+  /** Latest month end across the budgeted venues; null on legacy payloads. */
+  monthEnd: string | null
   budgetAmount: number | null
+  /** Summed whole-month BudgetPeriod targets across the venues with a month budget. */
+  monthTarget: number | null
+  /** Summed whole-month REVENUE allocations across the venues with a month budget. */
+  monthAllocated: number | null
   actualGross: number | null
   salesOk: boolean
   salesPartial: boolean
@@ -258,9 +266,11 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
   const locationScope = normaliseLocationScope(o.locationScope)
   const masterGroupAttribution = normaliseMasterGroupAttributionStatus(o.masterGroupAttribution)
   const pendingSales = normalisePendingSales(o.pendingSales)
+  const sharedFrom = normaliseSharedFrom(o.sharedFrom)
   return {
     venueId: text(o.venueId),
     venueName: text(o.venueName),
+    sharedFrom,
     date,
     timezone: text(o.timezone) || 'Pacific/Auckland',
     tradingDay,
@@ -300,6 +310,15 @@ export function salesAllVenuesMetrics(
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0
   return Math.round(value * 100) / 100
+}
+
+/** Sum finite numbers across venues; null when none carry a value. */
+function sumOptional(values: readonly (number | null | undefined)[]): number | null {
+  const present = values.filter(
+    (value): value is number => typeof value === 'number' && Number.isFinite(value),
+  )
+  if (present.length === 0) return null
+  return round2(present.reduce((sum, value) => sum + value, 0))
 }
 
 /**
@@ -352,10 +371,20 @@ export function summariseAllVenuesSalesPace(
       actualGross !== null
         ? computeBudgetAchievement({ actualGross, budgetAmount }).achievedPercent
         : null
+    // Whole-month figures (#624): summed across venues that already have a
+    // month budget (venues without one are left out). Legacy payloads without
+    // the fields contribute nothing, so the combined figure is null.
+    const monthEnds = mtdBudgeted
+      .map((mtd) => mtd.monthEnd)
+      .filter((key): key is string => typeof key === 'string' && key.length > 0)
+      .sort()
     monthToDate = {
       from,
       to,
+      monthEnd: monthEnds.length > 0 ? monthEnds[monthEnds.length - 1] : null,
       budgetAmount,
+      monthTarget: sumOptional(mtdBudgeted.map((mtd) => mtd.monthTarget)),
+      monthAllocated: sumOptional(mtdBudgeted.map((mtd) => mtd.monthAllocated)),
       actualGross,
       salesOk,
       salesPartial: mtdBudgeted.some((mtd) => mtd.salesPartial === true),
@@ -414,11 +443,15 @@ export function combineAllVenuesPendingSales(
   const excludedTableNumbers = normaliseSwiftPosExcludedTableNumbers(
     contributing.flatMap((entry) => entry.pending.excludedTableNumbers),
   )
+  const tradingDay =
+    available.find((entry) => entry.pending.tradingDay)?.pending.tradingDay ??
+    contributing.find((entry) => entry.pending.tradingDay)?.pending.tradingDay
   if (available.length === 0) {
     const first = failed[0].pending
     return {
       available: false,
       ...(first.error ? { error: first.error } : {}),
+      ...(tradingDay ? { tradingDay } : {}),
       total: 0,
       tableCount: 0,
       excludedTotal: 0,
@@ -465,6 +498,7 @@ export function combineAllVenuesPendingSales(
   return {
     available: true,
     ...(error ? { error } : {}),
+    ...(tradingDay ? { tradingDay } : {}),
     total: round2(available.reduce((sum, entry) => sum + entry.pending.total, 0)),
     tableCount: available.reduce((sum, entry) => sum + entry.pending.tableCount, 0),
     excludedTotal: round2(available.reduce((sum, entry) => sum + entry.pending.excludedTotal, 0)),
