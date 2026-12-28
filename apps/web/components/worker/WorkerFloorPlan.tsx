@@ -1,8 +1,10 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { FloorPlanPixiCanvas, type ViewState } from '@/components/admin/floorplan-pixi'
 import type { ElementData } from '@/components/admin/floorplan-elements'
+import { defaultChairSlots, type FurnitureGeometry, type FurnitureShape } from '@/lib/furniture'
+import { computeGroupRender } from '@/lib/floorplan-inventory'
 import { Button } from '@/components/ui/Button'
 import {
   RoomSetupModal,
@@ -15,6 +17,36 @@ import { roomSetupLabel } from '@/lib/room-setup'
 interface View { slug: string; name: string; isDefault: boolean }
 interface SectionInfo { id: string; name: string; colour: string | null }
 type WorkerElement = ElementData & { section?: SectionInfo | null }
+
+interface WorkerSetupItem {
+  id: string
+  x: number
+  y: number
+  rotation: number
+  width: number
+  depth: number
+  shape?: string | null
+  vertices?: { x: number; y: number }[] | null
+  colour?: string
+  chairCount?: number
+  seatingDensity?: number | null
+  maxHeadChairs?: number
+  chairs?: { id: string; t: number; offset?: number }[] | null
+  tableGroupId?: string | null
+  furnitureItemId?: string | null
+  tableProfileId?: string | null
+  label?: string | null
+  sectionId?: string | null
+}
+
+function setupGeometry(item: WorkerSetupItem): FurnitureGeometry {
+  return {
+    shape: (item.shape as FurnitureShape | null | undefined) ?? 'RECTANGLE',
+    width: item.width,
+    depth: item.depth,
+    vertices: item.vertices ?? null,
+  }
+}
 
 interface FullPlan {
   id: string; name: string; slug: string; isDefault: boolean
@@ -33,7 +65,7 @@ export function WorkerFloorPlan() {
   const [rebuildKey, setRebuildKey] = useState(0)
   const [setups, setSetups] = useState<any[]>([])
   const [activeSetupId, setActiveSetupId] = useState<string | null>(null)
-  const [setupItems, setSetupItems] = useState<any[]>([])
+  const [setupItems, setSetupItems] = useState<WorkerSetupItem[]>([])
   const [setupBanner, setSetupBanner] = useState<string | null>(null)
   const [allowedKeys, setAllowedKeys] = useState<string[]>([])
   const [setupModalOpen, setSetupModalOpen] = useState(false)
@@ -102,6 +134,51 @@ export function WorkerFloorPlan() {
 
   const activeSetup = setups.find((s) => s.id === activeSetupId) ?? null
   const canManage = allowedKeys.includes('worker.floorplan.manage')
+
+  // Fill in default chairs for untouched placements, matching the admin
+  // editor so tables never render chair-less just because `chairs` is null.
+  const canvasSetupItems = useMemo(() => setupItems.map((item) => ({
+    ...item,
+    shape: item.shape ?? 'RECTANGLE',
+    vertices: item.vertices ?? null,
+    chairs: Array.isArray(item.chairs)
+      ? item.chairs
+      : defaultChairSlots(setupGeometry(item), {
+          seatingDensity: item.seatingDensity ?? null,
+          maxHeadChairs: item.maxHeadChairs ?? 1,
+          capacity: item.chairCount || undefined,
+        }),
+    chairWidth: 45,
+    chairDepth: 45,
+  })), [setupItems])
+
+  // Same merged group outline + derived chairs the editor draws.
+  const setupGroups = useMemo(() => {
+    const groups = new Map<string, WorkerSetupItem[]>()
+    for (const item of setupItems) {
+      if (!item.tableGroupId) continue
+      if (!groups.has(item.tableGroupId)) groups.set(item.tableGroupId, [])
+      groups.get(item.tableGroupId)!.push(item)
+    }
+    const out: { id: string; outline: [number, number][][]; chairs: { x: number; y: number }[] }[] = []
+    for (const [gid, members] of groups) {
+      if (members.length < 2) continue
+      const first = members[0]
+      const tables = members.map((m) => ({
+        x: m.x, y: m.y, width: m.width, depth: m.depth, rotation: m.rotation ?? 0,
+        shape: m.shape ?? null, vertices: m.vertices ?? null,
+      }))
+      const res = computeGroupRender(tables, {
+        chairCount: first.chairCount ?? 0,
+        seatingDensity: first.seatingDensity ?? null,
+        width: first.width,
+        depth: first.depth,
+        maxHeadChairs: first.maxHeadChairs ?? 1,
+      })
+      out.push({ id: gid, outline: res.outline, chairs: res.chairs.map((c) => ({ x: c.x, y: c.y })) })
+    }
+    return out
+  }, [setupItems])
 
   function openEditSetup() {
     if (!activeSetup) return
@@ -250,8 +327,9 @@ export function WorkerFloorPlan() {
             onZoneDrawEnd={() => {}}
             onViewChange={(z) => setZoomLevel(z)}
             rebuildKey={rebuildKey}
-            setupItems={setupItems}
+            setupItems={canvasSetupItems}
             setupSelectedIds={[]}
+            setupGroups={setupGroups}
           />
       </div>
 

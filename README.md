@@ -374,10 +374,16 @@ handle** (or the preset angle buttons) and set chairs by **clicking the table's 
 left-click adds a chair to that side, right-click removes one, up to the profile's capacity
 and head-of-table caps. Delete key or the panel button removes tables.
 
-**Auto-join (banquet joinery):** Drag two same-profile tables flush together and they **snap
-and join automatically** into one banquet block (or use the GROUP button). A joined block moves
-as a unit, renders as a single outline, and its chairs redistribute **evenly around the exposed
-perimeter**, respecting head-of-table constraints (no cramming chairs on short sides).
+**Snap + join on demand (banquet joinery):** Drag a table near a same-furniture neighbour and it
+**snaps flush** with a clear highlight preview (the snap range scales with zoom so it stays
+reachable at any zoom). Snapping alone never joins: hold **Shift** while dropping or press
+**GROUP** with tables selected to join them. GROUP also **auto-arranges** the tables into a neat
+joined run or block and redistributes chairs **evenly around the exposed perimeter**, respecting
+head-of-table constraints (no cramming chairs on short sides). Multi-select and grouped drags move
+the whole selection live, a group can be rotated as one unit around its centroid, and GROUP /
+UNGROUP are undoable. Grouped tables render a single merged outline with derived chairs on both
+the admin canvas and the read-only worker floor plan (single-member groups keep their normal
+per-table chairs).
 
 **Live per-area totals:** Each section zone shows a running `N TBL · M PAX` badge, and the setup
 toolbar shows the grand total — both update as you drag tables in and out. A table auto-tags to

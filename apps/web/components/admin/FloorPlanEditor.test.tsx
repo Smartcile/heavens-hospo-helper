@@ -102,6 +102,102 @@ function numberInputValues(container: HTMLElement): string[] {
   return Array.from(container.querySelectorAll('input[type="number"]')).map((el) => (el as HTMLInputElement).value)
 }
 
+const roundFurniture = {
+  id: 'f-round', venueId: 'venue-1', name: 'ROUND', furnitureType: 'TABLE',
+  shape: 'RECTANGLE', width: 80, depth: 80, vertices: null, colour: '#e6c347',
+  imageUrl: null, totalQty: 20, placedCount: 0, defaultChairCount: 4,
+  seatingDensity: 60, maxHeadChairs: 1, tableNumbers: null, chairItemId: null,
+  categoryId: 'cat', isActive: true, bomItems: [],
+}
+const squareFurniture = {
+  ...roundFurniture, id: 'f-square', name: 'SQUARE', seatingDensity: null, defaultChairCount: 4,
+}
+
+function setupItem(id: string, x: number, y = 0, furnitureItemId = 'f-round', tableGroupId: string | null = null) {
+  return {
+    id, furnitureItemId, tableProfileId: null, x, y, rotation: 0,
+    tableGroupId, assignedNumber: null, label: id, chairEdges: null, chairs: null,
+    furnitureItem: {
+      id: furnitureItemId, name: furnitureItemId === 'f-round' ? 'ROUND' : 'SQUARE',
+      elementWidth: 80, elementDepth: 80, elementShape: 'RECTANGLE', elementVertices: null,
+      defaultColour: '#e6c347', defaultChairCount: 4, seatingDensity: furnitureItemId === 'f-round' ? 60 : null,
+      maxHeadChairs: 1,
+    },
+  }
+}
+
+interface SetupEditorMock {
+  itemSaves: { url: string; body: any }[]
+  groupPosts: { url: string; body: any }[]
+  groupDeletes: string[]
+}
+
+function mockSetupEditor(opts: {
+  items: any[]
+  groups?: any[]
+  furniture?: any[]
+}): SetupEditorMock {
+  const record: SetupEditorMock = { itemSaves: [], groupPosts: [], groupDeletes: [] }
+  const furniture = opts.furniture ?? [roundFurniture]
+  vi.spyOn(global, 'fetch').mockImplementation(((url: string, init?: RequestInit) => {
+    const method = init?.method ?? 'GET'
+    if (method === 'PUT') {
+      const body = JSON.parse(String(init?.body ?? '{}'))
+      if (url === '/api/admin/floorplan/plan-1/setups/s1/items') {
+        record.itemSaves.push({ url, body })
+        const saved = (body.items ?? []).map((i: any) => ({
+          id: `db-${i._clientId}`, _clientId: i._clientId,
+        }))
+        return Promise.resolve({ ok: true, json: async () => ({ saved }) } as Response)
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) } as Response)
+    }
+    if (method === 'POST') {
+      const body = JSON.parse(String(init?.body ?? '{}'))
+      if (url === '/api/admin/floorplan/plan-1/setups/s1/groups') {
+        record.groupPosts.push({ url, body })
+        return Promise.resolve({ ok: true, json: async () => ({ id: `g-new-${record.groupPosts.length}` }) } as Response)
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) } as Response)
+    }
+    if (method === 'DELETE') {
+      if (url.includes('/groups/')) record.groupDeletes.push(url)
+      return Promise.resolve({ ok: true, json: async () => ({ success: true }) } as Response)
+    }
+    if (url === '/api/admin/floorplan/plan-1') {
+      return Promise.resolve({ ok: true, json: async () => ({ elements: [], zones: [] }) } as Response)
+    }
+    if (url === '/api/admin/floorplan/plan-1/setups') {
+      return Promise.resolve({
+        ok: true,
+        json: async () => [{ id: 's1', name: 'DEFAULT', isDefault: true, imageUrls: [] }],
+      } as Response)
+    }
+    if (url === '/api/admin/floorplan/plan-1/setups/s1') {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          id: 's1', name: 'DEFAULT', items: opts.items, groups: opts.groups ?? [],
+        }),
+      } as Response)
+    }
+    if (url === '/api/admin/furniture') {
+      return Promise.resolve({ ok: true, json: async () => furniture } as Response)
+    }
+    return Promise.resolve({ ok: true, json: async () => [] } as Response)
+  }) as typeof fetch)
+  return record
+}
+
+async function loadDefaultSetup(count: number) {
+  const view = render(<FloorPlanEditor plan={mockPlan} sections={mockSections} onBack={vi.fn()} />)
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/admin/floorplan/plan-1/setups'))
+  await act(async () => { await Promise.resolve() })
+  fireEvent.click(view.getByText('TABLE LAYOUT'))
+  await waitFor(() => expect(canvas.props?.setupItems?.length).toBe(count))
+  return view
+}
+
 /** Layer list row → select the wall element. */
 async function selectWall(container: HTMLElement) {
   const label = await waitFor(() => {
@@ -535,5 +631,192 @@ describe('FloorPlanEditor', () => {
 
     expect(await findByText('FORBIDDEN')).toBeTruthy()
     expect(queryByText('LAYOUT IS STILL IN USE')).toBeNull()
+  })
+
+  // ── #633 — snap/join, undoable group/ungroup, auto-arrange, group rotate ──
+
+  it('GROUP auto-arranges same-furniture tables and is undoable', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0), setupItem('b', 200, 120)] })
+    const { container, getByText } = await loadDefaultSetup(2)
+
+    act(() => canvas.props.onSetupItemClick('a', false))
+    act(() => canvas.props.onSetupItemClick('b', true))
+    fireEvent.click(getByText('GROUP'))
+
+    await waitFor(() => expect(canvas.props.setupItems[0].tableGroupId).toBeTruthy())
+    const [a, b] = canvas.props.setupItems
+    expect(a.tableGroupId).toBe(b.tableGroupId)
+    expect(a.tableGroupId.startsWith('new_group_')).toBe(true)
+    // Run: flush side-by-side, aligned on y.
+    expect(a.y).toBeCloseTo(b.y, 3)
+    expect(Math.abs(b.x - a.x)).toBeCloseTo(80, 3)
+
+    // One undo reverts membership and positions together.
+    fireEvent.keyDown(canvasRoot(container), { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupItems[0].tableGroupId).toBeNull())
+    expect(canvas.props.setupItems[1].tableGroupId).toBeNull()
+    expect(canvas.props.setupItems[0].x).toBe(0)
+    expect(canvas.props.setupItems[0].y).toBe(0)
+  })
+
+  it('rejects grouping mixed furniture without changing membership', async () => {
+    canvas.props = null
+    mockSetupEditor({
+      items: [setupItem('a', 0, 0, 'f-round'), setupItem('b', 120, 0, 'f-square')],
+      furniture: [roundFurniture, squareFurniture],
+    })
+    const { getByText, findByText } = await loadDefaultSetup(2)
+
+    act(() => canvas.props.onSetupItemClick('a', false))
+    act(() => canvas.props.onSetupItemClick('b', true))
+    fireEvent.click(getByText('GROUP'))
+
+    expect(await findByText('JOINED TABLES MUST ALL BE THE SAME FURNITURE.')).toBeTruthy()
+    expect(canvas.props.setupItems[0].tableGroupId).toBeNull()
+    expect(canvas.props.setupItems[1].tableGroupId).toBeNull()
+  })
+
+  it('UNGROUP clears membership and is undoable', async () => {
+    canvas.props = null
+    mockSetupEditor({
+      items: [setupItem('a', 0, 0, 'f-round', 'g1'), setupItem('b', 80, 0, 'f-round', 'g1')],
+      groups: [{ id: 'g1', name: null }],
+    })
+    const { container, getByText } = await loadDefaultSetup(2)
+
+    act(() => canvas.props.onSetupItemClick('a', false))
+    fireEvent.click(getByText('UNGROUP'))
+    await waitFor(() => expect(canvas.props.setupItems[0].tableGroupId).toBeNull())
+    expect(canvas.props.setupItems[1].tableGroupId).toBeNull()
+
+    fireEvent.keyDown(canvasRoot(container), { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupItems[0].tableGroupId).toBe('g1'))
+    expect(canvas.props.setupItems[1].tableGroupId).toBe('g1')
+  })
+
+  it('rotates a grouped selection as one unit around its centroid', async () => {
+    canvas.props = null
+    mockSetupEditor({
+      items: [setupItem('a', 0, 0, 'f-round', 'g1'), setupItem('b', 80, 0, 'f-round', 'g1')],
+      groups: [{ id: 'g1', name: null }],
+    })
+    const { container, getByText } = await loadDefaultSetup(2)
+
+    act(() => canvas.props.onSetupItemClick('a', false))
+    fireEvent.click(getByText('90°'))
+
+    await waitFor(() => expect(canvas.props.setupItems[0].rotation).toBe(90))
+    const [a, b] = canvas.props.setupItems
+    expect(Math.round(a.x)).toBe(40)
+    expect(Math.round(a.y)).toBe(-40)
+    expect(Math.round(b.x)).toBe(40)
+    expect(Math.round(b.y)).toBe(40)
+    expect(b.rotation).toBe(90)
+
+    fireEvent.keyDown(canvasRoot(container), { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupItems[0].rotation).toBe(0))
+    expect(canvas.props.setupItems[0].x).toBe(0)
+    expect(canvas.props.setupItems[1].x).toBe(80)
+  })
+
+  it('joins a dropped table on demand and undoes the move + join together', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0), setupItem('b', 200, 120)] })
+    const { container } = await loadDefaultSetup(2)
+
+    act(() => {
+      canvas.props.onSetupItemsDragEnd([{ id: 'b', x: 80, y: 0 }])
+      canvas.props.onSetupItemsJoin('b', 'a')
+    })
+
+    await waitFor(() => expect(canvas.props.setupItems[1].tableGroupId).toBeTruthy())
+    expect(canvas.props.setupItems[0].tableGroupId).toBe(canvas.props.setupItems[1].tableGroupId)
+    expect(canvas.props.setupItems[0].tableGroupId.startsWith('new_group_')).toBe(true)
+    expect(canvas.props.setupItems[1].x).toBe(80)
+
+    fireEvent.keyDown(canvasRoot(container), { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupItems[1].tableGroupId).toBeNull())
+    expect(canvas.props.setupItems[0].tableGroupId).toBeNull()
+    expect(canvas.props.setupItems[1].x).toBe(200)
+    expect(canvas.props.setupItems[1].y).toBe(120)
+  })
+
+  it('commits a multi-selection drag in one undo step', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0), setupItem('b', 100, 50)] })
+    const { container } = await loadDefaultSetup(2)
+
+    act(() => canvas.props.onSetupItemsDragEnd([
+      { id: 'a', x: 20, y: 10 },
+      { id: 'b', x: 120, y: 60 },
+    ]))
+    await waitFor(() => expect(canvas.props.setupItems[0].x).toBe(20))
+    expect(canvas.props.setupItems[1].x).toBe(120)
+    expect(canvas.props.setupItems[1].y).toBe(60)
+
+    fireEvent.keyDown(canvasRoot(container), { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupItems[0].x).toBe(0))
+    expect(canvas.props.setupItems[1].x).toBe(100)
+    expect(canvas.props.setupItems[1].y).toBe(50)
+  })
+
+  it('renders merged group chairs for null seatingDensity and falls back for single-member groups', async () => {
+    canvas.props = null
+    mockSetupEditor({
+      items: [
+        setupItem('a', 0, 0, 'f-square', 'g1'),
+        setupItem('b', 80, 0, 'f-square', 'g1'),
+        setupItem('solo', 200, 0, 'f-square', 'g2'),
+      ],
+      furniture: [squareFurniture],
+      groups: [{ id: 'g1', name: null }, { id: 'g2', name: null }],
+    })
+    await loadDefaultSetup(3)
+
+    const groups = canvas.props.setupGroups as { id: string; outline: any[]; chairs: any[] }[]
+    expect(groups).toHaveLength(1)
+    expect(groups[0].id).toBe('g1')
+    expect(groups[0].outline.length).toBeGreaterThan(0)
+    // Null seatingDensity → tables.length × defaultChairCount (2 × 4).
+    expect(groups[0].chairs).toHaveLength(8)
+  })
+
+  it('SAVE materialises temp groups and deletes groups emptied by ungroup/regroup', async () => {
+    canvas.props = null
+    const mock = mockSetupEditor({
+      items: [
+        setupItem('a', 0, 0, 'f-round', 'g1'),
+        setupItem('b', 80, 0, 'f-round', 'g1'),
+        setupItem('c', 200, 0, 'f-round', null),
+      ],
+      groups: [{ id: 'g1', name: null }],
+    })
+    const { getByText } = await loadDefaultSetup(3)
+
+    // Ungroup g1, then group b + c (a temp group).
+    act(() => canvas.props.onSetupItemClick('a', false))
+    fireEvent.click(getByText('UNGROUP'))
+    await waitFor(() => expect(canvas.props.setupItems[0].tableGroupId).toBeNull())
+
+    act(() => canvas.props.onSetupItemClick('b', false))
+    act(() => canvas.props.onSetupItemClick('c', true))
+    fireEvent.click(getByText('GROUP'))
+    await waitFor(() => expect(canvas.props.setupItems[1].tableGroupId).toBeTruthy())
+
+    fireEvent.click(getByText('SAVE'))
+    await waitFor(() => expect(mock.itemSaves.length).toBe(1))
+
+    // Temp group id never reaches the items PUT as a foreign key.
+    const sentItems = mock.itemSaves[0].body.items as any[]
+    expect(sentItems.every((i) => !String(i.tableGroupId ?? '').startsWith('new_group_'))).toBe(true)
+
+    await waitFor(() => expect(mock.groupPosts.length).toBe(1))
+    expect(mock.groupPosts[0].body.itemIds).toEqual(['db-b', 'db-c'])
+    await waitFor(() => expect(mock.groupDeletes).toContain('/api/admin/floorplan/plan-1/setups/s1/groups/g1'))
+
+    await waitFor(() => expect(canvas.props.setupItems[1].tableGroupId).toBe('g-new-1'))
+    expect(canvas.props.setupItems[2].tableGroupId).toBe('g-new-1')
+    expect(canvas.props.setupItems[0].tableGroupId).toBeNull()
   })
 })

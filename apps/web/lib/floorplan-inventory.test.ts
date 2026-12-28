@@ -5,9 +5,12 @@ import {
   unionTablePolygons,
   polygonPerimeter,
   distributeChairsAlongPerimeter,
+  distributeChairsByCount,
   computeGroupChairs,
+  computeGroupRender,
   computeEffectiveChairs,
   computeSetupSectionTotals,
+  arrangeTablesNeatly,
   pointInPolygon,
   type SetupItemInput,
   type TableProfileWithBom,
@@ -533,6 +536,127 @@ describe('distributeChairsAlongPerimeter', () => {
     const ring: [number, number][] = [[0, 0], [80, 0], [80, 80], [0, 80], [0, 0]]
     expect(distributeChairsAlongPerimeter(ring, 0)).toEqual([])
     expect(distributeChairsAlongPerimeter(ring, -1)).toEqual([])
+  })
+})
+
+// ════════════════════════════════════════════════════════════
+//  #633 — shape-aware unions, group render parity, auto-arrange
+// ════════════════════════════════════════════════════════════
+
+describe('unionTablePolygons — shape aware', () => {
+  it('unions circles into a single ring', () => {
+    const tables: RectangleTable[] = [
+      { x: 0, y: 0, width: 80, depth: 80, rotation: 0, shape: 'CIRCLE' },
+      { x: 80, y: 0, width: 80, depth: 80, rotation: 0, shape: 'CIRCLE' },
+    ]
+    const result = unionTablePolygons(tables)
+    expect(result.length).toBeGreaterThanOrEqual(1)
+    expect(result[0].length).toBeGreaterThan(10)
+    expect(computeGroupChairs(tables, 60).maxChairs).toBeGreaterThan(0)
+  })
+
+  it('unions polygons using their vertices', () => {
+    const tri: { x: number; y: number }[] = [
+      { x: 0, y: 0 }, { x: 80, y: 0 }, { x: 40, y: 70 },
+    ]
+    const tables: RectangleTable[] = [
+      { x: 0, y: 0, width: 80, depth: 70, rotation: 0, shape: 'POLYGON', vertices: tri },
+      { x: 80, y: 0, width: 80, depth: 70, rotation: 0, shape: 'POLYGON', vertices: tri },
+    ]
+    const result = unionTablePolygons(tables)
+    expect(result.length).toBeGreaterThanOrEqual(1)
+    expect(computeGroupRender(tables, {
+      chairCount: 4, seatingDensity: 60, width: 80, depth: 70, maxHeadChairs: 1,
+    }).chairs.length).toBeGreaterThan(0)
+  })
+
+  it('single circle group keeps its own outline ring', () => {
+    const result = unionTablePolygons([
+      { x: 0, y: 0, width: 80, depth: 80, rotation: 0, shape: 'CIRCLE' },
+    ])
+    expect(result).toHaveLength(1)
+    expect(result[0].length).toBeGreaterThan(4)
+  })
+})
+
+describe('computeGroupRender — parity fallbacks', () => {
+  const tables: RectangleTable[] = [
+    { x: 0, y: 0, width: 80, depth: 80, rotation: 0 },
+    { x: 80, y: 0, width: 80, depth: 80, rotation: 0 },
+  ]
+
+  it('null seating density falls back to tables × chairCount chairs', () => {
+    const res = computeGroupRender(tables, {
+      chairCount: 6, seatingDensity: null, width: 80, depth: 80, maxHeadChairs: 1,
+    })
+    expect(res.maxChairs).toBe(12)
+    expect(res.chairs).toHaveLength(12)
+    for (const c of res.chairs) expect(Number.isFinite(c.x)).toBe(true)
+  })
+
+  it('density-driven group uses merged perimeter chairs', () => {
+    const res = computeGroupRender(tables, {
+      chairCount: 8, seatingDensity: 60, width: 80, depth: 80, maxHeadChairs: 1,
+    })
+    expect(res.maxChairs).toBe(6)
+    expect(res.chairs).toHaveLength(6)
+  })
+
+  it('distributeChairsByCount spreads exactly N chairs on curved outlines', () => {
+    const circle = unionTablePolygons([
+      { x: 0, y: 0, width: 80, depth: 80, rotation: 0, shape: 'CIRCLE' },
+    ])[0]
+    const chairs = distributeChairsByCount(circle, 5)
+    expect(chairs).toHaveLength(5)
+    for (const c of chairs) expect(Number.isFinite(c.rotation)).toBe(true)
+  })
+})
+
+describe('arrangeTablesNeatly', () => {
+  const t = (id: string, x: number, y: number, rotation = 0): RectangleTable & { id: string } => ({
+    id, x, y, width: 80, depth: 80, rotation,
+  })
+
+  it('lines two tables up as a flush run preserving order and rotation', () => {
+    const out = arrangeTablesNeatly([t('a', 10, 10), t('b', 300, 200, 90)])
+    expect(out[0].y).toBe(out[1].y)
+    expect(out[1].x - out[0].x).toBeCloseTo(80, 3)
+    expect(out[1].rotation).toBe(90)
+  })
+
+  it('arranges four tables into a compact block', () => {
+    const out = arrangeTablesNeatly([t('a', 0, 0), t('b', 500, 0), t('c', 0, 500), t('d', 500, 500)])
+    const xs = out.map((o) => o.x)
+    const ys = out.map((o) => o.y)
+    expect(new Set(xs).size).toBe(2)
+    expect(new Set(ys).size).toBe(2)
+    // Rows/columns touch flush.
+    const sortedX = [...new Set(xs)].sort((a, b) => a - b)
+    const sortedY = [...new Set(ys)].sort((a, b) => a - b)
+    expect(sortedX[1] - sortedX[0]).toBeCloseTo(80, 3)
+    expect(sortedY[1] - sortedY[0]).toBeCloseTo(80, 3)
+  })
+
+  it('clamps the arranged block inside the room', () => {
+    const out = arrangeTablesNeatly(
+      [t('a', 10, 10), t('b', 20, 20)],
+      { roomWidth: 200, roomDepth: 120 },
+    )
+    for (const o of out) {
+      expect(o.x).toBeGreaterThanOrEqual(0)
+      expect(o.y).toBeGreaterThanOrEqual(0)
+      expect(o.x + o.width).toBeLessThanOrEqual(200)
+      expect(o.y + o.depth).toBeLessThanOrEqual(120)
+    }
+  })
+
+  it('falls back from a run to a block when the room is narrow', () => {
+    const out = arrangeTablesNeatly(
+      [t('a', 0, 0), t('b', 100, 0), t('c', 200, 0), t('d', 300, 0)],
+      { roomWidth: 200, roomDepth: 400 },
+    )
+    const ys = new Set(out.map((o) => o.y))
+    expect(ys.size).toBeGreaterThan(1)
   })
 })
 
