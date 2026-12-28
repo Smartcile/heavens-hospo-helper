@@ -642,11 +642,13 @@ export function FloorPlanPixiCanvas({
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') cancelCanvasGesture()
       if (ev.code === 'Space' || ev.key === ' ') {
-        // Never steal Space from a panel input, and stop the page scrolling.
+        // Never steal Space from a panel input or focused button, and stop the
+        // page scrolling when it is the pan modifier.
         const target = ev.target as HTMLElement | null
         const tag = (target?.tagName ?? '').toUpperCase()
         const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable === true
-        if (!typing) {
+        const interactive = tag === 'BUTTON' || tag === 'A' || Boolean(target?.closest?.('button, a, input, select, textarea, [contenteditable="true"]'))
+        if (!typing && !interactive) {
           ev.preventDefault()
           spaceRef.current = true
         }
@@ -926,9 +928,9 @@ export function FloorPlanPixiCanvas({
       }
       if (zoneDrawing) attachZoneDrag(c, z)
       if (zoneDrawing && isSelected) addZoneResizeHandles(c, z, pxScale)
-      // Draggable vertex handles for polygon zones (min 3 vertices)
+      // Draggable vertex handles on the selected polygon zone (min 3 vertices)
       const zoneVerts = (z as any).vertices as { x: number; y: number }[] | undefined
-      if (Array.isArray(zoneVerts) && zoneVerts.length >= 3 && cbRef.current.onZoneVertexMove) {
+      if (isSelected && Array.isArray(zoneVerts) && zoneVerts.length >= 3 && cbRef.current.onZoneVertexMove) {
         addZoneVertexHandles(c, z, zoneVerts, pxScale)
       }
       baseLayer?.addChild(c)

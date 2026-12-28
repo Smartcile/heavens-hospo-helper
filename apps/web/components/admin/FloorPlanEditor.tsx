@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState, useMemo } from 'react'
+import { useEffect, useRef, useState, useMemo, type ReactNode } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Panel } from '@/components/ui/Panel'
 import { Input } from '@/components/ui/Input'
@@ -41,18 +41,25 @@ import {
   pushHistory as recordHistory,
   undoHistory,
   redoHistory,
+  remapHistoryIds,
 } from '@/lib/floorplan-history'
 import {
   clampToRoom,
   clampDragDelta,
   zoomAroundCenter,
+  fitView,
+  zoomToBounds,
+  placementsBounds,
   screenToWorld,
+  worldToScreen,
   rotatePlacements,
   nudgeDirectionForKey,
   nudgeStep,
   nudgeDelta,
   isTypingTarget,
 } from '@/lib/floorplan-pointer'
+import { moveZoneVertex, scaleVertices } from '@/lib/floorplan-render'
+import { cloneSetupItems, selectedSetupItems } from '@/lib/floorplan-edit'
 import {
   RoomSetupModal,
   emptyRoomSetupDraft,
@@ -73,6 +80,127 @@ interface SectionZone {
   sectionId: string
   label?: string
   labelScale?: number
+  vertices?: { x: number; y: number }[] | null
+}
+
+/** Collapsible sidebar section. Children stay mounted (hidden via CSS) so
+ *  existing panel controls and tests keep working when collapsed. */
+function CollapsibleSection({
+  title,
+  defaultOpen = true,
+  testId,
+  children,
+}: {
+  title: string
+  defaultOpen?: boolean
+  testId?: string
+  children: ReactNode
+}) {
+  const [open, setOpen] = useState(defaultOpen)
+  return (
+    <section data-testid={testId} className="border border-grey-mid">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="w-full flex items-center justify-between px-2 py-1.5 bg-grey-dark/40 border-b border-grey-mid font-mono text-xs font-bold uppercase text-white tracking-wider"
+      >
+        <span>{title}</span>
+        <span className="text-grey-light">{open ? '▾' : '▸'}</span>
+      </button>
+      <div className={open ? 'p-2 space-y-3' : 'hidden p-2 space-y-3'}>{children}</div>
+    </section>
+  )
+}
+
+/** Free-text inline editor used for canvas rename + inspector table number. */
+function InlineRenameInput({
+  initial,
+  left,
+  top,
+  onCommit,
+  onCancel,
+}: {
+  initial: string
+  left: number
+  top: number
+  onCommit: (value: string) => void
+  onCancel: () => void
+}) {
+  const [value, setValue] = useState(initial)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const doneRef = useRef(false)
+  useEffect(() => {
+    inputRef.current?.focus()
+    inputRef.current?.select()
+  }, [])
+  const finish = (fn: () => void) => {
+    if (doneRef.current) return
+    doneRef.current = true
+    fn()
+  }
+  return (
+    <input
+      ref={inputRef}
+      value={value}
+      data-testid="inline-rename"
+      aria-label="Table number or label"
+      onChange={(e) => setValue(e.target.value)}
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          finish(() => onCommit(value))
+        } else if (e.key === 'Escape') {
+          e.preventDefault()
+          finish(onCancel)
+        }
+      }}
+      onBlur={() => finish(() => onCommit(value))}
+      style={{ left, top }}
+      className="absolute -translate-x-1/2 -translate-y-1/2 z-20 w-28 bg-black border border-accent text-white font-mono text-xs px-1 py-0.5 outline-none text-center"
+    />
+  )
+}
+
+/** Local-draft text field that commits on blur/Enter. */
+function CommitTextField({
+  label,
+  value,
+  onCommit,
+}: {
+  label: string
+  value: string
+  onCommit: (value: string) => void
+}) {
+  const [draft, setDraft] = useState(value)
+  const cancelBlurRef = useRef(false)
+  useEffect(() => setDraft(value), [value])
+  return (
+    <label className="block">
+      <span className="font-mono text-xs text-grey-light uppercase tracking-wider block mb-1">{label}</span>
+      <input
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          if (cancelBlurRef.current) {
+            cancelBlurRef.current = false
+            setDraft(value)
+            return
+          }
+          if (draft !== value) onCommit(draft)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+          else if (e.key === 'Escape') {
+            cancelBlurRef.current = true
+            ;(e.target as HTMLInputElement).blur()
+          }
+        }}
+        className="w-full bg-grey-dark border border-grey-mid text-white font-mono text-xs px-2 py-1 outline-none focus:border-white"
+      />
+    </label>
+  )
 }
 
 interface Section { id: string; name: string; colour: string | null; departmentId: string; department?: { id: string; name: string; colour: string | null } }
@@ -113,6 +241,17 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
   const [zoomLevel, setZoomLevel] = useState(1)
   const [showDimensions, setShowDimensions] = useState(false)
   const [textScale, setTextScale] = useState(1)
+  const [panMode, setPanMode] = useState(false)
+  const [viewVersion, setViewVersion] = useState(0)
+  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)
+  const [contextMenu, setContextMenu] = useState<{ kind: 'setup' | 'element'; id: string; x: number; y: number } | null>(null)
+  const [renamingSetupId, setRenamingSetupId] = useState<string | null>(null)
+  /** In-memory clipboard for setup-item copy/paste. */
+  const clipboardRef = useRef<SetupItemInput[]>([])
+  const pasteCountRef = useRef(0)
+  /** Pre-resize copy so a cancelled/failed furniture-master resize reverts. */
+  const resizeOriginRef = useRef<{ item: SetupItemInput } | null>(null)
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {})
 
   // Room dimensions are held locally as well as saved, so calibration and the
   // top-bar APPLY are visible to the canvas immediately (it reads these, not the
@@ -809,6 +948,297 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     setSetupItems(prev => prev.map(i => (i.id === itemId ? { ...i, chairs: [] } : i)))
   }
 
+  // ── Resize handles (furniture master) ─────────────────────────────────────
+  // NOTE: no schema change — a placement has no width/depth columns, so a
+  // resize updates the furniture master (`PUT /api/admin/furniture/[id]`),
+  // which resizes every placement of that furniture. The user confirms first.
+
+  function handleSetupItemResizeStart(id: string) {
+    const item = setupItems.find(i => i.id === id)
+    if (!item) return
+    resizeOriginRef.current = { item: JSON.parse(JSON.stringify(item)) as SetupItemInput }
+    pushHistory('RESIZED')
+  }
+
+  function handleSetupItemResize(id: string, x: number, y: number, width: number, depth: number) {
+    const origin = resizeOriginRef.current?.item
+    setSetupItems(prev => prev.map(i => {
+      if (i.id !== id) return i
+      const next: SetupItemInput = { ...i, x, y, width, depth }
+      if (i.shape === 'POLYGON' && i.vertices && origin) {
+        next.vertices = scaleVertices(origin.vertices ?? i.vertices, origin.width, origin.depth, width, depth)
+      }
+      return next
+    }))
+    setDirty(true)
+    setLastAction('RESIZED')
+  }
+
+  function handleSetupItemResizeCancel(id: string) {
+    const origin = resizeOriginRef.current
+    resizeOriginRef.current = null
+    if (!origin) return
+    setSetupItems(prev => prev.map(i => (i.id === id ? origin.item : i)))
+  }
+
+  async function handleSetupItemResizeEnd(id: string, width: number, depth: number) {
+    const origin = resizeOriginRef.current
+    resizeOriginRef.current = null
+    if (!origin) return
+    const furnitureId = origin.item.furnitureItemId ?? origin.item.tableProfileId ?? null
+    const f = furnitureId ? furnitureById.get(furnitureId) : undefined
+    if (!f) {
+      setSetupItems(prev => prev.map(i => (i.id === id ? origin.item : i)))
+      pushToast('THIS TABLE HAS NO FURNITURE MASTER TO RESIZE.', 'error')
+      return
+    }
+    const placements = setupItems.filter(i => (i.furnitureItemId ?? i.tableProfileId) === f.id).length || 1
+    const ok = confirm(
+      `Resize "${f.name}" to ${Math.round(width)} × ${Math.round(depth)} cm?\n\n` +
+      `This updates the furniture master, so ALL ${placements} placement${placements === 1 ? '' : 's'} of ${f.name} (on every layout) resize too.`,
+    )
+    if (!ok) {
+      setSetupItems(prev => prev.map(i => (i.id === id ? origin.item : i)))
+      return
+    }
+
+    const oldWidth = f.width
+    const oldDepth = f.depth
+    const polygon = (f.shape ?? '').toUpperCase() === 'POLYGON'
+    const scaledMasterVertices = polygon && f.vertices
+      ? scaleVertices(f.vertices, oldWidth, oldDepth, width, depth)
+      : null
+
+    try {
+      const r = await fetch(`/api/admin/furniture/${f.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          width,
+          depth,
+          shape: f.shape,
+          ...(polygon ? { vertices: scaledMasterVertices ?? f.vertices } : {}),
+        }),
+      })
+      if (!r.ok) throw new Error('resize failed')
+      const body = await r.json().catch(() => ({}))
+      const nextMaster: FurnitureView = body && typeof body.id === 'string' && body.id
+        ? body as FurnitureView
+        : { ...f, width, depth, ...(polygon ? { vertices: scaledMasterVertices } : {}) }
+      setFurniture(prev => prev.map(x => (x.id === f.id ? nextMaster : x)))
+
+      setSetupItems(prev => prev.map(i => {
+        const belongs = (i.furnitureItemId ?? i.tableProfileId) === f.id
+        if (!belongs) return i
+        const isSelected = i.id === id
+        const fromW = isSelected ? origin.item.width : oldWidth
+        const fromD = isSelected ? origin.item.depth : oldDepth
+        const shape = (i.shape ?? f.shape ?? 'RECTANGLE') as FurnitureShape
+        let vertices = i.vertices ?? null
+        if (polygon) {
+          const sourceVerts = i.vertices ?? origin.item.vertices ?? f.vertices ?? null
+          vertices = scaleVertices(sourceVerts, fromW, fromD, width, depth)
+        }
+        const geom = { shape, width, depth, vertices }
+        const chairs = Array.isArray(i.chairs) ? redistributeChairs(geom, i.chairs) : i.chairs
+        if (isSelected) {
+          return { ...i, width, depth, shape: polygon ? f.shape : i.shape, vertices, chairs }
+        }
+        return {
+          ...i,
+          width,
+          depth,
+          shape: polygon ? f.shape : i.shape,
+          vertices,
+          chairs,
+          x: clampToRoom(i.x, width, planDims.roomWidth),
+          y: clampToRoom(i.y, depth, planDims.roomDepth),
+        }
+      }))
+      setDirty(true)
+      setLastAction('RESIZED')
+      pushToast(`${f.name} RESIZED — EVERY PLACEMENT UPDATED`, 'success')
+    } catch {
+      setSetupItems(prev => prev.map(i => (i.id === id ? origin.item : i)))
+      pushToast('COULD NOT RESIZE THE FURNITURE — TRY AGAIN.', 'error')
+    }
+  }
+
+  // ── Polygon zone vertex edit ──────────────────────────────────────────────
+  function handleZoneVertexMove(id: string, index: number, worldX: number, worldY: number) {
+    setDirty(true)
+    setZones(prev => prev.map(z => {
+      if (z.id !== id) return z
+      return moveZoneVertex(z, index, worldX, worldY, 0) ?? z
+    }))
+  }
+
+  // ── Inline rename / table number override ─────────────────────────────────
+  function commitSetupLabel(id: string, raw: string) {
+    const item = setupItems.find(i => i.id === id)
+    if (!item) return
+    const text = raw.trim()
+    const current = (item.assignedNumber ?? item.label ?? '').trim()
+    if (text === current) return
+    const f = furnitureFor(item)
+    const label = text || f?.name || null
+    pushHistory('RENAMED')
+    setSetupItems(prev => prev.map(i => (
+      i.id === id ? { ...i, assignedNumber: text || null, label } : i
+    )))
+  }
+
+  // ── Duplicate / copy / paste / select-all ────────────────────────────────
+  const TABLE_NUMBERS_TAKEN = (name: string) => `EVERY TABLE NUMBER FOR ${name} IS TAKEN ON THIS LAYOUT.`
+
+  /** Return false (and toast) when the source needs more numbers than remain. */
+  function hasFreeTableNumbers(source: SetupItemInput[], existing: SetupItemInput[]): boolean {
+    const used = new Set(existing.map(i => i.assignedNumber).filter(Boolean) as string[])
+    const need = new Map<string, number>()
+    for (const item of source) {
+      const f = item.furnitureItemId ? furnitureById.get(item.furnitureItemId) : undefined
+      if (f && Array.isArray(f.tableNumbers) && f.tableNumbers.length > 0) {
+        need.set(f.id, (need.get(f.id) ?? 0) + 1)
+      }
+    }
+    for (const [fid, count] of need) {
+      const f = furnitureById.get(fid)
+      if (!f || !Array.isArray(f.tableNumbers)) continue
+      const free = f.tableNumbers.map(String).filter(n => !used.has(n)).length
+      if (free < count) {
+        pushToast(TABLE_NUMBERS_TAKEN(f.name), 'error')
+        return false
+      }
+    }
+    return true
+  }
+
+  function nextNumberForClone(item: SetupItemInput, existing: SetupItemInput[]): string | null | undefined {
+    const f = item.furnitureItemId ? furnitureById.get(item.furnitureItemId) : undefined
+    if (f && Array.isArray(f.tableNumbers) && f.tableNumbers.length > 0) {
+      return assignTableNumber(f.id, existing)
+    }
+    return undefined
+  }
+
+  function makeCloneGroupRemapper() {
+    const groupMap = new Map<string, string>()
+    return (old: string) => {
+      let next = groupMap.get(old)
+      if (!next) {
+        next = `new_group_${nextIdCounter.current++}`
+        groupMap.set(old, next)
+      }
+      return next
+    }
+  }
+
+  function duplicateSetupSelected() {
+    if (!activeSetupId || setupSelectedIds.length === 0) return
+    const source = setupItems.filter(i => setupSelectedIds.includes(i.id))
+    if (source.length === 0) return
+    if (!hasFreeTableNumbers(source, setupItems)) return
+    const clones = cloneSetupItems(source, setupItems, {
+      makeId: () => `new_setup_${nextIdCounter.current++}`,
+      offsetX: planDims.gridUnit,
+      offsetY: planDims.gridUnit,
+      roomWidth: planDims.roomWidth,
+      roomDepth: planDims.roomDepth,
+      nextNumber: nextNumberForClone,
+      remapGroupId: makeCloneGroupRemapper(),
+    })
+    if (clones.length === 0) return
+    pushHistory('DUPLICATED')
+    setSetupItems(prev => [...prev, ...clones])
+    setSetupSelectedIds(clones.map(c => c.id))
+    setContextMenu(null)
+  }
+
+  function copySetupSelected() {
+    if (!activeSetupId || setupSelectedIds.length === 0) return
+    clipboardRef.current = selectedSetupItems(setupItems, setupSelectedIds)
+    pasteCountRef.current = 0
+  }
+
+  function pasteSetupClipboard() {
+    if (!activeSetupId || clipboardRef.current.length === 0) return
+    const source = clipboardRef.current
+    if (!hasFreeTableNumbers(source, setupItems)) return
+    pasteCountRef.current += 1
+    const offset = planDims.gridUnit * pasteCountRef.current
+    const clones = cloneSetupItems(source, setupItems, {
+      makeId: () => `new_setup_${nextIdCounter.current++}`,
+      offsetX: offset,
+      offsetY: offset,
+      roomWidth: planDims.roomWidth,
+      roomDepth: planDims.roomDepth,
+      nextNumber: nextNumberForClone,
+      remapGroupId: makeCloneGroupRemapper(),
+    })
+    if (clones.length === 0) return
+    pushHistory('PASTED')
+    setSetupItems(prev => [...prev, ...clones])
+    setSetupSelectedIds(clones.map(c => c.id))
+    setContextMenu(null)
+  }
+
+  function duplicateSelectedElements() {
+    if (selectedIds.length === 0) return
+    const source = elements.filter(e => e.id && selectedIds.includes(e.id))
+    if (source.length === 0) return
+    const offset = planDims.gridUnit
+    pushHistory('DUPLICATED')
+    const clones = source.map((el) => ({
+      ...(JSON.parse(JSON.stringify(el)) as ElementData),
+      id: `new_${nextIdCounter.current++}`,
+      x: clampToRoom(el.x + offset, el.width, planDims.roomWidth),
+      y: clampToRoom(el.y + offset, el.depth, planDims.roomDepth),
+      _clientId: undefined,
+    }))
+    setElements(prev => [...prev, ...clones])
+    setSelectedIds(clones.map(c => c.id!))
+    setContextMenu(null)
+  }
+
+  function duplicateCurrentSelection() {
+    if (activeSetupId) duplicateSetupSelected()
+    else duplicateSelectedElements()
+  }
+
+  function selectAllCanvas() {
+    if (activeSetupId) {
+      setSetupSelectedIds(setupItems.map(i => i.id))
+    } else {
+      setSelectedIds(elements.map(e => e.id!).filter(Boolean))
+    }
+  }
+
+  function deleteCurrentSelection() {
+    if (activeSetupId && setupSelectedIds.length > 0) { deleteSetupSelected(); return }
+    if (selectedIds.length > 0) { deleteSelected(); return }
+    if (zoneDrawing && selectedZoneId) {
+      pushHistory('DELETED')
+      setZones(prev => prev.filter(z => z.id !== selectedZoneId))
+      setSelectedZoneId(null)
+    }
+  }
+
+  function rotateCurrentSelection90() {
+    setContextMenu(null)
+    if (activeSetupId && setupSelectedIds.length > 0) {
+      const anchor = setupSelectedIds[0]
+      handleSetupSelectionRotate(anchor, 90)
+      return
+    }
+    if (!activeSetupId && selectedIds.length > 0) {
+      pushHistory('ROTATED')
+      const ids = new Set(selectedIds)
+      setElements(prev => prev.map(el => (
+        ids.has(el.id!) ? { ...el, rotation: ((el.rotation ?? 0) + 90) % 360 } : el
+      )))
+    }
+  }
+
   const [rebuildKey, setRebuildKey] = useState(0)
   const [editRoomW, setEditRoomW] = useState(plan.roomWidth.toString())
   const [editRoomD, setEditRoomD] = useState(plan.roomDepth.toString())
@@ -874,6 +1304,14 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     const ro = new ResizeObserver(() => setRebuildKey((k) => k + 1))
     ro.observe(el)
     return () => ro.disconnect()
+  }, [])
+
+  // Window-level shortcuts: the root tabIndex div only has focus after a click,
+  // so a window listener is what makes Ctrl+A/D/C/V/G/Z work from anywhere.
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => keyHandlerRef.current(ev)
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
   const selected = elements.find((e) => selectedIds.includes(e.id!)) ?? null
@@ -943,20 +1381,42 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     }
   }
 
-  function handleKeyDown(e: React.KeyboardEvent) {
-    if (e.key === 'Escape' && armedFurnitureId) {
-      e.preventDefault()
-      setArmedFurnitureId(null)
+  function handleKeyDown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      // Inline rename / panel inputs own their Escape.
+      if (isTypingTarget(e.target)) return
+      if (armedFurnitureId) {
+        e.preventDefault()
+        setArmedFurnitureId(null)
+        return
+      }
+      if (calibrationOpen) {
+        e.preventDefault()
+        setCalibrationOpen(false)
+        setCalibrationPoints([])
+        setCalibrationError('')
+        return
+      }
+      if (contextMenu) {
+        e.preventDefault()
+        setContextMenu(null)
+        return
+      }
+      if (renamingSetupId) {
+        e.preventDefault()
+        setRenamingSetupId(null)
+        return
+      }
+      const hadSelection = setupSelectedIds.length > 0 || selectedIds.length > 0 || selectedZoneId !== null
+      if (hadSelection) {
+        e.preventDefault()
+        setSetupSelectedIds([])
+        setSelectedIds([])
+        setSelectedZoneId(null)
+      }
       return
     }
-    if (e.key === 'Escape' && calibrationOpen) {
-      e.preventDefault()
-      setCalibrationOpen(false)
-      setCalibrationPoints([])
-      setCalibrationError('')
-      return
-    }
-    // Arrow keys, Delete and Ctrl+Z belong to the text field while typing.
+    // Arrow keys, Delete, undo and editing shortcuts belong to a text field while typing.
     if (isTypingTarget(e.target)) return
     const direction = nudgeDirectionForKey(e.key)
     if (direction) {
@@ -965,26 +1425,51 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
       return
     }
     if (e.key === 'Delete') {
-      if (setupSelectedIds.length > 0) { e.preventDefault(); deleteSetupSelected(); return }
-      if (selectedIds.length > 0) { e.preventDefault(); deleteSelected(); return }
-      if (zoneDrawing && selectedZoneId) {
+      const hasTarget = setupSelectedIds.length > 0 || selectedIds.length > 0 || (zoneDrawing && selectedZoneId)
+      if (hasTarget) {
         e.preventDefault()
-        pushHistory('DELETED')
-        setZones((prev) => prev.filter((z) => z.id !== selectedZoneId))
-        setSelectedZoneId(null)
-        return
+        deleteCurrentSelection()
       }
+      return
     }
     if (e.ctrlKey || e.metaKey) {
-      if (e.key === 'z' && e.shiftKey) {
+      const key = e.key.toLowerCase()
+      if (key === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) redo()
+        else undo()
+        return
+      }
+      if (key === 'y') {
         e.preventDefault()
         redo()
-      } else if (e.key === 'z') {
+        return
+      }
+      if (key === 'a') {
         e.preventDefault()
-        undo()
+        selectAllCanvas()
+        return
+      }
+      if (key === 'd') {
+        e.preventDefault()
+        duplicateCurrentSelection()
+        return
+      }
+      if (!activeSetupId) return
+      if (key === 'c') {
+        e.preventDefault()
+        copySetupSelected()
+      } else if (key === 'v') {
+        e.preventDefault()
+        pasteSetupClipboard()
+      } else if (key === 'g') {
+        e.preventDefault()
+        if (e.shiftKey) handleUngroup()
+        else handleGroup()
       }
     }
   }
+  keyHandlerRef.current = handleKeyDown
 
   async function handleSave() {
     // Check for overlapping section zones
@@ -998,6 +1483,8 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
       }
     }
     setSaving(true)
+    /** Temp client id → real DB id for every entity saved in this SAVE. */
+    const savedIds = new Map<string, string>()
     const saveElements = elements.map((el) => {
       const isNew = el.id?.startsWith('new_')
       const clientId = el._clientId ?? el.id ?? ''
@@ -1020,6 +1507,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
       const res = await r.json()
       const saved: { id: string; _clientId: string }[] = res.saved ?? []
       const clientToReal = new Map(saved.map((s) => [s._clientId, s.id]))
+      clientToReal.forEach((realId, clientId) => savedIds.set(clientId, realId))
       setElements((prev) =>
         prev.map((el) => {
           const realId = clientToReal.get(el._clientId ?? el.id!)
@@ -1106,6 +1594,11 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
           }
           existingGroupIdsRef.current = [...liveGroupIds]
 
+          // Remember every temp→real id so history snapshots can be remapped
+          // instead of clearing the undo stack on SAVE.
+          clientToReal.forEach((realId, clientId) => savedIds.set(clientId, realId))
+          tempToRealGroup.forEach((realId, tempId) => savedIds.set(tempId, realId))
+
           setSetupItems(prev => prev.map(i => {
             const realId = clientToReal.get(i.id) ?? i.id
             return { ...i, id: realId, tableGroupId: resolveGroupId(i.tableGroupId) }
@@ -1155,9 +1648,10 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
       pushToast('SOME GROUPS COULD NOT BE JOINED — SAVE AGAIN TO RETRY.', 'error')
       return
     }
-    // SAVE is a commit point: drop the stack so an undo cannot bring a
-    // `new_*` / `new_setup_*` temp id back into a second save.
-    historyRef.current = { past: [], future: [] }
+    // SAVE keeps the undo stack (#635): temp client ids in every past/future
+    // snapshot are rewritten to the real DB ids just saved, so undo/redo after
+    // SAVE works without resurrecting `new_*`/`new_setup_*` ids.
+    remapHistoryIds(historyRef.current, savedIds)
     setDirty(false)
     setLastAction('')
     pushToast('PLAN SAVED', 'success')
@@ -1175,10 +1669,17 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
       if (!groups.has(i.tableGroupId)) groups.set(i.tableGroupId, [])
       groups.get(i.tableGroupId)!.push(i)
     }
-    const out: { id: string; outline: [number, number][][]; chairs: { x: number; y: number }[] }[] = []
+    const out: {
+      id: string
+      outline: [number, number][][]
+      chairs: { x: number; y: number; rotation: number }[]
+      chairWidth: number
+      chairDepth: number
+    }[] = []
     for (const [gid, members] of groups) {
       if (members.length < 2) continue
       const f = furnitureFor(members[0])
+      const chairItem = f?.chairItemId ? furnitureById.get(f.chairItemId) : undefined
       const tables = members.map(m => ({
         x: m.x, y: m.y, width: m.width, depth: m.depth, rotation: m.rotation ?? 0,
         shape: m.shape ?? f?.shape ?? null,
@@ -1196,7 +1697,13 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             }
           : null,
       )
-      out.push({ id: gid, outline: res.outline, chairs: res.chairs.map(p => ({ x: p.x, y: p.y })) })
+      out.push({
+        id: gid,
+        outline: res.outline,
+        chairs: res.chairs.map(p => ({ x: p.x, y: p.y, rotation: p.rotation })),
+        chairWidth: chairItem?.width ?? 45,
+        chairDepth: chairItem?.depth ?? 45,
+      })
     }
     return out
   }, [activeSetupId, setupItems, furnitureById])
@@ -1231,23 +1738,126 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
   }, [activeSetupId, setupItems, zones, profilesForCalc])
 
   /**
-   * Flatten a placement into what the canvas draws. Geometry and chair
+   * Flatten placements into what the canvas draws (memoised so wheel-zoom
+   * state updates do not rebuild the Pixi scene). Geometry and chair
    * dimensions are resolved here so the renderer never has to look anything up
    * mid-draw, and chairs fall back to the furniture's default layout.
    */
-  function toCanvasItem(i: SetupItemInput) {
-    const f = furnitureFor(i)
-    const chairItem = f?.chairItemId ? furnitureById.get(f.chairItemId) : undefined
-    return {
-      ...i,
-      shape: i.shape ?? f?.shape ?? 'RECTANGLE',
-      vertices: i.vertices ?? f?.vertices ?? null,
-      colour: f?.colour ?? '#e6c347',
-      chairCount: f?.defaultChairCount ?? 0,
-      chairs: chairsOf(i),
-      chairWidth: chairItem?.width ?? 45,
-      chairDepth: chairItem?.depth ?? 45,
+  const canvasSetupItems = useMemo(() => {
+    const mapItem = (i: SetupItemInput) => {
+      const key = i.furnitureItemId ?? i.tableProfileId
+      const f = key ? furnitureById.get(key) : undefined
+      const chairItem = f?.chairItemId ? furnitureById.get(f.chairItemId) : undefined
+      const chairs = Array.isArray(i.chairs)
+        ? i.chairs
+        : f
+          ? defaultChairSlots(
+              { shape: (f.shape as FurnitureShape) ?? 'RECTANGLE', width: f.width, depth: f.depth, vertices: f.vertices },
+              {
+                seatingDensity: f.seatingDensity,
+                maxHeadChairs: f.maxHeadChairs,
+                capacity: f.defaultChairCount || undefined,
+              },
+            )
+          : []
+      return {
+        ...i,
+        shape: i.shape ?? f?.shape ?? 'RECTANGLE',
+        vertices: i.vertices ?? f?.vertices ?? null,
+        colour: f?.colour ?? '#e6c347',
+        chairCount: f?.defaultChairCount ?? 0,
+        chairs,
+        chairWidth: chairItem?.width ?? 45,
+        chairDepth: chairItem?.depth ?? 45,
+      }
     }
+    if (activeSetupId) return setupItems.map(mapItem)
+    if (ghostItems.length > 0) return ghostItems.map(mapItem)
+    return undefined
+  }, [activeSetupId, setupItems, ghostItems, furnitureById])
+
+  const sectionColours = useMemo(
+    () => new Map(sections.filter((s) => s.colour).map((s) => [s.id, s.colour!])),
+    [sections],
+  )
+  const sectionNames = useMemo(
+    () => new Map(sections.map((s) => [s.id, s.name])),
+    [sections],
+  )
+
+  const canvasHasSelection = activeSetupId
+    ? setupSelectedIds.length > 0
+    : selectedIds.length > 0 || Boolean(selectedZoneId)
+
+  function applyCanvasView(next: { zoom: number; panX: number; panY: number }) {
+    const vs = viewRef.current
+    vs.zoom = next.zoom
+    vs.panX = next.panX
+    vs.panY = next.panY
+    setZoomLevel(next.zoom)
+    setViewVersion((v) => v + 1)
+  }
+
+  function handleCanvasZoom(z: number) {
+    const el = containerRef.current
+    const next = zoomAroundCenter(viewRef.current, z, el?.clientWidth ?? 0, el?.clientHeight ?? 0)
+    applyCanvasView(next)
+  }
+
+  function handleZoomToFit() {
+    applyCanvasView(fitView())
+  }
+
+  function handleZoomToSelection() {
+    const el = containerRef.current
+    const w = el?.clientWidth ?? 0
+    const h = el?.clientHeight ?? 0
+    if (!w || !h) return
+    let bounds = null
+    if (activeSetupId && setupSelectedIds.length > 0) {
+      const ids = new Set(expandSelectionWithGroups(setupSelectedIds))
+      bounds = placementsBounds(setupItems.filter(i => ids.has(i.id)).map(i => ({
+        x: i.x, y: i.y, width: i.width, depth: i.depth, rotation: i.rotation ?? 0,
+      })))
+    } else if (!activeSetupId && selectedIds.length > 0) {
+      bounds = placementsBounds(elements.filter(e => e.id && selectedIds.includes(e.id)).map(e => ({
+        x: e.x, y: e.y, width: e.width, depth: e.depth, rotation: e.rotation ?? 0,
+      })))
+    } else if (!activeSetupId && selectedZoneId) {
+      const z = zones.find(x => x.id === selectedZoneId)
+      if (z) bounds = { x: z.x, y: z.y, width: z.width, height: z.height }
+    }
+    if (!bounds) return
+    const next = zoomToBounds(viewRef.current, bounds, w, h, 60)
+    if (next) applyCanvasView(next)
+  }
+
+  function handleCursorMove(pos: { x: number; y: number } | null) {
+    if (!pos) {
+      setCursor((prev) => (prev === null ? prev : null))
+      return
+    }
+    const x = Math.round(pos.x)
+    const y = Math.round(pos.y)
+    setCursor((prev) => (prev && prev.x === x && prev.y === y ? prev : { x, y }))
+  }
+
+  function handleCanvasContextMenu(info: { kind: 'setup' | 'element'; id: string; clientX: number; clientY: number }) {
+    if (info.kind === 'setup') {
+      setSetupSelectedIds((prev) => (prev.includes(info.id) ? prev : [info.id]))
+      setSelectedIds([])
+    } else {
+      setSelectedIds((prev) => (prev.includes(info.id) ? prev : [info.id]))
+      setSetupSelectedIds([])
+    }
+    setRenamingSetupId(null)
+    setContextMenu({ kind: info.kind, id: info.id, x: info.clientX, y: info.clientY })
+  }
+
+  function handleSetupItemDoubleClick(id: string) {
+    setContextMenu(null)
+    setSetupSelectedIds([id])
+    setRenamingSetupId(id)
   }
 
   function sectionForPoint(cx: number, cy: number): string | null {
@@ -1265,8 +1875,17 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     )
   }
 
+  const renamingItem = renamingSetupId ? setupItems.find((i) => i.id === renamingSetupId) : null
+  const renamePos = renamingItem
+    ? worldToScreen(
+        viewRef.current,
+        renamingItem.x + renamingItem.width / 2,
+        renamingItem.y + renamingItem.depth / 2,
+      )
+    : null
+
   return (
-    <div tabIndex={0} onKeyDown={handleKeyDown} className="flex flex-col h-full outline-none">
+    <div tabIndex={0} className="flex flex-col h-full outline-none">
       <ToastContainer />
       <RoomSetupModal
         isOpen={setupModalOpen}
@@ -1420,9 +2039,14 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
       {/* ── CONTEXT TOOLBAR ── */}
       <div className="flex items-center gap-2 px-4 py-1.5 border-b border-grey-mid bg-black flex-wrap">
         <label className="flex items-center gap-1 font-mono text-xs text-grey-light cursor-pointer select-none"
-          title="Snap a released item to the grid and flush to a neighbour. Hold Alt while dragging to ignore it. Snap never joins on its own — use GROUP or hold Shift on drop.">
+          title="Snap a released item to the grid and flush to a neighbour. Hold Alt while dragging to ignore it. Snap never joins on its own - use GROUP or hold Shift on drop.">
           <input type="checkbox" checked={snapEnabled} onChange={() => setSnapEnabled(!snapEnabled)} className="accent-white" />
           GRID
+        </label>
+        <label className="flex items-center gap-1 font-mono text-xs text-grey-light cursor-pointer select-none"
+          title="Rotation handle snaps in 45° steps instead of 15° (still gated by GRID).">
+          <input type="checkbox" checked={snap45Enabled} onChange={() => setSnap45Enabled(!snap45Enabled)} className="accent-white" />
+          45°
         </label>
         {activeSetupId ? (
           <>
@@ -1438,14 +2062,17 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                 UNGROUP
               </button>
             )}
+            {setupSelectedIds.length >= 2 && (
+              <button onClick={duplicateSetupSelected}
+                title="Duplicate selection (Ctrl/Cmd+D)"
+                className="font-mono text-xs uppercase px-2 py-1 border border-grey-mid text-grey-light hover:border-white">
+                DUPLICATE
+              </button>
+            )}
             <span className="font-mono text-xs text-grey-light ml-1">BASE PLAN LOCKED</span>
           </>
         ) : (
           <>
-            <label className="flex items-center gap-1 font-mono text-xs text-grey-light cursor-pointer select-none">
-              <input type="checkbox" checked={snap45Enabled} onChange={() => setSnap45Enabled(!snap45Enabled)} className="accent-white" />
-              45°
-            </label>
             <button onClick={() => {
               if (zoneDrawing) { setZoneDrawing(false); setZoneDrawStart(null); setZoneDrawRect(null) }
               else { setZoneDrawing(true); setZonePolyMode(false); setZonePolyPoints([]) }
@@ -1480,25 +2107,24 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             className="w-16 accent-white" />
           <span className="font-mono text-xs text-grey-light w-5">{textScale.toFixed(1)}×</span>
         </div>
-        <FloorplanToolbar zoom={zoomLevel} onZoomChange={(z) => {
-          // Re-anchor the pan on the viewport centre so zooming out does not
-          // step the plan away from where the user is looking.
-          const el = containerRef.current
-          const vs = viewRef.current
-          const next = zoomAroundCenter(vs, z, el?.clientWidth ?? 0, el?.clientHeight ?? 0)
-          vs.zoom = next.zoom
-          vs.panX = next.panX
-          vs.panY = next.panY
-          setZoomLevel(next.zoom)
-          setRebuildKey((k) => k + 1)
-        }}
-          showDimensions={showDimensions} onShowDimensionsChange={setShowDimensions} />
+        <FloorplanToolbar
+          zoom={zoomLevel}
+          onZoomChange={handleCanvasZoom}
+          showDimensions={showDimensions}
+          onShowDimensionsChange={setShowDimensions}
+          onZoomToFit={handleZoomToFit}
+          onZoomToSelection={handleZoomToSelection}
+          canZoomToSelection={canvasHasSelection}
+          panMode={panMode}
+          onPanModeChange={setPanMode}
+        />
       </div>
 
       <div className="flex flex-1 min-h-0">
+        <div className="relative flex-1 min-w-0">
         <div
           ref={containerRef}
-          className="flex-1 overflow-hidden bg-black"
+          className="absolute inset-0 overflow-hidden bg-black"
           onContextMenu={(e) => e.preventDefault()}
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
@@ -1515,8 +2141,12 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             roomWidth={planDims.roomWidth} roomDepth={planDims.roomDepth} gridUnit={planDims.gridUnit}
             elements={elements} zones={zones}
             selectedIds={selectedIds} snapEnabled={snapEnabled}
-            sectionColours={new Map(sections.filter((s) => s.colour).map((s) => [s.id, s.colour!]))}
-            sectionNames={new Map(sections.map((s) => [s.id, s.name]))}
+            snap45Enabled={snap45Enabled}
+            panMode={panMode}
+            viewVersion={viewVersion}
+            onCursorMove={handleCursorMove}
+            sectionColours={sectionColours}
+            sectionNames={sectionNames}
             zoneDrawing={zoneDrawing}
             zoneDrawStart={zoneDrawStart}
             zoneDrawRect={zoneDrawRect}
@@ -1545,6 +2175,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             }}
             onZoneResizeStart={() => pushHistory('RESIZED ZONE')}
             onZoneResize={(id, x, y, w, h) => setZones((prev) => prev.map((z) => z.id === id ? { ...z, x, y, width: w, height: h } : z))}
+            onZoneVertexMove={handleZoneVertexMove}
             onZoneDrawStart={(x, y) => {
               const gu = planDims.gridUnit
               const sx = snap(x, gu); const sy = snap(y, gu)
@@ -1605,7 +2236,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             }}
             rebuildKey={rebuildKey}
             showDimensions={showDimensions}
-            setupItems={activeSetupId ? setupItems.map(toCanvasItem) : (ghostItems.length > 0 ? ghostItems.map(toCanvasItem) : undefined)}
+            setupItems={canvasSetupItems}
             setupSelectedIds={activeSetupId ? setupSelectedIds : []}
             ghostMode={!activeSetupId && setups.length > 0}
             wallDrawing={wallDrawing}
@@ -1621,11 +2252,18 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             }}
             onSetupItemClick={(id, ctrlKey) => {
               if (!id) { setSetupSelectedIds([]); return }
+              setRenamingSetupId(null)
               setSetupSelectedIds(prev =>
                 ctrlKey ? (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])
                   : prev.length === 1 && prev[0] === id ? prev : [id]
               )
             }}
+            onSetupItemDoubleClick={handleSetupItemDoubleClick}
+            onContextMenu={handleCanvasContextMenu}
+            onSetupItemResizeStart={handleSetupItemResizeStart}
+            onSetupItemResize={handleSetupItemResize}
+            onSetupItemResizeEnd={handleSetupItemResizeEnd}
+            onSetupItemResizeCancel={handleSetupItemResizeCancel}
             onSetupItemsDragEnd={handleSetupItemsDragEnd}
             onSetupChairMove={handleChairMove}
             onSetupChairAdd={handleChairAdd}
@@ -1646,9 +2284,50 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             onCalibrationPoint={handleCalibrationPoint}
           />
         </div>
+        {renamingItem && renamePos && (
+          <InlineRenameInput
+            key={renamingItem.id}
+            initial={renamingItem.assignedNumber ?? renamingItem.label ?? ''}
+            left={renamePos.x}
+            top={renamePos.y}
+            onCommit={(value) => {
+              const id = renamingItem.id
+              setRenamingSetupId(null)
+              commitSetupLabel(id, value)
+            }}
+            onCancel={() => setRenamingSetupId(null)}
+          />
+        )}
+        {contextMenu && (() => {
+          const isSetup = contextMenu.kind === 'setup'
+          const selectedGrouped = isSetup && setupSelectedIds.some(id => setupItems.find(i => i.id === id)?.tableGroupId)
+          const canGroup = isSetup && setupSelectedIds.length >= 2
+          const menuBtn = 'block w-full text-left px-3 py-1 font-mono text-xs uppercase text-grey-light hover:bg-grey-mid hover:text-white'
+          return (
+            <>
+              <div className="fixed inset-0 z-30" onClick={() => setContextMenu(null)} onContextMenu={(e) => { e.preventDefault(); setContextMenu(null) }} />
+              <div
+                data-testid="canvas-context-menu"
+                className="fixed z-40 bg-grey-dark border border-grey-mid py-1 min-w-[160px] shadow-lg"
+                style={{ left: contextMenu.x, top: contextMenu.y }}
+              >
+                <button className={menuBtn} onClick={() => { setContextMenu(null); duplicateCurrentSelection() }}>DUPLICATE</button>
+                <button className={menuBtn} onClick={() => { setContextMenu(null); deleteCurrentSelection() }}>DELETE</button>
+                {canGroup && <button className={menuBtn} onClick={() => { setContextMenu(null); handleGroup() }}>GROUP</button>}
+                {selectedGrouped && <button className={menuBtn} onClick={() => { setContextMenu(null); handleUngroup() }}>UNGROUP</button>}
+                <button className={menuBtn} onClick={rotateCurrentSelection90}>ROTATE 90°</button>
+              </div>
+            </>
+          )
+        })()}
+        </div>
 
-        {/* Right panel — always rendered */}
-        <div className="w-56 flex-shrink-0 border-l border-grey-mid overflow-y-auto bg-grey-dark p-3 space-y-3">
+        {/* Right panel — mode-aware collapsible sections */}
+        <div
+          data-testid="right-panel"
+          data-mode={activeSetupId ? 'table-layout' : 'base-plan'}
+          className="w-64 flex-shrink-0 border-l border-grey-mid overflow-y-auto bg-grey-dark p-3 space-y-3"
+        >
           {wallDrawing && (
             <div className="border border-info p-3 space-y-2">
               <h2 className="font-mono text-xs font-bold text-info uppercase tracking-wider">WALL DRAWING</h2>
@@ -1684,6 +2363,8 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
               </div>
             </div>
           )}
+          {!activeSetupId && (
+          <CollapsibleSection title="REFERENCE IMAGE" defaultOpen={false} testId="underlay-section">
           <Panel variant="outline" className="space-y-2" data-testid="underlay-panel">
             <div className="flex items-center justify-between gap-2">
               <p className="font-mono text-xs text-grey-light uppercase tracking-wider">REFERENCE IMAGE</p>
@@ -1786,21 +2467,52 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
               </>
             )}
           </Panel>
-          <FurniturePalette
-            furniture={furniture}
-            armedId={armedFurnitureId}
-            onArm={setArmedFurnitureId}
-            disabled={!activeSetupId}
-            disabledReason="SWITCH TO A TABLE LAYOUT TO PLACE FURNITURE"
-          />
+          </CollapsibleSection>
+          )}
+          {!activeSetupId && zones.length > 0 && (
+            <CollapsibleSection title="ZONES" defaultOpen={false} testId="zones-section">
+              <div className="space-y-1">
+                {zones.map((z) => {
+                  const sec = sectionMap.get(z.sectionId)
+                  return (
+                    <div
+                      key={z.id}
+                      onClick={() => { setSelectedZoneId(z.id); setSelectedIds([]) }}
+                      className={`flex items-center gap-2 p-1.5 cursor-pointer font-mono text-xs ${z.id === selectedZoneId ? 'bg-grey-mid text-white' : 'text-grey-light hover:text-white'}`}
+                    >
+                      <div className="w-3 h-3 flex-shrink-0" style={{ backgroundColor: sec?.colour ?? '#666' }} />
+                      <span className="truncate flex-1">{sec?.name ?? '?'}</span>
+                      <span>{Math.round(z.width)}×{Math.round(z.height)}</span>
+                    </div>
+                  )
+                })}
+              </div>
+            </CollapsibleSection>
+          )}
+          {activeSetupId && (
+            <CollapsibleSection title="FURNITURE" defaultOpen testId="palette-section">
+              <FurniturePalette
+                furniture={furniture}
+                armedId={armedFurnitureId}
+                onArm={setArmedFurnitureId}
+              />
+            </CollapsibleSection>
+          )}
 
-          <SetupInventoryPanel
-            activeSetupId={activeSetupId}
-            shortages={shortages}
-            onCheck={handleInventoryCheck}
-            checking={checkingInventory}
-          />
-          {setupSelectedIds.length > 0 ? (() => {
+          {activeSetupId && (
+            <CollapsibleSection title="INVENTORY" defaultOpen testId="inventory-section">
+              <p className="font-mono text-xs uppercase text-grey-light">
+                {setupGrand.tables} TABLES · {setupGrand.seats} SEATS ON LAYOUT
+              </p>
+              <SetupInventoryPanel
+                activeSetupId={activeSetupId}
+                shortages={shortages}
+                onCheck={handleInventoryCheck}
+                checking={checkingInventory}
+              />
+            </CollapsibleSection>
+          )}
+          {activeSetupId && setupSelectedIds.length > 0 ? (() => {
             const sel = setupItems.filter(i => setupSelectedIds.includes(i.id))
             const first = sel[0]
             const profile = first ? furnitureFor(first) : undefined
@@ -1835,6 +2547,13 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                       SECTION: {sectionName ?? 'NONE'}
                       {first.tableGroupId && <span className="text-accent ml-1">· GROUPED</span>}
                     </p>
+                  )}
+                  {sel.length === 1 && first && (
+                    <CommitTextField
+                      label="TABLE NUMBER / LABEL"
+                      value={first.assignedNumber ?? first.label ?? ''}
+                      onCommit={(value) => commitSetupLabel(first.id, value)}
+                    />
                   )}
                 </Panel>
 
@@ -1888,7 +2607,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                 )}
               </>
             )
-          })() : selectedIds.length > 0 && selected ? (
+          })() : !activeSetupId && selectedIds.length > 0 && selected ? (
             <>
               {selectedIds.length > 1 && (
                 <Panel variant="outline">
@@ -2066,7 +2785,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                 </>
               )}
             </>
-          ) : showSummary ? (
+          ) : !activeSetupId && showSummary ? (
             <>
               <h2 className="font-mono text-xs font-bold text-white uppercase tracking-wider mb-3">SECTION SUMMARY</h2>
               {summary && summary.entries.length === 0 && (
@@ -2120,7 +2839,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                 </div>
               )}
             </>
-          ) : (zoneDrawing || zonePolyMode) ? (
+          ) : !activeSetupId && (zoneDrawing || zonePolyMode) ? (
             <>
               <h2 className="font-mono text-xs font-bold text-white uppercase tracking-wider">{zonePolyMode ? 'POLYGON ZONE' : 'RECTANGLE ZONE'}</h2>
               <p className="font-mono text-xs text-grey-light">
@@ -2222,8 +2941,12 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             </>
           ) : (
             // Layer list (default when nothing selected)
-            <>
-              <h2 className="font-mono text-xs font-bold text-white uppercase tracking-wider">LAYERS</h2>
+            <CollapsibleSection
+              key={activeSetupId ? 'layers-setup' : 'layers-base'}
+              title="LAYERS"
+              defaultOpen={!activeSetupId}
+              testId="layers-section"
+            >
               {elements.length === 0 && (
                 <p className="font-mono text-xs text-grey-light">No elements on this plan.</p>
               )}
@@ -2247,7 +2970,64 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                   </div>
                 ))
               })()}
-            </>
+            </CollapsibleSection>
+          )}
+        </div>
+      </div>
+      {/* ── STATUS BAR ── */}
+      <div
+        data-testid="status-bar"
+        className="flex items-center justify-between gap-3 px-4 py-1 border-t border-grey-mid bg-grey-dark font-mono text-xs text-grey-light uppercase"
+      >
+        <div className="flex items-center gap-4 flex-shrink-0">
+          <span data-testid="cursor-position">
+            CURSOR {cursor ? `${cursor.x}, ${cursor.y} CM` : '—'}
+          </span>
+          <span data-testid="zoom-level">ZOOM {Math.round(zoomLevel * 100)}%</span>
+        </div>
+        <div className="flex items-center gap-1.5 min-w-0 overflow-hidden" data-testid="selection-tray">
+          {activeSetupId ? (
+            setupSelectedIds.length > 0 ? (
+              <>
+                <span className="text-white flex-shrink-0">{setupSelectedIds.length} SELECTED</span>
+                {setupItems.filter(i => setupSelectedIds.includes(i.id)).slice(0, 5).map((i) => (
+                  <button
+                    key={i.id}
+                    onClick={() => setSetupSelectedIds(prev => prev.filter(x => x !== i.id))}
+                    title="Remove from selection"
+                    className="px-1 border border-grey-mid text-grey-light hover:border-white hover:text-white truncate max-w-[90px] normal-case"
+                  >
+                    {i.label || furnitureFor(i)?.name || 'TABLE'} ×
+                  </button>
+                ))}
+                <button
+                  onClick={() => setSetupSelectedIds([])}
+                  className="px-1 border border-grey-mid text-grey-light hover:border-white hover:text-white flex-shrink-0"
+                >
+                  CLEAR
+                </button>
+              </>
+            ) : (
+              <span>NO SELECTION</span>
+            )
+          ) : (
+            selectedIds.length > 0 || selectedZoneId ? (
+              <>
+                <span className="text-white flex-shrink-0">
+                  {selectedIds.length > 0
+                    ? `${selectedIds.length} SELECTED`
+                    : `${sectionMap.get(zones.find(z => z.id === selectedZoneId)?.sectionId ?? '')?.name ?? 'ZONE'} ZONE`}
+                </span>
+                <button
+                  onClick={() => { setSelectedIds([]); setSelectedZoneId(null) }}
+                  className="px-1 border border-grey-mid text-grey-light hover:border-white hover:text-white flex-shrink-0"
+                >
+                  CLEAR
+                </button>
+              </>
+            ) : (
+              <span>NO SELECTION</span>
+            )
           )}
         </div>
       </div>
