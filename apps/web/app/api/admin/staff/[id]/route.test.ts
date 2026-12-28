@@ -689,6 +689,58 @@ describe('access-role escalation guards (#631)', () => {
     expect(prisma.staff.update).not.toHaveBeenCalled()
   })
 
+  it('refuses adding a shared venue where the caller lacks team.staff.access', async () => {
+    getServerSession.mockResolvedValue(admin(['v1', 'v2']))
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, venueId, key) =>
+        key === 'team.staff.edit' || (key === 'team.staff.access' && venueId === 'v1'),
+    )
+    const res = await PUT(request('PUT', { venueIds: ['v2'] }), params)
+    expect(res.status).toBe(403)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+    expect(syncStaffVenueAssignments).not.toHaveBeenCalled()
+  })
+
+  it('refuses assigning a worker profile at a venue where the caller lacks team.staff.access', async () => {
+    getServerSession.mockResolvedValue(admin(['v1', 'v2']))
+    prisma.staff.findFirst.mockResolvedValue({
+      ...TARGET,
+      staffVenues: [{ venueId: 'v2' }],
+    })
+    prisma.workerProfile.findMany.mockResolvedValueOnce([{ id: 'wp1', venueId: 'v2' }])
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, venueId, key) =>
+        key === 'team.staff.edit' || (key === 'team.staff.access' && venueId === 'v1'),
+    )
+    const res = await PUT(
+      request('PUT', { workerProfileByVenue: [{ venueId: 'v2', profileId: 'wp1' }] }),
+      params,
+    )
+    expect(res.status).toBe(403)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('requires team.staff.access at the target home venue for credential changes', async () => {
+    getServerSession.mockResolvedValue({
+      user: {
+        id: 'a1',
+        name: 'ADMIN',
+        email: 'admin@example.com',
+        role: 'ADMIN',
+        venueId: 'v2',
+        availableVenueIds: ['v1', 'v2'],
+      },
+    })
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, venueId: 'v2' })
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, venueId, key) =>
+        key === 'team.staff.edit' || (key === 'team.staff.access' && venueId === 'v1'),
+    )
+    const res = await PUT(request('PUT', { password: 'new-password-123' }), params)
+    expect(res.status).toBe(403)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
   it('allows resending an unchanged role assignment without holding its keys', async () => {
     getServerSession.mockResolvedValue(admin(['v1']))
     prisma.staff.findFirst.mockResolvedValue(ownerTarget)
@@ -744,6 +796,19 @@ describe('DELETE access-role key guard (#631)', () => {
     expect((await res.json()).error).toBe(
       'CANNOT DELETE AN ACCOUNT WITH PERMISSIONS YOU DO NOT HOLD',
     )
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('requires team.staff.access at the target venue to delete an access account', async () => {
+    getServerSession.mockResolvedValue(admin(['v1']))
+    prisma.staff.findFirst.mockResolvedValue(roleHolder)
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) =>
+        key === 'team.staff.delete' || key === 'team.staff.edit',
+    )
+    const res = await DELETE(request('DELETE'), params)
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('ONLY AN ACCESS MANAGER CAN DELETE AN ACCESS ACCOUNT')
     expect(prisma.staff.update).not.toHaveBeenCalled()
   })
 

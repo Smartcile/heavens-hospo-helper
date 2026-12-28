@@ -25,6 +25,7 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 
 import { GET, POST } from '@/app/api/admin/areas/[id]/transfer/route'
+import { staffHasPermission } from '@/lib/permissions'
 
 vi.mock('@/lib/permissions', async () => {
   const { NextResponse } = await import('next/server')
@@ -150,6 +151,7 @@ function transactionImpl(arg: unknown): unknown {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue(ADMIN_SESSION)
   prisma.area.findFirst.mockImplementation(async (args: { where: Record<string, unknown> }) => {
     if ('ivvySpaceId' in args.where) return null
@@ -299,6 +301,49 @@ describe('POST /api/admin/areas/[id]/transfer', () => {
     expect(res.status).toBe(403)
     expect((await res.json()).error).toBe('VENUE NOT AVAILABLE TO THIS SESSION')
     expect(prisma.venue.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('403s a source room venue outside the session venues', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', name: 'ADMIN', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    prisma.area.findFirst.mockImplementation(async (args: { where: Record<string, unknown> }) => {
+      if ('ivvySpaceId' in args.where) return null
+      return { ...ROOM, venueId: 'v2' }
+    })
+    const res = await POST(postRequest({ targetVenueId: 'v1' }), params)
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('VENUE NOT AVAILABLE TO THIS SESSION')
+    expect(prisma.venue.findFirst).not.toHaveBeenCalled()
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('requires the sharing key at both the source and target venues', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, venueId, key) => key === 'settings.sharing.manage' && venueId === 'v2',
+    )
+    const sourceDenied = await POST(postRequest({ targetVenueId: 'v2' }), params)
+    expect(sourceDenied.status).toBe(403)
+    expect((await sourceDenied.json()).error).toBe(
+      'ONLY A SHARING MANAGER CAN TRANSFER A ROOM',
+    )
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, venueId, key) => key === 'settings.sharing.manage' && venueId === 'v1',
+    )
+    const targetDenied = await POST(postRequest({ targetVenueId: 'v2' }), params)
+    expect(targetDenied.status).toBe(403)
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('allows a system manager holding settings.system.manage at both venues', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) => key === 'settings.system.manage',
+    )
+    const res = await POST(postRequest({ targetVenueId: 'v2' }), params)
+    expect(res.status).toBe(200)
+    expect(prisma.$transaction).toHaveBeenCalled()
   })
 
   it('422s an unknown or inactive target venue', async () => {

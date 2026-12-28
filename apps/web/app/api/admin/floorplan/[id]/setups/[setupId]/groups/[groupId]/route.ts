@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { findAccessiblePlanSetup } from '@/lib/floorplan-scope.server'
 
@@ -42,6 +42,9 @@ async function loadGroupAccess(
       ok: false,
       response: NextResponse.json({ error: lookup.error }, { status: lookup.status }),
     }
+  }
+  if (!(await staffHasPermission(session.user.id, lookup.setup.venueId, permission))) {
+    return { ok: false, response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
 
   const group = await prisma.tableGroup.findFirst({

@@ -7,6 +7,7 @@ import { publicSwiftPosVenue } from '@/lib/swiftpos-auth.server'
 import { SWIFTPOS_SOURCE_FIELDS } from '@/lib/swiftpos-source.server'
 import { LOCATION_SOURCE_NESTED_SELECT } from '@/lib/location-source.server'
 import { serializeVenueForAdmin } from '@/lib/venue-admin-serialization.server'
+import { markVenueWorkerProfilesMigrated } from '@/lib/worker-profiles.server'
 import { guardGlobalAccess } from '@/lib/permissions'
 
 export async function GET() {
@@ -58,6 +59,7 @@ export async function POST(req: NextRequest) {
       timezone: timezone ?? 'Pacific/Auckland',
     },
   })
+  await markVenueWorkerProfilesMigrated(venue.id)
 
   return NextResponse.json(await serializeVenueForAdmin(venue), { status: 201 })
 }

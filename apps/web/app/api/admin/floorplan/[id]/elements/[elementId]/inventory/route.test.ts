@@ -24,6 +24,7 @@ vi.mock('@/lib/venue-scope', () => ({
   isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, getAccessibleVenueIds }))
 
 import { GET, PUT } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const params = { params: { id: 'plan-1', elementId: 'el-1' } }
 const getReq = () => new NextRequest('http://localhost/api/admin/floorplan/plan-1/elements/el-1/inventory')
@@ -39,6 +40,7 @@ const adminSession = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1', available
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue(managerSession)
   guardAccess.mockResolvedValue(null)
   getAccessibleVenueIds.mockReturnValue(['v1'])
@@ -56,6 +58,16 @@ describe('GET .../elements/[elementId]/inventory — venue scope (#318)', () => 
     getServerSession.mockResolvedValue(null)
     expect((await GET(getReq(), params)).status).toBe(401)
     expect(prisma.floorPlan.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('refuses the plan venue when the caller lacks floorplans.plans.view there', async () => {
+    getServerSession.mockResolvedValue(adminSession)
+    getAccessibleVenueIds.mockReturnValue(['v1', 'v2'])
+    prisma.floorPlan.findFirst.mockResolvedValue({ id: 'plan-1', venueId: 'v2' })
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await GET(getReq(), params)
+    expect(res.status).toBe(403)
+    expect(prisma.floorPlanElement.findFirst).not.toHaveBeenCalled()
   })
 
   it('honours the permission guard', async () => {

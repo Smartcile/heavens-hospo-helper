@@ -56,6 +56,33 @@ export const MIGRATED_PROFILE_DESCRIPTION = 'MIGRATED LEGACY WORKER ACCESS (#631
 export const PROFILE_MIGRATION_MARKER_NAME = 'ACCESS UNIFICATION MIGRATION MARKER (#631)'
 export const PROFILE_MIGRATION_MARKER_DESCRIPTION = 'SYSTEM MIGRATION MARKER — NOT A WORKER PROFILE'
 
+/**
+ * Mark a venue's Worker Profile backfill complete. Called by the migration for
+ * every live venue and by venue creation so a venue added after the migration
+ * keeps its new-model profiles on later migration runs.
+ */
+export async function markWorkerProfileMigrationComplete(
+  client: Pick<PrismaClient, 'workerProfile'>,
+  venueId: string,
+): Promise<void> {
+  await client.workerProfile.upsert({
+    where: { venueId_name: { venueId, name: PROFILE_MIGRATION_MARKER_NAME } },
+    update: {
+      description: PROFILE_MIGRATION_MARKER_DESCRIPTION,
+      isActive: false,
+      deletedAt: new Date(),
+    },
+    create: {
+      venueId,
+      name: PROFILE_MIGRATION_MARKER_NAME,
+      description: PROFILE_MIGRATION_MARKER_DESCRIPTION,
+      isActive: false,
+      deletedAt: new Date(),
+    },
+    select: { id: true },
+  })
+}
+
 const NEW_WORKER_KEYS = new Set([
   'worker.breaches.create',
   'worker.breaches.resolve',
@@ -1111,22 +1138,7 @@ export function createAccessUnificationStore(
       return Boolean(row)
     },
     async setWorkerProfileMigrationMarker(venueId) {
-      await prisma.workerProfile.upsert({
-        where: { venueId_name: { venueId, name: PROFILE_MIGRATION_MARKER_NAME } },
-        update: {
-          description: PROFILE_MIGRATION_MARKER_DESCRIPTION,
-          isActive: false,
-          deletedAt: new Date(),
-        },
-        create: {
-          venueId,
-          name: PROFILE_MIGRATION_MARKER_NAME,
-          description: PROFILE_MIGRATION_MARKER_DESCRIPTION,
-          isActive: false,
-          deletedAt: new Date(),
-        },
-        select: { id: true },
-      })
+      await markWorkerProfileMigrationComplete(prisma, venueId)
     },
     async setStaffAccessRole(staffId, venueId, roleId) {
       await prisma.staffAccessRole.upsert({

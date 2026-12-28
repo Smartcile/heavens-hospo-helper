@@ -27,6 +27,7 @@ vi.mock('@/lib/venue-scope', () => ({
 vi.mock('@/lib/floorplan-scope.server', () => ({ findAccessiblePlanSetup }))
 
 import { DELETE, GET, PUT } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const params = { params: { id: 'plan-1', setupId: 's1', groupId: 'g1' } }
 const getReq = () => new NextRequest('http://localhost/api/admin/floorplan/plan-1/setups/s1/groups/g1')
@@ -43,6 +44,7 @@ const GROUP = { id: 'g1', name: 'TABLES', items: [] }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue(managerSession)
   guardAccess.mockResolvedValue(null)
   getAccessibleVenueIds.mockReturnValue(['v1'])
@@ -60,6 +62,17 @@ beforeEach(() => {
 })
 
 describe('GET .../groups/[groupId] — venue scope (#318)', () => {
+  it('refuses the setup venue when the caller lacks the key there', async () => {
+    getAccessibleVenueIds.mockReturnValue(['v1', 'v2'])
+    findAccessiblePlanSetup.mockResolvedValue({
+      setup: { id: 's1', floorPlanId: 'plan-1', venueId: 'v2' },
+    })
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await GET(getReq(), params)
+    expect(res.status).toBe(403)
+    expect(prisma.tableGroup.findFirst).not.toHaveBeenCalled()
+  })
+
   it('403s the layout geometry for a shared-room receiver', async () => {
     findAccessiblePlanSetup.mockResolvedValue({ status: 403, error: 'Forbidden' })
 

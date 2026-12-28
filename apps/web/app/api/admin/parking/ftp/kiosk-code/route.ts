@@ -7,7 +7,7 @@ import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 import { kioskCodeError, normaliseKioskCode } from '@/lib/parking-kiosk'
 import { generateKioskCode, hashKioskCode, kioskCodeHint } from '@/lib/parking-kiosk.server'
 import { decryptSecret, encryptSecret } from '@/lib/secret-encryption.server'
-import { sessionHasPermissionAnywhere } from '@/lib/permissions'
+import { sessionHasPermissionAnywhere, staffHasPermission } from '@/lib/permissions'
 
 // Set, rotate or reveal the kiosk code. A manual code is stored as a sha256
 // hash (verification) plus an AES-256-GCM encrypted copy (ADMIN reveal only).
@@ -31,6 +31,9 @@ export async function POST(req: NextRequest) {
     typeof body.venueId === 'string' ? body.venueId : undefined,
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'settings.integrations.manage'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const resolved = await resolveFtpContext(scoped.venueId)
   if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
@@ -73,6 +76,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'settings.integrations.manage'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const resolved = await resolveFtpContext(scoped.venueId)
   if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })

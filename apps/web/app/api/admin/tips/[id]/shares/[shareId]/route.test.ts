@@ -35,6 +35,7 @@ vi.mock('@/lib/venue-scope', async (importOriginal) => {
 })
 
 import { PATCH } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const req = (body: unknown) => ({ json: async () => body } as unknown as NextRequest)
 const params = { params: { id: 'p1', shareId: 'r1' } }
@@ -49,6 +50,7 @@ const share = (over: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   // The approval transition runs in an interactive transaction; hand the
   // callback the same prisma mock.
   prisma.$transaction.mockImplementation(async (arg: unknown) => {
@@ -69,6 +71,19 @@ beforeEach(() => {
 })
 
 describe('PATCH /api/admin/tips/[id]/shares/[shareId]', () => {
+  it('refuses the target period venue without the action key there', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.tipsShare.findFirst.mockResolvedValue(
+      share({ tipsPeriod: { venueId: 'v2', deletedAt: null } }),
+    )
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await PATCH(req({ action: 'APPROVE' }), params)
+    expect(res.status).toBe(403)
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
+  })
+
   it('requires the approve grant', async () => {
     guardAccess.mockResolvedValue(NextResponse.json({ error: 'Forbidden' }, { status: 403 }))
     const res = await PATCH(req({ action: 'APPROVE' }), params)

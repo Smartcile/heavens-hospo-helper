@@ -733,6 +733,56 @@ describe('access unification migration (#631)', () => {
     ])
   })
 
+  it('preserves profiles in a venue created after the migration marker exists', async () => {
+    const fake = makeStore({
+      venues: [venue('v1')],
+      staff: [staffRow({ id: 'staff1', role: 'STAFF', venueId: 'v1' })],
+    })
+    await runAccessUnificationMigration(fake.store)
+    expect(fake.migratedVenues.has('v1')).toBe(true)
+
+    // A venue created later gets its marker at creation time and starts with
+    // new-model staff who deliberately hold a narrow profile under STAFF.role.
+    fake.venues.push(venue('v2'))
+    fake.migratedVenues.add('v2')
+    const deliberate = profileRow({
+      id: 'p-new',
+      venueId: 'v2',
+      name: 'ONBOARDING ONLY',
+      permissionKeys: ['worker.tasks.view', 'worker.guides.view'],
+    })
+    fake.profiles.push(deliberate)
+    fake.staff.push(
+      staffRow({
+        id: 'new-staff',
+        role: 'STAFF',
+        venueId: 'v2',
+        workerProfileAssignments: [
+          {
+            venueId: 'v2',
+            profileId: deliberate.id,
+            deletedAt: null,
+            profile: {
+              id: deliberate.id,
+              isActive: true,
+              deletedAt: null,
+              permissionKeys: deliberate.permissionKeys,
+            },
+          },
+        ],
+      }),
+    )
+
+    const rerun = await runAccessUnificationMigration(fake.store)
+    const member = fake.staff.find((row) => row.id === 'new-staff')!
+    expect(rerun.workerProfileAssignmentsSet).toBe(0)
+    expect(member.workerProfileAssignments).toHaveLength(1)
+    expect(member.workerProfileAssignments[0].profileId).toBe(deliberate.id)
+    expect(fake.profiles.find((row) => row.id === deliberate.id)!.permissionKeys).toEqual(
+      deliberate.permissionKeys,
+    )
+  })
+
   it('is idempotent on a second run', async () => {
     const fake = makeStore({
       venues: [venue('v1'), venue('v2')],

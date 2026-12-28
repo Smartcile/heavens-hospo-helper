@@ -25,6 +25,7 @@ vi.mock('@/lib/venue-scope', async (importOriginal) => {
 })
 
 import { POST } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 function post(body: Record<string, unknown>) {
   return new NextRequest('http://localhost/api/admin/positions/reorder', {
@@ -38,6 +39,7 @@ const ADMIN = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueId
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue(ADMIN)
   canAccess.mockResolvedValue(false)
   getManagerVenueId.mockReturnValue(null)
@@ -52,6 +54,14 @@ describe('POST /api/admin/positions/reorder (#632)', () => {
     getServerSession.mockResolvedValue(null)
     const res = await POST(post({ venueId: 'v1', order: ['p1'] }))
     expect(res.status).toBe(401)
+    expect(prisma.position.findMany).not.toHaveBeenCalled()
+  })
+
+  it('refuses reordering a venue where the caller lacks every reorder key', async () => {
+    canAccess.mockResolvedValue(true)
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await POST(post({ venueId: 'v2', order: ['p1'] }))
+    expect(res.status).toBe(403)
     expect(prisma.position.findMany).not.toHaveBeenCalled()
   })
 

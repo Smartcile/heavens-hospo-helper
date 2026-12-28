@@ -3,17 +3,28 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   venueFindMany: vi.fn(),
+  venueCreate: vi.fn(),
+  guardGlobalAccess: vi.fn(),
+  markVenueWorkerProfilesMigrated: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@hospo-ops/db', () => ({ prisma: { venue: { findMany: mocks.venueFindMany } } }))
+vi.mock('@hospo-ops/db', () => ({
+  prisma: { venue: { findMany: mocks.venueFindMany, create: mocks.venueCreate } },
+}))
+vi.mock('@/lib/permissions', () => ({ guardGlobalAccess: mocks.guardGlobalAccess }))
+vi.mock('@/lib/worker-profiles.server', () => ({
+  markVenueWorkerProfilesMigrated: mocks.markVenueWorkerProfilesMigrated,
+}))
 
-import { GET } from './route'
+import { GET, POST } from './route'
 import { encryptSecret } from '@/lib/secret-encryption.server'
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.guardGlobalAccess.mockResolvedValue(null)
+  mocks.markVenueWorkerProfilesMigrated.mockResolvedValue(undefined)
   mocks.getServerSession.mockResolvedValue({
     user: { role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] },
   })
@@ -169,5 +180,27 @@ describe('GET /api/admin/venues — worker food-safety temperature picker (#498)
     const body = await res.json()
     expect(body[0].foodSafetyTemperaturePicker).toEqual(picker)
     expect(body[1].foodSafetyTemperaturePicker).toBeNull()
+  })
+})
+
+describe('POST /api/admin/venues - profile migration marker', () => {
+  it('marks a newly created venue so later migration runs preserve new-model profiles', async () => {
+    mocks.guardGlobalAccess.mockResolvedValue(null)
+    mocks.venueCreate.mockResolvedValue({
+      id: 'v-new',
+      name: 'NEW VENUE',
+      address: null,
+      timezone: 'Pacific/Auckland',
+      departments: [],
+    })
+    const res = await POST(
+      new Request('http://localhost/api/admin/venues', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'New Venue' }),
+      }) as unknown as Parameters<typeof POST>[0],
+    )
+    expect(res.status).toBe(201)
+    expect(mocks.markVenueWorkerProfilesMigrated).toHaveBeenCalledWith('v-new')
   })
 })

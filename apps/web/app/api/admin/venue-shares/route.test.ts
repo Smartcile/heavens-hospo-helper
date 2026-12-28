@@ -31,6 +31,7 @@ vi.mock('@/lib/venue-sharing.server', () => ({
 }))
 
 import { GET, POST, PUT } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const SUMMARY = { venueId: 'v1', venueName: 'ONE', outgoing: [], incoming: [], audit: [] }
 
@@ -53,6 +54,7 @@ const MANAGER = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue(ADMIN)
   guardVenueSharingManage.mockResolvedValue(null)
   buildVenueShareSummary.mockResolvedValue(SUMMARY)
@@ -69,6 +71,14 @@ describe('/api/admin/venue-shares', () => {
     const res = await GET(req('GET', {}) as NextRequest)
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual(SUMMARY)
+  })
+
+  it('refuses a target venue where the caller lacks settings.sharing.manage', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    getServerSession.mockResolvedValue(ADMIN)
+    const res = await PUT(req('PUT', { venueId: 'v2', sharingEnabled: true }) as NextRequest)
+    expect(res.status).toBe(403)
+    expect(prisma.venue.update).not.toHaveBeenCalled()
   })
 
   it('refuses a restricted / non sharing manager', async () => {

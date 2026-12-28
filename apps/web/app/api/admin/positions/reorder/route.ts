@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { canAccess } from '@/lib/permissions'
+import { canAccess, staffHasPermission } from '@/lib/permissions'
 import { getManagerVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 // Reorder the position groups shown in the staff grids (Staff, Availability,
@@ -30,6 +30,12 @@ export async function POST(req: NextRequest) {
   const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
   if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const venueGrants = await Promise.all(
+    REORDER_GRANTS.map((key) => staffHasPermission(session.user.id, venueId, key)),
+  )
+  if (!venueGrants.some(Boolean)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

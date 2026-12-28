@@ -4,7 +4,7 @@ import { getServerSession } from 'next-auth'
 import { PDFDocument } from 'pdf-lib'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardFtpManage } from '@/lib/permissions'
+import { guardFtpManage, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { resolveFtpContext } from '@/lib/ftp-source.server'
 import { resolveWithinRoot, storageRoot } from '@/lib/storage'
@@ -19,6 +19,9 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'settings.integrations.manage'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const resolved = await resolveFtpContext(scoped.venueId)
   if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
   const effectiveVenueId = resolved.context.effectiveVenueId

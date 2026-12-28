@@ -235,6 +235,21 @@ describe('PUT /api/admin/parking/config', () => {
     })
   })
 
+  it('requires settings.integrations.manage at the requested target venue', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.staff.findUnique.mockImplementation(async (args: { select?: { accessRoles?: { where?: { venueId?: string } } } }) =>
+      args?.select?.accessRoles?.where?.venueId === 'v1'
+        ? mockFullStaffAccess()
+        : mockNoStaffAccess(),
+    )
+    const res = await PUT(put({ venueId: 'v2', enabled: false, entryUrl: '' }))
+    expect(res.status).toBe(403)
+    expect(resolveFtpContext).not.toHaveBeenCalled()
+    expect(prisma.parkingConfig.create).not.toHaveBeenCalled()
+  })
+
   it('forbids a restricted manager on save', async () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },

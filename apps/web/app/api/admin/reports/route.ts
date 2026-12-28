@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { canAccess } from '@/lib/permissions'
+import { canAccess, staffHasPermission } from '@/lib/permissions'
 import { completionReportWheres } from '@/lib/report-filters'
 import { resolveVenueScopeIds } from '@/lib/venue-scope'
 
@@ -26,6 +26,17 @@ export async function GET(req: NextRequest) {
 
   const scope = resolveVenueScopeIds(session, venueId)
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const permittedVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    const allowed =
+      (await staffHasPermission(session.user.id, scopeVenueId, 'performance.reports.view')) ||
+      (await staffHasPermission(session.user.id, scopeVenueId, 'performance.reports.export'))
+    if (allowed) permittedVenueIds.push(scopeVenueId)
+  }
+  if (permittedVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = permittedVenueIds
   const { all: where, done: doneWhere } = completionReportWheres({
     venueIds: scope.venueIds,
     departmentId,

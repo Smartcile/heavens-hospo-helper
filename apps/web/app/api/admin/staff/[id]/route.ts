@@ -242,11 +242,20 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   // Access-sensitive changes need the access-control grant. Org edits stay on
   // team.staff.edit (the route guard above).
+  const actorId = session.user.id
+  const targetHomeVenueId = target.venueId
   let accessGrantChecked: NextResponse | null = null
   let accessGranted = false
   async function requireAccessGrant(): Promise<NextResponse | null> {
     if (!accessGrantChecked) {
-      accessGrantChecked = await guardAccess(session, req, 'team.staff.access')
+      const denied = await guardAccess(session, req, 'team.staff.access')
+      if (denied) {
+        accessGrantChecked = denied
+      } else if (
+        !(await staffHasPermission(actorId, targetHomeVenueId, 'team.staff.access'))
+      ) {
+        accessGrantChecked = NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
       accessGranted = accessGrantChecked === null
     }
     return accessGrantChecked
@@ -314,6 +323,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (venueId !== undefined && venueId !== target.venueId) {
     if (!getAccessibleVenueIds(session).includes(venueId)) {
       return NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
+    }
+    if (!(await staffHasPermission(session.user.id, venueId, 'team.staff.access'))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     updates.venueId = venueId
   }
@@ -451,6 +463,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
       return NextResponse.json({ error: checked.error }, { status: checked.status })
     }
     checkedVenueIds = checked.venueIds
+    for (const targetVenueId of checkedVenueIds) {
+      if (!(await staffHasPermission(session.user.id, targetVenueId, 'team.staff.access'))) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
+    }
   }
 
   // Per-venue Access Role + Worker Profile assignments (#631). Validate before
@@ -470,6 +487,17 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
   const roleEntries = assignmentCheck.roleEntries
   const profileEntries = assignmentCheck.profileEntries
+  const assignmentVenueIds = [
+    ...new Set([
+      ...roleEntries.map((entry) => entry.venueId),
+      ...profileEntries.map((entry) => entry.venueId),
+    ]),
+  ]
+  for (const assignmentVenueId of assignmentVenueIds) {
+    if (!(await staffHasPermission(session.user.id, assignmentVenueId, 'team.staff.access'))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+  }
   const unchangedRoleGrants = new Set(
     existingLiveRoles.map((assignment) => `${assignment.venueId}:${assignment.roleId}`),
   )
@@ -753,6 +781,9 @@ export async function DELETE(req: NextRequest, { params }: Params) {
   if (targetHasAccessRole) {
     const accessDenied = await guardAccess(session, req, 'team.staff.access')
     if (accessDenied) {
+      return NextResponse.json({ error: 'ONLY AN ACCESS MANAGER CAN DELETE AN ACCESS ACCOUNT' }, { status: 403 })
+    }
+    if (!(await staffHasPermission(session.user.id, target.venueId, 'team.staff.access'))) {
       return NextResponse.json({ error: 'ONLY AN ACCESS MANAGER CAN DELETE AN ACCESS ACCOUNT' }, { status: 403 })
     }
   }

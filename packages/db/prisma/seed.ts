@@ -5,6 +5,7 @@ import {
   defaultWorkerProfilesPlan,
   FULL_MANAGER_ROLE_NAME,
   fullManagerPermissionKeys,
+  markWorkerProfileMigrationComplete,
   OWNER_ROLE_NAME,
 } from './access-unification-migration'
 import { allPermissionKeys, PERMISSION_PRESETS } from '../../../apps/web/lib/permissions/registry'
@@ -260,6 +261,7 @@ async function main() {
       isDemo: true,
     },
   })
+  await markWorkerProfileMigrationComplete(prisma, demoVenue.id)
 
   // ─── Phase 2: Bootstrap admin ────────────────────────────────────────
   // Always seeded; NEVER credential-reset on re-deploy. update: {} preserves
