@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
@@ -18,7 +18,8 @@ import { getActiveVenueId } from '@/lib/active-venue'
 import { generateStaffPin } from '@/lib/secret-codes'
 import { normaliseWorkProfile, WORK_PROFILE_LABELS, workProfileBadgeLabel } from '@/lib/staff-profile'
 import { nearestIndex, type Rect } from '@/lib/reorder'
-import { reorderSubset } from '@/lib/staff-groups'
+import { moveItem } from '@/lib/array'
+import { collectPositions, groupByPosition as groupStaffByPosition, insertSubset, reorderSubset } from '@/lib/staff-groups'
 import { formatDateDMY } from '@/lib/date-nav'
 import { summariseStaffBlockers, type StaffBlocker } from '@/lib/staff-usage'
 
@@ -68,7 +69,16 @@ interface StaffMember {
 interface Venue { id: string; name: string }
 interface Department { id: string; name: string; venueId: string }
 interface Section { id: string; name: string; venueId: string; departmentId: string }
-interface Position { id: string; name: string; venueId: string; departmentId: string | null; departmentIds: string[]; hourlyRate: number | null }
+interface Position {
+  id: string
+  name: string
+  venueId: string
+  departmentId: string | null
+  departmentIds: string[]
+  hourlyRate: number | null
+  colour?: string | null
+  sortOrder?: number | null
+}
 
 interface FormState {
   firstName: string
@@ -156,6 +166,13 @@ const PROFILE_FILTERS: { value: ProfileFilter; label: string }[] = [
   { value: 'ADMIN_ONLY', label: 'ADMIN ACCESS' },
 ]
 
+// #632: ADMIN and ADMIN_ONLY people always group under NO POSITION — even if
+// a legacy row still carries position links (an ADMIN holds none, #449).
+function staffPositionIds(s: StaffMember): string[] {
+  if (s.role === 'ADMIN' || normaliseWorkProfile(s.workProfile) === 'ADMIN_ONLY') return []
+  return (s.positions ?? []).map((p) => p.positionId)
+}
+
 export function StaffClient({
   role,
   sessionVenueId,
@@ -215,15 +232,31 @@ export function StaffClient({
   const [reorderError, setReorderError] = useState('')
   const [draggingId, setDraggingId] = useState<string | null>(null)
   const [overId, setOverId] = useState<string | null>(null)
+  const [groupByPosition, setGroupByPosition] = useState(true)
+  const [draggingGroup, setDraggingGroup] = useState<string | null>(null)
+  const [overGroup, setOverGroup] = useState<string | null>(null)
   const rowRefs = useRef(new Map<string, HTMLTableRowElement>())
   const rowDragRef = useRef<{ id: string; x: number; y: number; moved: boolean } | null>(null)
   const overRowRef = useRef<string | null>(null)
   const reorderBusyRef = useRef(false)
+  const groupHeaderRefs = useRef(new Map<string, HTMLElement>())
+  const groupDragRef = useRef<{ key: string; x: number; y: number; moved: boolean } | null>(null)
+  const overGroupRef = useRef<string | null>(null)
 
   const isAdmin = role === 'ADMIN'
   const visibleStaff = staff.filter((s) =>
     profileFilter === 'ALL' ? true : normaliseWorkProfile(s.workProfile) === profileFilter,
   )
+  // Reuse GET /api/admin/positions (already ordered by sortOrder + colour); a
+  // restricted manager without that payload still groups from staff rows.
+  const groupPositions = positions.length > 0
+    ? positions
+    : collectPositions(staff, (s) => (s.positions ?? []).map((p) => p.position))
+  const visibleGroups = groupStaffByPosition(visibleStaff, groupPositions, staffPositionIds)
+  const visibleGroupKeys = visibleGroups.filter((g) => g.positionId).map((g) => g.key)
+  const canReorderGroups =
+    Boolean(getActiveVenueId(role, sessionVenueId, defaultVenueId)) && positions.length > 0
+  const renderedStaff = groupByPosition ? visibleGroups.flatMap((g) => g.items) : visibleStaff
 
   async function load() {
     const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
@@ -331,7 +364,7 @@ export function StaffClient({
   useEffect(() => { load() }, [])
 
   function collectRowRects(): Rect[] {
-    return visibleStaff
+    return renderedStaff
       .map((s) => rowRefs.current.get(s.id))
       .filter((el): el is HTMLTableRowElement => !!el)
       .map((el) => {
@@ -357,7 +390,7 @@ export function StaffClient({
     if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 6) drag.moved = true
     if (!drag.moved) return
     const idx = nearestIndex(collectRowRects(), e.clientX, e.clientY)
-    const target = idx == null ? null : visibleStaff[idx]?.id ?? null
+    const target = idx == null ? null : renderedStaff[idx]?.id ?? null
     overRowRef.current = target
     setOverId(target)
   }
@@ -382,8 +415,15 @@ export function StaffClient({
 
   // Move one staff row over another. Hidden rows (profile filter) keep their
   // slots via `insertSubset`; the full order is persisted on `Staff.sortOrder`.
+  // In grouped mode a drag only reorders inside the person's position group —
+  // crossing a group is a no-op so assignment never changes.
   function applyStaffOrder(fromId: string, toId: string) {
-    const visibleBefore = visibleStaff.map((s) => s.id)
+    let visibleBefore = visibleStaff.map((s) => s.id)
+    if (groupByPosition) {
+      const group = visibleGroups.find((g) => g.items.some((s) => s.id === fromId))
+      if (!group || !group.items.some((s) => s.id === toId)) return
+      visibleBefore = group.items.map((s) => s.id)
+    }
     const fullBefore = staff.map((s) => s.id)
     const fullAfter = reorderSubset(fullBefore, visibleBefore, fromId, toId)
     if (fullAfter === fullBefore) return
@@ -410,6 +450,87 @@ export function StaffClient({
       })
       .finally(() => {
         reorderBusyRef.current = false
+      })
+  }
+
+  function collectGroupRects(): Rect[] {
+    return visibleGroupKeys
+      .map((k) => groupHeaderRefs.current.get(k))
+      .filter((el): el is HTMLElement => !!el)
+      .map((el) => {
+        const r = el.getBoundingClientRect()
+        return { left: r.left, top: r.top, width: r.width, height: r.height }
+      })
+  }
+
+  function onGroupPointerDown(e: React.PointerEvent, key: string) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    if (!canReorderGroups) return
+    e.stopPropagation()
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+    groupDragRef.current = { key, x: e.clientX, y: e.clientY, moved: false }
+    setDraggingGroup(key)
+    setReorderError('')
+  }
+
+  function onGroupPointerMove(e: React.PointerEvent) {
+    const drag = groupDragRef.current
+    if (!drag) return
+    if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 6) drag.moved = true
+    if (!drag.moved) return
+    const idx = nearestIndex(collectGroupRects(), e.clientX, e.clientY)
+    const key = idx == null ? null : visibleGroupKeys[idx] ?? null
+    overGroupRef.current = key
+    setOverGroup(key)
+  }
+
+  function onGroupPointerUp() {
+    const drag = groupDragRef.current
+    groupDragRef.current = null
+    setDraggingGroup(null)
+    const target = overGroupRef.current
+    overGroupRef.current = null
+    setOverGroup(null)
+    if (!drag || !drag.moved || !target || target === drag.key) return
+    applyGroupOrder(drag.key, target)
+  }
+
+  function onGroupPointerCancel() {
+    groupDragRef.current = null
+    overGroupRef.current = null
+    setDraggingGroup(null)
+    setOverGroup(null)
+  }
+
+  // Move one visible position group over another and persist the full position
+  // order on `Position.sortOrder` (empty/hidden positions keep their slots).
+  function applyGroupOrder(fromKey: string, toKey: string) {
+    const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+    if (!activeVenueId) return
+    const visibleBefore = positions.filter((p) => visibleGroupKeys.includes(p.id)).map((p) => p.id)
+    const fi = visibleBefore.indexOf(fromKey)
+    const ti = visibleBefore.indexOf(toKey)
+    if (fi < 0 || ti < 0 || fi === ti) return
+    const visibleAfter = moveItem(visibleBefore, fi, ti)
+    const fullOrder = insertSubset(positions.map((p) => p.id), visibleBefore, visibleAfter)
+    const byId = new Map(positions.map((p) => [p.id, p]))
+    const next = fullOrder.map((id) => byId.get(id)).filter((p): p is Position => !!p)
+    const prev = positions
+    setPositions(next)
+    void fetch('/api/admin/positions/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ venueId: activeVenueId, order: fullOrder }),
+    })
+      .then(async (r) => {
+        if (r.ok) return
+        setPositions(prev)
+        const d = await r.json().catch(() => ({}))
+        setReorderError((d.error ?? 'COULD NOT REORDER THE GROUPS').toUpperCase())
+      })
+      .catch(() => {
+        setPositions(prev)
+        setReorderError('COULD NOT REORDER THE GROUPS')
       })
   }
 
@@ -656,6 +777,143 @@ export function StaffClient({
     })
   }
 
+  function renderStaffRow(s: StaffMember) {
+    return (
+      <tr
+        key={s.id}
+        ref={(el) => {
+          if (el) rowRefs.current.set(s.id, el)
+          else rowRefs.current.delete(s.id)
+        }}
+        className={`hover:bg-black/20 transition-colors ${
+          draggingId === s.id ? 'opacity-40' : ''
+        } ${overId === s.id && draggingId && draggingId !== s.id ? 'bg-white/10' : ''}`}
+      >
+        <td className="px-4 py-2.5 font-mono text-xs font-semibold text-white uppercase">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              aria-label={`DRAG TO REORDER ${s.firstName} ${s.lastName}`}
+              title="DRAG TO REORDER"
+              onPointerDown={(e) => onRowPointerDown(e, s.id)}
+              onPointerMove={onRowPointerMove}
+              onPointerUp={onRowPointerUp}
+              onPointerCancel={onRowPointerCancel}
+              className={`touch-none cursor-grab select-none font-mono text-xs font-normal text-grey-light ${
+                draggingId === s.id ? 'cursor-grabbing' : ''
+              }`}
+            >
+              ⠿
+            </span>
+            <span>{s.firstName} {s.lastName}</span>
+            {normaliseWorkProfile(s.workProfile) === 'ADMIN_ONLY' && (
+              <span title={WORK_PROFILE_LABELS.ADMIN_ONLY}>
+                <Badge variant="warning">{workProfileBadgeLabel(s.workProfile)}</Badge>
+              </span>
+            )}
+            {s.shared && (
+              <span
+                title={`SHARED FROM ${s.venue.name}`}
+                className="font-mono text-2xs uppercase tracking-wider text-info border border-info px-1 py-0.5"
+              >
+                SHARED · {s.venue.name}
+              </span>
+            )}
+            {s.payHidden && (
+              <Badge variant="warning">PAY HIDDEN</Badge>
+            )}
+          </div>
+        </td>
+        <td className="px-4 py-2.5">
+          <Badge variant={s.role === 'ADMIN' ? 'warning' : 'default'}>{s.role}</Badge>
+        </td>
+        <td className="px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-1">
+            {(s.positions ?? []).length === 0 ? (
+              <span className="font-mono text-xs text-grey-light">—</span>
+            ) : (
+              (s.positions ?? []).map((p) => (
+                <span key={p.positionId} className="font-mono text-xs uppercase text-grey-light border border-grey-mid px-1.5 py-0.5">
+                  {p.position.name}
+                </span>
+              ))
+            )}
+          </div>
+        </td>
+        <td className="px-4 py-2.5 font-mono text-xs text-grey-light">
+          <div className="flex flex-wrap items-center gap-1">
+            <span>{s.venue.name}</span>
+            {(s.staffVenues ?? [])
+              .filter((v) => v.venueId !== s.venueId)
+              .map((v) => {
+                const venueName =
+                  v.venue?.name ??
+                  venues.find((venue) => venue.id === v.venueId)?.name ??
+                  v.venueId
+                return (
+                  <span
+                    key={v.venueId}
+                    title={`SHARED VENUE · ${venueName}`}
+                    className="font-mono text-2xs uppercase tracking-wider text-info border border-grey-mid px-1 py-0.5"
+                  >
+                    + {venueName}
+                  </span>
+                )
+              })}
+          </div>
+        </td>
+        <td className="px-4 py-2.5 font-mono text-xs text-grey-light">{s.department?.name ?? '—'}</td>
+        <td className="px-4 py-2.5">
+          <Badge variant={s.isActive ? 'success' : 'danger'}>
+            {s.isActive ? 'ACTIVE' : 'INACTIVE'}
+          </Badge>
+        </td>
+        <td className="px-4 py-2.5">
+          <div className="flex gap-3">
+            <button onClick={() => setSummaryFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
+              SUMMARY
+            </button>
+            {isAdmin && (
+              <button onClick={() => setAccessFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
+                {s.restricted ? 'ACCESS ●' : 'ACCESS'}
+              </button>
+            )}
+            <button onClick={() => setGuidesFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
+              GUIDES
+            </button>
+            {canViewLicences && (
+              <button onClick={() => setLicencesFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
+                LICENCES
+              </button>
+            )}
+            {(isAdmin || (!s.shared && s.role === 'STAFF')) && (
+              <button onClick={() => toggleActive(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
+                {s.isActive ? 'DEACTIVATE' : 'ACTIVATE'}
+              </button>
+            )}
+            {(isAdmin || !s.shared) && (
+              <>
+                <button onClick={() => openEdit(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
+                  EDIT
+                </button>
+                <button onClick={() => handleDelete(s.id)} className="font-mono text-xs uppercase text-grey-light hover:text-danger transition-colors">
+                  DELETE
+                </button>
+              </>
+            )}
+            {!isAdmin && s.shared && (
+              <span
+                title={`SHARED FROM ${s.venue.name} - EDIT AT THE HOME VENUE`}
+                className="font-mono text-xs uppercase text-grey-light"
+              >
+                EDIT AT HOME VENUE
+              </span>
+            )}
+          </div>
+        </td>
+      </tr>
+    )
+  }
+
   return (
     <div className="p-6 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -678,6 +936,18 @@ export function StaffClient({
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            aria-pressed={groupByPosition}
+            onClick={() => setGroupByPosition((v) => !v)}
+            className={`font-mono text-xs uppercase px-2 py-1 border transition-colors ${
+              groupByPosition
+                ? 'bg-white text-black border-white'
+                : 'bg-transparent text-grey-light border-grey-mid hover:border-white hover:text-white'
+            }`}
+          >
+            GROUP BY POSITION
+          </button>
           {isAdmin && (
             <Button
               onClick={() => setRolesOpen(true)}
@@ -720,147 +990,67 @@ export function StaffClient({
               </tr>
             </thead>
             <tbody className="divide-y divide-grey-mid">
-              {visibleStaff.length === 0 ? (
+              {groupByPosition ? (
+                visibleGroups.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-4 font-mono text-xs text-grey-light">
+                      NO STAFF FOUND.
+                    </td>
+                  </tr>
+                ) : (
+                  visibleGroups.map((g) => {
+                    const canDrag = Boolean(g.positionId) && canReorderGroups
+                    const duplicateLabel = groupPositions.filter((p) => p.name === g.label).length > 1
+                    const venueName = duplicateLabel && g.positionId
+                      ? venues.find((v) => v.id === positions.find((p) => p.id === g.positionId)?.venueId)?.name
+                      : null
+                    const label = venueName ? `${g.label} · ${venueName}` : g.label
+                    return (
+                      <Fragment key={g.key}>
+                        <tr
+                          ref={(el) => {
+                            if (el) groupHeaderRefs.current.set(g.key, el)
+                            else groupHeaderRefs.current.delete(g.key)
+                          }}
+                          className={`bg-grey-dark/60 ${draggingGroup === g.key ? 'opacity-40' : ''} ${
+                            overGroup === g.key && draggingGroup && draggingGroup !== g.key
+                              ? 'ring-1 ring-inset ring-white'
+                              : ''
+                          }`}
+                        >
+                          <td colSpan={7} className="px-4 py-2">
+                            <div
+                              aria-label={canDrag ? `DRAG TO REORDER GROUP ${label}` : undefined}
+                              onPointerDown={canDrag ? (e) => onGroupPointerDown(e, g.key) : undefined}
+                              onPointerMove={canDrag ? onGroupPointerMove : undefined}
+                              onPointerUp={canDrag ? onGroupPointerUp : undefined}
+                              onPointerCancel={canDrag ? onGroupPointerCancel : undefined}
+                              className={`inline-flex items-center gap-2 ${
+                                canDrag
+                                  ? `cursor-grab select-none touch-none ${draggingGroup === g.key ? 'cursor-grabbing' : ''}`
+                                  : ''
+                              }`}
+                            >
+                              {canDrag && <span className="font-mono text-xs text-grey-light">⠿</span>}
+                              {g.colour && <span className="w-2 h-2 shrink-0" style={{ backgroundColor: g.colour }} />}
+                              <span className="font-mono text-2xs uppercase tracking-wider text-white">{label}</span>
+                              <span className="font-mono text-2xs uppercase text-grey-light">{g.items.length}</span>
+                            </div>
+                          </td>
+                        </tr>
+                        {g.items.map((s) => renderStaffRow(s))}
+                      </Fragment>
+                    )
+                  })
+                )
+              ) : visibleStaff.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-4 font-mono text-xs text-grey-light">
                     NO STAFF FOUND.
                   </td>
                 </tr>
               ) : (
-                visibleStaff.map((s) => (
-                  <tr
-                    key={s.id}
-                    ref={(el) => {
-                      if (el) rowRefs.current.set(s.id, el)
-                      else rowRefs.current.delete(s.id)
-                    }}
-                    className={`hover:bg-black/20 transition-colors ${
-                      draggingId === s.id ? 'opacity-40' : ''
-                    } ${overId === s.id && draggingId && draggingId !== s.id ? 'bg-white/10' : ''}`}
-                  >
-                    <td className="px-4 py-2.5 font-mono text-xs font-semibold text-white uppercase">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          aria-label={`DRAG TO REORDER ${s.firstName} ${s.lastName}`}
-                          title="DRAG TO REORDER"
-                          onPointerDown={(e) => onRowPointerDown(e, s.id)}
-                          onPointerMove={onRowPointerMove}
-                          onPointerUp={onRowPointerUp}
-                          onPointerCancel={onRowPointerCancel}
-                          className={`touch-none cursor-grab select-none font-mono text-xs font-normal text-grey-light ${
-                            draggingId === s.id ? 'cursor-grabbing' : ''
-                          }`}
-                        >
-                          ⠿
-                        </span>
-                        <span>{s.firstName} {s.lastName}</span>
-                        {normaliseWorkProfile(s.workProfile) === 'ADMIN_ONLY' && (
-                          <span title={WORK_PROFILE_LABELS.ADMIN_ONLY}>
-                            <Badge variant="warning">{workProfileBadgeLabel(s.workProfile)}</Badge>
-                          </span>
-                        )}
-                        {s.shared && (
-                          <span
-                            title={`SHARED FROM ${s.venue.name}`}
-                            className="font-mono text-2xs uppercase tracking-wider text-info border border-info px-1 py-0.5"
-                          >
-                            SHARED · {s.venue.name}
-                          </span>
-                        )}
-                        {s.payHidden && (
-                          <Badge variant="warning">PAY HIDDEN</Badge>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <Badge variant={s.role === 'ADMIN' ? 'warning' : 'default'}>{s.role}</Badge>
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <div className="flex flex-wrap items-center gap-1">
-                        {(s.positions ?? []).length === 0 ? (
-                          <span className="font-mono text-xs text-grey-light">—</span>
-                        ) : (
-                          (s.positions ?? []).map((p) => (
-                            <span key={p.positionId} className="font-mono text-xs uppercase text-grey-light border border-grey-mid px-1.5 py-0.5">
-                              {p.position.name}
-                            </span>
-                          ))
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-4 py-2.5 font-mono text-xs text-grey-light">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <span>{s.venue.name}</span>
-                        {(s.staffVenues ?? [])
-                          .filter((v) => v.venueId !== s.venueId)
-                          .map((v) => {
-                            const venueName =
-                              v.venue?.name ??
-                              venues.find((venue) => venue.id === v.venueId)?.name ??
-                              v.venueId
-                            return (
-                              <span
-                                key={v.venueId}
-                                title={`SHARED VENUE · ${venueName}`}
-                                className="font-mono text-2xs uppercase tracking-wider text-info border border-grey-mid px-1 py-0.5"
-                              >
-                                + {venueName}
-                              </span>
-                            )
-                          })}
-                      </div>
-                    </td>
-                    <td className="px-4 py-2.5 font-mono text-xs text-grey-light">{s.department?.name ?? '—'}</td>
-                    <td className="px-4 py-2.5">
-                      <Badge variant={s.isActive ? 'success' : 'danger'}>
-                        {s.isActive ? 'ACTIVE' : 'INACTIVE'}
-                      </Badge>
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <div className="flex gap-3">
-                        <button onClick={() => setSummaryFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
-                          SUMMARY
-                        </button>
-                        {isAdmin && (
-                          <button onClick={() => setAccessFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
-                            {s.restricted ? 'ACCESS ●' : 'ACCESS'}
-                          </button>
-                        )}
-                        <button onClick={() => setGuidesFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
-                          GUIDES
-                        </button>
-                        {canViewLicences && (
-                          <button onClick={() => setLicencesFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
-                            LICENCES
-                          </button>
-                        )}
-                        {(isAdmin || (!s.shared && s.role === 'STAFF')) && (
-                          <button onClick={() => toggleActive(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
-                            {s.isActive ? 'DEACTIVATE' : 'ACTIVATE'}
-                          </button>
-                        )}
-                        {(isAdmin || !s.shared) && (
-                          <>
-                            <button onClick={() => openEdit(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
-                              EDIT
-                            </button>
-                            <button onClick={() => handleDelete(s.id)} className="font-mono text-xs uppercase text-grey-light hover:text-danger transition-colors">
-                              DELETE
-                            </button>
-                          </>
-                        )}
-                        {!isAdmin && s.shared && (
-                          <span
-                            title={`SHARED FROM ${s.venue.name} - EDIT AT THE HOME VENUE`}
-                            className="font-mono text-xs uppercase text-grey-light"
-                          >
-                            EDIT AT HOME VENUE
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                visibleStaff.map((s) => renderStaffRow(s))
               )}
             </tbody>
           </table>

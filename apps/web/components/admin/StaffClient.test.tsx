@@ -773,3 +773,360 @@ describe('StaffClient — SHOW DELETED restore / permanent delete (#485)', () =>
     fireEvent.click(screen.getByRole('button', { name: '[ESC]' }))
   })
 })
+
+describe('StaffClient — grouped by position (#632)', () => {
+  const DUTY = {
+    id: 'p-duty',
+    name: 'DUTY MANAGER',
+    venueId: 'v1',
+    departmentId: null,
+    departmentIds: [],
+    hourlyRate: 30,
+    colour: '#f59e0b',
+    sortOrder: 0,
+  }
+  const BAR = {
+    id: 'p-bar',
+    name: 'BARISTA',
+    venueId: 'v1',
+    departmentId: null,
+    departmentIds: [],
+    hourlyRate: 25,
+    colour: '#22c55e',
+    sortOrder: 1,
+  }
+
+  function positionRef(id: string, name: string) {
+    return { positionId: id, hourlyRate: null, position: { id, name, hourlyRate: 25 } }
+  }
+
+  const ANN = {
+    ...STAFF,
+    id: 's-ann',
+    firstName: 'ANN',
+    lastName: 'ADAMS',
+    workProfile: 'OPERATIONAL',
+    positions: [positionRef('p-bar', 'BARISTA')],
+  }
+  const BEN = {
+    ...STAFF,
+    id: 's-ben',
+    firstName: 'BEN',
+    lastName: 'BROWN',
+    workProfile: 'OPERATIONAL',
+    positions: [positionRef('p-bar', 'BARISTA'), positionRef('p-duty', 'DUTY MANAGER')],
+  }
+  const CAL = {
+    ...STAFF,
+    id: 's-cal',
+    firstName: 'CAL',
+    lastName: 'CLARK',
+    workProfile: 'OPERATIONAL',
+    positions: [positionRef('p-bar', 'BARISTA')],
+  }
+  const ADA = {
+    ...STAFF,
+    id: 's-ada',
+    firstName: 'ADA',
+    lastName: 'ADMIN',
+    role: 'ADMIN',
+    workProfile: 'OPERATIONAL',
+    positions: [positionRef('p-duty', 'DUTY MANAGER')],
+  }
+  const NIA = {
+    ...STAFF,
+    id: 's-nia',
+    firstName: 'NIA',
+    lastName: 'NIGHT',
+    role: 'MANAGER',
+    workProfile: 'ADMIN_ONLY',
+    positions: [positionRef('p-bar', 'BARISTA')],
+  }
+  const UMA = {
+    ...STAFF,
+    id: 's-un',
+    firstName: 'UMA',
+    lastName: 'UNASSIGNED',
+    workProfile: 'OPERATIONAL',
+    positions: [],
+  }
+
+  const ALL_STAFF = [ANN, BEN, CAL, ADA, NIA, UMA]
+  const NAME_RE = /^(ANN ADAMS|BEN BROWN|CAL CLARK|ADA ADMIN|NIA NIGHT|UMA UNASSIGNED)$/
+
+  function renderedNames(): (string | null)[] {
+    return screen.getAllByText(NAME_RE).map((el) => el.textContent)
+  }
+
+  function mockRowRects(names: string[]) {
+    names.forEach((name, i) => {
+      const row = screen.getByLabelText(`DRAG TO REORDER ${name}`).closest('tr')
+      expect(row).toBeTruthy()
+      row!.getBoundingClientRect = () => rowRect(i)
+    })
+  }
+
+  function mockGroupRects(labels: string[]) {
+    labels.forEach((label, i) => {
+      const row = screen.getByLabelText(`DRAG TO REORDER GROUP ${label}`).closest('tr')
+      expect(row).toBeTruthy()
+      row!.getBoundingClientRect = () => rowRect(i)
+    })
+  }
+
+  function dragRow(fromName: string, fromY: number, toY: number) {
+    const handle = screen.getByLabelText(`DRAG TO REORDER ${fromName}`)
+    fireEvent.pointerDown(handle, { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 100, clientY: fromY })
+    fireEvent.pointerMove(handle, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: toY })
+    fireEvent.pointerUp(handle, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: toY })
+  }
+
+  function dragGroup(label: string, fromY: number, toY: number) {
+    const handle = screen.getByLabelText(`DRAG TO REORDER GROUP ${label}`)
+    fireEvent.pointerDown(handle, { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 100, clientY: fromY })
+    fireEvent.pointerMove(handle, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: toY })
+    fireEvent.pointerUp(handle, { pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: toY })
+  }
+
+  function installFetchMock(options?: {
+    positionsReorder?: () => Promise<Response>
+    staffReorder?: () => Promise<Response>
+  }) {
+    const calls: {
+      url: string
+      method: string
+      body: Record<string, unknown> | null
+    }[] = []
+    const spy = vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : null
+      calls.push({ url, method: init?.method ?? 'GET', body })
+      if (url === '/api/admin/positions/reorder') {
+        return options?.positionsReorder ? options.positionsReorder() : jsonResponse({ success: true })
+      }
+      if (url === '/api/admin/staff/reorder') {
+        return options?.staffReorder ? options.staffReorder() : jsonResponse({ success: true })
+      }
+      if (url.startsWith('/api/admin/staff')) return jsonResponse(ALL_STAFF)
+      if (url.startsWith('/api/admin/venues')) {
+        return jsonResponse([{ id: 'v1', name: 'MAIN' }, { id: 'v2', name: 'OTHER' }])
+      }
+      if (url.startsWith('/api/admin/positions')) return jsonResponse([DUTY, BAR])
+      return jsonResponse([])
+    })
+    return { spy, calls }
+  }
+
+  beforeEach(() => {
+    installPointerEvent()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('opens grouped by position with colour, count, one row per person, and ADMIN/ADMIN_ONLY/unassigned in NO POSITION', async () => {
+    installFetchMock()
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('BEN BROWN')
+
+    expect(renderedNames()).toEqual([
+      'BEN BROWN',
+      'ANN ADAMS',
+      'CAL CLARK',
+      'ADA ADMIN',
+      'NIA NIGHT',
+      'UMA UNASSIGNED',
+    ])
+    expect(screen.getAllByText('BEN BROWN')).toHaveLength(1)
+
+    const dutyHeader = screen.getByLabelText('DRAG TO REORDER GROUP DUTY MANAGER')
+    expect(dutyHeader.textContent).toMatch(/DUTY MANAGER1$/)
+    expect((dutyHeader.querySelector('span[style]') as HTMLElement | null)?.style.backgroundColor).toBeTruthy()
+
+    const barHeader = screen.getByLabelText('DRAG TO REORDER GROUP BARISTA')
+    expect(barHeader.textContent).toMatch(/BARISTA2$/)
+    expect((barHeader.querySelector('span[style]') as HTMLElement | null)?.style.backgroundColor).toBeTruthy()
+
+    const noPosition = screen.getByText('NO POSITION').parentElement!
+    expect(noPosition.textContent).toMatch(/NO POSITION3$/)
+    expect(noPosition.getAttribute('aria-label')).toBeNull()
+    expect(noPosition.textContent).not.toContain('⠿')
+  })
+
+  it('toggles GROUP BY POSITION to the flat table and back', async () => {
+    installFetchMock()
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('BEN BROWN')
+
+    const toggle = screen.getByRole('button', { name: 'GROUP BY POSITION' })
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByText('NO POSITION')).toBeNull()
+    expect(screen.queryByLabelText(/^DRAG TO REORDER GROUP/)).toBeNull()
+    expect(renderedNames()).toEqual([
+      'ANN ADAMS',
+      'BEN BROWN',
+      'CAL CLARK',
+      'ADA ADMIN',
+      'NIA NIGHT',
+      'UMA UNASSIGNED',
+    ])
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByText('NO POSITION')).toBeTruthy()
+    expect(renderedNames()).toEqual([
+      'BEN BROWN',
+      'ANN ADAMS',
+      'CAL CLARK',
+      'ADA ADMIN',
+      'NIA NIGHT',
+      'UMA UNASSIGNED',
+    ])
+  })
+
+  it('applies the profile filter to groups, removing empty ones and keeping ADMIN_ONLY in NO POSITION', async () => {
+    installFetchMock()
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('BEN BROWN')
+
+    fireEvent.click(screen.getByRole('button', { name: 'ADMIN ACCESS' }))
+    expect(renderedNames()).toEqual(['NIA NIGHT'])
+    expect(screen.queryByLabelText('DRAG TO REORDER GROUP DUTY MANAGER')).toBeNull()
+    expect(screen.queryByLabelText('DRAG TO REORDER GROUP BARISTA')).toBeNull()
+    expect(screen.getByText('NO POSITION').parentElement!.textContent).toMatch(/NO POSITION1$/)
+
+    fireEvent.click(screen.getByRole('button', { name: 'OPERATIONAL' }))
+    expect(renderedNames()).toEqual([
+      'BEN BROWN',
+      'ANN ADAMS',
+      'CAL CLARK',
+      'ADA ADMIN',
+      'UMA UNASSIGNED',
+    ])
+    expect(screen.getByLabelText('DRAG TO REORDER GROUP DUTY MANAGER')).toBeTruthy()
+    expect(screen.getByLabelText('DRAG TO REORDER GROUP BARISTA')).toBeTruthy()
+    expect(screen.getByText('NO POSITION').parentElement!.textContent).toMatch(/NO POSITION2$/)
+
+    fireEvent.click(screen.getByRole('button', { name: 'ALL' }))
+    expect(screen.getByText('NO POSITION').parentElement!.textContent).toMatch(/NO POSITION3$/)
+  })
+
+  it('drags a position header to persist the full position order', async () => {
+    const { calls } = installFetchMock()
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('BEN BROWN')
+
+    mockGroupRects(['DUTY MANAGER', 'BARISTA'])
+    dragGroup('BARISTA', 60, 20)
+
+    await waitFor(() => {
+      const call = calls.find((c) => c.url === '/api/admin/positions/reorder')
+      expect(call).toBeTruthy()
+      expect(call!.method).toBe('POST')
+      expect(call!.body).toEqual({ venueId: 'v1', order: ['p-bar', 'p-duty'] })
+    })
+    await waitFor(() => {
+      // BEN holds both roles, so he moves into BARISTA now it ranks higher.
+      expect(renderedNames()).toEqual([
+        'ANN ADAMS',
+        'BEN BROWN',
+        'CAL CLARK',
+        'ADA ADMIN',
+        'NIA NIGHT',
+        'UMA UNASSIGNED',
+      ])
+    })
+  })
+
+  it('reverts the group order and shows the error when positions/reorder fails', async () => {
+    installFetchMock({
+      positionsReorder: () => Promise.resolve({ ok: false, json: async () => ({ error: 'NOPE' }) } as Response),
+    })
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('BEN BROWN')
+
+    mockGroupRects(['DUTY MANAGER', 'BARISTA'])
+    dragGroup('BARISTA', 60, 20)
+
+    await waitFor(() => expect(screen.getByText('NOPE')).toBeTruthy())
+    expect(renderedNames()).toEqual([
+      'BEN BROWN',
+      'ANN ADAMS',
+      'CAL CLARK',
+      'ADA ADMIN',
+      'NIA NIGHT',
+      'UMA UNASSIGNED',
+    ])
+  })
+
+  it('row drag in grouped mode reorders within the same group only and persists Staff.sortOrder', async () => {
+    const { calls } = installFetchMock()
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('BEN BROWN')
+
+    mockRowRects(['BEN BROWN', 'ANN ADAMS', 'CAL CLARK', 'ADA ADMIN', 'NIA NIGHT', 'UMA UNASSIGNED'])
+    dragRow('CAL CLARK', 100, 60)
+
+    await waitFor(() => {
+      const call = calls.find((c) => c.url === '/api/admin/staff/reorder')
+      expect(call).toBeTruthy()
+      expect(call!.method).toBe('POST')
+      expect(call!.body).toEqual({
+        venueId: 'v1',
+        order: ['s-cal', 's-ben', 's-ann', 's-ada', 's-nia', 's-un'],
+      })
+    })
+    await waitFor(() => {
+      expect(renderedNames()).toEqual([
+        'BEN BROWN',
+        'CAL CLARK',
+        'ANN ADAMS',
+        'ADA ADMIN',
+        'NIA NIGHT',
+        'UMA UNASSIGNED',
+      ])
+    })
+  })
+
+  it('row drag crossing position groups is a no-op', async () => {
+    const { calls } = installFetchMock()
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('BEN BROWN')
+
+    mockRowRects(['BEN BROWN', 'ANN ADAMS', 'CAL CLARK', 'ADA ADMIN', 'NIA NIGHT', 'UMA UNASSIGNED'])
+    dragRow('CAL CLARK', 100, 20)
+
+    expect(calls.some((c) => c.url === '/api/admin/staff/reorder')).toBe(false)
+    expect(renderedNames()).toEqual([
+      'BEN BROWN',
+      'ANN ADAMS',
+      'CAL CLARK',
+      'ADA ADMIN',
+      'NIA NIGHT',
+      'UMA UNASSIGNED',
+    ])
+  })
+
+  it('disables group dragging under ALL VENUES', async () => {
+    installFetchMock()
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" defaultVenueId="" />)
+    await screen.findByText('BEN BROWN')
+
+    expect(screen.queryByLabelText(/^DRAG TO REORDER GROUP/)).toBeNull()
+    expect(screen.getByText('NO POSITION')).toBeTruthy()
+    expect(renderedNames()).toEqual([
+      'BEN BROWN',
+      'ANN ADAMS',
+      'CAL CLARK',
+      'ADA ADMIN',
+      'NIA NIGHT',
+      'UMA UNASSIGNED',
+    ])
+  })
+})

@@ -5,10 +5,10 @@ import { prisma } from '@hospo-ops/db'
 import { canAccess } from '@/lib/permissions'
 import { getManagerVenueId } from '@/lib/venue-scope'
 
-// Reorder the position groups shown in the staff grids (Availability, Roster,
-// Clocks, Payroll). The order lives on `Position.sortOrder`, so it sticks
-// everywhere positions are listed. Any manager who owns one of those views may
-// drag the groups.
+// Reorder the position groups shown in the staff grids (Staff, Availability,
+// Roster, Clocks, Payroll). The order lives on `Position.sortOrder`, so it
+// sticks everywhere positions are listed. Any manager who owns one of those
+// views may drag the groups.
 const REORDER_GRANTS = [
   'training.playbook.edit',
   'team.roster.edit',
@@ -16,6 +16,7 @@ const REORDER_GRANTS = [
   'team.clocks.approve',
   'team.clocks.manual',
   'team.payroll.close',
+  'team.staff.edit',
 ]
 
 export async function POST(req: NextRequest) {
