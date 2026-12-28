@@ -1,27 +1,56 @@
-// Dashboard PENDING SALES block (#558). Pure and Prisma-free (client-safe).
+// Dashboard PENDING SALES block (#558, day-scoped #628). Pure and Prisma-free
+// (client-safe).
 //
 // Open-table sales come from SwiftDOSnet's live
 // `GET /api/table-tracking/kitchen-dockets` feed (all currently open sales; no
 // date window, so carry-over tables opened earlier stay visible with their
-// `opened` wall-clock stamp). The value is the open-sale header `saleTotal`
-// (GST-inclusive, after posted discounts) — informational only, never added to
-// the finalised sales/budget figures. Pending sales are POS-location scoped
-// only (never master-group attributed).
+// `opened` wall-clock stamp). The value is today's items only: the sum of line
+// `value` (GST-inclusive) added since the venue's trading-day start
+// (`Venue.swiftPosTradingDayStart` shared config, default 06:00 in the venue
+// timezone), including mid-tab items on carry-over tabs, net of reversal lines
+// on the day they occurred. Header `saleTotal` is no longer used for pending
+// value. Informational only — never added to the finalised sales/budget
+// figures. Pending sales are POS-location scoped only (never master-group
+// attributed).
 //
 // `Venue.swiftPosExcludedTableNumbers` is a consumer-scoped, venue-wide list of
 // SwiftPOS table numbers (matched by `tableNumber`). Excluded tables stay in
 // the breakdown with an `excluded` flag + subtotal and are left out of the
 // headline `total` / `tableCount`.
 
-import type { DocketFreshness, KitchenDocket } from './swiftpos-dockets'
+import {
+  wallClockMs,
+  type DocketFreshness,
+  type DocketLine,
+  type KitchenDocket,
+} from './swiftpos-dockets'
+import {
+  isValidSwiftPosTime,
+  isTradingDayKey,
+  resolveSwiftPosTradingDayStart,
+  tradingDayKey,
+} from './swiftpos-trading-day'
 
 export const PENDING_SALES_CAPTION =
-  'OPEN TABLES — UNFINALISED · NOT INCLUDED IN SALES ABOVE · MAY STILL RECEIVE DISCOUNTS'
+  "TODAY'S ITEMS ON OPEN TABLES — UNFINALISED · NOT INCLUDED IN SALES ABOVE · MAY STILL RECEIVE DISCOUNTS"
 export const PENDING_SALES_LOCATION_CAPTION =
   'POS-LOCATION ONLY — NOT MASTER-GROUP ATTRIBUTED'
-export const PENDING_SALES_MISSING_TOTAL_ERROR =
-  'OPEN-SALE TOTALS (SALE TOTAL) WERE MISSING FROM THE SWIFTDOSNET RESPONSE'
 export const PENDING_SALES_UNAVAILABLE_ERROR = 'TABLE TRACKING UNAVAILABLE'
+
+export interface PendingSalesTradingDay {
+  /** Venue-local trading-day date key (`YYYY-MM-DD`). */
+  date: string
+  /** Trading-day start wall-clock (`HH:mm`). */
+  start: string
+}
+
+/** Day caption for the pending block, e.g. `TODAY'S ITEMS SINCE 06:00 · TRADING DAY 2026-12-15`. */
+export function pendingSalesTradingDayCaption(
+  tradingDay?: PendingSalesTradingDay | null,
+): string | null {
+  if (!tradingDay || !tradingDay.date || !tradingDay.start) return null
+  return `TODAY'S ITEMS SINCE ${tradingDay.start} · TRADING DAY ${tradingDay.date}`
+}
 
 /** Conservative freshness marker used when no health snapshot is available. */
 export const PENDING_SALES_FALLBACK_FRESHNESS: DocketFreshness = {
@@ -45,8 +74,8 @@ export interface PendingSalesTable {
   opened: string
   covers: number
   clerk: string
-  /** Open-sale header total (GST-inclusive, after posted discounts). */
-  saleTotal: number
+  /** Sum of this open table's lines added on the current trading day (GST-inclusive). */
+  todayValue: number
   excluded: boolean
   /** Split tickets at the same table/location grouped into one row. */
   ticketCount: number
@@ -55,12 +84,14 @@ export interface PendingSalesTable {
 export interface PendingSalesSummary {
   available: boolean
   error?: string
+  /** Trading day the day-scoped pending figure covers (additive; absent on legacy payloads). */
+  tradingDay?: PendingSalesTradingDay
   total: number
   tableCount: number
   excludedTotal: number
   excludedTableCount: number
   excludedTableNumbers: string[]
-  /** Open tables skipped because a location scope is active and they carry no location. */
+  /** Open tables with today's items skipped because a location scope is active and they carry no location. */
   noLocationCount: number
   tables: PendingSalesTable[]
   /** ISO instant of the vendor read that produced this snapshot; null on failure. */
@@ -134,24 +165,45 @@ export interface AggregatePendingSalesOptions {
   excludedTableNumbers?: readonly string[] | null
   /** #552 effective location scope; pending sales are POS-location scoped only. */
   locationScope?: PendingSalesLocationScopeInput | null
+  /** Venue IANA timezone (default `Pacific/Auckland`). */
+  timezone?: string | null
+  /** Venue trading-day start `HH:mm` (default `06:00`). */
+  tradingDayStart?: string | null
+  /** Request clock (Date or ms; default `new Date()`). */
+  now?: Date | number | null
 }
 
-export type PendingSalesAggregateResult =
-  | {
-      available: true
-      total: number
-      tableCount: number
-      excludedTotal: number
-      excludedTableCount: number
-      excludedTableNumbers: string[]
-      noLocationCount: number
-      tables: PendingSalesTable[]
-    }
-  | {
-      available: false
-      error: string
-      excludedTableNumbers: string[]
-    }
+export interface PendingSalesAggregateResult {
+  available: true
+  tradingDay: PendingSalesTradingDay
+  total: number
+  tableCount: number
+  excludedTotal: number
+  excludedTableCount: number
+  excludedTableNumbers: string[]
+  noLocationCount: number
+  tables: PendingSalesTable[]
+}
+
+function clockDate(now: Date | number | null | undefined): Date {
+  if (now instanceof Date) {
+    return Number.isNaN(now.getTime()) ? new Date() : now
+  }
+  if (typeof now === 'number' && Number.isFinite(now)) return new Date(now)
+  return new Date()
+}
+
+/** Resolve the venue-local trading day + boundary that `now` belongs to. */
+export function resolvePendingSalesTradingDay(args: {
+  now?: Date | number | null
+  timezone?: string | null
+  tradingDayStart?: string | null
+}): PendingSalesTradingDay {
+  const timezone = args.timezone?.trim() || 'Pacific/Auckland'
+  const start = resolveSwiftPosTradingDayStart(args.tradingDayStart)
+  const date = tradingDayKey(clockDate(args.now), timezone, start)
+  return { date, start }
+}
 
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0
@@ -209,20 +261,60 @@ interface TableGroup {
   opened: string
   covers: number
   clerk: string
-  saleTotal: number
+  todayValue: number
+  hasTodayLine: boolean
   ticketCount: number
 }
 
+function finiteLineValue(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+function lineInWindow(line: DocketLine, boundaryMs: number): boolean {
+  const addedMs = wallClockMs(line?.addedAt)
+  return addedMs !== null && addedMs >= boundaryMs
+}
+
 /**
- * Aggregate open kitchen-docket headers into per-table pending sales rows.
+ * Value of one open docket's items added on the current trading day.
+ * Regular lines count their signed `value`; reversal/void lines subtract
+ * their magnitude (the vendor may sign the reversal value either way).
+ * Unparseable/missing `addedAt` stamps are skipped, never `new Date()`-ed.
+ */
+function todayLineValue(docket: KitchenDocket, boundaryMs: number): {
+  value: number
+  hasTodayLine: boolean
+} {
+  let value = 0
+  let hasTodayLine = false
+  const lines = Array.isArray(docket.lines) ? docket.lines : []
+  for (const line of lines) {
+    if (!lineInWindow(line, boundaryMs)) continue
+    hasTodayLine = true
+    value += finiteLineValue(line.value)
+  }
+  const reversals = Array.isArray(docket.reversalLines) ? docket.reversalLines : []
+  for (const line of reversals) {
+    if (!lineInWindow(line, boundaryMs)) continue
+    hasTodayLine = true
+    value -= Math.abs(finiteLineValue(line.value))
+  }
+  return { value, hasTodayLine }
+}
+
+/**
+ * Aggregate currently open kitchen dockets into per-table pending sales rows,
+ * scoped to the current trading day (items added since the venue's
+ * trading-day start).
  *
- * - Every currently open table returned by the feed is included, including
- *   carry-over tables opened before today's trading-day start (the `opened`
- *   wall clock is preserved).
+ * - Only lines whose `addedAt` wall-clock stamp is valid and `>=` the
+ *   trading-day boundary count; carry-over tables stay visible only when they
+ *   have at least one in-window line, and only their today's items count.
+ * - Reversal lines are netted on the day they occurred (`reversalLines`).
  * - Split tickets at the same table + POS location merge into one row
- *   (`ticketCount`); each ticket's `saleTotal` is counted once.
- * - Missing `saleTotal` (older vendor build) fails the block soft — never
- *   treats the missing amount as `$0`.
+ *   (`ticketCount`); each ticket's today's lines are summed once.
+ * - At a trading-day boundary every in-window line falls out and the total /
+ *   table count reset to `$0` / 0.
  * - `locationScope` filters by POS `locationNumber`; tables without a location
  *   stay visible when no scope is active and are counted in `noLocationCount`
  *   (not silently dropped) when a scope is active.
@@ -253,16 +345,13 @@ export function aggregatePendingSales(
   const scopeActive = source !== 'ALL' && scopedLocations.length > 0
   const scopedSet = new Set(scopedLocations)
 
-  for (const docket of dockets) {
-    const saleTotal = docket.saleTotal
-    if (typeof saleTotal !== 'number' || !Number.isFinite(saleTotal)) {
-      return {
-        available: false,
-        error: PENDING_SALES_MISSING_TOTAL_ERROR,
-        excludedTableNumbers,
-      }
-    }
-  }
+  const tradingDay = resolvePendingSalesTradingDay({
+    now: options.now,
+    timezone: options.timezone,
+    tradingDayStart: options.tradingDayStart,
+  })
+  const boundaryMs =
+    wallClockMs(`${tradingDay.date} ${tradingDay.start}:00`) ?? Number.POSITIVE_INFINITY
 
   const groups = new Map<string, TableGroup>()
   for (const docket of dockets) {
@@ -280,7 +369,7 @@ export function aggregatePendingSales(
         ? docket.transactionId
         : 0
     const opened = (docket.opened ?? '').trim()
-    const saleTotal = docket.saleTotal as number
+    const today = todayLineValue(docket, boundaryMs)
     const existing = groups.get(key)
     if (existing) {
       existing.opened = earlierStamp(existing.opened, opened)
@@ -288,7 +377,8 @@ export function aggregatePendingSales(
       existing.clerk = existing.clerk || (docket.clerk ?? '').trim()
       existing.tableName = existing.tableName || tableNameOf(docket)
       existing.locationName = existing.locationName || locationName
-      existing.saleTotal += saleTotal
+      existing.todayValue += today.value
+      existing.hasTodayLine = existing.hasTodayLine || today.hasTodayLine
       existing.ticketCount += 1
       continue
     }
@@ -302,7 +392,8 @@ export function aggregatePendingSales(
       opened,
       covers: Number.isFinite(docket.covers) ? docket.covers : 0,
       clerk: (docket.clerk ?? '').trim(),
-      saleTotal,
+      todayValue: today.value,
+      hasTodayLine: today.hasTodayLine,
       ticketCount: 1,
     })
   }
@@ -315,6 +406,8 @@ export function aggregatePendingSales(
   const tables: PendingSalesTable[] = []
 
   for (const group of groups.values()) {
+    // Carry-over/open tables with nothing added today are not pending today.
+    if (!group.hasTodayLine) continue
     if (scopeActive) {
       if (group.locationNumber === null) {
         noLocationCount += 1
@@ -323,12 +416,12 @@ export function aggregatePendingSales(
       if (!scopedSet.has(group.locationNumber)) continue
     }
     const excluded = group.tableNumber > 0 && excludedSet.has(String(group.tableNumber))
-    const saleTotal = round2(group.saleTotal)
+    const todayValue = round2(group.todayValue)
     if (excluded) {
-      excludedTotal += saleTotal
+      excludedTotal += todayValue
       excludedTableCount += 1
     } else {
-      total += saleTotal
+      total += todayValue
       tableCount += 1
     }
     tables.push({
@@ -342,7 +435,7 @@ export function aggregatePendingSales(
       opened: group.opened,
       covers: group.covers,
       clerk: group.clerk,
-      saleTotal,
+      todayValue,
       excluded,
       ticketCount: group.ticketCount,
     })
@@ -365,6 +458,7 @@ export function aggregatePendingSales(
 
   return {
     available: true,
+    tradingDay,
     total: round2(total),
     tableCount,
     excludedTotal: round2(excludedTotal),
@@ -380,11 +474,13 @@ export function pendingSalesUnavailable(args: {
   error?: string | null
   excludedTableNumbers?: readonly string[] | null
   freshness?: DocketFreshness | null
+  tradingDay?: PendingSalesTradingDay | null
 }): PendingSalesSummary {
   const error = (args.error ?? '').trim() || PENDING_SALES_UNAVAILABLE_ERROR
   return {
     available: false,
     error,
+    ...(args.tradingDay ? { tradingDay: args.tradingDay } : {}),
     total: 0,
     tableCount: 0,
     excludedTotal: 0,
@@ -439,6 +535,14 @@ function normaliseFreshness(raw: unknown): DocketFreshness {
   }
 }
 
+function normalisePendingTradingDay(raw: unknown): PendingSalesTradingDay | null {
+  if (!isRecord(raw)) return null
+  const date = textValue(raw.date)
+  const start = textValue(raw.start)
+  if (!isTradingDayKey(date) || !isValidSwiftPosTime(start)) return null
+  return { date, start }
+}
+
 function normalisePendingTable(raw: unknown): PendingSalesTable | null {
   if (!isRecord(raw)) return null
   const transactionId = finiteOrNull(raw.transactionId) ?? 0
@@ -449,7 +553,8 @@ function normalisePendingTable(raw: unknown): PendingSalesTable | null {
   const locationName = textValue(raw.locationName) || null
   const tableName = textValue(raw.tableName)
   const label = textValue(raw.label) || tableLabel(tableNumber, tableName)
-  const saleTotal = round2(finiteOrNull(raw.saleTotal) ?? 0)
+  // `todayValue` (#628); fall back to the legacy header `saleTotal` on older payloads.
+  const todayValue = round2(finiteOrNull(raw.todayValue) ?? finiteOrNull(raw.saleTotal) ?? 0)
   const ticketCount = Math.max(1, nonNegativeInt(raw.ticketCount) || 1)
   const tableKey =
     textValue(raw.tableKey) ||
@@ -465,7 +570,7 @@ function normalisePendingTable(raw: unknown): PendingSalesTable | null {
     opened: textValue(raw.opened),
     covers: finiteOrNull(raw.covers) ?? 0,
     clerk: textValue(raw.clerk),
-    saleTotal,
+    todayValue,
     excluded: raw.excluded === true,
     ticketCount,
   }
@@ -490,9 +595,11 @@ export function normalisePendingSales(raw: unknown): PendingSalesSummary | null 
   const excludedTableNumbers = normaliseSwiftPosExcludedTableNumbers(
     raw.excludedTableNumbers ?? [],
   )
+  const tradingDay = normalisePendingTradingDay(raw.tradingDay)
   return {
     available,
     ...(error ? { error } : {}),
+    ...(tradingDay ? { tradingDay } : {}),
     total: round2(finiteOrNull(raw.total) ?? 0),
     tableCount: nonNegativeInt(raw.tableCount),
     excludedTotal: round2(finiteOrNull(raw.excludedTotal) ?? 0),

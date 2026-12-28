@@ -76,9 +76,17 @@ describe('parseKitchenDockets', () => {
     expect(dockets[0]).toMatchObject({ transactionId: 9001, booking: 'SMITH', covers: 4, opened: '2026-10-27 18:03:12' })
     expect(dockets[0].lines[0]).toMatchObject({ description: 'Steak', quantity: 2, seat: 2, printGroup: 'GRILL' })
     expect(dockets[0].lines[1]).toMatchObject({ instruction: true, description: 'No sauce' })
-    // The reversal is never an ordered item — it is counted for diagnostics.
+    // The reversal is never an ordered item — it is counted for diagnostics
+    // and retained additively for day-scoped pending sales (#628).
     expect(dockets[0].lines).toHaveLength(2)
     expect(dockets[0].hiddenReversals).toBe(1)
+    expect(dockets[0].reversalLines).toHaveLength(1)
+    expect(dockets[0].reversalLines?.[0]).toMatchObject({
+      addedAt: '2026-10-27 18:05:00',
+      quantity: -1,
+      value: -30,
+      description: 'Steak',
+    })
   })
 
   it('keeps open-sale saleTotal and location fields, distinguishing 0 from missing (#558)', () => {
@@ -140,6 +148,8 @@ describe('parseKitchenDockets', () => {
     expect(dockets[0].transactionId).toBe(11)
     expect(dockets[0].lines).toHaveLength(1)
     expect(dockets[0].hiddenReversals).toBe(1)
+    expect(dockets[0].reversalLines).toHaveLength(1)
+    expect(dockets[0].reversalLines?.[0]).toMatchObject({ quantity: -1, value: 5 })
     expect(dockets[0].lines.every((line) => line.quantity >= 0)).toBe(true)
   })
 
@@ -162,6 +172,7 @@ describe('parseKitchenDockets', () => {
     ])
     expect(dockets.map((d) => d.transactionId)).toEqual([1, 2])
     expect(dockets[0].lines).toEqual([])
+    expect(dockets[0].reversalLines).toBeUndefined()
     expect(dockets[1].lines).toHaveLength(1)
   })
 

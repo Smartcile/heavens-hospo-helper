@@ -41,6 +41,7 @@ import {
 import {
   PENDING_SALES_CAPTION,
   PENDING_SALES_LOCATION_CAPTION,
+  pendingSalesTradingDayCaption,
   type PendingSalesSummary,
   type PendingSalesTable,
 } from '@/lib/swiftpos-pending-sales'
@@ -179,16 +180,17 @@ function PendingSalesRow({ table }: { table: PendingSalesTable }) {
         )}
       </span>
       <span className="text-grey-light uppercase shrink-0 text-right">
-        {pendingLocationLabel(table)} · OPENED {formatPendingOpened(table.opened)} ·{' '}
-        <span className="text-white">{money(table.saleTotal)}</span>
+        {pendingLocationLabel(table)} · OPENED {formatPendingOpened(table.opened)} · TODAY{' '}
+        <span className="text-white">{money(table.todayValue)}</span>
       </span>
     </div>
   )
 }
 
 /**
- * Separate PENDING SALES block (#558) shown on SALES TODAY — BY LOCATION only.
- * Informational open-table value; never added to the finalised totals/budget.
+ * Separate PENDING SALES block (#558, day-scoped #628) shown on SALES TODAY —
+ * BY LOCATION only. Today's items on open tables since the venue trading-day
+ * start; informational, never added to the finalised totals/budget.
  */
 function PendingSalesBlock({
   pending,
@@ -203,6 +205,7 @@ function PendingSalesBlock({
   const included = tables.filter((table) => !table.excluded)
   const excluded = tables.filter((table) => table.excluded)
   const freshnessWarning = pending.freshness.level !== 'LIVE'
+  const dayCaption = pendingSalesTradingDayCaption(pending.tradingDay)
   const fetchedAt = pending.fetchedAt
     ? formatVenueClock(pending.fetchedAt, timezone)
     : null
@@ -223,7 +226,8 @@ function PendingSalesBlock({
           <div className="flex flex-wrap items-baseline gap-2">
             <span className="font-mono text-sm text-white font-bold">{money(pending.total)}</span>
             <span className="font-mono text-2xs uppercase text-grey-light">
-              {count(pending.tableCount)} OPEN {pending.tableCount === 1 ? 'TABLE' : 'TABLES'}
+              {count(pending.tableCount)}{' '}
+              {pending.tableCount === 1 ? 'TABLE' : 'TABLES'} WITH TODAY&apos;S ITEMS
             </span>
             {fetchedAt && (
               <span className="font-mono text-2xs uppercase text-grey-light">
@@ -231,6 +235,11 @@ function PendingSalesBlock({
               </span>
             )}
           </div>
+          {dayCaption && (
+            <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+              {dayCaption}
+            </p>
+          )}
           <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
             {PENDING_SALES_CAPTION}
           </p>
@@ -256,14 +265,18 @@ function PendingSalesBlock({
 
       {pending.available && pending.noLocationCount > 0 && (
         <p className="font-mono text-2xs uppercase text-warning">
-          {pending.noLocationCount} OPEN{' '}
-          {pending.noLocationCount === 1 ? 'TABLE HAS' : 'TABLES HAVE'} NO POS LOCATION — NOT
-          INCLUDED IN THIS LOCATION-SCOPED TOTAL.
+          {pending.noLocationCount}{' '}
+          {pending.noLocationCount === 1
+            ? "TABLE WITH TODAY'S ITEMS HAS"
+            : "TABLES WITH TODAY'S ITEMS HAVE"}{' '}
+          NO POS LOCATION — NOT INCLUDED IN THIS LOCATION-SCOPED TOTAL.
         </p>
       )}
 
       {pending.available && tables.length === 0 && (
-        <p className="font-mono text-2xs uppercase text-grey-light">NO OPEN TABLES.</p>
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          NO OPEN TABLES WITH TODAY&apos;S ITEMS.
+        </p>
       )}
 
       {tables.length > 0 && (
@@ -275,8 +288,8 @@ function PendingSalesBlock({
             className="border border-grey-mid px-2 py-1 font-mono text-2xs uppercase text-white hover:border-white"
           >
             {open
-              ? 'HIDE OPEN TABLES'
-              : `VIEW ${tables.length} OPEN ${tables.length === 1 ? 'TABLE' : 'TABLES'}`}
+              ? "HIDE TABLES WITH TODAY'S ITEMS"
+              : `VIEW ${tables.length} ${tables.length === 1 ? 'TABLE' : 'TABLES'} WITH TODAY'S ITEMS`}
           </button>
           {open && (
             <div className="space-y-2">

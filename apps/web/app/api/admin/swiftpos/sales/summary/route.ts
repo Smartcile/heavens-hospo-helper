@@ -273,11 +273,13 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
   const masterGroupMap = venueMasterGroupLocationMap(venue)
   const attribution = serialiseMasterGroupAttribution(masterGroupMap)
   const attributeParam = attribution.param
-  // Dashboard PENDING SALES block (#558): open-sale headers from the live
-  // kitchen-dockets feed, POS-location scoped only (no master-group
-  // attribution) and fail-soft — never flips the finalised widget states.
-  // Location scope and the venue's excluded table numbers are applied after
-  // its vendor cache so saving either takes effect on the next request.
+  // Dashboard PENDING SALES block (#558, day-scoped #628): today's items
+  // added on still-open tabs from the live kitchen-dockets feed, POS-location
+  // scoped only (no master-group attribution) and fail-soft — never flips the
+  // finalised widget states. The trading-day window (venue timezone + resolved
+  // shared-source trading-day start + request clock), location scope and the
+  // venue's excluded table numbers are applied after its vendor cache so the
+  // 06:00 reset and saved settings take effect on the next request.
   const excludedTableNumbers = venueSwiftPosExcludedTableNumbers(venue)
   const pendingSalesLoad = loadPendingSales({
     connection: linked,
@@ -285,11 +287,15 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
     fingerprint,
     locationScope: locationScopeInfo,
     excludedTableNumbers,
+    timezone,
+    tradingDayStart,
+    now: () => now.getTime(),
     force,
   }).catch((error: unknown) =>
     pendingSalesUnavailable({
       error: error instanceof Error ? error.message : String(error),
       excludedTableNumbers,
+      tradingDay: { date, start: tradingDayStart },
     }),
   )
 
