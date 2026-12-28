@@ -14,9 +14,16 @@ import {
   findMagneticSnap,
   edgeOverlapRatio,
   placementsOverlap,
+  snapThresholdForView,
+  SNAP_RANGE_MIN_CM,
+  SNAP_RANGE_MAX_CM,
   shouldJoin,
   pickJoinTarget,
-  JOIN_OVERLAP_RATIO,
+  excludeOwnCandidates,
+  clampDragDelta,
+  selectionCentroid,
+  rotatePlacementAbout,
+  rotatePlacements,
   IDLE_GESTURE,
   beginGesture,
   moveGesture,
@@ -108,6 +115,21 @@ describe('zoom', () => {
   })
 })
 
+describe('zoom-aware snap range', () => {
+  it('covers the same screen distance in more world cm when zoomed out', () => {
+    const near = snapThresholdForView({ baseScale: 0.5, ox: 0, oy: 0, zoom: 2, panX: 0, panY: 0 })
+    const far = snapThresholdForView({ baseScale: 0.5, ox: 0, oy: 0, zoom: 0.5, panX: 0, panY: 0 })
+    expect(far).toBeGreaterThan(near)
+  })
+
+  it('clamps to sensible world-space bounds at extreme zooms', () => {
+    const tiny = snapThresholdForView({ baseScale: 0.1, ox: 0, oy: 0, zoom: 0.2, panX: 0, panY: 0 })
+    const huge = snapThresholdForView({ baseScale: 1, ox: 0, oy: 0, zoom: 5, panX: 0, panY: 0 })
+    expect(tiny).toBe(SNAP_RANGE_MAX_CM)
+    expect(huge).toBe(SNAP_RANGE_MIN_CM)
+  })
+})
+
 describe('grid snapping', () => {
   it('rounds to the nearest line', () => {
     expect(gridSnap(12, 10)).toBe(10)
@@ -184,30 +206,28 @@ describe('findMagneticSnap', () => {
   })
 })
 
-describe('explicit join', () => {
+describe('explicit join (snap-only, join on demand)', () => {
   it('a flush side-by-side pair overlaps fully', () => {
     expect(edgeOverlapRatio({ ...table, x: 80 }, table)).toBeCloseTo(1, 6)
   })
 
-  it('a small accidental nudge is well below the join threshold', () => {
-    // 30 of the 80cm edge overlaps -> 0.375
-    const nudged = { ...table, x: 80, y: 50 }
-    expect(edgeOverlapRatio(nudged, table)).toBeCloseTo(0.375, 6)
-    expect(edgeOverlapRatio(nudged, table)).toBeLessThan(JOIN_OVERLAP_RATIO)
-    expect(shouldJoin(nudged, table)).toBe(false)
-  })
-
-  it('a deliberate long overlap joins', () => {
-    expect(shouldJoin({ ...table, x: 80, y: 10 }, table)).toBe(true)
-  })
-
-  it('joins an exactly flush release with a zero-distance gap', () => {
-    // Regression: the magnetic candidate used to skip perp <= 0, so a table
-    // released exactly flush never produced a join.
+  it('a flush drop never auto-joins without Shift', () => {
     const flush = { ...table, x: 80, y: 0 }
     expect(findMagneticSnap(flush, [table], 15)).not.toBeNull()
     expect(edgeOverlapRatio(flush, table)).toBeCloseTo(1, 6)
-    expect(shouldJoin(flush, table)).toBe(true)
+    expect(shouldJoin(flush, table)).toBe(false)
+  })
+
+  it('a long flush overlap still does not join without Shift', () => {
+    expect(shouldJoin({ ...table, x: 80, y: 10 }, table)).toBe(false)
+  })
+
+  it('joins an exactly flush release with Shift held', () => {
+    // Regression: the magnetic candidate used to skip perp <= 0, so a table
+    // released exactly flush never produced a join candidate.
+    const flush = { ...table, x: 80, y: 0 }
+    expect(findMagneticSnap(flush, [table], 15)).not.toBeNull()
+    expect(shouldJoin(flush, table, { shiftHeld: true })).toBe(true)
   })
 
   it('Shift joins a partial flush fit outright', () => {
@@ -223,7 +243,7 @@ describe('explicit join', () => {
   })
 
   it('separated tables never join', () => {
-    expect(shouldJoin({ ...table, x: 200 }, table)).toBe(false)
+    expect(shouldJoin({ ...table, x: 200 }, table, { shiftHeld: true })).toBe(false)
   })
 
   // Regression (second review): the join loop grouped overlapping tables
@@ -239,10 +259,11 @@ describe('explicit join', () => {
     expect(shouldJoin({ ...table, x: 10 }, table, { shiftHeld: true })).toBe(false)
   })
 
-  it('keeps a deliberate along-edge overlap joinable', () => {
+  it('Shift joins an along-edge overlap', () => {
     const partial = { ...table, x: 80, y: 10 }
     expect(edgeOverlapRatio(partial, table)).toBeCloseTo(0.875, 6)
-    expect(shouldJoin(partial, table)).toBe(true)
+    expect(shouldJoin(partial, table)).toBe(false)
+    expect(shouldJoin(partial, table, { shiftHeld: true })).toBe(true)
   })
 })
 
@@ -262,15 +283,11 @@ describe('pickJoinTarget', () => {
   const flush = (): Placement => ({ ...table, x: 80 })
   const candidates: JoinCandidate[] = [{ id: 'a', groupId: null, placement: table }]
 
-  it('joins a flush side-by-side drop when snapping is on', () => {
-    expect(pickJoinTarget(flush(), candidates, { allowSnap: true, shiftHeld: false })).toBe('a')
+  it('never joins a flush side-by-side drop without Shift', () => {
+    expect(pickJoinTarget(flush(), candidates, { allowSnap: true, shiftHeld: false })).toBeNull()
   })
 
-  it('never joins with snapping off (Alt or GRID off)', () => {
-    expect(pickJoinTarget(flush(), candidates, { allowSnap: false, shiftHeld: false })).toBeNull()
-  })
-
-  it('Shift is an explicit join, even with snapping off', () => {
+  it('Shift is an explicit join even with snapping off', () => {
     expect(pickJoinTarget(flush(), candidates, { allowSnap: false, shiftHeld: true })).toBe('a')
   })
 
@@ -285,15 +302,62 @@ describe('pickJoinTarget', () => {
       { id: 'far', groupId: null, placement: { ...table, x: 400 } },
       { id: 'flush', groupId: null, placement: table },
     ]
-    expect(pickJoinTarget(flush(), two, { allowSnap: true, shiftHeld: false, onlyIndex: 1 })).toBe('flush')
-    expect(pickJoinTarget(flush(), two, { allowSnap: true, shiftHeld: false, onlyIndex: 0 })).toBeNull()
+    expect(pickJoinTarget(flush(), two, { allowSnap: true, shiftHeld: true, onlyIndex: 1 })).toBe('flush')
+    expect(pickJoinTarget(flush(), two, { allowSnap: true, shiftHeld: true, onlyIndex: 0 })).toBeNull()
   })
 
   it('skips a table already in the dragged item’s group', () => {
     const grouped: JoinCandidate[] = [{ id: 'a', groupId: 'g1', placement: table }]
     expect(pickJoinTarget(flush(), grouped, {
-      allowSnap: true, shiftHeld: false, currentGroupId: 'g1',
+      allowSnap: true, shiftHeld: true, currentGroupId: 'g1',
     })).toBeNull()
+  })
+})
+
+describe('multi-select / group drag helpers', () => {
+  const a: Placement = { x: 0, y: 0, width: 80, depth: 80, rotation: 0 }
+  const b: Placement = { x: 80, y: 0, width: 80, depth: 80, rotation: 0 }
+
+  it('excludes moving items and their own groupmates from snap candidates', () => {
+    const candidates = [
+      { id: 'a', groupId: 'g1' },
+      { id: 'b', groupId: 'g1' },
+      { id: 'c', groupId: 'g2' },
+      { id: 'd', groupId: null },
+    ]
+    const left = excludeOwnCandidates(candidates, ['a'], ['g1'])
+    expect(left.map((c) => c.id)).toEqual(['c', 'd'])
+  })
+
+  it('clamps a group drag as one block inside the room', () => {
+    // Moving both tables 50cm left would push the left edge negative; the whole
+    // block stops at 0 instead of clamping just one member.
+    const delta = clampDragDelta([a, b], -50, 0, 400, 400)
+    expect(delta).toEqual({ x: 0, y: 0 })
+    const moved = clampDragDelta([a, b], 500, 500, 400, 400)
+    expect(moved).toEqual({ x: 240, y: 320 })
+  })
+
+  it('computes the selection centroid', () => {
+    expect(selectionCentroid([a, b])).toEqual({ x: 80, y: 40 })
+  })
+
+  it('rotates a group as one unit around its centroid', () => {
+    const rotated = rotatePlacements([a, b], 90)
+    // Centroid (80, 40): a's centre (40,40) swings to (80,0) → x=40, y=-40;
+    // b's centre (120,40) swings to (80,80) → x=40, y=40.
+    expect(rotated[0].x).toBeCloseTo(40, 6)
+    expect(rotated[0].y).toBeCloseTo(-40, 6)
+    expect(rotated[1].x).toBeCloseTo(40, 6)
+    expect(rotated[1].y).toBeCloseTo(40, 6)
+    expect(rotated[0].rotation).toBe(90)
+    expect(rotated[1].rotation).toBe(90)
+  })
+
+  it('preserves extra fields and normalises rotation', () => {
+    const rotated = rotatePlacementAbout({ ...a, id: 'x' }, { x: 40, y: 40 }, -90)
+    expect(rotated.id).toBe('x')
+    expect(rotated.rotation).toBe(270)
   })
 })
 

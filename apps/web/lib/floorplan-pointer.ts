@@ -171,6 +171,28 @@ export interface Placement {
   rotation: number
 }
 
+/**
+ * How wide the magnetic snap range is on screen, in CSS pixels.
+ *
+ * A fixed world-space threshold shrinks to a couple of invisible pixels when
+ * the room is zoomed out. Converting a screen-pixel range through the current
+ * view keeps the snap target reachable at any zoom, with world-space clamps so
+ * zooming right out cannot make unrelated tables snap from across the room.
+ */
+export const SNAP_RANGE_PX = 22
+export const SNAP_RANGE_MIN_CM = 15
+export const SNAP_RANGE_MAX_CM = 90
+
+export function snapThresholdForView(
+  vs: ViewTransform,
+  px: number = SNAP_RANGE_PX,
+  minCm: number = SNAP_RANGE_MIN_CM,
+  maxCm: number = SNAP_RANGE_MAX_CM,
+): number {
+  const scale = vs.baseScale * vs.zoom || 1
+  return Math.max(minCm, Math.min(maxCm, px / scale))
+}
+
 export interface MagneticSnap {
   x: number
   y: number
@@ -197,8 +219,6 @@ const DEG = Math.PI / 180
 const PARALLEL_DOT = 0.996
 /** Two edges are "the same edge" when their lines are within this many cm. */
 const COINCIDENT_CM = 1
-/** Overlap (as a fraction of the shorter edge) needed to join automatically. */
-export const JOIN_OVERLAP_RATIO = 0.6
 
 function cornersOf(p: Placement): [number, number][] {
   const hw = p.width / 2
@@ -372,26 +392,23 @@ export function edgeOverlapRatio(a: Placement, b: Placement, coincidence = COINC
 export interface JoinOptions {
   /** Shift held — an explicit "join these" gesture. */
   shiftHeld?: boolean
-  /** Minimum overlap of the shorter edge for an automatic join. */
-  minRatio?: number
   coincidence?: number
 }
 
 /**
  * Join is explicit, never a side effect of a small move.
  *
- * A deliberate long overlap (≥ 60% of the shorter edge by default) joins, and
- * holding Shift joins a flush fit outright. A table nudged into — or on top of
- * — another stays ungrouped: overlapping placements are never joined.
+ * Snap-only / join-on-demand (owner decision 2026-12-28): dragging flush never
+ * joins on its own. Holding Shift on drop is the in-canvas join gesture; the
+ * toolbar GROUP button is the other. A table nudged into — or on top of —
+ * another stays ungrouped: overlapping placements are never joined.
  */
 export function shouldJoin(dragged: Placement, target: Placement, opts: JoinOptions = {}): boolean {
+  if (!opts.shiftHeld) return false
   // Belt and braces alongside the face-the-edge rule: a placement that shares
   // space with the target is not flush, however its edges happen to line up.
   if (placementsOverlap(dragged, target)) return false
-  const ratio = edgeOverlapRatio(dragged, target, opts.coincidence)
-  if (ratio <= 0) return false
-  if (opts.shiftHeld) return true
-  return ratio >= (opts.minRatio ?? JOIN_OVERLAP_RATIO)
+  return edgeOverlapRatio(dragged, target, opts.coincidence) > 0
 }
 
 /** A same-furniture neighbour a drop could join. */
@@ -403,10 +420,7 @@ export interface JoinCandidate {
 }
 
 export interface JoinGate {
-  /**
-   * Snapping is active — GRID on and Alt not held. Alt (or GRID off) must
-   * suppress joining as well as snapping.
-   */
+  /** Kept for callers that gate snapping; Shift is what controls joining now. */
   allowSnap: boolean
   /** Shift held — an explicit "join these" gesture. */
   shiftHeld: boolean
@@ -422,23 +436,144 @@ export interface JoinGate {
  * Decide which candidate (if any) a dropped placement joins.
  *
  * Pure and explicit so the canvas cannot accidentally group tables on a small
- * move: no snapping and no Shift means no join, overlapping placements never
- * join, and only the snap's accepted candidate is checked when there is one.
+ * move: only Shift on drop joins (or the toolbar GROUP button), overlapping
+ * placements never join, own-group members are skipped and only the snap's
+ * accepted candidate is checked when there is one.
  */
 export function pickJoinTarget(
   dragged: Placement,
   candidates: JoinCandidate[],
   gate: JoinGate,
 ): string | null {
-  if (!gate.allowSnap && !gate.shiftHeld) return null
+  if (!gate.shiftHeld) return null
   const only = gate.onlyIndex ?? null
   for (let i = 0; i < candidates.length; i++) {
     if (only !== null && i !== only) continue
     const candidate = candidates[i]
     if (gate.currentGroupId && candidate.groupId === gate.currentGroupId) continue
-    if (shouldJoin(dragged, candidate.placement, { shiftHeld: gate.shiftHeld })) return candidate.id
+    if (shouldJoin(dragged, candidate.placement, { shiftHeld: true })) return candidate.id
   }
   return null
+}
+
+// ── Multi-select / group drag + rotation ─────────────────────────────────────
+
+/**
+ * Remove the moving selection and its own groupmates from the snap/join
+ * candidate list. Snapping a dragged table to a sibling that is moving with it
+ * made the whole selection stick against its own old positions.
+ */
+export function excludeOwnCandidates<T extends { id: string; groupId?: string | null }>(
+  candidates: T[],
+  movingIds: Iterable<string>,
+  ownGroupIds: Iterable<string | null | undefined> = [],
+): T[] {
+  const moving = new Set(movingIds)
+  const groups = new Set<string>()
+  for (const g of ownGroupIds) if (g) groups.add(g)
+  return candidates.filter(
+    (c) => !moving.has(c.id) && !(c.groupId != null && groups.has(c.groupId)),
+  )
+}
+
+function placementBounds(p: Placement): { minX: number; minY: number; maxX: number; maxY: number } {
+  const corners = cornersOf(p)
+  const xs = corners.map((c) => c[0])
+  const ys = corners.map((c) => c[1])
+  return { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) }
+}
+
+/**
+ * Clamp a drag delta so every moving placement stays inside the room.
+ *
+ * Used for multi-selection / grouped drags where clamping each table on its own
+ * would deform the arrangement.
+ */
+export function clampDragDelta(
+  placements: Placement[],
+  dx: number,
+  dy: number,
+  roomWidth: number,
+  roomDepth: number,
+): Point {
+  if (placements.length === 0) return { x: dx, y: dy }
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const p of placements) {
+    const b = placementBounds(p)
+    minX = Math.min(minX, b.minX)
+    minY = Math.min(minY, b.minY)
+    maxX = Math.max(maxX, b.maxX)
+    maxY = Math.max(maxY, b.maxY)
+  }
+  const loX = -minX || 0
+  const hiX = roomWidth - maxX
+  const loY = -minY || 0
+  const hiY = roomDepth - maxY
+  return {
+    x: (hiX < loX ? loX : Math.max(loX, Math.min(dx, hiX))) || 0,
+    y: (hiY < loY ? loY : Math.max(loY, Math.min(dy, hiY))) || 0,
+  }
+}
+
+/** Normalise any angle in degrees into [0, 360). */
+export function normaliseRotation(deg: number): number {
+  return ((deg % 360) + 360) % 360
+}
+
+export function placementCentre(p: Placement): Point {
+  return { x: p.x + p.width / 2, y: p.y + p.depth / 2 }
+}
+
+/** The average centre of a selection — the pivot a group rotates around. */
+export function selectionCentroid(placements: Placement[]): Point | null {
+  if (placements.length === 0) return null
+  let x = 0
+  let y = 0
+  for (const p of placements) {
+    const c = placementCentre(p)
+    x += c.x
+    y += c.y
+  }
+  return { x: x / placements.length, y: y / placements.length }
+}
+
+/**
+ * Rotate one placement around an arbitrary pivot. Tables spin around their own
+ * bounding-box centre (matching `toWorld` in `lib/furniture.ts`), so the centre
+ * orbits the pivot while the instance gains the same delta rotation.
+ */
+export function rotatePlacementAbout<T extends Placement>(
+  placement: T,
+  pivot: Point,
+  deltaDeg: number,
+): T {
+  const c = placementCentre(placement)
+  const rad = deltaDeg * DEG
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  const dx = c.x - pivot.x
+  const dy = c.y - pivot.y
+  const nx = pivot.x + dx * cos - dy * sin
+  const ny = pivot.y + dx * sin + dy * cos
+  return {
+    ...placement,
+    x: nx - placement.width / 2,
+    y: ny - placement.depth / 2,
+    rotation: normaliseRotation(placement.rotation + deltaDeg),
+  }
+}
+
+/** Rotate a whole selection / group as one unit around its centroid. */
+export function rotatePlacements<T extends Placement>(
+  placements: T[],
+  deltaDeg: number,
+  pivot: Point | null = selectionCentroid(placements),
+): T[] {
+  if (!pivot || placements.length === 0) return placements
+  return placements.map((p) => rotatePlacementAbout(p, pivot, deltaDeg))
 }
 
 // ── Gesture state machine ───────────────────────────────────────────────────
