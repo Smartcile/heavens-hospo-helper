@@ -12,17 +12,17 @@ import {
   type Vertex,
   type FurnitureShape,
 } from '@/lib/furniture'
+import { fitTableTopView, type TableTopBomItem } from '@/lib/table-top'
+import { TableTopPreview } from '@/components/TableTopPreview'
 
 /**
  * Draw the real outline of a piece of furniture.
  *
  * Rectangles and circles come from the width/depth boxes; POLYGON lets you
  * click out any shape — an L-booth, a curved banquette, a sofa — and drag the
- * points to adjust. The chair preview is live, because seat count falling out
- * of the shape you drew is the whole point of drawing it.
+ * points to adjust. The preview is live: chairs are drawn to their real
+ * footprint and attached BOM items are auto-arranged on the table top (#634).
  */
-
-const PAD = 16
 
 interface Props {
   shape: FurnitureShape
@@ -32,6 +32,10 @@ interface Props {
   seatingDensity: number | null
   maxHeadChairs: number
   gridUnit?: number
+  /** Attached items for the place-setting preview. */
+  bomItems?: readonly TableTopBomItem[] | null
+  chairWidth?: number | null
+  chairDepth?: number | null
   /** Reports the drawn shape back, already normalised to the origin. */
   onChange: (next: { vertices: Vertex[]; width: number; depth: number }) => void
 }
@@ -44,6 +48,9 @@ export function FurnitureShapeEditor({
   seatingDensity,
   maxHeadChairs,
   gridUnit = 5,
+  bomItems,
+  chairWidth,
+  chairDepth,
   onChange,
 }: Props) {
   const svgRef = useRef<SVGSVGElement>(null)
@@ -57,35 +64,17 @@ export function FurnitureShapeEditor({
     [drawing, draft, vertices],
   )
 
-  // Fit the shape into a fixed viewport so a 60cm stool and a 6m banquet run
-  // are both legible without the user hunting for a zoom control.
-  const view = useMemo(() => {
-    const w = Math.max(width, 20)
-    const d = Math.max(depth, 20)
-    const box = 260
-    const scale = Math.min((box - PAD * 2) / w, (box - PAD * 2) / d)
-    return { scale, w, d, box }
-  }, [width, depth])
+  const geom = useMemo(
+    () => ({
+      shape,
+      width,
+      depth,
+      vertices: points.length >= 3 ? points : null,
+    }),
+    [shape, width, depth, points],
+  )
 
-  const toScreen = (v: Vertex) => ({ x: PAD + v.x * view.scale, y: PAD + v.y * view.scale })
-
-  const toCm = (clientX: number, clientY: number): Vertex => {
-    const svg = svgRef.current
-    if (!svg) return { x: 0, y: 0 }
-    const r = svg.getBoundingClientRect()
-    const raw = {
-      x: ((clientX - r.left) / r.width) * view.box,
-      y: ((clientY - r.top) / r.height) * view.box,
-    }
-    const snap = (n: number) => Math.round(n / gridUnit) * gridUnit
-    return {
-      x: snap((raw.x - PAD) / view.scale),
-      y: snap((raw.y - PAD) / view.scale),
-    }
-  }
-
-  const geom = { shape, width, depth, vertices: points.length >= 3 ? points : null }
-  const ring = useMemo(() => outlineOf(geom), [shape, width, depth, points])
+  const ring = useMemo(() => outlineOf(geom), [geom])
   const chairs = useMemo(
     () =>
       chairWorldPlacements(
@@ -93,8 +82,26 @@ export function FurnitureShapeEditor({
         { x: 0, y: 0, rotation: 0 },
         defaultChairSlots(geom, { seatingDensity, maxHeadChairs }),
       ),
-    [shape, width, depth, points, seatingDensity, maxHeadChairs],
+    [geom, seatingDensity, maxHeadChairs],
   )
+
+  // Fit the table + real-size chairs into the viewport so a 60 cm stool and a
+  // 6 m banquet run are both legible without clipping (#634).
+  const view = useMemo(
+    () => fitTableTopView(geom, chairs, { width: chairWidth, depth: chairDepth }),
+    [geom, chairs, chairWidth, chairDepth],
+  )
+
+  const toCm = (clientX: number, clientY: number): Vertex => {
+    const svg = svgRef.current
+    if (!svg) return { x: 0, y: 0 }
+    const r = svg.getBoundingClientRect()
+    if (r.width <= 0 || r.height <= 0) return { x: 0, y: 0 }
+    const rawX = view.x + ((clientX - r.left) / r.width) * view.width
+    const rawY = view.y + ((clientY - r.top) / r.height) * view.height
+    const snap = (n: number) => (gridUnit > 0 ? Math.round(n / gridUnit) * gridUnit : n)
+    return { x: snap(rawX), y: snap(rawY) }
+  }
 
   const errors = isPolygon && points.length >= 3 ? validatePolygon(points) : []
 
@@ -110,7 +117,8 @@ export function FurnitureShapeEditor({
     setDrawing(false)
   }
 
-  const outlinePath = ring.map((v) => toScreen(v)).map((p) => `${p.x},${p.y}`).join(' ')
+  const stroke = Math.max(0.35, Math.min(view.width, view.height) * 0.006)
+  const handleRadius = Math.max(2.2, Math.min(view.width, view.height) * 0.018)
 
   return (
     <div className="space-y-2">
@@ -123,108 +131,77 @@ export function FurnitureShapeEditor({
         </span>
       </div>
 
-      <svg
-        ref={svgRef}
-        viewBox={`0 0 ${view.box} ${view.box}`}
-        className="w-full max-w-[260px] border border-grey-mid bg-black touch-none"
-        style={{ cursor: drawing ? 'crosshair' : 'default' }}
-        onClick={(e) => {
-          if (!drawing) return
-          setDraft((prev) => [...prev, toCm(e.clientX, e.clientY)])
+      <TableTopPreview
+        shape={shape}
+        width={width}
+        depth={depth}
+        vertices={points.length >= 3 ? points : null}
+        chairs={chairs}
+        chairWidth={chairWidth}
+        chairDepth={chairDepth}
+        bomItems={bomItems}
+        showGrid
+        gridUnit={gridUnit}
+        highlightInvalid={errors.length > 0}
+        className="w-full max-w-[320px] border border-grey-mid bg-black touch-none"
+        svgRef={svgRef}
+        svgProps={{
+          onClick: (e) => {
+            if (!drawing) return
+            setDraft((prev) => [...prev, toCm(e.clientX, e.clientY)])
+          },
+          onDoubleClick: (e) => {
+            e.preventDefault()
+            if (drawing) finishDrawing()
+          },
+          onPointerMove: (e) => {
+            if (dragIndex == null) return
+            const p = toCm(e.clientX, e.clientY)
+            setDraft((prev) => prev.map((v, i) => (i === dragIndex ? p : v)))
+          },
+          onPointerUp: () => {
+            if (dragIndex == null) return
+            setDragIndex(null)
+            if (draft.length >= 3) commit(draft)
+          },
+          style: { cursor: drawing ? 'crosshair' : 'default' },
         }}
-        onDoubleClick={(e) => {
-          e.preventDefault()
-          if (drawing) finishDrawing()
-        }}
-        onPointerMove={(e) => {
-          if (dragIndex == null) return
-          const p = toCm(e.clientX, e.clientY)
-          setDraft((prev) => prev.map((v, i) => (i === dragIndex ? p : v)))
-        }}
-        onPointerUp={() => {
-          if (dragIndex == null) return
-          setDragIndex(null)
-          if (draft.length >= 3) commit(draft)
-        }}
-      >
-        {/* grid */}
-        <defs>
-          <pattern id="fgrid" width={gridUnit * view.scale * 4} height={gridUnit * view.scale * 4} patternUnits="userSpaceOnUse">
-            <path
-              d={`M ${gridUnit * view.scale * 4} 0 L 0 0 0 ${gridUnit * view.scale * 4}`}
-              fill="none"
-              stroke="#2E2E2E"
-              strokeWidth="1"
-            />
-          </pattern>
-        </defs>
-        <rect width={view.box} height={view.box} fill="url(#fgrid)" />
-
-        {/* chairs, drawn behind the surface so the table reads as on top */}
-        {chairs.map((c) => {
-          const p = toScreen(c)
-          return (
-            <rect
-              key={c.id}
-              x={p.x - 7}
-              y={p.y - 7}
-              width={14}
-              height={14}
-              transform={`rotate(${c.rotation} ${p.x} ${p.y})`}
-              fill="#c4a530"
-              fillOpacity={0.25}
-              stroke="#c4a530"
-              strokeWidth={1}
-            />
-          )
-        })}
-
-        {/* the outline itself */}
-        {ring.length > 2 && (
-          <polygon
-            points={outlinePath}
-            fill="#e6c347"
-            fillOpacity={0.18}
-            stroke={errors.length > 0 ? '#F87171' : '#e6c347'}
-            strokeWidth={1.5}
-          />
-        )}
-
-        {/* draft polyline while drawing */}
-        {drawing && draft.length > 0 && (
-          <polyline
-            points={draft.map(toScreen).map((p) => `${p.x},${p.y}`).join(' ')}
-            fill="none"
-            stroke="#4488FF"
-            strokeWidth={1.5}
-            strokeDasharray="4 3"
-          />
-        )}
-
-        {/* draggable vertices */}
-        {isPolygon &&
-          points.map((v, i) => {
-            const p = toScreen(v)
-            return (
-              <circle
-                key={i}
-                cx={p.x}
-                cy={p.y}
-                r={5}
-                fill={dragIndex === i ? '#FFFFFF' : '#000000'}
+        overlay={
+          <>
+            {/* draft polyline while drawing */}
+            {drawing && draft.length > 0 && (
+              <polyline
+                points={draft.map((p) => `${p.x},${p.y}`).join(' ')}
+                fill="none"
                 stroke="#4488FF"
-                strokeWidth={1.5}
-                style={{ cursor: 'grab' }}
-                onPointerDown={(e) => {
-                  e.stopPropagation()
-                  if (!drawing) setDraft(points)
-                  setDrawing(true)
-                  setDragIndex(i)
-                }}
+                strokeWidth={stroke}
+                strokeDasharray={`${stroke * 4} ${stroke * 3}`}
               />
-            )
-          })}
-      </svg>
+            )}
+
+            {/* draggable vertices */}
+            {isPolygon &&
+              points.map((v, i) => (
+                <circle
+                  key={i}
+                  cx={v.x}
+                  cy={v.y}
+                  r={handleRadius}
+                  fill={dragIndex === i ? '#FFFFFF' : '#000000'}
+                  stroke="#4488FF"
+                  strokeWidth={stroke}
+                  style={{ cursor: 'grab' }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation()
+                    if (!drawing) setDraft(points)
+                    setDrawing(true)
+                    setDragIndex(i)
+                  }}
+                />
+              ))}
+          </>
+        }
+      />
 
       {isPolygon && (
         <div className="flex flex-wrap items-center gap-1">

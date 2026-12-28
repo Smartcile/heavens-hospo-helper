@@ -7,12 +7,19 @@ import {
   type FurnitureGeometry,
   type FurnitureShape,
 } from './furniture'
-import type { SetupItemInput, InventoryShortage, ChairPlacement, RectangleTable } from '@hospo-ops/types'
+import type {
+  SetupItemInput,
+  InventoryShortage,
+  ChairPlacement,
+  RectangleTable,
+  TableProfileBomItem,
+} from '@hospo-ops/types'
 
 export type {
   SetupItemInput,
   TableProfileBomItem,
   InventoryShortage,
+  SetupItemTotal,
   ChairPlacement,
   RectangleTable,
 } from '@hospo-ops/types'
@@ -25,13 +32,14 @@ export interface TableProfileWithBom {
   width: number
   depth: number
   maxHeadChairs: number
-  bomItems: { inventoryItemId: string; quantity: number; perChair: boolean }[]
+  bomItems: TableProfileBomItem[]
 }
 
 export interface InventoryStock {
   itemId: string
   name: string
   available: number
+  unit?: string | null
 }
 
 /**
@@ -600,11 +608,23 @@ export function computeEffectiveChairs(
 
 // ── Inventory Calculation ──
 
-export function calculateSetupInventory(
+export interface SetupRequirement {
+  itemId: string
+  required: number
+  name?: string | null
+  unit?: string | null
+}
+
+/**
+ * Required quantity per inventory item for a layout. Groups are tallied as a
+ * unit with the same effective-chair rules as the canvas (#633/#635), and
+ * `perChair` items multiply by seats while `perTable` items multiply by member
+ * count. Shared by shortages and live totals so the two cannot diverge.
+ */
+export function tallySetupRequirements(
   setupItems: SetupItemInput[],
   profiles: Map<string, TableProfileWithBom>,
-  inventory: Map<string, InventoryStock>,
-): InventoryShortage[] {
+): Map<string, SetupRequirement> {
   const groups = new Map<string | null, SetupItemInput[]>()
   for (const item of setupItems) {
     const key = item.tableGroupId ?? `__solo_${item.id}`
@@ -623,7 +643,7 @@ export function calculateSetupInventory(
     }
   }
 
-  const tally = new Map<string, number>()
+  const tally = new Map<string, SetupRequirement>()
 
   for (const [, members] of groups) {
     const profileId = setupItemFurnitureKey(members[0])
@@ -654,21 +674,36 @@ export function calculateSetupInventory(
 
     for (const bom of profile.bomItems) {
       const qty = bom.perChair ? bom.quantity * chairCount : bom.quantity * members.length
-      tally.set(bom.inventoryItemId, (tally.get(bom.inventoryItemId) ?? 0) + qty)
+      const cur = tally.get(bom.inventoryItemId)
+      tally.set(bom.inventoryItemId, {
+        itemId: bom.inventoryItemId,
+        required: (cur?.required ?? 0) + qty,
+        name: cur?.name ?? bom.name ?? null,
+        unit: cur?.unit ?? bom.unit ?? null,
+      })
     }
   }
 
+  return tally
+}
+
+export function calculateSetupInventory(
+  setupItems: SetupItemInput[],
+  profiles: Map<string, TableProfileWithBom>,
+  inventory: Map<string, InventoryStock>,
+): InventoryShortage[] {
+  const tally = tallySetupRequirements(setupItems, profiles)
   const shortages: InventoryShortage[] = []
-  for (const [itemId, required] of tally) {
-    const stock = inventory.get(itemId)
+  for (const req of tally.values()) {
+    const stock = inventory.get(req.itemId)
     const available = stock?.available ?? 0
-    if (required > available) {
+    if (req.required > available) {
       shortages.push({
-        itemId,
-        itemName: stock?.name ?? itemId,
-        required,
+        itemId: req.itemId,
+        itemName: stock?.name ?? req.name ?? req.itemId,
+        required: req.required,
         available,
-        shortage: required - available,
+        shortage: req.required - available,
       })
     }
   }

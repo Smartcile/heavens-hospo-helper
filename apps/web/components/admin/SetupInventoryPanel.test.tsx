@@ -1,66 +1,71 @@
-import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { describe, it, expect } from 'vitest'
+import { render, screen } from '@testing-library/react'
 import { SetupInventoryPanel } from '@/components/admin/SetupInventoryPanel'
+import type { SetupItemTotal } from '@hospo-ops/types'
+
+function totals(over: Partial<SetupItemTotal>[] = []): SetupItemTotal[] {
+  return over.map((t, i) => ({
+    itemId: `item-${i}`,
+    itemName: `ITEM ${i}`,
+    required: 1,
+    available: 5,
+    shortage: 0,
+    ...t,
+  }))
+}
 
 describe('SetupInventoryPanel', () => {
-  it('renders CHECK button', () => {
-    render(
-      <SetupInventoryPanel activeSetupId="s1" shortages={null} onCheck={vi.fn()} checking={false} />
-    )
-    expect(screen.getByText('CHECK')).toBeTruthy()
-  })
-
-  it('shows CLICK CHECK message when no results', () => {
-    render(
-      <SetupInventoryPanel activeSetupId="s1" shortages={null} onCheck={vi.fn()} checking={false} />
-    )
-    expect(screen.getByText('CLICK CHECK TO RUN INVENTORY AUDIT')).toBeTruthy()
-  })
-
-  it('shows ALL ITEMS SUFFICIENT when empty array', () => {
-    render(
-      <SetupInventoryPanel activeSetupId="s1" shortages={[]} onCheck={vi.fn()} checking={false} />
-    )
-    expect(screen.getByText('ALL ITEMS SUFFICIENT')).toBeTruthy()
-  })
-
-  it('shows shortage list with item names', () => {
+  it('renders live totals without a click-to-check action', () => {
     render(
       <SetupInventoryPanel
         activeSetupId="s1"
-        shortages={[
-          { itemId: 'a', itemName: 'FORK', required: 20, available: 10, shortage: 10 },
-          { itemId: 'b', itemName: 'CHAIR', required: 40, available: 30, shortage: 10 },
-        ]}
-        onCheck={vi.fn()}
-        checking={false}
-      />
+        totals={totals([
+          { itemId: 'fork', itemName: 'DINNER FORK', required: 20, available: 30 },
+          { itemId: 'salt', itemName: 'SALT SHAKER', required: 5, available: 5 },
+        ])}
+      />,
     )
-    expect(screen.getByText(/FORK — 10 SHORT/)).toBeTruthy()
-    expect(screen.getByText(/20 REQUIRED/)).toBeTruthy()
-    expect(screen.getByText(/CHAIR — 10 SHORT/)).toBeTruthy()
+    expect(screen.getByText('INVENTORY TOTALS')).toBeTruthy()
+    expect(screen.getByText('ALL ITEMS SUFFICIENT')).toBeTruthy()
+    expect(screen.getByText('DINNER FORK')).toBeTruthy()
+    expect(screen.getByText('20 REQUIRED / 30 AVAILABLE')).toBeTruthy()
+    expect(screen.getByText('SALT SHAKER')).toBeTruthy()
+    expect(screen.getByText('5 REQUIRED / 5 AVAILABLE')).toBeTruthy()
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.queryByText('CHECK')).toBeNull()
   })
 
-  it('shows SELECT SETUP message when no setup active', () => {
+  it('flags shortage rows while still showing sufficient lines', () => {
     render(
-      <SetupInventoryPanel activeSetupId={null} shortages={null} onCheck={vi.fn()} checking={false} />
+      <SetupInventoryPanel
+        activeSetupId="s1"
+        totals={totals([
+          { itemId: 'fork', itemName: 'DINNER FORK', required: 20, available: 10, shortage: 10 },
+          { itemId: 'salt', itemName: 'SALT SHAKER', required: 2, available: 5 },
+        ])}
+      />,
     )
+    const shortRow = screen.getByTestId('setup-total-fork')
+    expect(shortRow.getAttribute('data-shortage')).toBe('true')
+    expect(shortRow.textContent).toContain('DINNER FORK')
+    expect(shortRow.textContent).toContain('10 SHORT')
+    expect(shortRow.textContent).toContain('20 REQUIRED / 10 AVAILABLE')
+
+    const okRow = screen.getByTestId('setup-total-salt')
+    expect(okRow.getAttribute('data-shortage')).toBe('false')
+    expect(okRow.textContent).not.toContain('SHORT')
+    expect(screen.queryByText('ALL ITEMS SUFFICIENT')).toBeNull()
+    expect(screen.getByText('1 SHORT')).toBeTruthy()
+  })
+
+  it('shows a no-items state when the layout has no attached BOM items', () => {
+    render(<SetupInventoryPanel activeSetupId="s1" totals={[]} />)
+    expect(screen.getByText('NO ATTACHED ITEMS ON THIS LAYOUT')).toBeTruthy()
+  })
+
+  it('shows the select-setup state when no layout is active', () => {
+    render(<SetupInventoryPanel activeSetupId={null} totals={null} />)
     expect(screen.getByText('SELECT A SETUP TO CHECK INVENTORY')).toBeTruthy()
-  })
-
-  it('fires onCheck when CHECK button clicked', () => {
-    const onCheck = vi.fn()
-    render(
-      <SetupInventoryPanel activeSetupId="s1" shortages={null} onCheck={onCheck} checking={false} />
-    )
-    fireEvent.click(screen.getByText('CHECK'))
-    expect(onCheck).toHaveBeenCalledOnce()
-  })
-
-  it('disables CHECK button when busy', () => {
-    render(
-      <SetupInventoryPanel activeSetupId="s1" shortages={null} onCheck={vi.fn()} checking={true} />
-    )
-    expect(screen.getByText('CHECKING...')).toBeTruthy()
+    expect(screen.queryByTestId('setup-inventory-panel')).toBeNull()
   })
 })

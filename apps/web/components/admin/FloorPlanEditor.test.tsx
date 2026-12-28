@@ -138,6 +138,7 @@ function mockSetupEditor(opts: {
   groups?: any[]
   furniture?: any[]
   zones?: any[]
+  inventory?: any[]
 }): SetupEditorMock {
   const record: SetupEditorMock = { itemSaves: [], groupPosts: [], groupDeletes: [], furniturePuts: [] }
   const furniture = opts.furniture ?? [roundFurniture]
@@ -191,6 +192,9 @@ function mockSetupEditor(opts: {
     }
     if (url === '/api/admin/furniture') {
       return Promise.resolve({ ok: true, json: async () => furniture } as Response)
+    }
+    if (url === '/api/admin/inventory') {
+      return Promise.resolve({ ok: true, json: async () => opts.inventory ?? [] } as Response)
     }
     return Promise.resolve({ ok: true, json: async () => [] } as Response)
   }) as typeof fetch)
@@ -879,6 +883,50 @@ describe('FloorPlanEditor', () => {
     expect(placed.chairs).toHaveLength(4)
     expect(placed.label).toBe('1')
     expect(placed.assignedNumber).toBe('1')
+  })
+
+  it('shows live inventory totals that update when a table is placed and removed', async () => {
+    canvas.props = null
+    const tableWithBom = {
+      ...roundFurniture,
+      id: 'f-bom',
+      name: 'BOM TABLE',
+      bomItems: [
+        { inventoryItemId: 'inv-fork', name: 'DINNER FORK', quantity: 1, perChair: true, unit: 'EA' },
+        { inventoryItemId: 'inv-salt', name: 'SALT SHAKER', quantity: 1, perChair: false, unit: 'EA' },
+      ],
+    }
+    mockSetupEditor({
+      items: [],
+      furniture: [tableWithBom],
+      inventory: [
+        { id: 'inv-fork', name: 'DINNER FORK', totalQty: 3, unit: 'EA' },
+        { id: 'inv-salt', name: 'SALT SHAKER', totalQty: 5, unit: 'EA' },
+      ],
+    })
+    const { container, getByTitle, findByText } = await loadDefaultSetup(0)
+    expect(await findByText('NO ATTACHED ITEMS ON THIS LAYOUT')).toBeTruthy()
+
+    // Place one table: 4 chairs → 4 forks required (3 in stock) and 1 salt (5 in stock).
+    fireEvent.click(getByTitle(/DRAG OR CLICK TO PLACE/))
+    act(() => { canvas.props.onCanvasPlace(200, 150) })
+    await waitFor(() => expect(canvas.props.setupItems?.length).toBe(1))
+    await waitFor(() => expect(container.textContent).toContain('DINNER FORK — 1 SHORT'))
+    expect(container.textContent).toContain('4 REQUIRED / 3 AVAILABLE')
+    expect(container.textContent).toContain('SALT SHAKER')
+    expect(container.textContent).toContain('1 REQUIRED / 5 AVAILABLE')
+
+    // The selected single table gets the compact table-top preview card.
+    act(() => canvas.props.onSetupItemClick(canvas.props.setupItems[0].id, false))
+    await waitFor(() => expect(canvas.props.setupSelectedIds).toHaveLength(1))
+    expect(container.querySelector('[data-testid="table-top-card"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="table-top-preview"]')).toBeTruthy()
+    expect(container.querySelectorAll('[data-testid="table-top-item"][data-kind="CUTLERY"]').length).toBeGreaterThan(0)
+
+    // Removing the table clears the required lines.
+    fireEvent.keyDown(canvasRoot(container), { key: 'Delete' })
+    await waitFor(() => expect(canvas.props.setupItems).toHaveLength(0))
+    await waitFor(() => expect(container.textContent).toContain('NO ATTACHED ITEMS ON THIS LAYOUT'))
   })
 
   it('moves a dragged setup item and undoes it', async () => {

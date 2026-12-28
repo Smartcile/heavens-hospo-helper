@@ -247,6 +247,10 @@ export interface TableProfileBomItem {
   inventoryItemId: string
   quantity: number
   perChair: boolean
+  /** Display name/unit copied from the inventory item so previews and totals
+   *  don't depend on a client-side lookup (#634). Optional for legacy rows. */
+  name?: string | null
+  unit?: string | null
 }
 
 /** @deprecated Superseded by `FurnitureView`. Kept while the migration lands. */
@@ -345,6 +349,11 @@ export interface InventoryShortage {
   required: number
   available: number
   shortage: number
+}
+
+/** Every required line on a layout, including sufficient stock (#634). */
+export interface SetupItemTotal extends InventoryShortage {
+  unit?: string | null
 }
 
 export interface ChairPlacement {

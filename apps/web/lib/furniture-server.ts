@@ -89,6 +89,8 @@ export function toFurnitureView(row: FurnitureRow, placedCount = 0): FurnitureVi
       inventoryItemId: b.inventoryItemId,
       quantity: b.quantity,
       perChair: b.perChair,
+      name: b.item?.name ?? null,
+      unit: b.item?.unit ?? null,
     })),
   }
 }

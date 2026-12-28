@@ -11,6 +11,11 @@ const L_SHAPE = [
   { x: 0, y: 200 },
 ]
 
+function parseViewBox(attr: string | null) {
+  const [x, y, width, height] = (attr ?? '').split(' ').map(Number)
+  return { x, y, width, height }
+}
+
 function base(over: Partial<Parameters<typeof FurnitureShapeEditor>[0]> = {}) {
   return {
     shape: 'RECTANGLE' as const,
@@ -117,5 +122,86 @@ describe('FurnitureShapeEditor', () => {
     render(<FurnitureShapeEditor {...base({ shape: 'CIRCLE', width: 150, depth: 150 })} />)
     // ~471cm circumference at 60cm each
     expect(screen.getByText(/7 SEATS/)).toBeTruthy()
+  })
+
+  // ── #634 — real-scale table-top preview
+
+  it('draws chairs at their real footprint instead of fixed 14px squares', () => {
+    const { container, unmount } = render(<FurnitureShapeEditor {...base()} />)
+    const chairRect = container.querySelector('[data-testid="table-top-chair"] rect')!
+    expect(chairRect.getAttribute('width')).toBe('45')
+    expect(chairRect.getAttribute('height')).toBe('45')
+    expect(chairRect.getAttribute('width')).not.toBe('14')
+    unmount()
+
+    const sized = render(
+      <FurnitureShapeEditor {...base({ chairWidth: 38, chairDepth: 42 })} />,
+    )
+    const rect = sized.container.querySelector('[data-testid="table-top-chair"] rect')!
+    expect(rect.getAttribute('width')).toBe('38')
+    expect(rect.getAttribute('height')).toBe('42')
+  })
+
+  it('scales the viewBox with table size while chairs stay real-size', () => {
+    const small = render(<FurnitureShapeEditor {...base({ width: 120, depth: 60 })} />)
+    const smallView = parseViewBox(small.container.querySelector('svg')!.getAttribute('viewBox'))
+    const smallChair = small.container.querySelector('[data-testid="table-top-chair"] rect')!
+    expect(smallChair.getAttribute('width')).toBe('45')
+    small.unmount()
+
+    const large = render(<FurnitureShapeEditor {...base({ width: 240, depth: 120 })} />)
+    const largeView = parseViewBox(large.container.querySelector('svg')!.getAttribute('viewBox'))
+    const largeChair = large.container.querySelector('[data-testid="table-top-chair"] rect')!
+    expect(largeChair.getAttribute('width')).toBe('45')
+    expect(largeView.width / smallView.width).toBeGreaterThan(1.6)
+  })
+
+  it('fits the viewBox around chair extents for rectangle, circle and polygon shapes', () => {
+    const rect = render(<FurnitureShapeEditor {...base()} />)
+    const rectView = parseViewBox(rect.container.querySelector('svg')!.getAttribute('viewBox'))
+    expect(rectView.x).toBeLessThan(0)
+    expect(rectView.y).toBeLessThan(0)
+    expect(rectView.x + rectView.width).toBeGreaterThan(120)
+    expect(rectView.y + rectView.height).toBeGreaterThan(60)
+    rect.unmount()
+
+    const round = render(
+      <FurnitureShapeEditor {...base({ shape: 'CIRCLE', width: 150, depth: 150 })} />,
+    )
+    const roundView = parseViewBox(round.container.querySelector('svg')!.getAttribute('viewBox'))
+    expect(roundView.x).toBeLessThan(0)
+    expect(roundView.y).toBeLessThan(0)
+    expect(roundView.x + roundView.width).toBeGreaterThan(150)
+    expect(roundView.y + roundView.height).toBeGreaterThan(150)
+    round.unmount()
+
+    const poly = render(
+      <FurnitureShapeEditor {...base({ shape: 'POLYGON', vertices: L_SHAPE, width: 200, depth: 200 })} />,
+    )
+    const polyView = parseViewBox(poly.container.querySelector('svg')!.getAttribute('viewBox'))
+    expect(polyView.x).toBeLessThan(0)
+    expect(polyView.y).toBeLessThan(0)
+    expect(polyView.x + polyView.width).toBeGreaterThan(200)
+    expect(polyView.y + polyView.height).toBeGreaterThan(200)
+  })
+
+  it('renders attached BOM items auto-arranged around seats and centre', () => {
+    const { container } = render(
+      <FurnitureShapeEditor
+        {...base({
+          maxHeadChairs: 0,
+          bomItems: [
+            { inventoryItemId: 'inv-fork', name: 'CUTLERY SET', quantity: 2, perChair: true },
+            { inventoryItemId: 'inv-salt', name: 'SALT & PEPPER SET', quantity: 1, perChair: false },
+          ],
+        })}
+      />,
+    )
+    // 120×60 at 60cm/chair with no head chairs → 4 seats.
+    expect(screen.getByText(/4 SEATS/)).toBeTruthy()
+    const cutlery = container.querySelectorAll('[data-kind="CUTLERY"]')
+    expect(cutlery).toHaveLength(4)
+    expect(cutlery[0].getAttribute('aria-label')).toBe('CUTLERY SET ×2')
+    expect(container.querySelectorAll('[data-kind="SALT_PEPPER"]')).toHaveLength(1)
   })
 })

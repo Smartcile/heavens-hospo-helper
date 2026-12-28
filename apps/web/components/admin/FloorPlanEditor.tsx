@@ -21,6 +21,7 @@ import type { SetupItemInput, FurnitureView } from '@hospo-ops/types'
 import { FurniturePalette, FURNITURE_DRAG_PREFIX } from '@/components/admin/FurniturePalette'
 import {
   defaultChairSlots,
+  chairWorldPlacements,
   chairTFromWorld,
   addChair,
   removeChair,
@@ -34,7 +35,9 @@ import { SetupInventoryPanel } from '@/components/admin/SetupInventoryPanel'
 import { FloorPlanPixiCanvas, type ViewState } from '@/components/admin/floorplan-pixi'
 import { FloorplanToolbar } from '@/components/admin/FloorplanToolbar'
 import { FloorplanInspector } from '@/components/admin/FloorplanInspector'
-import { calculateSetupInventory, computeGroupRender, arrangeTablesNeatly, computeSetupSectionTotals, type TableProfileWithBom } from '@/lib/floorplan-inventory'
+import { computeGroupRender, arrangeTablesNeatly, computeSetupSectionTotals, type TableProfileWithBom, type InventoryStock } from '@/lib/floorplan-inventory'
+import { computeSetupItemTotals } from '@/lib/table-top'
+import { TableTopPreview } from '@/components/TableTopPreview'
 import { defaultEdgeChairs, adjustEdgeChairs, emptyEdgeChairs, type TableEdge } from '@/lib/floorplan-chairs'
 import { pushToast, ToastContainer } from '@/components/ui/Toast'
 import {
@@ -310,8 +313,6 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
   const [armedFurnitureId, setArmedFurnitureId] = useState<string | null>(null)
   const [sectionBoundaries, setSectionBoundaries] = useState<SectionBoundaryP[]>([])
   const [allInventoryItems, setAllInventoryItems] = useState<any[]>([])
-  const [shortages, setShortages] = useState<any[] | null>(null)
-  const [checkingInventory, setCheckingInventory] = useState(false)
 
   type HistorySnapshot = { elements: ElementData[]; setupItems: SetupItemInput[]; zones: SectionZone[] }
   const historyRef = useRef<{ past: HistorySnapshot[]; future: HistorySnapshot[] }>({ past: [], future: [] })
@@ -665,18 +666,6 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
         return i
       })
     })
-  }
-
-  function handleInventoryCheck() {
-    if (!activeSetupId) return
-    setCheckingInventory(true)
-    const profilesMap = profilesForCalc
-    const invMap = new Map(
-      allInventoryItems.map((i: any) => [i.id, { itemId: i.id, name: i.name, available: i.totalQty ?? 0 }])
-    )
-    const result = calculateSetupInventory(setupItems, profilesMap, invMap)
-    setShortages(result)
-    setCheckingInventory(false)
   }
 
   /** Selection ids plus every member of any table group represented. */
@@ -1745,6 +1734,24 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     )
   }, [furniture])
 
+  // Live inventory totals for the active layout (#634): every required BOM line
+  // with required/available/shortage, derived from the same tally as shortages.
+  const inventoryForCalc = useMemo(() => {
+    return new Map<string, InventoryStock>(
+      allInventoryItems.map((i: any) => [i.id, {
+        itemId: i.id,
+        name: i.name ?? i.id,
+        available: i.totalQty ?? 0,
+        unit: i.unit ?? null,
+      }]),
+    )
+  }, [allInventoryItems])
+
+  const setupTotals = useMemo(() => {
+    if (!activeSetupId) return null
+    return computeSetupItemTotals(setupItems, profilesForCalc, inventoryForCalc)
+  }, [activeSetupId, setupItems, profilesForCalc, inventoryForCalc])
+
   // Live per-section totals keyed by sectionId (for the zone badges + summary)
   const zoneTotals = useMemo(() => {
     if (!activeSetupId) return {}
@@ -2539,9 +2546,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
               </p>
               <SetupInventoryPanel
                 activeSetupId={activeSetupId}
-                shortages={shortages}
-                onCheck={handleInventoryCheck}
-                checking={checkingInventory}
+                totals={setupTotals}
               />
             </CollapsibleSection>
           )}
@@ -2554,6 +2559,22 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             const groupSize = first?.tableGroupId
               ? setupItems.filter(i => i.tableGroupId === first.tableGroupId).length
               : 0
+            // Single-table place-setting preview (#634). Grouped tables draw
+            // merged chairs on the canvas, so the card is hidden for them.
+            const previewGeom = first ? {
+              shape: ((first.shape ?? profile?.shape ?? 'RECTANGLE') as FurnitureShape),
+              width: first.width ?? profile?.width ?? 80,
+              depth: first.depth ?? profile?.depth ?? 80,
+              vertices: first.vertices ?? profile?.vertices ?? null,
+            } : null
+            const previewChairs = previewGeom && first
+              ? chairWorldPlacements(previewGeom, { x: 0, y: 0, rotation: 0 }, chairsOf(first))
+              : []
+            const previewChairItem = profile?.chairItemId ? furnitureById.get(profile.chairItemId) : undefined
+            const previewBom = (profile?.bomItems ?? []).map((b) => ({
+              ...b,
+              name: b.name ?? inventoryForCalc.get(b.inventoryItemId)?.name ?? b.inventoryItemId,
+            }))
             return (
               <>
                 {/* ── TABLE IDENTITY ── */}
@@ -2589,6 +2610,27 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                     />
                   )}
                 </Panel>
+
+                {/* ── TABLE TOP PREVIEW ── */}
+                {sel.length === 1 && groupSize <= 1 && first && previewGeom && (
+                  <Panel variant="outline" className="space-y-2" data-testid="table-top-card">
+                    <p className="font-mono text-xs text-grey-light uppercase tracking-wider">
+                      TABLE TOP
+                    </p>
+                    <TableTopPreview
+                      shape={previewGeom.shape}
+                      width={previewGeom.width}
+                      depth={previewGeom.depth}
+                      vertices={previewGeom.vertices}
+                      chairs={previewChairs}
+                      chairWidth={previewChairItem?.width}
+                      chairDepth={previewChairItem?.depth}
+                      bomItems={previewBom}
+                      className="w-full border border-grey-mid bg-black"
+                      testId="table-top-preview"
+                    />
+                  </Panel>
+                )}
 
                 {/* ── ROTATION ── */}
                 {sel.length >= 1 && (
