@@ -16,6 +16,13 @@ function parseViewBox(attr: string | null) {
   return { x, y, width, height }
 }
 
+function chairCentres(container: HTMLElement): { x: number; y: number }[] {
+  return [...container.querySelectorAll('[data-testid="table-top-chair"]')].map((g) => {
+    const m = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(g.getAttribute('transform') ?? '')
+    return { x: Number(m?.[1] ?? NaN), y: Number(m?.[2] ?? NaN) }
+  })
+}
+
 function base(over: Partial<Parameters<typeof FurnitureShapeEditor>[0]> = {}) {
   return {
     shape: 'RECTANGLE' as const,
@@ -153,7 +160,25 @@ describe('FurnitureShapeEditor', () => {
     const largeView = parseViewBox(large.container.querySelector('svg')!.getAttribute('viewBox'))
     const largeChair = large.container.querySelector('[data-testid="table-top-chair"] rect')!
     expect(largeChair.getAttribute('width')).toBe('45')
-    expect(largeView.width / smallView.width).toBeGreaterThan(1.6)
+    expect(largeView.width / smallView.width).toBeGreaterThan(1.5)
+  })
+
+  it('seats chairs flush against the table edge (inner edge at y = 0), not over the table top', () => {
+    const { container } = render(<FurnitureShapeEditor {...base()} />)
+    const centres = chairCentres(container)
+    expect(centres.length).toBeGreaterThan(0)
+    const top = centres.reduce((a, b) => (b.y < a.y ? b : a))
+    // 45 cm chair on a 120×60 table: centre sits depth/2 (22.5 cm) outside the
+    // edge, so its inner edge is exactly the table edge at y = 0.
+    expect(top.y).toBeCloseTo(-22.5, 1)
+    expect(top.y + 22.5).toBeCloseTo(0, 1)
+
+    const sized = render(
+      <FurnitureShapeEditor {...base({ chairWidth: 38, chairDepth: 40 })} />,
+    )
+    const sizedTop = chairCentres(sized.container).reduce((a, b) => (b.y < a.y ? b : a))
+    expect(sizedTop.y).toBeCloseTo(-20, 1)
+    expect(sizedTop.y + 20).toBeCloseTo(0, 1)
   })
 
   it('fits the viewBox around chair extents for rectangle, circle and polygon shapes', () => {

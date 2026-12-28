@@ -89,6 +89,11 @@ describe('classifyTableTopItem', () => {
     expect(classifyTableTopItem('')).toBe('OTHER')
     expect(classifyTableTopItem(null)).toBe('OTHER')
   })
+
+  it('classifies salt dishes as seasoning rather than a plate', () => {
+    expect(classifyTableTopItem('SALT DISH')).toBe('SALT_PEPPER')
+    expect(classifyTableTopItem('PEPPER SHAKER')).toBe('SALT_PEPPER')
+  })
 })
 
 describe('layoutTableTop', () => {
@@ -154,6 +159,33 @@ describe('layoutTableTop', () => {
       for (const item of layout) {
         expect(insideOutline(geom, item.x, item.y)).toBe(true)
       }
+    }
+  })
+
+  it('keeps per-table items inside a concave C-shape whose centroid is outside', () => {
+    const cShape: FurnitureGeometry = {
+      shape: 'POLYGON',
+      width: 200,
+      depth: 200,
+      vertices: [
+        { x: 0, y: 0 },
+        { x: 200, y: 0 },
+        { x: 200, y: 50 },
+        { x: 50, y: 50 },
+        { x: 50, y: 150 },
+        { x: 200, y: 150 },
+        { x: 200, y: 200 },
+        { x: 0, y: 200 },
+      ],
+    }
+    const layout = layoutTableTop(cShape, [], [
+      { inventoryItemId: 'salt', name: 'SALT', quantity: 1, perChair: false },
+      { inventoryItemId: 'candle', name: 'CANDLE', quantity: 1, perChair: false },
+      { inventoryItemId: 'cloth', name: 'CLOTH', quantity: 1, perChair: false },
+    ])
+    expect(layout).toHaveLength(3)
+    for (const item of layout) {
+      expect(insideOutline(cShape, item.x, item.y)).toBe(true)
     }
   })
 

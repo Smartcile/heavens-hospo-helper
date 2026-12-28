@@ -912,16 +912,27 @@ describe('FloorPlanEditor', () => {
     act(() => { canvas.props.onCanvasPlace(200, 150) })
     await waitFor(() => expect(canvas.props.setupItems?.length).toBe(1))
     await waitFor(() => expect(container.textContent).toContain('DINNER FORK — 1 SHORT'))
-    expect(container.textContent).toContain('4 REQUIRED / 3 AVAILABLE')
+    expect(container.textContent).toContain('4 EA REQUIRED / 3 EA AVAILABLE')
     expect(container.textContent).toContain('SALT SHAKER')
-    expect(container.textContent).toContain('1 REQUIRED / 5 AVAILABLE')
+    expect(container.textContent).toContain('1 EA REQUIRED / 5 EA AVAILABLE')
 
     // The selected single table gets the compact table-top preview card.
     act(() => canvas.props.onSetupItemClick(canvas.props.setupItems[0].id, false))
     await waitFor(() => expect(canvas.props.setupSelectedIds).toHaveLength(1))
     expect(container.querySelector('[data-testid="table-top-card"]')).toBeTruthy()
-    expect(container.querySelector('[data-testid="table-top-preview"]')).toBeTruthy()
+    const preview = container.querySelector('[data-testid="table-top-preview"]')!
+    expect(preview).toBeTruthy()
     expect(container.querySelectorAll('[data-testid="table-top-item"][data-kind="CUTLERY"]').length).toBeGreaterThan(0)
+    // Preview chairs use the canvas offset: a 45 cm chair's centre is 22.5 cm
+    // outside the 80×80 table edge, so its inner edge sits at y = 0.
+    const previewChairs = [...preview.querySelectorAll('[data-testid="table-top-chair"]')].map((g) => {
+      const m = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(g.getAttribute('transform') ?? '')
+      return { x: Number(m?.[1] ?? NaN), y: Number(m?.[2] ?? NaN) }
+    })
+    const topChair = previewChairs.reduce((a, b) => (b.y < a.y ? b : a))
+    expect(topChair.x).toBeCloseTo(40, 1)
+    expect(topChair.y).toBeCloseTo(-22.5, 1)
+    expect(topChair.y + 22.5).toBeCloseTo(0, 1)
 
     // Removing the table clears the required lines.
     fireEvent.keyDown(canvasRoot(container), { key: 'Delete' })

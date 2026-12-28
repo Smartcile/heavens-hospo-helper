@@ -21,7 +21,7 @@ export function SetupInventoryPanel({ activeSetupId, totals }: SetupInventoryPan
           INVENTORY TOTALS
         </h3>
         <p className="font-mono text-xs text-grey-light uppercase">
-          SELECT A SETUP TO CHECK INVENTORY
+          SELECT A SETUP TO SEE INVENTORY TOTALS
         </p>
       </div>
     )
@@ -36,9 +36,11 @@ export function SetupInventoryPanel({ activeSetupId, totals }: SetupInventoryPan
         <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">
           INVENTORY TOTALS
         </h3>
-        <span className={`font-mono text-xs uppercase ${shortCount > 0 ? 'text-danger' : 'text-success'}`}>
-          {shortCount > 0 ? `${shortCount} SHORT` : 'OK'}
-        </span>
+        {lines.length > 0 && (
+          <span className={`font-mono text-xs uppercase ${shortCount > 0 ? 'text-danger' : 'text-success'}`}>
+            {shortCount > 0 ? `${shortCount} SHORT` : 'OK'}
+          </span>
+        )}
       </div>
 
       {lines.length === 0 ? (
@@ -64,7 +66,7 @@ export function SetupInventoryPanel({ activeSetupId, totals }: SetupInventoryPan
                     {t.itemName}{short ? ` — ${t.shortage} SHORT` : ''}
                   </div>
                   <div className="text-grey-light">
-                    {t.required} REQUIRED / {t.available} AVAILABLE
+                    {t.required}{t.unit ? ` ${t.unit}` : ''} REQUIRED / {t.available}{t.unit ? ` ${t.unit}` : ''} AVAILABLE
                   </div>
                 </div>
               )

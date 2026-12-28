@@ -61,7 +61,7 @@ import {
   nudgeDelta,
   isTypingTarget,
 } from '@/lib/floorplan-pointer'
-import { moveZoneVertex, scaleVertices } from '@/lib/floorplan-render'
+import { moveZoneVertex, scaleVertices, uniformChairSize } from '@/lib/floorplan-render'
 import { cloneSetupItems, selectedSetupItems } from '@/lib/floorplan-edit'
 import {
   RoomSetupModal,
@@ -2567,10 +2567,15 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
               depth: first.depth ?? profile?.depth ?? 80,
               vertices: first.vertices ?? profile?.vertices ?? null,
             } : null
-            const previewChairs = previewGeom && first
-              ? chairWorldPlacements(previewGeom, { x: 0, y: 0, rotation: 0 }, chairsOf(first))
-              : []
             const previewChairItem = profile?.chairItemId ? furnitureById.get(profile.chairItemId) : undefined
+            const previewChairs = previewGeom && first
+              ? chairWorldPlacements(
+                  previewGeom,
+                  { x: 0, y: 0, rotation: 0 },
+                  chairsOf(first),
+                  Math.max(4, uniformChairSize(previewChairItem?.width, previewChairItem?.depth).depth / 2),
+                )
+              : []
             const previewBom = (profile?.bomItems ?? []).map((b) => ({
               ...b,
               name: b.name ?? inventoryForCalc.get(b.inventoryItemId)?.name ?? b.inventoryItemId,

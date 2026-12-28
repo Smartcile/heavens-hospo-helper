@@ -174,7 +174,12 @@ export function FurnitureForm({ furnitureId, onSaved, onCancel, onDeleted }: Pro
       // A chair doesn't get seated by another chair.
       chairItemId: isChair ? null : chairItemId || null,
       tableNumbers,
-      bomItems: bom,
+      // Preview-only name/unit stay client-side; the save payload is unchanged.
+      bomItems: bom.map((b) => ({
+        inventoryItemId: b.inventoryItemId,
+        quantity: b.quantity,
+        perChair: b.perChair,
+      })),
     }
 
     const res = await fetch(

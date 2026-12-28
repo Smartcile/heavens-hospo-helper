@@ -12,6 +12,7 @@ import {
   type Vertex,
   type FurnitureShape,
 } from '@/lib/furniture'
+import { uniformChairSize } from '@/lib/floorplan-render'
 import { fitTableTopView, type TableTopBomItem } from '@/lib/table-top'
 import { TableTopPreview } from '@/components/TableTopPreview'
 
@@ -81,8 +82,12 @@ export function FurnitureShapeEditor({
         geom,
         { x: 0, y: 0, rotation: 0 },
         defaultChairSlots(geom, { seatingDensity, maxHeadChairs }),
+        // Match the canvas: the offset is the chair CENTRE distance, so half
+        // the chair depth seats the chair's inner edge flush with the table
+        // edge instead of burying it under the table top.
+        Math.max(4, uniformChairSize(chairWidth, chairDepth).depth / 2),
       ),
-    [geom, seatingDensity, maxHeadChairs],
+    [geom, seatingDensity, maxHeadChairs, chairWidth, chairDepth],
   )
 
   // Fit the table + real-size chairs into the viewport so a 60 cm stool and a

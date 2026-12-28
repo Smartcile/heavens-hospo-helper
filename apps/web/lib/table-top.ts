@@ -80,10 +80,11 @@ const round3 = (v: number) => Math.round(v * 1000) / 1000
 export function classifyTableTopItem(name: string | null | undefined): TableTopItemKind {
   const n = (name ?? '').toUpperCase()
   if (/NAPKIN|SERVIETTE/.test(n)) return 'NAPKIN'
+  // SALT/PEPPER before PLATE so names like "SALT DISH" classify as seasoning.
+  if (/SALT|PEPPER|SHAKER|CONDIMENT/.test(n)) return 'SALT_PEPPER'
   if (/PLATE|CHARGER|DISH/.test(n)) return 'PLATE'
   if (/GLASS|GOBLET|WINE|TUMBLER|FLUTE|CUP/.test(n)) return 'GLASS'
   if (/CUTLERY|FORK|KNIFE|SPOON|FLATWARE/.test(n)) return 'CUTLERY'
-  if (/SALT|PEPPER|SHAKER|CONDIMENT/.test(n)) return 'SALT_PEPPER'
   if (/CANDLE|TEA ?LIGHT|VOTIVE/.test(n)) return 'CANDLE'
   if (/CLOTH|LINEN|TABLECLOTH|RUNNER|PLACEMAT/.test(n)) return 'CLOTH'
   return 'OTHER'
@@ -118,7 +119,7 @@ function insideOrFallback(point: Vertex, fallback: Vertex, ring: Vertex[]): Vert
     }
     if (pointInRing(p.x, p.y, ring)) return p
   }
-  return pointInRing(fallback.x, fallback.y, ring) ? fallback : { x: fallback.x, y: fallback.y }
+  return fallback
 }
 
 function ringCentroid(ring: Vertex[]): Vertex | null {
@@ -145,7 +146,24 @@ function tableCentre(ring: Vertex[], geom: FurnitureGeometry, inset: number): Ve
   if (pointInRing(bbox.x, bbox.y, ring)) return bbox
   const edge = pointAtPerimeter(ring, 0)
   const pulled = { x: edge.x - edge.nx * inset, y: edge.y - edge.ny * inset }
-  return pointInRing(pulled.x, pulled.y, ring) ? pulled : bbox
+  if (pointInRing(pulled.x, pulled.y, ring)) return pulled
+  // Concave shapes can have their centroid AND bounding-box centre outside the
+  // outline (e.g. a C-shape). Pick the interior grid point furthest from the
+  // perimeter so per-table items still land well inside the table surface.
+  let best: Vertex | null = null
+  let bestDistance = -1
+  for (let gy = 1; gy <= 7; gy++) {
+    for (let gx = 1; gx <= 7; gx++) {
+      const p = { x: (geom.width * gx) / 8, y: (geom.depth * gy) / 8 }
+      if (!pointInRing(p.x, p.y, ring)) continue
+      const distance = projectToPerimeter(ring, p.x, p.y).distance
+      if (distance > bestDistance) {
+        bestDistance = distance
+        best = p
+      }
+    }
+  }
+  return best ?? bbox
 }
 
 /**

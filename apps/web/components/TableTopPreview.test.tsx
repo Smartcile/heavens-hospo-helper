@@ -2,11 +2,13 @@ import { describe, it, expect } from 'vitest'
 import { render } from '@testing-library/react'
 import { TableTopPreview } from '@/components/TableTopPreview'
 
+// Real 45 cm chair footprints seated flush against the table edge: the chair
+// centre sits depth/2 outside the edge (same offset as the canvas).
 const CHAIRS = [
-  { x: 60, y: -5, rotation: -90 },
-  { x: 60, y: 65, rotation: 90 },
-  { x: -5, y: 30, rotation: 180 },
-  { x: 125, y: 30, rotation: 0 },
+  { x: 60, y: -22.5, rotation: -90 },
+  { x: 60, y: 82.5, rotation: 90 },
+  { x: -22.5, y: 30, rotation: 180 },
+  { x: 142.5, y: 30, rotation: 0 },
 ]
 
 const DEMO_BOM = [
