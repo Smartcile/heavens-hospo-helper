@@ -10,6 +10,7 @@ import {
   validateProductShareTargets,
 } from '@/lib/venue-sharing.server'
 import { normaliseLedgerCategory } from '@/lib/ledger-category'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -28,7 +29,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
     },
   })
   if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && item.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && item.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   return NextResponse.json(item)
@@ -45,7 +46,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     select: { id: true, venueId: true, servesMin: true, servesMax: true },
   })
   if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && item.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && item.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -203,7 +204,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
     select: { id: true, venueId: true },
   })
   if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && item.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && item.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

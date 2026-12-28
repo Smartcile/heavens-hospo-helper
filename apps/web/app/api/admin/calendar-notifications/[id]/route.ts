@@ -53,7 +53,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (!scopedToNotification(session, req, existing.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
-  if (existing.visibility === 'ADMIN' && session.user.role !== 'ADMIN') {
+  if (existing.visibility === 'ADMIN' && session.user.systemAccess !== true) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -64,7 +64,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (!built.ok) return NextResponse.json({ error: built.error }, { status: 400 })
   const fields = built.value
 
-  if (fields.visibility === 'ADMIN' && session.user.role !== 'ADMIN') {
+  if (fields.visibility === 'ADMIN' && session.user.systemAccess !== true) {
     return NextResponse.json(
       { error: 'ONLY AN ADMIN CAN POST AN ADMIN-ONLY NOTIFICATION' },
       { status: 403 },
@@ -138,7 +138,7 @@ export async function DELETE(req: NextRequest, { params }: Params) {
   if (!scopedToNotification(session, req, existing.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
-  if (existing.visibility === 'ADMIN' && session.user.role !== 'ADMIN') {
+  if (existing.visibility === 'ADMIN' && session.user.systemAccess !== true) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

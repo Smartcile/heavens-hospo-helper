@@ -9,11 +9,13 @@ import { findSetupForVenue } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 import { resolveChangedEventCustomer } from '@/lib/customer-link.server'
+import { isVenueLocked } from '@/lib/venue-scope'
+import { staffHasPermission } from '@/lib/permissions'
 
 type Params = { params: { id: string } }
 
-function scope(session: { user: { role: string; venueId: string } }) {
-  return session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}
+function scope(session: { user: { venueId: string } }) {
+  return isVenueLocked(session) ? { venueId: session.user.venueId } : {}
 }
 
 /** GET /api/admin/events/[id] — one event with blocks and change requests. */
@@ -155,7 +157,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
         eventIds: [existing.id],
         bookingIds: existing.bookingId ? [existing.bookingId] : [],
       },
-      role: session.user.role,
+      canOverride: await staffHasPermission(session.user.id, existing.venueId, 'bookings.bookings.override'),
       actorId: session.user.id,
       actorName: session.user.name ?? null,
       reason: body.occupancyOverrideReason,

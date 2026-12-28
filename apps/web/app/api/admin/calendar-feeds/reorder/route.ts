@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
   if (!venueId || orderedIds.length === 0) {
     return NextResponse.json({ error: 'venueId and orderedIds are required' }, { status: 400 })
   }
-  if (session.user.role !== 'ADMIN' && !getAccessibleVenueIds(session).includes(venueId)) {
+  if (!getAccessibleVenueIds(session).includes(venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

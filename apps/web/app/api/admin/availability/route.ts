@@ -20,7 +20,7 @@ import { isOperationalWorkProfile, operationalStaffWhere } from '@/lib/staff-pro
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/
 
 type SessionLike = {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
 function resolveVenueId(session: SessionLike, req: NextRequest): string | null {

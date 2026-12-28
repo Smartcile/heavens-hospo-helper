@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { getAccessibleVenueIds, getManagerVenueId, requireScopedVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId, requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { guardAccess } from '@/lib/permissions'
 import { operationalStaffWhere } from '@/lib/staff-profile'
@@ -35,7 +35,7 @@ export async function GET(req: NextRequest) {
 
   const requested = new URL(req.url).searchParams.get('venueId')
   let venueId: string | null = null
-  if (session.user.role === 'MANAGER') {
+  if (isVenueLocked(session)) {
     venueId = getManagerVenueId(session, req) ?? session.user.venueId
   } else if (requested) {
     if (!getAccessibleVenueIds(session).includes(requested)) {

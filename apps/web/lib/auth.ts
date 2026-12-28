@@ -2,7 +2,6 @@ import { NextAuthOptions } from 'next-auth'
 import CredentialsProvider from 'next-auth/providers/credentials'
 import bcrypt from 'bcryptjs'
 import { prisma } from '@hospo-ops/db'
-import { liveSharedVenueIdsForStaff } from '@/lib/staff-venues.server'
 
 export const authOptions: NextAuthOptions = {
   session: {
@@ -22,58 +21,91 @@ export const authOptions: NextAuthOptions = {
       async authorize(credentials) {
         if (!credentials?.email || !credentials?.password) return null
 
+        // #631: admin-panel login requires a live Access Role assignment at a
+        // live venue — the legacy Staff.role is no longer consulted.
         const staff = await prisma.staff.findFirst({
           where: {
             email: credentials.email.toLowerCase().trim(),
             deletedAt: null,
             isActive: true,
-            role: { in: ['ADMIN', 'MANAGER'] },
+            accessRoles: {
+              some: {
+                deletedAt: null,
+                role: { deletedAt: null, isActive: true },
+                venue: { deletedAt: null },
+              },
+            },
           },
           include: {
             venue: { select: { isDemo: true, isActive: true } },
+            accessRoles: {
+              where: { deletedAt: null, role: { deletedAt: null, isActive: true }, venue: { deletedAt: null } },
+              select: {
+                venueId: true,
+                venue: { select: { isDemo: true, isActive: true } },
+                role: {
+                  select: {
+                    permissions: { select: { permissionKey: true } },
+                  },
+                },
+              },
+            },
           },
         })
 
         if (!staff?.password) return null
 
-        // Block manager login when the demo venue is disabled (but allow ADMIN).
-        if (staff.role !== 'ADMIN' && staff.venue.isDemo && !staff.venue.isActive) {
-          return null
-        }
-
         const isValid = await bcrypt.compare(credentials.password, staff.password)
         if (!isValid) return null
 
-        // Build available venue IDs: home venue + shared assignments (for MANAGER);
-        // all live venues for ADMIN. Shared rows are only honoured while the
-        // venue itself is active and not soft-deleted (#317) — a stale
-        // StaffVenue row must not keep granting access to a closed venue. The
-        // home venue is always kept so a person can still reach their own site.
-        let availableVenueIds: string[] = [staff.venueId]
-        if (staff.role === 'ADMIN') {
-          const allVenues = await prisma.venue.findMany({
-            where: { deletedAt: null, isActive: true },
-            select: { id: true },
-          })
-          availableVenueIds = [...new Set([staff.venueId, ...allVenues.map((v) => v.id)])]
-        } else {
-          // Shared rows are honoured only while the HOME venue still shares
-          // STAFF (#322). The helper filters live links + live target venues, so
-          // turning the master gate or STAFF scope off removes the venue on the
-          // next login — no per-row queries.
-          const sharedVenueIds = await liveSharedVenueIdsForStaff(staff.id)
-          availableVenueIds = [staff.venueId, ...sharedVenueIds]
-        }
+        // A disabled demo venue stays accessible only to roles that manage the
+        // demo/system settings; every other venue must be active.
+        const liveAssignments = (staff.accessRoles ?? []).filter((assignment) => {
+          const venue = assignment.venue
+          if (!venue) return false
+          if (!venue.isActive) {
+            return venue.isDemo
+              ? (assignment.role.permissions ?? []).some(
+                  (permission) => permission.permissionKey === 'settings.system.manage',
+                )
+              : false
+          }
+          return true
+        })
+        const roleVenueIds = [
+          ...new Set(
+            liveAssignments
+              .map((assignment) => assignment.venueId)
+              .filter((id): id is string => typeof id === 'string' && id.trim() !== ''),
+          ),
+        ]
+
+        if (roleVenueIds.length === 0) return null
+
+        // Home venue first when it is one of the role venues, so single-venue
+        // consumers keep using the person's own venue.
+        const availableVenueIds = roleVenueIds.includes(staff.venueId)
+          ? [staff.venueId, ...roleVenueIds.filter((id) => id !== staff.venueId)]
+          : roleVenueIds
+        const systemAccess = liveAssignments.some((assignment) =>
+          (assignment.role.permissions ?? []).some(
+            (permission) => permission.permissionKey === 'settings.system.manage',
+          ),
+        )
 
         return {
           id: staff.id,
           name: `${staff.firstName} ${staff.lastName}`,
           email: staff.email ?? credentials.email,
-          role: staff.role,
-          venueId: staff.venueId,
-          defaultVenueId: staff.defaultVenueId ?? undefined,
+          venueId: availableVenueIds[0],
+          defaultVenueId:
+            staff.defaultVenueId && availableVenueIds.includes(staff.defaultVenueId)
+              ? staff.defaultVenueId
+              : undefined,
           venueIsDemo: staff.venue.isDemo,
           availableVenueIds,
+          hasAdminAccess: true,
+          systemAccess,
         }
       },
     }),
@@ -82,22 +114,24 @@ export const authOptions: NextAuthOptions = {
     async jwt({ token, user }) {
       if (user) {
         token.id = user.id
-        token.role = user.role
         token.venueId = user.venueId
         token.defaultVenueId = user.defaultVenueId
         token.venueIsDemo = user.venueIsDemo
         token.availableVenueIds = user.availableVenueIds
+        token.hasAdminAccess = user.hasAdminAccess
+        token.systemAccess = user.systemAccess
       }
       return token
     },
     async session({ session, token }) {
       if (token) {
         session.user.id = token.id as string
-        session.user.role = token.role as string
         session.user.venueId = token.venueId as string
         session.user.defaultVenueId = (token.defaultVenueId as string) ?? undefined
         session.user.venueIsDemo = (token.venueIsDemo as boolean) ?? false
         session.user.availableVenueIds = (token.availableVenueIds as string[]) ?? []
+        session.user.hasAdminAccess = (token.hasAdminAccess as boolean) ?? false
+        session.user.systemAccess = (token.systemAccess as boolean) ?? false
       }
       return session
     },

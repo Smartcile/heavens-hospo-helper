@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
 
   const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
-  if (session.user.role === 'ADMIN' && !getAccessibleVenueIds(session).includes(venueId)) {
+  if (!getAccessibleVenueIds(session).includes(venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   if (!body?.staffId) return NextResponse.json({ error: 'staffId is required' }, { status: 400 })

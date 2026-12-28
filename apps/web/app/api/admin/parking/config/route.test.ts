@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -69,7 +70,7 @@ beforeEach(() => {
   fetchCarparkName.mockResolvedValue('The Landing Carpark - Vehicle Parking')
   parkingHealthForVenue.mockResolvedValue(HEALTH)
   prisma.parkingConfig.findUnique.mockResolvedValue(null)
-  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
+  prisma.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   prisma.parkingConfig.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
     id: 'c1',
     ...data,
@@ -124,7 +125,7 @@ describe('GET /api/admin/parking/config', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
-    prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+    prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     expect((await GET(get())).status).toBe(403)
     expect(prisma.parkingConfig.findUnique).not.toHaveBeenCalled()
   })
@@ -238,7 +239,7 @@ describe('PUT /api/admin/parking/config', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
-    prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+    prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     const res = await PUT(put({ enabled: false, entryUrl: '' }))
     expect(res.status).toBe(403)
     expect(prisma.parkingConfig.create).not.toHaveBeenCalled()

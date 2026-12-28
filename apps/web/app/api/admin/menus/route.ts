@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { menuInclude, shapeMenuLine, filterVisibleMenuItems } from '@/lib/menu-lines.server'
 import { validateServingWindows } from '@/lib/menu-availability'
@@ -19,7 +19,7 @@ export async function GET(req: NextRequest) {
 
   const venueParam = req.nextUrl.searchParams.get('venueId')
   const venueId =
-    session.user.role === 'MANAGER' ? session.user.venueId : venueParam || session.user.venueId
+    isVenueLocked(session) ? session.user.venueId : venueParam || session.user.venueId
 
   const menus = await prisma.menu.findMany({
     where: { venueId, deletedAt: null },

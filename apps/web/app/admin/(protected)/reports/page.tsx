@@ -3,6 +3,7 @@ import { cookies } from 'next/headers'
 import { authOptions } from '@/lib/auth'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { ReportsClient } from '@/components/admin/ReportsClient'
+import { uiAccessRole } from '@/lib/access-tier.server'
 
 export default async function ReportsPage({
   searchParams,
@@ -20,7 +21,7 @@ export default async function ReportsPage({
     typeof rawStaffId === 'string' ? rawStaffId : Array.isArray(rawStaffId) ? rawStaffId[0] : undefined
   return (
     <ReportsClient
-      role={session.user.role}
+      role={uiAccessRole(session)}
       sessionVenueId={session.user.venueId}
       defaultVenueId={pageVenueId}
       initialStaffId={initialStaffId}

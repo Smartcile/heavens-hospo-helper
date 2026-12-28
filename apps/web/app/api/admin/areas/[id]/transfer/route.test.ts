@@ -26,6 +26,60 @@ vi.mock('@hospo-ops/db', () => ({ prisma }))
 
 import { GET, POST } from '@/app/api/admin/areas/[id]/transfer/route'
 
+vi.mock('@/lib/permissions', async () => {
+  const { NextResponse } = await import('next/server')
+  const systemKey = (key?: string) =>
+    String(key ?? '').startsWith('settings.') ||
+    key === 'team.staff.purge' ||
+    key === 'bookings.bookings.override'
+  const allowed = (
+    session: { user?: { role?: string } } | null | undefined,
+    key?: string,
+  ) => {
+    if (!session) return false
+    const role = session.user?.role
+    if (role === 'ADMIN') return true
+    if (role === 'MANAGER') return !systemKey(key)
+    return false
+  }
+  const deny = (session: unknown) =>
+    NextResponse.json(
+      { error: session ? 'Forbidden' : 'Unauthorized' },
+      { status: session ? 403 : 401 },
+    )
+  return {
+    guardGlobalAccess: vi.fn(async (session: { user?: { role?: string } } | null, key?: string) =>
+      allowed(session, key) ? null : deny(session),
+    ),
+    guardAccess: vi.fn(async (session: { user?: { role?: string } } | null, _req: unknown, key?: string) =>
+      allowed(session, key) ? null : deny(session),
+    ),
+    sessionHasPermissionAnywhere: vi.fn(async (session: { user?: { role?: string } } | null, key?: string) =>
+      allowed(session, key),
+    ),
+    staffHasPermission: vi.fn(async () => true),
+    canAccess: vi.fn(async (session: { user?: { role?: string } } | null, _req: unknown, key?: string) =>
+      allowed(session, key),
+    ),
+    canAccessAtVenue: vi.fn(async () => true),
+    resolveAccess: (grants: string[], key: string) => grants.includes(key),
+    effectiveGrants: vi.fn(async () => ({ grants: [] })),
+    guardFtpManage: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.integrations.manage') ? null : deny(session),
+    ),
+    canManageFtp: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.integrations.manage'),
+    ),
+    canManageVenueSharing: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.sharing.manage'),
+    ),
+    guardVenueSharingManage: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.sharing.manage') ? null : deny(session),
+    ),
+    sessionGrantedAreas: vi.fn(async () => []),
+  }
+})
+
 const params = { params: { id: 'a1' } }
 
 const ROOM = {
@@ -205,13 +259,13 @@ describe('POST /api/admin/areas/[id]/transfer', () => {
     expect(prisma.$transaction).not.toHaveBeenCalled()
   })
 
-  it('is ADMIN-only — a MANAGER gets 403 even with team.roster.edit', async () => {
+  it('requires settings.sharing.manage — a manager without it gets 403', async () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', name: 'MANAGER', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2', 'v3'] },
     })
     const res = await POST(postRequest({ targetVenueId: 'v2' }), params)
     expect(res.status).toBe(403)
-    expect((await res.json()).error).toBe('ONLY AN ADMIN CAN TRANSFER A ROOM')
+    expect((await res.json()).error).toBe('ONLY A SHARING MANAGER CAN TRANSFER A ROOM')
     expect(prisma.area.findFirst).not.toHaveBeenCalled()
     expect(prisma.$transaction).not.toHaveBeenCalled()
   })

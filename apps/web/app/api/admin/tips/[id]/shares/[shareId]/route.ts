@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, TipsShareStatus } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getManagerVenueId } from '@/lib/venue-scope'
+import { getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { canRevertTipsShareIssue, TIPS_NOTE_MAX_LENGTH, type TipsShareStatusValue } from '@/lib/tips'
 import { approveTipsShareRow, revertTipsShareIssue } from '@/lib/tips.server'
 
@@ -46,7 +46,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   }
 
   const managerVenueId = getManagerVenueId(session, req)
-  if (session.user.role === 'MANAGER' && managerVenueId && share.tipsPeriod.venueId !== managerVenueId) {
+  if (isVenueLocked(session) && managerVenueId && share.tipsPeriod.venueId !== managerVenueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

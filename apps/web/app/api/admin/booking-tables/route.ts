@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { resolvePlacedFurniture } from '@/lib/furniture-server'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -12,7 +13,7 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = new URL(req.url)
-  const venueId = searchParams.get('venueId') ?? (session.user.role === 'MANAGER' ? session.user.venueId : undefined)
+  const venueId = searchParams.get('venueId') ?? (isVenueLocked(session) ? session.user.venueId : undefined)
   const date = searchParams.get('date')
   if (!venueId) return NextResponse.json({ error: 'venueId required' }, { status: 400 })
 

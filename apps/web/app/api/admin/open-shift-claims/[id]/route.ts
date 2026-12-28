@@ -32,7 +32,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (managerVenue && claim.venueId !== managerVenue) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
-  if (session.user.role !== 'ADMIN' && !getAccessibleVenueIds(session).includes(claim.venueId)) {
+  if (!getAccessibleVenueIds(session).includes(claim.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

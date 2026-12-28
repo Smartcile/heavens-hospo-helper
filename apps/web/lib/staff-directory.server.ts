@@ -73,7 +73,6 @@ function mapTile(row: {
   id: string
   firstName: string
   lastName: string
-  role: string
   workProfile: string
   isActive: boolean
   venueId: string
@@ -84,8 +83,7 @@ function mapTile(row: {
     id: row.id,
     firstName: row.firstName,
     lastName: row.lastName,
-    name: personName(row.firstName, row.lastName),
-    role: row.role,
+    name: personName(row.firstName, row.lastName),
     workProfile: normaliseWorkProfile(row.workProfile),
     isActive: row.isActive,
     venueId: row.venueId,
@@ -124,7 +122,6 @@ export async function staffDirectoryForVenue(venueId: string): Promise<StaffDire
         id: true,
         firstName: true,
         lastName: true,
-        role: true,
         workProfile: true,
         isActive: true,
         venueId: true,
@@ -157,7 +154,6 @@ export async function staffDirectoryForVenue(venueId: string): Promise<StaffDire
 }
 
 export interface StaffSummaryViewer {
-  role: string
   staffId: string
 }
 
@@ -165,7 +161,6 @@ const TARGET_STAFF_SELECT = {
   id: true,
   firstName: true,
   lastName: true,
-  role: true,
   workProfile: true,
   isActive: true,
   venueId: true,
@@ -406,16 +401,13 @@ async function loadLicences(
 async function loadAccess(
   staffId: string,
   viewingVenueId: string,
-  viewerRole: string,
+  canEdit: boolean,
 ): Promise<AccessSummaryData | undefined> {
   const detail = await prisma.staff.findUnique({
     where: { id: staffId },
     select: {
-      role: true,
       workProfile: true,
-      restricted: true,
       venueId: true,
-      permissions: { where: { deletedAt: null }, select: { venueId: true, permissionKey: true } },
       staffVenues: { where: { deletedAt: null }, select: { venueId: true } },
       accessRoles: {
         where: { deletedAt: null },
@@ -479,8 +471,6 @@ async function loadAccess(
       assignment.role.deletedAt === null &&
       assignment.role.isActive,
   )
-  const anyRoleAssigned = liveRoles.length > 0
-
   const inputs: StaffAccessVenueInput[] = venueIds
     .map((venueId) => {
       const assignment = liveRoles.find((row) => row.venueId === venueId) ?? null
@@ -503,10 +493,7 @@ async function loadAccess(
         isHome,
         operationalShare: !isHome && workProfile !== 'ADMIN_ONLY' && sharedIds.includes(venueId),
         adminAccessLink:
-          isHome || (workProfile === 'ADMIN_ONLY' && sharedIds.includes(venueId)),
-        manualGrants: detail.permissions
-          .filter((p) => p.venueId === venueId)
-          .map((p) => p.permissionKey),
+          isHome || (workProfile === 'ADMIN_ONLY' && sharedIds.includes(venueId)),
         customRole,
         workerProfile: workerLive && workerProfileRow
           ? {
@@ -515,8 +502,7 @@ async function loadAccess(
               permissionKeys: workerProfileRow.permissions.map((p) => p.permissionKey),
             }
           : null,
-        workerProfileDead: !!workerAssignment && !workerLive,
-        anyRoleAssigned,
+        workerProfileDead: !!workerAssignment && !workerLive,
       }
     })
     .sort((a, b) => {
@@ -525,10 +511,8 @@ async function loadAccess(
     })
 
   return summariseStaffAccess({
-    role: detail.role,
     workProfile: detail.workProfile,
-    staffRestricted: detail.restricted,
-    viewerRole,
+    canEdit,
     venues: inputs,
   })
 }
@@ -564,14 +548,8 @@ export async function staffSummaryForVenue(
   })
   if (!target) return null
 
-  // Viewer's effective grants at the session venue (ADMIN bypasses).
-  let viewerRestricted = false
-  let viewerGrants: string[] = []
-  if (viewer.role !== 'ADMIN') {
-    const grants = await effectiveGrants(viewer.staffId, venueId)
-    viewerRestricted = grants.restricted
-    viewerGrants = grants.grants
-  }
+  // Viewer's effective grants at the session venue (#631: access-role keys only).
+  const viewerGrants = (await effectiveGrants(viewer.staffId, venueId)).grants
 
   // Staff parking resolves through the FTP source venue; a broken share fails
   // closed so consumer-side leftovers never show.
@@ -595,8 +573,6 @@ export async function staffSummaryForVenue(
   }
 
   const permissions = summaryBoxPermissions({
-    viewerRole: viewer.role,
-    viewerRestricted,
     viewerGrants,
     staffParkingEnabled,
     ftpShareBroken,
@@ -624,7 +600,7 @@ export async function staffSummaryForVenue(
         ? loadLicences(venueId, staffId, today)
         : Promise.resolve(undefined),
       permissions.access.allowed
-        ? loadAccess(staffId, venueId, viewer.role)
+        ? loadAccess(staffId, venueId, viewerGrants.includes('team.staff.access'))
         : Promise.resolve(undefined),
     ])
 
@@ -632,8 +608,7 @@ export async function staffSummaryForVenue(
     id: target.id,
     firstName: target.firstName,
     lastName: target.lastName,
-    name: personName(target.firstName, target.lastName),
-    role: target.role,
+    name: personName(target.firstName, target.lastName),
     workProfile: normaliseWorkProfile(target.workProfile),
     isActive: target.isActive,
     venueId: target.venueId,

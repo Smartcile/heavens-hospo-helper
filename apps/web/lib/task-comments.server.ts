@@ -1,6 +1,7 @@
 import type { Session } from 'next-auth'
 import type { WorkerSession } from '@hospo-ops/types'
 import { prisma } from '@hospo-ops/db'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 /**
  * Task threads (#145 Wave B). One DB layer shared by the admin and worker
@@ -123,7 +124,7 @@ export async function loadAdminThreadTask(
     select: THREAD_TASK_SELECT,
   })
   if (!task) return null
-  if (session.user.role === 'MANAGER' && task.venueId !== session.user.venueId) return null
+  if (isVenueLocked(session) && task.venueId !== session.user.venueId) return null
   return task
 }
 
@@ -213,11 +214,10 @@ export function workerCanSignOff(
   canEditTask: boolean,
 ): boolean {
   if (task.assignedToStaffId === session.staffId) return true
-  if (session.role === 'ADMIN' || session.role === 'MANAGER') return true
   return canEditTask
 }
 
-/** Admin-side sign-off: ADMIN/MANAGER or the edit grant. */
-export function adminCanSignOff(session: Session, hasEditGrant: boolean): boolean {
-  return session.user.role === 'ADMIN' || session.user.role === 'MANAGER' || hasEditGrant
+/** Admin-side sign-off: the edit grant (profile / role key). */
+export function adminCanSignOff(_session: Session, hasEditGrant: boolean): boolean {
+  return hasEditGrant
 }

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
 import { listRoomClashes, scanRoomClashes } from '@/lib/room-clashes.server'
 
 /**
@@ -16,7 +16,7 @@ export async function POST(req: NextRequest) {
   const accessibleVenueIds = getAccessibleVenueIds(session)
   const requested = new URL(req.url).searchParams.get('venueId')
   const venueId =
-    session.user.role === 'MANAGER' ? session.user.venueId : requested || session.user.venueId
+    isVenueLocked(session) ? session.user.venueId : requested || session.user.venueId
   if (!accessibleVenueIds.includes(venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }

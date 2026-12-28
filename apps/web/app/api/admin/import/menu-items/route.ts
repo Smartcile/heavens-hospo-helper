@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import {
   normaliseImportOptions,
@@ -97,7 +97,7 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'ops.menus.view')
   if (denied) return denied
 
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : req.nextUrl.searchParams.get('venueId') || session.user.venueId
+  const venueId = isVenueLocked(session) ? session.user.venueId : req.nextUrl.searchParams.get('venueId') || session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
 
   const items = await prisma.menuItem.findMany({

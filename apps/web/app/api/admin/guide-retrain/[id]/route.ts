@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
 import { resolveRetrainRequest } from '@/lib/guide-warnings.server'
 
 // RESOLVE = training was redone; DISMISS = manager has acknowledged it. Both
@@ -19,7 +19,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   if (!status) return NextResponse.json({ error: 'Invalid action' }, { status: 400 })
 
   let venueId: string | null = null
-  if (session.user.role === 'MANAGER') {
+  if (isVenueLocked(session)) {
     // Same effective venue as the read route (GET /api/admin/guide-warnings).
     venueId = session.user.venueId
   } else {

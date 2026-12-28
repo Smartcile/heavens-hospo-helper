@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { monthDays } from '@/lib/calendar'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -19,7 +20,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (!venueId) return NextResponse.json({ error: 'venueId required' }, { status: 400 })
-  if (session.user.role === 'MANAGER' && venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

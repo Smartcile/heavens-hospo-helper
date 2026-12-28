@@ -20,7 +20,10 @@ const {
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess, canAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess, canAccess }))
 vi.mock('@/lib/task-comments.server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/task-comments.server')>()
   return { ...actual, loadAdminThreadTask, setThreadClosed }
@@ -43,7 +46,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(session('ADMIN'))
   guardAccess.mockResolvedValue(null)
-  canAccess.mockResolvedValue(false)
+  canAccess.mockResolvedValue(true)
   loadAdminThreadTask.mockResolvedValue(TASK)
   setThreadClosed.mockResolvedValue({ isThread: true, threadClosedAt: new Date(), threadClosedById: 'u1' })
 })
@@ -63,13 +66,12 @@ describe('/api/admin/tasks/[id]/sign-off', () => {
     expect((await POST(req({ closed: true }), params)).status).toBe(409)
   })
 
-  it('ADMIN/MANAGER can sign off without the edit grant', async () => {
+  it('requires the edit grant for every session, including legacy ADMIN', async () => {
     canAccess.mockResolvedValue(false)
     const res = await POST(req({ closed: true }), params)
 
-    expect(res.status).toBe(200)
-    expect(setThreadClosed).toHaveBeenCalledWith({ taskId: 't1', closed: true, staffId: 'u1' })
-    expect((await res.json()).closed).toBe(true)
+    expect(res.status).toBe(403)
+    expect(setThreadClosed).not.toHaveBeenCalled()
   })
 
   it('a restricted/other role needs the edit grant', async () => {

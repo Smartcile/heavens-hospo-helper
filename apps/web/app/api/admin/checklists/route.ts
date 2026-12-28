@@ -13,6 +13,7 @@ import {
   syncChecklistEvents,
   validateChecklistEventIds,
 } from '@/lib/checklist-events.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 // A checklist is an ordered set of references to LIVE tasks. Reads return the
 // current task data, so edits to a task show up here automatically.
@@ -28,7 +29,7 @@ export async function GET(req: NextRequest) {
   const where = {
     deletedAt: null,
     ...(venueId ? { venueId } : {}),
-    ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+    ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
   }
 
   const checklists = await prisma.checklist.findMany({
@@ -119,7 +120,7 @@ export async function POST(req: NextRequest) {
 
   const body = await req.json()
   const { name, description, departmentId, sectionId, appearFromTime, taskIds, taskGroups, audiences, allowedOutcomes, requireOutcomeReason, multiDay, schedules, eventIds, excludeFromProgress, allowPushToTomorrow, pushAlertAfter } = body
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : body.venueId
+  const venueId = isVenueLocked(session) ? session.user.venueId : body.venueId
   const cleanAud = cleanNoticeAudiences(audiences)
   const scheduleCheck = validateSchedules(schedules)
   if (!scheduleCheck.ok) {

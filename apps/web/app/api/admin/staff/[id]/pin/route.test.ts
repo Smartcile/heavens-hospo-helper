@@ -17,6 +17,14 @@ vi.mock('@/lib/secret-encryption.server', () => ({ decryptSecret }))
 
 import { GET } from './route'
 
+vi.mock('@/lib/permissions', () => ({
+  guardAccess: vi.fn(async (session: { user?: { role?: string } } | null) =>
+    session?.user?.role === 'ADMIN'
+      ? null
+      : { status: session ? 403 : 401, json: async () => ({ error: session ? 'Forbidden' : 'Unauthorized' }) },
+  ),
+}))
+
 const ADMIN = {
   user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
 }

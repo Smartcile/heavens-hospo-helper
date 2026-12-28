@@ -35,7 +35,7 @@ export function WorkerFloorPlan() {
   const [activeSetupId, setActiveSetupId] = useState<string | null>(null)
   const [setupItems, setSetupItems] = useState<any[]>([])
   const [setupBanner, setSetupBanner] = useState<string | null>(null)
-  const [role, setRole] = useState<string | null>(null)
+  const [allowedKeys, setAllowedKeys] = useState<string[]>([])
   const [setupModalOpen, setSetupModalOpen] = useState(false)
   const [setupDraft, setSetupDraft] = useState<RoomSetupDraft>(roomSetupDraftFrom({ name: '' }))
   const [setupSaving, setSetupSaving] = useState(false)
@@ -63,11 +63,11 @@ export function WorkerFloorPlan() {
   useEffect(() => {
     loadViews()
     loadPlan()
-    // Manager-only affordances are cosmetic; the API enforces the role.
+    // Profile-granted affordances are cosmetic; the API enforces the key.
     fetch('/api/worker/session')
       .then((r) => (r.ok ? r.json() : null))
-      .then((s) => setRole(s?.role ?? null))
-      .catch(() => setRole(null))
+      .then((s) => setAllowedKeys(Array.isArray(s?.allowedKeys) ? s.allowedKeys : []))
+      .catch(() => setAllowedKeys([]))
   }, [])
 
   useEffect(() => {
@@ -101,7 +101,7 @@ export function WorkerFloorPlan() {
   }
 
   const activeSetup = setups.find((s) => s.id === activeSetupId) ?? null
-  const canManage = role === 'ADMIN' || role === 'MANAGER'
+  const canManage = allowedKeys.includes('worker.floorplan.manage')
 
   function openEditSetup() {
     if (!activeSetup) return

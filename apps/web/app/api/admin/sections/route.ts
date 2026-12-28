@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
   // A shared MANAGER's validated active-venue cookie is honoured (#422).
   const managerVenueId = getManagerVenueId(session, req)
   if (
-    session.user.role !== 'MANAGER' &&
+    !isVenueLocked(session) &&
     requestedVenueId &&
     !getAccessibleVenueIds(session).includes(requestedVenueId)
   ) {
@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
     select: { venueId: true },
   })
   if (!dept) return NextResponse.json({ error: 'Department not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && dept.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && dept.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

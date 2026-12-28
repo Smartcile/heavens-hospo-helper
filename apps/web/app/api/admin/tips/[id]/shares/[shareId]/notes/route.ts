@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { canAccess, guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { TIPS_NOTE_MAX_LENGTH } from '@/lib/tips'
 
 interface RouteParams {
@@ -55,7 +55,7 @@ async function loadScoped(req: NextRequest, params: RouteParams) {
 
   const session = await getServerSession(authOptions)
   if (!session) return { error: 'Unauthorized', status: 401 as const }
-  if (session.user.role === 'MANAGER') {
+  if (isVenueLocked(session)) {
     const managerVenueId = getManagerVenueId(session, req) ?? session.user.venueId
     if (managerVenueId && period.venueId !== managerVenueId) {
       return { error: 'Forbidden', status: 403 as const }

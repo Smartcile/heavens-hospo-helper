@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { guardAccess } from '@/lib/permissions'
 import { listReferenceTargets, resolveReferences } from '@/lib/beo-references.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 /**
  * GET /api/admin/beo-references?venueId= — every attachable guide/task/checklist.
@@ -17,7 +18,7 @@ export async function GET(req: NextRequest) {
 
   const params = new URL(req.url).searchParams
   const venueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? session.user.venueId
       : params.get('venueId') ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })

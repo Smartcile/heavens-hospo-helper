@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockNoStaffAccess, mockStaffWithAccess } from '@/test-helpers/access'
 vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () => null) }))
 
 const { prisma, getWorkerSession, workerNoticeAccess, validateNoticeTargets } = vi.hoisted(() => ({
   prisma: {
-    staff: { count: vi.fn(), findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), count: vi.fn(), findMany: vi.fn() },
     staffEvent: { findFirst: vi.fn(), update: vi.fn() },
     staffEventInvite: { findMany: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() },
     notice: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
@@ -86,6 +87,7 @@ const updated = {
 beforeEach(() => {
   vi.clearAllMocks()
   getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'STAFF' })
+  prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
   workerNoticeAccess.mockResolvedValue(fullAccess)
   validateNoticeTargets.mockResolvedValue(null)
   prisma.staff.count.mockResolvedValue(1)
@@ -149,6 +151,7 @@ describe('GET /api/worker/staff-events/[id] — invitee view', () => {
 
   it('includes the RSVP summary for MANAGER by default', async () => {
     getWorkerSession.mockResolvedValue({ staffId: 'm1', venueId: 'v1', role: 'MANAGER' })
+    prisma.staff.findUnique.mockResolvedValue(mockStaffWithAccess(['team.staff.view']))
     prisma.staffEvent.findFirst.mockResolvedValueOnce({
       ...event(),
       invites: [

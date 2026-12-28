@@ -14,11 +14,11 @@ import {
 import { canShareFromVenue, recordVenueShareEvent } from '@/lib/venue-sharing.server'
 
 type SessionLike = {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
 function managerCanUse(session: SessionLike, venueId: string): boolean {
-  return session.user.role === 'ADMIN' || getAccessibleVenueIds(session).includes(venueId)
+  return getAccessibleVenueIds(session).includes(venueId)
 }
 
 async function loadArea(session: SessionLike, req: NextRequest, id: string) {

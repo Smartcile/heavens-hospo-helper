@@ -7,6 +7,7 @@ import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 import { kioskCodeError, normaliseKioskCode } from '@/lib/parking-kiosk'
 import { generateKioskCode, hashKioskCode, kioskCodeHint } from '@/lib/parking-kiosk.server'
 import { decryptSecret, encryptSecret } from '@/lib/secret-encryption.server'
+import { sessionHasPermissionAnywhere } from '@/lib/permissions'
 
 // Set, rotate or reveal the kiosk code. A manual code is stored as a sha256
 // hash (verification) plus an AES-256-GCM encrypted copy (ADMIN reveal only).
@@ -19,7 +20,7 @@ const NO_STORE = { 'Cache-Control': 'no-store' } as const
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') {
+  if (!(await sessionHasPermissionAnywhere(session, 'settings.integrations.manage'))) {
     return NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403 })
   }
 
@@ -66,7 +67,7 @@ export async function POST(req: NextRequest) {
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') {
+  if (!(await sessionHasPermissionAnywhere(session, 'settings.integrations.manage'))) {
     return NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403 })
   }
 

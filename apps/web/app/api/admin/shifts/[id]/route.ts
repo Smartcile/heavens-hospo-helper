@@ -5,7 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { isValidTime } from '@/lib/calendar'
 import { releaseSeatForShift, syncShiftSeatLinks } from '@/lib/open-shifts.server'
 import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
@@ -18,8 +18,6 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, req, 'calendar.calendar.edit')
   if (denied) return denied
-  if (session.user.role !== 'ADMIN' && session.user.role !== 'MANAGER')
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const existing = await prisma.shift.findUnique({ where: { id: params.id } })
   if (!existing || existing.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })

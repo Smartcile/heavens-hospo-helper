@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import QRCode from 'qrcode'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -17,7 +18,7 @@ export async function GET(req: NextRequest) {
   const where = {
     deletedAt: null,
     ...(venueId ? { venueId } : {}),
-    ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+    ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
   }
 
   const codes = await prisma.qRCode.findMany({

@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { floorPlanSetupWhereForVenue } from '@/lib/floorplan-scope.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 /**
  * Venue-scoped floor plan setups, for pickers (Services → TABLE PLAN).
@@ -17,7 +18,7 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url)
   const venueId =
-    session.user.role === 'MANAGER' ? session.user.venueId : searchParams.get('venueId')
+    isVenueLocked(session) ? session.user.venueId : searchParams.get('venueId')
 
   if (!venueId) return NextResponse.json({ error: 'venueId required' }, { status: 400 })
 

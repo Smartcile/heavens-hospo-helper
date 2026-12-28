@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { assertBackupNotEmpty } from '@/lib/backup'
 import { buildBackupPayload } from '@/lib/backup.server'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 /**
  * The canonical backup download: a JSON export read through Prisma. There is
@@ -13,9 +14,8 @@ import { buildBackupPayload } from '@/lib/backup.server'
  */
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
-  if (!session || session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
+  const denied = await guardGlobalAccess(session, 'settings.backups.view')
+  if (denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const includeUploads = req.nextUrl.searchParams.get('uploads') === '1'
   const stamp = new Date().toISOString().slice(0, 10)

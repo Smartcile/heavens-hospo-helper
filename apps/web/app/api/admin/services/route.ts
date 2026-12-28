@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { adminServiceMenus } from '@/lib/service-menus'
 import { serviceMenusAdminInclude } from '@/lib/service-menus.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -16,7 +17,7 @@ export async function GET(req: NextRequest) {
   // MANAGER is always locked to their own venue. ADMIN with no venueId gets
   // every venue's services (the sidebar "ALL VENUES" selection).
   const where =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? { venueId: session.user.venueId }
       : venueId
         ? { venueId }
@@ -56,7 +57,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Service name is required' }, { status: 400 })
   }
 
-  const scopedVenueId = session.user.role === 'MANAGER' ? session.user.venueId : venueId || session.user.venueId
+  const scopedVenueId = isVenueLocked(session) ? session.user.venueId : venueId || session.user.venueId
   if (!scopedVenueId) {
     return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
   }

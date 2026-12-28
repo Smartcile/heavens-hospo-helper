@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { findPathwayCycle, type PathwayNodeKind } from '@/lib/pathway-progress'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -47,7 +48,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (!pathway || pathway.deletedAt) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
-  if (session.user.role === 'MANAGER' && pathway.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && pathway.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

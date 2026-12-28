@@ -15,6 +15,60 @@ vi.mock('child_process', () => ({ exec }))
 
 import { GET } from './route'
 
+vi.mock('@/lib/permissions', async () => {
+  const { NextResponse } = await import('next/server')
+  const systemKey = (key?: string) =>
+    String(key ?? '').startsWith('settings.') ||
+    key === 'team.staff.purge' ||
+    key === 'bookings.bookings.override'
+  const allowed = (
+    session: { user?: { role?: string } } | null | undefined,
+    key?: string,
+  ) => {
+    if (!session) return false
+    const role = session.user?.role
+    if (role === 'ADMIN') return true
+    if (role === 'MANAGER') return !systemKey(key)
+    return false
+  }
+  const deny = (session: unknown) =>
+    NextResponse.json(
+      { error: session ? 'Forbidden' : 'Unauthorized' },
+      { status: session ? 403 : 401 },
+    )
+  return {
+    guardGlobalAccess: vi.fn(async (session: { user?: { role?: string } } | null, key?: string) =>
+      allowed(session, key) ? null : deny(session),
+    ),
+    guardAccess: vi.fn(async (session: { user?: { role?: string } } | null, _req: unknown, key?: string) =>
+      allowed(session, key) ? null : deny(session),
+    ),
+    sessionHasPermissionAnywhere: vi.fn(async (session: { user?: { role?: string } } | null, key?: string) =>
+      allowed(session, key),
+    ),
+    staffHasPermission: vi.fn(async () => true),
+    canAccess: vi.fn(async (session: { user?: { role?: string } } | null, _req: unknown, key?: string) =>
+      allowed(session, key),
+    ),
+    canAccessAtVenue: vi.fn(async () => true),
+    resolveAccess: (grants: string[], key: string) => grants.includes(key),
+    effectiveGrants: vi.fn(async () => ({ grants: [] })),
+    guardFtpManage: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.integrations.manage') ? null : deny(session),
+    ),
+    canManageFtp: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.integrations.manage'),
+    ),
+    canManageVenueSharing: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.sharing.manage'),
+    ),
+    guardVenueSharingManage: vi.fn(async (session: { user?: { role?: string } } | null) =>
+      allowed(session, 'settings.sharing.manage') ? null : deny(session),
+    ),
+    sessionGrantedAreas: vi.fn(async () => []),
+  }
+})
+
 const SESSION = { user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } }
 
 function get(query = '') {

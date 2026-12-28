@@ -23,7 +23,7 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   if (managerVenue && shift.venueId !== managerVenue) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
-  if (session.user.role !== 'ADMIN' && !getAccessibleVenueIds(session).includes(shift.venueId)) {
+  if (!getAccessibleVenueIds(session).includes(shift.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

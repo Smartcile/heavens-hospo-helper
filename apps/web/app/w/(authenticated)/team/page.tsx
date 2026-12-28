@@ -9,7 +9,7 @@ import { WorkerStaffDirectoryClient } from '@/components/worker/WorkerStaffDirec
 // by a worker profile.
 export default async function WorkerTeamPage() {
   const session = await getWorkerSession()
-  if (!session || (session.role !== 'ADMIN' && session.role !== 'MANAGER')) {
+  if (!session) {
     redirect('/w/dashboard')
   }
   if (!(await workerPageAllowed(session, 'worker.team.view'))) {

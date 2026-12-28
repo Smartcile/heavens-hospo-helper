@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { guardAccess } from '@/lib/permissions'
 import { decryptSecret } from '@/lib/secret-encryption.server'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
 
@@ -16,7 +17,8 @@ const NO_STORE = { 'Cache-Control': 'no-store' } as const
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') {
+  const denied = await guardAccess(session, req, 'team.staff.access')
+  if (denied) {
     return NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403 })
   }
 

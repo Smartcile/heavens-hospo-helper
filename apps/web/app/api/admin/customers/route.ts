@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { canAccess, guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { ALL_VENUES } from '@/lib/active-venue'
 import { listCustomerDirectory } from '@/lib/customers.server'
 
@@ -29,7 +29,7 @@ export async function GET(req: NextRequest) {
   let venueIds: string[]
   let requested: string | null = null
 
-  if (session.user.role === 'MANAGER') {
+  if (isVenueLocked(session)) {
     const effective = getManagerVenueId(session, req)
     if (!effective) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     venueId = effective

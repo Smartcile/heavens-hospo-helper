@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, type Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
 
 // Persist the custom Team → Staff order (#452) on `Staff.sortOrder` — one
@@ -28,7 +28,7 @@ export async function POST(req: NextRequest) {
   const sourceVenueIds = await staffShareSourceVenueIds()
 
   let scopeWhere: Prisma.StaffWhereInput
-  if (session.user.role === 'MANAGER') {
+  if (isVenueLocked(session)) {
     const venueId = getManagerVenueId(session, req) ?? session.user.venueId
     if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
     scopeWhere = staffVenueAccessWhere([venueId], sourceVenueIds)

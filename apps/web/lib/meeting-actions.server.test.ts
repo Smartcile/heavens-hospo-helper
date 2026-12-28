@@ -9,7 +9,7 @@ const { db } = vi.hoisted(() => ({
       update: vi.fn(),
       updateMany: vi.fn(),
     },
-    staff: { findFirst: vi.fn() },
+    staff: { findUnique: vi.fn(), findFirst: vi.fn() },
     task: { aggregate: vi.fn(), create: vi.fn() },
     $transaction: vi.fn(),
   },

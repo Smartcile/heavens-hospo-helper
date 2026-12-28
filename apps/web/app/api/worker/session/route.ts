@@ -6,7 +6,7 @@ import {
   workerSessionRefreshIntervalMs,
 } from '@/lib/worker-session-timeout'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
-import { operationalStaffWhere } from '@/lib/staff-profile'
+import { resolveWorkerAccessForSession } from '@/lib/worker-access.server'
 
 // Tells the worker session guard which venue timeout to honour. The guard is
 // the only client-side owner of the idle timer; this route lets it read the
@@ -27,13 +27,13 @@ export async function GET() {
   // A live token must still belong to an active staff member at this venue.
   // Without this a deactivated/offboarded worker could keep renewing forever.
   // A shared link only counts while the HOME venue still shares STAFF (#322).
+  // #631: ADMIN_ONLY (not rostered) is no longer a worker-auth gate.
   const sourceVenueIds = await staffShareSourceVenueIds()
   const staff = await prisma.staff.findFirst({
     where: {
       id: session.staffId,
       deletedAt: null,
       isActive: true,
-      ...operationalStaffWhere(),
       ...staffVenueAccessWhere([session.venueId], sourceVenueIds),
     },
     select: { id: true },
@@ -43,13 +43,14 @@ export async function GET() {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  const access = await resolveWorkerAccessForSession(session)
   const timeoutMinutes = resolveWorkerSessionMinutes(venue.workerSessionTimeoutMinutes)
   return NextResponse.json({
     timeoutMinutes,
     expiresAt: session.expiresAt ?? 0,
     refreshAfterMs: workerSessionRefreshIntervalMs(timeoutMinutes),
-    // Lets the worker UI show manager-only affordances (e.g. editing room
-    // setups). The API still enforces the role on every write.
-    role: session.role,
+    // Lets the worker UI show affordances the assigned Worker Profile grants.
+    // The API still enforces the profile keys on every write.
+    allowedKeys: access.allowedKeys,
   })
 }

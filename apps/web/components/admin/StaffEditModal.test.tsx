@@ -159,13 +159,14 @@ describe('StaffEditModal', () => {
     await waitFor(() => expect(getByDisplayValue('JANE')).toBeTruthy())
     expect(getByDisplayValue('ADMIN ACCESS ONLY — NOT ROSTERED')).toBeTruthy()
     expect(getByText(/ADMIN PANEL ONLY — NOT ROSTERED/)).toBeTruthy()
-    // Operational fields are hidden for admin-access-only profiles.
+    // Operational roster fields are hidden for admin-access-only profiles.
     expect(queryByText('Department')).toBeNull()
     expect(queryByText('Hourly Rate ($)')).toBeNull()
     expect(queryByText('NZ PAYROLL')).toBeNull()
-    expect(queryByText('Positions held (optional)')).toBeNull()
-    expect(queryByText('Sections worked (optional)')).toBeNull()
-    expect(queryByText('Floor PIN — optional (leave blank to keep)')).toBeNull()
+    expect(queryByText('Floor PIN - optional (leave blank to keep)')).toBeNull()
+    // #631: positions and sections are no longer #449-hidden for admins.
+    expect(queryByText('Positions held (optional)')).toBeTruthy()
+    expect(queryByText('Sections worked (optional)')).toBeTruthy()
     // Shared venues and sync ids remain available.
     expect(getByText('SHARED VENUES (OPTIONAL)')).toBeTruthy()
     expect(getByText(/ADMIN ACCESS VENUES DO NOT NEED VENUE SHARING ENABLED/)).toBeTruthy()
@@ -196,13 +197,13 @@ describe('StaffEditModal', () => {
     expect(queryByText('GENERATE')).toBeTruthy()
   })
 
-  it('hides and clears positions and sections when switching to ADMIN, and omits them from SAVE (#449)', async () => {
+  it('shows and saves positions and sections for an ADMIN (#449 removed)', async () => {
     const spy = mockFetch({
-      role: 'STAFF',
+      role: 'ADMIN',
       email: 'jane@venue.nz',
       sections: [{ sectionId: 'sec1' }],
     })
-    const { getByText, getByDisplayValue, queryByText, queryByDisplayValue } = render(
+    const { getByText, getByDisplayValue } = render(
       <StaffEditModal staffId="s1" role="ADMIN" onClose={() => {}} onSaved={() => {}} />,
     )
 
@@ -211,60 +212,41 @@ describe('StaffEditModal', () => {
     expect(getByText('Sections worked (optional)')).toBeTruthy()
     expect(getByDisplayValue('30')).toBeTruthy()
 
-    // STAFF → ADMIN clears the relation state and hides both controls.
-    fireEvent.change(getByDisplayValue('STAFF'), { target: { value: 'ADMIN' } })
-    expect(queryByText('Positions held (optional)')).toBeNull()
-    expect(queryByText('Sections worked (optional)')).toBeNull()
-
-    // Switching back to STAFF must not resurrect the pre-switch selections.
-    fireEvent.change(getByDisplayValue('ADMIN'), { target: { value: 'STAFF' } })
-    expect(getByText('Positions held (optional)')).toBeTruthy()
-    expect(getByText('Sections worked (optional)')).toBeTruthy()
-    expect(queryByDisplayValue('30')).toBeNull()
-    expect(getByText('BAR').className).not.toContain('bg-white')
-
-    fireEvent.change(getByDisplayValue('STAFF'), { target: { value: 'ADMIN' } })
     fireEvent.click(getByText('SAVE'))
     await waitFor(() => {
       const put = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
       expect(put).toBeDefined()
       const body = JSON.parse((put![1] as RequestInit).body as string)
-      expect(body.role).toBe('ADMIN')
-      expect(body.sectionIds).toBeUndefined()
-      expect(body.positions).toBeUndefined()
+      expect(body.role).toBeUndefined()
+      expect(body.sectionIds).toEqual(['sec1'])
+      expect(body.positions).toEqual([{ positionId: 'p1', hourlyRate: 30 }])
     })
   })
 
-  it('loads an existing ADMIN with legacy positions/sections blank, hidden and saves clean (#449)', async () => {
+  it('loads an existing ADMIN with positions and sections selected (#449 removed)', async () => {
     const spy = mockFetch({
       role: 'ADMIN',
       email: 'admin@venue.nz',
       sections: [{ sectionId: 'sec1' }],
     })
-    const { getByText, getByDisplayValue, queryByText, queryByDisplayValue } = render(
+    const { getByText, getByDisplayValue } = render(
       <StaffEditModal staffId="s1" role="ADMIN" onClose={() => {}} onSaved={() => {}} />,
     )
 
     await waitFor(() => expect(getByDisplayValue('JANE')).toBeTruthy())
-    expect(queryByText('Positions held (optional)')).toBeNull()
-    expect(queryByText('Sections worked (optional)')).toBeNull()
-
-    // Switching to STAFF reveals blank state rather than the stale stored rows.
-    fireEvent.change(getByDisplayValue('ADMIN'), { target: { value: 'STAFF' } })
     expect(getByText('Positions held (optional)')).toBeTruthy()
     expect(getByText('Sections worked (optional)')).toBeTruthy()
-    expect(queryByDisplayValue('30')).toBeNull()
-    expect(getByText('BAR').className).not.toContain('bg-white')
+    expect(getByDisplayValue('30')).toBeTruthy()
+    expect(getByText('BAR').className).toContain('bg-white')
 
-    fireEvent.change(getByDisplayValue('STAFF'), { target: { value: 'ADMIN' } })
     fireEvent.click(getByText('SAVE'))
     await waitFor(() => {
       const put = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
       expect(put).toBeDefined()
       const body = JSON.parse((put![1] as RequestInit).body as string)
-      expect(body.role).toBe('ADMIN')
-      expect(body.sectionIds).toBeUndefined()
-      expect(body.positions).toBeUndefined()
+      expect(body.role).toBeUndefined()
+      expect(body.sectionIds).toEqual(['sec1'])
+      expect(body.positions).toEqual([{ positionId: 'p1', hourlyRate: 30 }])
     })
   })
 

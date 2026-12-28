@@ -5,12 +5,12 @@ import { readdir, stat } from 'fs/promises'
 import { storageRootPath, resolveWithinRoot, STORAGE_ROOTS, type StorageRoot } from '@/lib/storage'
 import { fileUsages, fileUsagesForNames } from '@/lib/file-usage'
 import path from 'path'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 async function adminGuard(): Promise<NextResponse | null> {
   const session = await getServerSession(authOptions)
-  if (!session || session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
+  const denied = await guardGlobalAccess(session, 'settings.files.view')
+  if (denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   return null
 }
 

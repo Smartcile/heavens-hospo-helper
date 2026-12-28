@@ -6,6 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { buildBeoPdfData } from '@/lib/events.server'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
 import { beoPdfFilename, beoPdfToBuffer, generateBeoPdf, type BeoPdfVariant } from '@/lib/beo-pdf'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 type Params = { params: { id: string } }
 
@@ -27,7 +28,7 @@ export async function GET(req: NextRequest, { params }: Params) {
     where: {
       id: params.id,
       deletedAt: null,
-      ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+      ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
     },
     select: { venueId: true },
   })

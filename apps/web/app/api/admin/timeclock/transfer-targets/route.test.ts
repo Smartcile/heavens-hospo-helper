@@ -28,7 +28,10 @@ const {
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess, canAccessAtVenue }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess, canAccessAtVenue }))
 vi.mock('@/lib/staff-venues.server', () => ({ liveSharedVenueIdsForStaff }))
 vi.mock('@/lib/clock-transfer.server', () => ({ liveSharedSwiftPosFamilyVenueIds }))
 vi.mock('@/lib/clock-position.server', () => ({ resolveClockPosition }))
@@ -152,7 +155,10 @@ describe('GET /api/admin/timeclock/transfer-targets', () => {
   })
 
   it('enforces venue scope for managers and admins', async () => {
-    getServerSession.mockResolvedValue(MANAGER)
+    getServerSession.mockResolvedValue({
+      ...MANAGER,
+      user: { ...MANAGER.user, availableVenueIds: ['v1'] },
+    })
     const managerWrong = await GET(get('venueId=v2&clockId=tc1', 'admin-active-venue=v1'))
     expect(managerWrong.status).toBe(403)
     expect(prisma.timeClock.findUnique).not.toHaveBeenCalled()

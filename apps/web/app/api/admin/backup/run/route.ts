@@ -2,15 +2,15 @@ import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { runBackupNow } from '@/lib/backup.server'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 // BACK UP NOW: ADMIN-only and install-wide. Runs regardless of the configured
 // schedule, but a run already in progress (another instance or a double click)
 // is a 409 so two archives are never written at once.
 export async function POST() {
   const session = await getServerSession(authOptions)
-  if (!session || session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
+  const denied = await guardGlobalAccess(session, 'settings.backups.manage')
+  if (denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const result = await runBackupNow()
 

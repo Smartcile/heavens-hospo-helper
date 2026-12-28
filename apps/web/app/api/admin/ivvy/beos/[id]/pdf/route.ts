@@ -25,11 +25,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   if (managerVenue && !(await ivvyBookingInVenue(managerVenue, beo.ivvyBookingId))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
-  if (
-    session.user.role !== 'ADMIN' &&
-    !managerVenue &&
-    !getAccessibleVenueIds(session).includes(beo.venueId)
-  ) {
+  if (!managerVenue && !getAccessibleVenueIds(session).includes(beo.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

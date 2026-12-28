@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () => null) }))
-import { NextRequest } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 
 const { prisma, getWorkerSession } = vi.hoisted(() => ({
   prisma: {
@@ -29,7 +30,10 @@ describe('PUT /api/worker/floorplan/setups/[id]', () => {
     }))
   })
 
-  it('rejects floor staff', async () => {
+  it('rejects a worker without worker.floorplan.manage', async () => {
+    vi.mocked(requireWorkerKey).mockResolvedValueOnce(
+      NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 }),
+    )
     getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'STAFF' })
 
     const res = await PUT(req({ roomName: 'BAR' }), { params: { id: 'setup1' } })

@@ -9,7 +9,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess: mocks.guardAccess }))
 vi.mock('@/lib/gift-card-woo-purchases.server', () => ({
   issueWooGiftCardPurchase: mocks.issueWooGiftCardPurchase,
 }))
@@ -61,8 +64,8 @@ describe('POST /api/admin/gift-cards/purchases/[id]/issue', () => {
     expect(await res.json()).toMatchObject({ purchase: { id: 'p1', status: 'ISSUED' } })
   })
 
-  it('locks a manager to their active venue and refuses another venue', async () => {
-    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'v1', ['v1', 'v2']))
+  it('locks a single-venue manager to their active venue and refuses another venue', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'v1', ['v1']))
     const res = await POST(req({ venueId: 'v2' }), params)
     expect(res.status).toBe(403)
     expect(mocks.issueWooGiftCardPurchase).not.toHaveBeenCalled()

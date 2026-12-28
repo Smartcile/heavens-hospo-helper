@@ -11,13 +11,14 @@ import {
   syncStaffEventNotice,
   type StaffEventWithAudiences,
 } from '@/lib/staff-events.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
 }
 
-function managerBlocked(session: { user: { role: string; venueId: string } }, venueId: string): boolean {
-  return session.user.role === 'MANAGER' && venueId !== session.user.venueId
+function managerBlocked(session: { user: { venueId: string } }, venueId: string): boolean {
+  return isVenueLocked(session) && venueId !== session.user.venueId
 }
 
 export async function GET(req: NextRequest, { params }: Params) {

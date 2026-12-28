@@ -7,7 +7,7 @@ import {
 } from './staff-events.server'
 
 const tx = {
-  staff: { findMany: vi.fn() },
+  staff: { findUnique: vi.fn(), findMany: vi.fn() },
   staffEventInvite: { findMany: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() },
   notice: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
 }

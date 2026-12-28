@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -54,7 +55,7 @@ beforeEach(() => {
     context: ownFtpContext(venueId),
   }))
   getServerSession.mockResolvedValue(ADMIN)
-  staffFindUnique.mockResolvedValue({ restricted: false })
+  staffFindUnique.mockResolvedValue(mockFullStaffAccess())
   setFtpClaimNote.mockResolvedValue(true)
 })
 
@@ -66,7 +67,7 @@ describe('PATCH /api/admin/parking/ftp/claims/[id]', () => {
 
   it('forbids a restricted manager before writing the note', async () => {
     getServerSession.mockResolvedValue(MANAGER)
-    staffFindUnique.mockResolvedValue({ restricted: true })
+    staffFindUnique.mockResolvedValue(mockNoStaffAccess())
 
     expect((await PATCH(req(), { params: { id: 'c1' } })).status).toBe(403)
     expect(staffFindUnique).toHaveBeenCalled()
@@ -75,7 +76,7 @@ describe('PATCH /api/admin/parking/ftp/claims/[id]', () => {
 
   it('lets an unrestricted manager save a note', async () => {
     getServerSession.mockResolvedValue(MANAGER)
-    staffFindUnique.mockResolvedValue({ restricted: false })
+    staffFindUnique.mockResolvedValue(mockFullStaffAccess())
 
     const res = await PATCH(req(), { params: { id: 'c1' } })
     expect(res.status).toBe(200)

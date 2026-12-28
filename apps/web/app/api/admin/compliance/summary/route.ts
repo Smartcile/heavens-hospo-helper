@@ -6,6 +6,7 @@ import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
 import { healthWidgetMetrics } from '@/lib/food-safety'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 // One round trip for the Compliance hub's TASKS tab: the health widget, the
 // ACTIVE/DRAFT/ARCHIVED counts, every H&S task with its last-7-day completions
@@ -17,7 +18,7 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = new URL(req.url)
-  const venueId = searchParams.get('venueId') ?? (session.user.role === 'MANAGER' ? session.user.venueId : undefined)
+  const venueId = searchParams.get('venueId') ?? (isVenueLocked(session) ? session.user.venueId : undefined)
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
 
   const venue = await prisma.venue.findUnique({ where: { id: venueId }, select: { timezone: true } })

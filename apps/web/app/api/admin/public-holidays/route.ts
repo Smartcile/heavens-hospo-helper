@@ -2,11 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, sessionHasPermissionAnywhere } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
-const NATIONAL_ONLY = { error: 'ONLY AN ADMIN CAN CHANGE NATIONAL PUBLIC HOLIDAYS' }
+const NATIONAL_ONLY = { error: 'ONLY A HOLIDAY MANAGER CAN CHANGE NATIONAL PUBLIC HOLIDAYS' }
 
 // National defaults (venueId null) + per-venue additions. GET returns both,
 // POST adds a holiday, DELETE removes it (soft).
@@ -53,7 +53,7 @@ export async function POST(req: NextRequest) {
   const explicitNational = Object.prototype.hasOwnProperty.call(body, 'venueId') && body.venueId === null
   let venueId: string | null = null
   if (explicitNational) {
-    if (session.user.role !== 'ADMIN') {
+    if (!(await sessionHasPermissionAnywhere(session, 'settings.holidays.manage'))) {
       return NextResponse.json(NATIONAL_ONLY, { status: 403 })
     }
   } else {
@@ -88,7 +88,7 @@ export async function DELETE(req: NextRequest) {
   // National rows affect every venue's payroll: ADMIN only. A venue row is
   // tied to the manager's active venue / an admin's accessible venue (#326).
   if (holiday.venueId === null) {
-    if (session.user.role !== 'ADMIN') {
+    if (!(await sessionHasPermissionAnywhere(session, 'settings.holidays.manage'))) {
       return NextResponse.json(NATIONAL_ONLY, { status: 403 })
     }
   } else {

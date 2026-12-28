@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockNoStaffAccess, mockStaffWithAccess } from '@/test-helpers/access'
 vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () => null) }))
 
 const { prisma, getWorkerSession } = vi.hoisted(() => ({
-  prisma: { staffEvent: { findFirst: vi.fn() } },
+  prisma: { staffEvent: { findFirst: vi.fn() }, staff: { findUnique: vi.fn() } },
   getWorkerSession: vi.fn(),
 }))
 
@@ -60,6 +61,7 @@ function event(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   getWorkerSession.mockResolvedValue({ staffId: 'm1', venueId: 'v1', role: 'MANAGER' })
+  prisma.staff.findUnique.mockResolvedValue(mockStaffWithAccess(['team.staff.view']))
   prisma.staffEvent.findFirst.mockResolvedValue(event())
 })
 
@@ -81,6 +83,7 @@ describe('GET /api/worker/staff-events/[id]/attendance', () => {
 
   it('denies a role whose RSVP visibility is off', async () => {
     getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'STAFF' })
+    prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     prisma.staffEvent.findFirst.mockResolvedValueOnce({
       ...event(),
       venue: { noticeResponseVisibility: { staffEventRsvps: { STAFF: false } } },
@@ -112,6 +115,7 @@ describe('GET /api/worker/staff-events/[id]/attendance', () => {
 
   it('lets STAFF read RSVPs when the venue switches that role on', async () => {
     getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'STAFF' })
+    prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     prisma.staffEvent.findFirst.mockResolvedValueOnce({
       ...event(),
       venue: { noticeResponseVisibility: { staffEventRsvps: { STAFF: true } } },

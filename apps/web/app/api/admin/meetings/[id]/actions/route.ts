@@ -8,7 +8,7 @@ import { getMeetingDetail, meetingVenueId } from '@/lib/meetings.server'
 import { createMeetingAction } from '@/lib/meeting-actions.server'
 
 interface RouteSession {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
 async function scopedVenue(

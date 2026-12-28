@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockNoStaffAccess, mockStaffWithAccess } from '@/test-helpers/access'
 vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () => null) }))
 
 const { prisma, getWorkerSession } = vi.hoisted(() => ({
   prisma: {
     notice: { findFirst: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
   },
   getWorkerSession: vi.fn(),
 }))
@@ -20,6 +21,7 @@ const req = {} as Request
 beforeEach(() => {
   vi.clearAllMocks()
   getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'MANAGER' })
+  prisma.staff.findUnique.mockResolvedValue(mockStaffWithAccess(['team.staff.view']))
   prisma.notice.findFirst.mockResolvedValue({
     id: 'n1',
     venueId: 'v1',
@@ -68,6 +70,7 @@ describe('GET /api/worker/notices/[id]/acks', () => {
 
   it('denies a role whose notice-ack visibility is off', async () => {
     getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'STAFF' })
+    prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     const res = await GET(req, params)
     expect(res.status).toBe(403)
     expect((await res.json()).error).toContain('OFF FOR YOUR ROLE')
@@ -83,6 +86,7 @@ describe('GET /api/worker/notices/[id]/acks', () => {
 
   it('lets STAFF see notices acks when the venue switches that role on', async () => {
     getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'STAFF' })
+    prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     prisma.notice.findFirst.mockResolvedValueOnce({
       ...(await prisma.notice.findFirst()),
       venue: { noticeResponseVisibility: { noticeAcks: { STAFF: true } } },
@@ -92,6 +96,7 @@ describe('GET /api/worker/notices/[id]/acks', () => {
 
   it('keeps ADMIN on even when the setting says otherwise', async () => {
     getWorkerSession.mockResolvedValue({ staffId: 'a1', venueId: 'v1', role: 'ADMIN' })
+    prisma.staff.findUnique.mockResolvedValue(mockStaffWithAccess(['settings.system.manage']))
     prisma.notice.findFirst.mockResolvedValueOnce({
       ...(await prisma.notice.findFirst()),
       venue: { noticeResponseVisibility: { noticeAcks: { ADMIN: false } } },

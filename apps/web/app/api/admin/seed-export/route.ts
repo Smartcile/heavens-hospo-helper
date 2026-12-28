@@ -2,12 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 export async function GET(_req: NextRequest) {
   const session = await getServerSession(authOptions)
-  if (!session || session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
+  const denied = await guardGlobalAccess(session, 'settings.system.manage')
+  if (denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const demoVenueId = '00000000-0000-0000-00d0-000000000001'
 

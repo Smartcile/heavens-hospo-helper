@@ -7,6 +7,7 @@
 // the client can never submit or overwrite that snapshot.
 
 import { prisma, Prisma } from '@hospo-ops/db'
+import { accessTierFromRoleAssignments } from '@/lib/access-tier.server'
 import { isValidTime } from '@/lib/calendar'
 import { formatDateKey } from '@/lib/scheduling'
 import { cleanNoticeAudiences, type NoticeAudienceRow } from '@/lib/notice-audience'
@@ -195,15 +196,27 @@ async function loadActiveStaff(
     where: { venueId, deletedAt: null, isActive: true },
     select: {
       id: true,
-      role: true,
       departmentId: true,
       sections: { select: { sectionId: true } },
       positions: { select: { positionId: true } },
+      accessRoles: {
+        where: { deletedAt: null },
+        select: {
+          deletedAt: true,
+          role: {
+            select: {
+              deletedAt: true,
+              isActive: true,
+              permissions: { select: { permissionKey: true } },
+            },
+          },
+        },
+      },
     },
   })
   return staff.map((person) => ({
     id: person.id,
-    role: person.role,
+    role: accessTierFromRoleAssignments(person.accessRoles),
     departmentId: person.departmentId,
     sectionIds: new Set(person.sections.map((s) => s.sectionId)),
     positionIds: new Set(person.positions.map((p) => p.positionId)),
@@ -786,13 +799,30 @@ export async function meetingStaffOptions(
 ): Promise<{ id: string; name: string; role: string }[]> {
   const staff = await prisma.staff.findMany({
     where: { venueId, deletedAt: null, isActive: true },
-    select: { id: true, firstName: true, lastName: true, role: true },
+    select: {
+      id: true,
+      firstName: true,
+      lastName: true,
+      accessRoles: {
+        where: { deletedAt: null },
+        select: {
+          deletedAt: true,
+          role: {
+            select: {
+              deletedAt: true,
+              isActive: true,
+              permissions: { select: { permissionKey: true } },
+            },
+          },
+        },
+      },
+    },
     orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
   })
   return staff.map((person) => ({
     id: person.id,
     name: `${person.lastName}, ${person.firstName}`,
-    role: person.role,
+    role: accessTierFromRoleAssignments(person.accessRoles),
   }))
 }
 

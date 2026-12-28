@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { recordVenueShareEvent } from '@/lib/venue-sharing.server'
 
 interface Params {
@@ -11,7 +11,7 @@ interface Params {
 }
 
 type SessionLike = {
-  user: { id?: string; name?: string | null; role: string; venueId: string; availableVenueIds: string[] }
+  user: { id?: string; name?: string | null; venueId: string; availableVenueIds: string[] }
 }
 
 /**
@@ -19,7 +19,7 @@ type SessionLike = {
  * to their active venue, an ADMIN must be able to access the target venue.
  */
 function canManageTarget(session: SessionLike, req: NextRequest, venueId: string): boolean {
-  if (session.user.role === 'MANAGER') {
+  if (isVenueLocked(session)) {
     return getManagerVenueId(session, req) === venueId
   }
   return getAccessibleVenueIds(session).includes(venueId)

@@ -7,10 +7,9 @@
 // and granting any other function implies its area's `view` (enforced by
 // `normaliseWorkerPermissionKeys`, mirroring the admin registry).
 //
-// IMPORTANT: worker profiles only NARROW the existing role/grant baseline. A
-// profile can never grant a capability floor staff lack today (tips, the
-// training-status board and the venue-wide staff-breach register stay
-// manager-only; the existing worker helpers still enforce their own baseline).
+// #631: worker profiles are the sole worker-app authority. A profile GRANTS
+// exactly the screens/action keys it lists; no live profile (or a dead profile)
+// denies every key. `Staff.workProfile` is only the roster-visibility flag.
 
 export interface WorkerPermissionFunction {
   key: string
@@ -78,7 +77,10 @@ export const WORKER_PERMISSION_TREE: WorkerPermissionArea[] = [
   {
     key: 'floorplan',
     label: 'FLOOR PLAN',
-    functions: [{ key: 'view', label: 'VIEW THE FLOOR PLAN' }],
+    functions: [
+      { key: 'view', label: 'VIEW THE FLOOR PLAN' },
+      { key: 'manage', label: 'EDIT ROOM SETUPS FROM THE FLOOR PLAN' },
+    ],
   },
   {
     key: 'stocktake',
@@ -144,7 +146,11 @@ export const WORKER_PERMISSION_TREE: WorkerPermissionArea[] = [
   {
     key: 'breaches',
     label: 'STAFF BREACHES',
-    functions: [{ key: 'view', label: 'VIEW THE STAFF BREACH RECORD' }],
+    functions: [
+      { key: 'view', label: 'VIEW THE STAFF BREACH RECORD' },
+      { key: 'create', label: 'RECORD A STAFF BREACH' },
+      { key: 'resolve', label: 'RESOLVE / REOPEN A BREACH' },
+    ],
   },
   {
     key: 'training-status',

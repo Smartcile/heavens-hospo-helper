@@ -3,9 +3,14 @@ import { NextRequest } from 'next/server'
 
 const { prisma, getServerSession, guardAccess, bcrypt, encryptSecret, validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere, canViewHiddenPay } = vi.hoisted(() => ({
   prisma: {
-    staff: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
     staffVenue: { deleteMany: vi.fn(), createMany: vi.fn() },
     venue: { findFirst: vi.fn(), findMany: vi.fn() },
+    accessRole: { findMany: vi.fn() },
+    workerProfile: { findMany: vi.fn() },
+    staffAccessRole: { upsert: vi.fn(), updateMany: vi.fn() },
+    staffWorkerProfile: { upsert: vi.fn(), updateMany: vi.fn() },
+    $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -23,7 +28,11 @@ vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('bcryptjs', () => ({ default: bcrypt }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, key: string) =>
+    s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && key !== 'team.staff.access' && !key.startsWith('settings.') && key !== 'team.staff.purge' && key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 vi.mock('@/lib/secret-encryption.server', () => ({ encryptSecret }))
 vi.mock('@/lib/pay-visibility.server', () => ({ canViewHiddenPay }))
 vi.mock('@/lib/staff-venues.server', () => ({ validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere }))
@@ -51,11 +60,29 @@ const MANAGER = {
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(ADMIN)
-  guardAccess.mockResolvedValue(null)
+  guardAccess.mockImplementation(async (session: { user?: { role?: string } } | null, _req: unknown, key: string) => {
+    if (!session) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }
+    if (key === 'team.staff.access' || key === 'team.staff.purge') {
+      return session.user?.role === 'ADMIN' ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }
+    }
+    return null
+  })
   prisma.staff.findFirst.mockResolvedValue(null)
-  prisma.staff.create.mockResolvedValue({ id: 's1', pinSet: true })
+  prisma.staff.create.mockResolvedValue({
+    id: 's1',
+    pinSet: true,
+    staffVenues: [],
+    accessRoles: [],
+    workerProfileAssignments: [],
+  })
   prisma.venue.findFirst.mockResolvedValue({ id: 'v1' })
   prisma.venue.findMany.mockResolvedValue([{ id: 'v2', name: 'TWO', sharingEnabled: true }])
+  prisma.accessRole.findMany.mockResolvedValue([{ id: 'r1', venueId: 'v1' }])
+  prisma.workerProfile.findMany.mockResolvedValue([{ id: 'wp1', venueId: 'v1' }])
+  prisma.staffAccessRole.upsert.mockResolvedValue({})
+  prisma.staffAccessRole.updateMany.mockResolvedValue({ count: 0 })
+  prisma.staffWorkerProfile.upsert.mockResolvedValue({})
+  prisma.staffWorkerProfile.updateMany.mockResolvedValue({ count: 0 })
   bcrypt.hash.mockResolvedValue('hashed-pin')
   validateStaffVenueAssignments.mockResolvedValue({ ok: true, venueIds: ['v2'] })
   syncStaffVenueAssignments.mockResolvedValue({ revoked: 0, granted: 1 })
@@ -139,17 +166,17 @@ describe('POST /api/admin/staff', () => {
     expect(syncStaffVenueAssignments).toHaveBeenCalledWith('s1', ['v2'])
   })
 
-  it('creates an ADMIN_ONLY manager profile without a PIN and passes the profile to venue validation (#421)', async () => {
+  it('creates an ADMIN_ONLY access-role account without a PIN and passes the profile to venue validation (#421/#631)', async () => {
     const res = await POST(
       post({
         firstName: 'Bea',
         lastName: 'Admin',
         venueId: 'v1',
-        role: 'MANAGER',
         email: 'bea@example.com',
         password: 'supersecret',
         workProfile: 'ADMIN_ONLY',
         venueIds: ['v2'],
+        accessRoleByVenue: [{ venueId: 'v1', roleId: 'r1' }],
       }),
     )
     expect(res.status).toBe(201)
@@ -157,9 +184,16 @@ describe('POST /api/admin/staff', () => {
       expect.objectContaining({
         data: expect.objectContaining({
           workProfile: 'ADMIN_ONLY',
-          role: 'MANAGER',
           pin: null,
         }),
+      }),
+    )
+    const data = (prisma.staff.create.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    expect(data.role).toBeUndefined()
+    expect(prisma.staffAccessRole.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { staffId_venueId: { staffId: 's1', venueId: 'v1' } },
+        create: expect.objectContaining({ roleId: 'r1' }),
       }),
     )
     expect(validateStaffVenueAssignments).toHaveBeenCalledWith(
@@ -167,24 +201,24 @@ describe('POST /api/admin/staff', () => {
     )
   })
 
-  it('creates an ADMIN without position or section rows even when relations are sent (#449)', async () => {
+  it('keeps positions and sections for an access-role account (#449 removed)', async () => {
     const res = await POST(
       post({
         firstName: 'Ada',
         lastName: 'Admin',
         venueId: 'v1',
-        role: 'ADMIN',
         email: 'ada@example.com',
         password: 'supersecret',
+        accessRoleByVenue: [{ venueId: 'v1', roleId: 'r1' }],
         sectionIds: ['sec1'],
         positions: [{ positionId: 'p1', hourlyRate: 30 }],
       }),
     )
     expect(res.status).toBe(201)
     const data = (prisma.staff.create.mock.calls[0][0] as { data: Record<string, unknown> }).data
-    expect(data.role).toBe('ADMIN')
-    expect(data.sections).toBeUndefined()
-    expect(data.positions).toBeUndefined()
+    expect(data.role).toBeUndefined()
+    expect(data.sections).toEqual({ create: [{ sectionId: 'sec1' }] })
+    expect(data.positions).toEqual({ create: [{ positionId: 'p1', hourlyRate: 30 }] })
   })
 
   it('still creates positions and sections for a non-ADMIN staff member (#449 regression)', async () => {
@@ -210,7 +244,7 @@ describe('POST /api/admin/staff', () => {
     )
   })
 
-  it('422s ADMIN_ONLY with a floor STAFF role (#421)', async () => {
+  it('allows ADMIN_ONLY independent of the retired Software Role field (#631)', async () => {
     const res = await POST(
       post({
         firstName: 'Bea',
@@ -221,8 +255,10 @@ describe('POST /api/admin/staff', () => {
         workProfile: 'ADMIN_ONLY',
       }),
     )
-    expect(res.status).toBe(422)
-    expect(prisma.staff.create).not.toHaveBeenCalled()
+    expect(res.status).toBe(201)
+    const data = (prisma.staff.create.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    expect(data.workProfile).toBe('ADMIN_ONLY')
+    expect(data.role).toBeUndefined()
   })
 
   it('refuses a manager creating an ADMIN_ONLY profile (#421)', async () => {
@@ -257,9 +293,9 @@ describe('POST /api/admin/staff', () => {
       firstName: 'Jane',
       lastName: 'Smith',
       venueId: 'v1',
-      role: 'MANAGER',
       email: 'taken@example.com',
       password: 'supersecret',
+      accessRoleByVenue: [{ venueId: 'v1', roleId: 'r1' }],
     }
 
     it('409s a live clash, skips create, and gives an ADMIN the existing staff metadata', async () => {
@@ -324,6 +360,100 @@ describe('POST /api/admin/staff', () => {
       expect(body.existingStaff).toBeUndefined()
       expect(syncStaffVenueAssignments).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('POST /api/admin/staff access assignments (#631)', () => {
+  it('requires email and password for an access role and a PIN for a worker-only account', async () => {
+    const noEmail = await POST(
+      post({
+        firstName: 'Ada',
+        lastName: 'Admin',
+        venueId: 'v1',
+        password: 'supersecret',
+        accessRoleByVenue: [{ venueId: 'v1', roleId: 'r1' }],
+      }),
+    )
+    expect(noEmail.status).toBe(400)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+
+    const noPassword = await POST(
+      post({
+        firstName: 'Ada',
+        lastName: 'Admin',
+        venueId: 'v1',
+        email: 'ada@example.com',
+        accessRoleByVenue: [{ venueId: 'v1', roleId: 'r1' }],
+      }),
+    )
+    expect(noPassword.status).toBe(400)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+
+    const noPin = await POST(
+      post({
+        firstName: 'Floor',
+        lastName: 'Staff',
+        venueId: 'v1',
+        workerProfileByVenue: [{ venueId: 'v1', profileId: 'wp1' }],
+      }),
+    )
+    expect(noPin.status).toBe(400)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+  })
+
+  it('validates role/profile ownership and venue scope before creating', async () => {
+    prisma.accessRole.findMany.mockResolvedValueOnce([{ id: 'r1', venueId: 'v2' }])
+    const wrongVenue = await POST(
+      post({
+        firstName: 'Ada',
+        lastName: 'Admin',
+        venueId: 'v1',
+        email: 'ada@example.com',
+        password: 'supersecret',
+        accessRoleByVenue: [{ venueId: 'v1', roleId: 'r1' }],
+      }),
+    )
+    expect(wrongVenue.status).toBe(422)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+
+    const unknown = await POST(
+      post({
+        firstName: 'Floor',
+        lastName: 'Staff',
+        venueId: 'v1',
+        pin: '1234',
+        workerProfileByVenue: [{ venueId: 'v1', profileId: 'missing' }],
+      }),
+    )
+    expect(unknown.status).toBe(422)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+  })
+
+  it('writes the live per-venue access-role and worker-profile assignments', async () => {
+    const res = await POST(
+      post({
+        firstName: 'Ada',
+        lastName: 'Admin',
+        venueId: 'v1',
+        email: 'ada@example.com',
+        password: 'supersecret',
+        accessRoleByVenue: [{ venueId: 'v1', roleId: 'r1' }],
+        workerProfileByVenue: [{ venueId: 'v1', profileId: 'wp1' }],
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.staffAccessRole.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { staffId_venueId: { staffId: 's1', venueId: 'v1' } },
+        create: expect.objectContaining({ roleId: 'r1' }),
+      }),
+    )
+    expect(prisma.staffWorkerProfile.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { staffId_venueId: { staffId: 's1', venueId: 'v1' } },
+        create: expect.objectContaining({ profileId: 'wp1' }),
+      }),
+    )
   })
 })
 

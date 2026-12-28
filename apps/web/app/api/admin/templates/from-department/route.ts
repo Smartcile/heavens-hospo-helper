@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 // Snapshot a department's current active tasks into a new reusable template.
 export async function POST(req: NextRequest) {
@@ -30,7 +31,7 @@ export async function POST(req: NextRequest) {
   if (!department || department.deletedAt) {
     return NextResponse.json({ error: 'Department not found' }, { status: 404 })
   }
-  if (session.user.role === 'MANAGER' && department.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && department.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

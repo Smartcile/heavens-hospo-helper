@@ -8,7 +8,7 @@ const { db } = vi.hoisted(() => {
     openShiftClaim: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     position: { count: vi.fn() },
     staffPosition: { findMany: vi.fn() },
-    staff: { findFirst: vi.fn() },
+    staff: { findUnique: vi.fn(), findFirst: vi.fn() },
     shift: { create: vi.fn() },
     venue: { findFirst: vi.fn() },
     $transaction: vi.fn(),

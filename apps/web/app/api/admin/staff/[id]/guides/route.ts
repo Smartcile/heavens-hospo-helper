@@ -5,6 +5,7 @@ import { resolveStaffGuides } from '@/lib/guides'
 import { guideTrainingState } from '@/lib/guide-warnings'
 import { prisma } from '@hospo-ops/db'
 import { canAccess, guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -18,7 +19,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   })
   if (!staff) return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
 
-  if (session.user.role === 'MANAGER' && staff.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && staff.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

@@ -9,7 +9,7 @@ const { prisma, tx } = vi.hoisted(() => {
   }
   const prisma = {
     guide: { findFirst: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     guideAssignment: { findMany: vi.fn() },
     guideCompletion: { findMany: vi.fn() },
     guideRetrainRequest: { findMany: vi.fn() },

@@ -12,6 +12,7 @@ import { guardAccess } from '@/lib/permissions'
 import { withEvidencePhotoCount } from '@/lib/delivery-captures'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 interface DeliveryLineInput {
   inventoryItemId: string
@@ -36,7 +37,7 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url)
   const date = searchParams.get('date')
-  const venueId = searchParams.get('venueId') ?? (session.user.role === 'MANAGER' ? session.user.venueId : undefined)
+  const venueId = searchParams.get('venueId') ?? (isVenueLocked(session) ? session.user.venueId : undefined)
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
 
   const where: Record<string, unknown> = { venueId, deletedAt: null }
@@ -116,7 +117,7 @@ export async function POST(req: NextRequest) {
   if (denied) return denied
 
   const body = await req.json()
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : body.venueId
+  const venueId = isVenueLocked(session) ? session.user.venueId : body.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
 
   // Completing a pending photo capture (#316): the receipt inherits the

@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -17,7 +18,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
   const existing = await prisma.timeOffRequest.findUnique({ where: { id: params.id } })
   if (!existing || existing.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && existing.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && existing.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

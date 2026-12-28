@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { buildCustomDefData, loadCustomDefRows } from '@/lib/beo-block-defs.server'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 /**
@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
 
   const params = new URL(req.url).searchParams
   const venueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? session.user.venueId
       : params.get('venueId') ?? session.user.venueId
 

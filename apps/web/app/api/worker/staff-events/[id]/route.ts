@@ -21,6 +21,7 @@ import {
   syncStaffEventNotice,
   type StaffEventWithAudiences,
 } from '@/lib/staff-events.server'
+import { staffAccessTier } from '@/lib/access-tier.server'
 
 interface Params {
   params: { id: string }
@@ -86,7 +87,7 @@ export async function GET(req: Request, { params }: Params) {
     if (!event) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })
 
     const canViewResponses = canViewNoticeResponses(
-      session.role,
+      await staffAccessTier(session.staffId, session.venueId),
       'STAFF_EVENT_RSVPS',
       event.venue.noticeResponseVisibility,
     )
@@ -144,7 +145,7 @@ export async function GET(req: Request, { params }: Params) {
   const now = new Date()
   const wallNow = wallClockNow(now, event.venue?.timezone)
   const canViewResponses = canViewNoticeResponses(
-    session.role,
+    await staffAccessTier(session.staffId, session.venueId),
     'STAFF_EVENT_RSVPS',
     event.venue.noticeResponseVisibility,
   )

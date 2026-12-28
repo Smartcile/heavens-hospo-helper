@@ -6,6 +6,7 @@ import { authOptions } from '@/lib/auth'
 import { canManageFtp, canManageVenueSharing, sessionGrantedAreas } from '@/lib/permissions'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { hubRedirect } from '@/lib/ops-redirect'
+import { uiAccessRole } from '@/lib/access-tier.server'
 
 export default async function SettingsPage({
   searchParams,
@@ -42,7 +43,7 @@ export default async function SettingsPage({
   return (
     <SettingsClient
       staffId={session!.user.id}
-      role={session!.user.role}
+      role={uiAccessRole(session)}
       sessionVenueId={session!.user.venueId}
       defaultVenueId={pageVenueId}
       venueIsDemo={session!.user.venueIsDemo}

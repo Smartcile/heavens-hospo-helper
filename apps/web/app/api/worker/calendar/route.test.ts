@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockStaffWithAccess } from '@/test-helpers/access'
 vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () => null) }))
 
 const { prisma, getWorkerSession } = vi.hoisted(() => ({
@@ -60,6 +61,7 @@ beforeEach(() => {
     departmentId: 'bar',
     sections: [{ sectionId: 'front' }],
     positions: [{ positionId: 'barista' }],
+    ...mockStaffWithAccess([]),
   })
   prisma.shift.findMany.mockResolvedValue([])
   prisma.staffPosition.findMany.mockResolvedValue([{ positionId: 'barista' }])
@@ -90,14 +92,24 @@ describe('GET /api/worker/calendar — notifications', () => {
     expect(JSON.stringify(where.notice.OR)).toContain('barista')
   })
 
-  it('includes MANAGERS rows for a manager and ADMIN rows for an admin', async () => {
-    getWorkerSession.mockResolvedValueOnce({ staffId: 's1', venueId: 'v1', firstName: 'AMY', role: 'MANAGER' })
+  it('includes MANAGERS rows for an Access Role holder and ADMIN rows for settings.system.manage', async () => {
+    prisma.staff.findUnique.mockResolvedValue({
+      departmentId: 'bar',
+      sections: [{ sectionId: 'front' }],
+      positions: [{ positionId: 'barista' }],
+      ...mockStaffWithAccess(['team.roster.view']),
+    })
     await GET()
     expect(prisma.calendarNotification.findMany.mock.calls[0][0].where.visibility).toEqual({
       in: ['EVERYONE', 'MANAGERS'],
     })
 
-    getWorkerSession.mockResolvedValueOnce({ staffId: 's1', venueId: 'v1', firstName: 'AMY', role: 'ADMIN' })
+    prisma.staff.findUnique.mockResolvedValue({
+      departmentId: 'bar',
+      sections: [{ sectionId: 'front' }],
+      positions: [{ positionId: 'barista' }],
+      ...mockStaffWithAccess(['settings.system.manage']),
+    })
     await GET()
     expect(prisma.calendarNotification.findMany.mock.calls[1][0].where.visibility).toEqual({
       in: ['EVERYONE', 'MANAGERS', 'ADMIN'],

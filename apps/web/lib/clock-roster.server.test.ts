@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { prisma, liveSharedSwiftPosFamilyVenueIds } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     staffVenue: { findMany: vi.fn() },
     shift: { findMany: vi.fn() },
   },

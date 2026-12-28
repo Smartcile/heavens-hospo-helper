@@ -155,12 +155,12 @@ describe('loadAdminThreadTask', () => {
     await expect(loadAdminThreadTask(managerSession, 't1')).resolves.toBeNull()
   })
 
-  it('MANAGER cannot read a task in another assigned venue (session-venue scope)', async () => {
+  it('a multi-venue session can read a task in another accessible venue (#631)', async () => {
     const multiVenueManager = {
       user: { id: 'm2', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
     } as unknown as Session
     prisma.task.findFirst.mockResolvedValue({ ...task, venueId: 'v2' })
-    await expect(loadAdminThreadTask(multiVenueManager, 't1')).resolves.toBeNull()
+    await expect(loadAdminThreadTask(multiVenueManager, 't1')).resolves.toMatchObject({ id: 't1' })
   })
 
   it('returns null when the task is missing', async () => {
@@ -246,17 +246,17 @@ describe('setThreadClosed', () => {
 })
 
 describe('sign-off permission', () => {
-  it('worker: assignee, ADMIN/MANAGER or the edit grant', () => {
+  it('worker: assignee or the tasks-author profile grant', () => {
     expect(workerCanSignOff(workerSession, { assignedToStaffId: 's1' }, false)).toBe(true)
     expect(workerCanSignOff(workerSession, { assignedToStaffId: 's2' }, false)).toBe(false)
     expect(workerCanSignOff(workerSession, { assignedToStaffId: 's2' }, true)).toBe(true)
-    expect(workerCanSignOff({ ...workerSession, role: 'MANAGER' } as unknown as WorkerSession, { assignedToStaffId: 's2' }, false)).toBe(true)
+    expect(workerCanSignOff({ ...workerSession, role: 'MANAGER' } as unknown as WorkerSession, { assignedToStaffId: 's2' }, false)).toBe(false)
   })
 
-  it('admin: ADMIN/MANAGER or the edit grant', () => {
-    expect(adminCanSignOff(adminSession, false)).toBe(true)
-    expect(adminCanSignOff(managerSession, false)).toBe(true)
-    expect(adminCanSignOff({ user: { role: 'STAFF' } } as unknown as Session, false)).toBe(false)
-    expect(adminCanSignOff({ user: { role: 'STAFF' } } as unknown as Session, true)).toBe(true)
+  it('admin: only the edit grant (no role bypass)', () => {
+    expect(adminCanSignOff(adminSession, false)).toBe(false)
+    expect(adminCanSignOff(managerSession, false)).toBe(false)
+    expect(adminCanSignOff(adminSession, true)).toBe(true)
+    expect(adminCanSignOff({ user: { id: 'u1', role: 'STAFF', venueId: 'v1', availableVenueIds: ['v1'] } } as unknown as Session, true)).toBe(true)
   })
 })

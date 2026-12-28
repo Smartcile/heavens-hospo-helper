@@ -5,13 +5,14 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { sanitisePdfFilename } from '@/lib/pdf-actions'
 import { generateStaffEventAttendancePdf, staffEventPdfToBuffer } from '@/lib/staff-event-pdf'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
 }
 
-function managerBlocked(session: { user: { role: string; venueId: string } }, venueId: string): boolean {
-  return session.user.role === 'MANAGER' && venueId !== session.user.venueId
+function managerBlocked(session: { user: { venueId: string } }, venueId: string): boolean {
+  return isVenueLocked(session) && venueId !== session.user.venueId
 }
 
 /** Resolve audience target names for the report header (purged targets degrade). */

@@ -8,5 +8,5 @@ export default async function GuidesPage() {
   if (!(await workerPageAllowed(session, 'worker.guides.view'))) {
     return <WorkerAccessDenied title="MY GUIDES" />
   }
-  return <WorkerGuidesClient role={session?.role ?? 'STAFF'} />
+  return <WorkerGuidesClient />
 }

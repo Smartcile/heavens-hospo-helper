@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 interface IncomingItem {
   title: string
@@ -24,7 +25,7 @@ export async function GET(req: NextRequest) {
     deletedAt: null,
     OR: [
       { isBuiltIn: true },
-      ...(session.user.role === 'MANAGER'
+      ...(isVenueLocked(session)
         ? [{ venueId: session.user.venueId }]
         : [{ isBuiltIn: false }]),
     ],
@@ -66,7 +67,7 @@ export async function POST(req: NextRequest) {
 
   // Managers can only create templates scoped to their own venue.
   const scopedVenueId =
-    session.user.role === 'MANAGER' ? session.user.venueId : venueId ?? null
+    isVenueLocked(session) ? session.user.venueId : venueId ?? null
 
   const template = await prisma.taskTemplate.create({
     data: {

@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { buildCustomDefData } from '@/lib/beo-block-defs.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 /**
  * GET    /api/admin/beo-block-defs/[id] — one custom def.
@@ -14,12 +15,12 @@ import { buildCustomDefData } from '@/lib/beo-block-defs.server'
  * controls how they render, so deleting a def leaves existing events readable
  * (their type falls back to the raw key).
  */
-async function scopedDef(session: { user: { role: string; venueId: string } }, id: string) {
+async function scopedDef(session: { user: { venueId: string } }, id: string) {
   return prisma.beoBlockDef.findFirst({
     where: {
       id,
       deletedAt: null,
-      ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+      ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
     },
   })
 }

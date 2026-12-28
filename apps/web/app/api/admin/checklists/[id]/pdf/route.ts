@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { generateChecklistPdf, checklistPdfToBuffer } from '@/lib/checklist-pdf'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -19,7 +20,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
     where: {
       id: params.id,
       deletedAt: null,
-      ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+      ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
     },
     include: {
       venue: { select: { name: true } },

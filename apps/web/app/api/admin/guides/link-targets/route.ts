@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { guardAccess } from '@/lib/permissions'
 import { loadGuideLinkTargets } from '@/lib/guide-link-targets.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 // Everything a guide step can link to, for one venue, in one round trip.
 // The editor needs six different option lists; fetching them separately would
@@ -14,7 +15,7 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const venueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? session.user.venueId
       : new URL(req.url).searchParams.get('venueId')
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })

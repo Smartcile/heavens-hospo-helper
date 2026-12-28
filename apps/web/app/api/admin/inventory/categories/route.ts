@@ -7,6 +7,7 @@ import {
   BUILT_IN_INVENTORY_CATEGORY_NAMES,
   ensureBuiltInInventoryCategories,
 } from '@/lib/inventory-category-defaults.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -18,7 +19,7 @@ export async function GET(req: NextRequest) {
   await ensureBuiltInInventoryCategories(prisma)
 
   const where: any = { deletedAt: null }
-  const venueId = session.user.role === 'MANAGER'
+  const venueId = isVenueLocked(session)
     ? session.user.venueId
     : (req.nextUrl.searchParams.get('venueId') || session.user.venueId)
   where.OR = [{ venueId: null, isBuiltIn: true }, { venueId }]
@@ -39,7 +40,7 @@ export async function POST(req: NextRequest) {
   const { name, tab, showDeepFields, showEquipmentFields, venueId: bodyVenueId } = await req.json()
   if (!name) return NextResponse.json({ error: 'name is required' }, { status: 400 })
 
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : (bodyVenueId || session.user.venueId)
+  const venueId = isVenueLocked(session) ? session.user.venueId : (bodyVenueId || session.user.venueId)
 
   const upper = name.toUpperCase().trim()
   if (BUILT_IN_INVENTORY_CATEGORY_NAMES.includes(upper)) {

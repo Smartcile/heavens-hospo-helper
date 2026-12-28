@@ -1,3 +1,4 @@
+import { mockFullStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -24,7 +25,7 @@ const ADMIN = {
   user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
 }
 const MANAGER = {
-  user: { id: 'u2', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+  user: { id: 'u2', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
 }
 
 function post(body: Record<string, unknown>) {
@@ -38,7 +39,7 @@ function post(body: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(ADMIN)
-  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
+  prisma.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   prisma.staffPermission.findUnique.mockResolvedValue(null)
   importIvvyBookingToEvent.mockResolvedValue({
     ok: true,

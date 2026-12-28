@@ -108,7 +108,6 @@ describe('POST /api/public/bookings — room occupancy (#305)', () => {
       dateKey: '2026-12-12',
       startTime: '18:00',
       endTime: '20:00',
-      role: 'PUBLIC',
       allowOverride: false,
       actingVenueId: 'v1',
     })

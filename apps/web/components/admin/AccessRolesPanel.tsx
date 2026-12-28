@@ -40,8 +40,9 @@ interface FormState {
 const EMPTY_FORM: FormState = { name: '', description: '', permissionKeys: [] }
 
 /**
- * Admin-only manager for custom access roles (#451): reusable named permission
- * sets, assigned per staff member per venue in the Staff ACCESS drawer.
+ * Manager for access roles (#451/#631): reusable named permission sets that
+ * control all admin-panel access, assigned per staff member per venue in the
+ * Staff form.
  */
 export function AccessRolesPanel({ venueId, venues, onClose }: AccessRolesPanelProps) {
   const [roles, setRoles] = useState<RoleRow[]>([])
@@ -166,9 +167,9 @@ export function AccessRolesPanel({ venueId, venues, onClose }: AccessRolesPanelP
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
               <p className="font-mono text-xs text-grey-light">
-                USER ROLES — NAMED PERMISSION SETS BUILT FROM THE PERMISSION TREE. ASSIGN ONE ROLE PER
-                STAFF MEMBER PER VENUE FROM THE STAFF ACCESS DRAWER. ROLE EDITS APPLY ON THE HOLDER&apos;S
-                NEXT REQUEST.
+                ACCESS ROLES — NAMED PERMISSION SETS BUILT FROM THE PERMISSION TREE. HOLDING ONE
+                GRANTS ADMIN-PANEL ACCESS; ASSIGN ONE PER STAFF MEMBER PER VENUE IN THE STAFF FORM.
+                ROLE EDITS APPLY ON THE HOLDER&apos;S NEXT REQUEST.
               </p>
               <p className="font-mono text-2xs uppercase text-grey-light">
                 {activeVenueId ? (
@@ -244,8 +245,7 @@ export function AccessRolesPanel({ venueId, venues, onClose }: AccessRolesPanelP
           <div className="space-y-2" aria-label="Access roles">
             {roles.length === 0 ? (
               <p className="font-mono text-xs text-grey-light">
-                NO CUSTOM ROLES YET. CREATE ONE FROM A SELECTED PERMISSION SET OR FROM THE STAFF
-                ACCESS DRAWER&apos;S SAVE AS NEW ROLE.
+                NO ACCESS ROLES YET. CREATE ONE BELOW, THEN ASSIGN IT IN THE STAFF FORM.
               </p>
             ) : (
               roles.map((role) => (

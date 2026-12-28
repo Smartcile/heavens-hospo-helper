@@ -1,3 +1,4 @@
+import { mockFullStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -15,8 +16,12 @@ const { db, getServerSession, guardAccess, getManagerVenueId, unlockAvailability
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
-vi.mock('@/lib/venue-scope', () => ({ getManagerVenueId }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
+vi.mock('@/lib/venue-scope', () => ({
+  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, getManagerVenueId }))
 vi.mock('@hospo-ops/db', () => ({ prisma: db }))
 vi.mock('@/lib/availability.server', () => ({ unlockAvailabilityDays }))
 
@@ -41,7 +46,7 @@ beforeEach(() => {
     { id: 'r2', staffId: 'st1' },
   ])
   db.staff.findFirst.mockResolvedValue({ id: 'st1' })
-  db.staff.findUnique.mockResolvedValue({ restricted: false })
+  db.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   db.staffPermission.findUnique.mockResolvedValue(null)
   unlockAvailabilityDays.mockResolvedValue({ unlocked: ['2026-12-10', '2026-12-17'], count: 2 })
 })

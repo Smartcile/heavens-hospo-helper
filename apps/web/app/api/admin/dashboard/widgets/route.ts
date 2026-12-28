@@ -15,7 +15,7 @@ import { swiftPosDataHealthForVenue } from '@/lib/data-health.server'
 import { getVenueWeather } from '@/lib/weather.server'
 import { localDateKey } from '@/lib/weather'
 import { backupStaleness } from '@/lib/backup-schedule'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
 import { listRoomClashes } from '@/lib/room-clashes.server'
 import { venueSwiftPosLocations } from '@/lib/swiftpos-location-filter.server'
 import { mergeSwiftPosLocationOptions } from '@/lib/swiftpos-location-filter'
@@ -35,7 +35,7 @@ export async function GET(req: NextRequest) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const venueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? session.user.venueId
       : new URL(req.url).searchParams.get('venueId') || session.user.venueId
 
@@ -123,7 +123,7 @@ export async function GET(req: NextRequest) {
     // Install-wide backup health is ADMIN-only (#296 Phase 2). Managers must
     // never receive the field, so it is not fetched for them at all. A missing
     // table during a rolling deploy must not take the dashboard down.
-    session.user.role === 'ADMIN'
+    (await canAccess(session, req, 'settings.backups.view'))
       ? prisma.backupSettings.findUnique({ where: { id: 'global' } }).catch(() => null)
       : Promise.resolve(null),
     // Room clashes (#306): dashboard reads revalidate only OPEN rows and never
@@ -221,7 +221,7 @@ export async function GET(req: NextRequest) {
     stale: boolean
     daysSince: number | null
   } | null = null
-  if (session.user.role === 'ADMIN') {
+  if (await canAccess(session, req, 'settings.backups.view')) {
     const enabled = backupSettings?.enabled ?? false
     const staleness = backupStaleness(
       enabled,

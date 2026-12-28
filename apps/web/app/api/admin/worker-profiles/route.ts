@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId, requireScopedVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId, requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import {
   shapeWorkerProfile,
@@ -29,7 +29,7 @@ export async function GET(req: NextRequest) {
   const requested = new URL(req.url).searchParams.get('venueId')?.trim() || null
   const accessible = getAccessibleVenueIds(session)
   let venueIds: string[] = []
-  if (session.user.role === 'MANAGER') {
+  if (isVenueLocked(session)) {
     const venueId = getManagerVenueId(session, req)
     if (!venueId) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     if (requested && requested !== venueId) {

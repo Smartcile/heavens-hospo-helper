@@ -10,7 +10,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess: mocks.guardAccess }))
 vi.mock('@/lib/gift-cards', () => ({ issuePremade: mocks.issuePremade }))
 vi.mock('@/lib/gift-card-history', () => ({ logGiftCardEvent: mocks.logGiftCardEvent }))
 
@@ -86,8 +89,8 @@ describe('POST /api/admin/gift-cards/issue-next', () => {
     expect(mocks.logGiftCardEvent).toHaveBeenCalledWith('c1', 'ISSUED', expect.stringContaining('$50.00'))
   })
 
-  it('refuses a manager targeting a venue other than their active venue (403, no issuance)', async () => {
-    mocks.getServerSession.mockResolvedValue(MANAGER)
+  it('refuses a single-venue manager targeting another venue (403, no issuance)', async () => {
+    mocks.getServerSession.mockResolvedValue({ ...MANAGER, user: { ...MANAGER.user, availableVenueIds: ['v1'] } })
     const res = await POST(request('?venueId=v2', 'admin-active-venue=v1'))
     expect(res.status).toBe(403)
     expect(mocks.issuePremade).not.toHaveBeenCalled()

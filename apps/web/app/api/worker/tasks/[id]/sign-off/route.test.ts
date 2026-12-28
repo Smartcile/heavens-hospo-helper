@@ -67,13 +67,13 @@ describe('/api/worker/tasks/[id]/sign-off', () => {
     expect(setThreadClosed).not.toHaveBeenCalled()
   })
 
-  it('allows a worker with execution.tasks.edit or a MANAGER', async () => {
+  it('allows a worker with execution.tasks.edit and ignores the legacy role label', async () => {
     workerTaskAccess.mockResolvedValue({ canEditTask: true })
     expect((await POST(req({ closed: true }), params)).status).toBe(200)
 
     workerTaskAccess.mockResolvedValue({ canEditTask: false })
     getWorkerSession.mockResolvedValue({ ...SESSION, role: 'MANAGER' })
-    expect((await POST(req({ closed: true }), params)).status).toBe(200)
+    expect((await POST(req({ closed: true }), params)).status).toBe(403)
   })
 
   it('reopens a thread', async () => {

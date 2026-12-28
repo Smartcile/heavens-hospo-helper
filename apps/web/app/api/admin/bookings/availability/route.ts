@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { checkAvailability } from '@/lib/booking-availability'
 import { resolvePlacedFurniture } from '@/lib/furniture-server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -14,7 +15,7 @@ export async function GET(req: NextRequest) {
   const startTime = searchParams.get('startTime')
   const endTime = searchParams.get('endTime')
   const partySize = parseInt(searchParams.get('partySize') || '0')
-  const venueId = searchParams.get('venueId') ?? (session.user.role === 'MANAGER' ? session.user.venueId : undefined)
+  const venueId = searchParams.get('venueId') ?? (isVenueLocked(session) ? session.user.venueId : undefined)
 
   if (!date || !startTime || !endTime || !partySize || !venueId) {
     return NextResponse.json({ error: 'date, startTime, endTime, partySize, and venueId are required' }, { status: 400 })

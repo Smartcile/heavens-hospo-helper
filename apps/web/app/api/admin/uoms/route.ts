@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { ensureBuiltInUoms } from '@/lib/uom-builtins.server'
 
@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
   await ensureBuiltInUoms(prisma)
 
   const where: any = { deletedAt: null }
-  const venueId = session.user.role === 'MANAGER'
+  const venueId = isVenueLocked(session)
     ? session.user.venueId
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
   where.OR = [{ venueId: null, isBuiltIn: true }, { venueId }]

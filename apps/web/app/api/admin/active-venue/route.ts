@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import {
   ACTIVE_VENUE_COOKIE,
   ALL_VENUES,
+  canUseAllVenues,
   resolveActiveVenueScope,
   type ActiveVenueScope,
 } from '@/lib/active-venue'
@@ -80,19 +81,9 @@ export async function POST(req: NextRequest) {
 
   const accessible = getAccessibleVenueIds(session)
 
-  if (session.user.role !== 'ADMIN') {
-    // MANAGER: ALL VENUES is ADMIN-only and the venue must be one they hold.
-    if (requestedMode === 'ALL') {
-      return NextResponse.json({ error: 'ALL VENUES IS ADMIN ONLY' }, { status: 403 })
-    }
-    if (!requestedVenueId || !accessible.includes(requestedVenueId)) {
-      return NextResponse.json({ error: 'VENUE NOT AVAILABLE' }, { status: 403 })
-    }
-    const response = NextResponse.json(
-      await withVenueName({ mode: 'VENUE', venueId: requestedVenueId }),
-    )
-    setActiveVenueCookie(response, requestedVenueId)
-    return response
+  // ALL VENUES requires access across 2+ venues (#631).
+  if (requestedMode === 'ALL' && !canUseAllVenues(session)) {
+    return NextResponse.json({ error: 'ALL VENUES IS NOT AVAILABLE FOR THIS ACCOUNT' }, { status: 403 })
   }
 
   if (requestedMode !== 'ALL') {

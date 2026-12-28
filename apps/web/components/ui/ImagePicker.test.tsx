@@ -65,7 +65,7 @@ describe('ImagePicker admin tools', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input)
-      if (url.includes('/api/auth/session')) return mockResponse({ user: { role: 'ADMIN' } })
+      if (url.includes('/api/auth/session')) return mockResponse({ user: { id: 'u1', role: 'ADMIN', systemAccess: true, venueId: 'v1', availableVenueIds: ['v1'] } })
       if (url.includes('/api/admin/image-annotations')) return mockResponse([])
       if (url.includes('/api/admin/media')) {
         return mockResponse({ files: [{ name: 'pick.png', url: '/api/upload/pick.png', size: 1, mtime: '' }] })
@@ -94,7 +94,7 @@ describe('ImagePicker admin tools', () => {
   it('shows the annotation badge when the image has a layer', async () => {
     vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input)
-      if (url.includes('/api/auth/session')) return mockResponse({ user: { role: 'ADMIN' } })
+      if (url.includes('/api/auth/session')) return mockResponse({ user: { id: 'u1', role: 'ADMIN', systemAccess: true, venueId: 'v1', availableVenueIds: ['v1'] } })
       if (url.includes('/api/admin/image-annotations')) {
         return mockResponse([
           {

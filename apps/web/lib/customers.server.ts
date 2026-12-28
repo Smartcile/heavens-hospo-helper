@@ -20,6 +20,7 @@ import {
   groupUnlinkedBookings,
   type UnlinkedBookingGroup,
 } from './customers'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 type CustomerScopeSession = Parameters<typeof getAccessibleVenueIds>[0]
 
@@ -33,7 +34,7 @@ export function customerAccessibleVenueIds(
   req: NextRequest,
 ): string[] {
   if (!session) return []
-  if (session.user.role === 'MANAGER') {
+  if (isVenueLocked(session)) {
     const effective = getManagerVenueId(session, req)
     return effective ? [effective] : []
   }

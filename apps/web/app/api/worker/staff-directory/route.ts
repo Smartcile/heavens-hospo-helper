@@ -15,13 +15,6 @@ export async function GET() {
   const guardDenied = await requireWorkerKey(session, 'worker.team.view')
   if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  // Role double-check: a profile can never open the directory for floor STAFF.
-  if (session.role !== 'ADMIN' && session.role !== 'MANAGER') {
-    return NextResponse.json(
-      { error: 'ACCESS DENIED', requiredKey: 'worker.team.view' },
-      { status: 403, headers: NO_STORE },
-    )
-  }
 
   const data = await staffDirectoryForVenue(session.venueId)
   if (!data) {

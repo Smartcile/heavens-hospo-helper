@@ -191,8 +191,21 @@ describe('createBreachNotice', () => {
     })
   })
 
-  it('accepts an ADMIN recording a notice at another venue', async () => {
-    prisma.staff.findFirst.mockResolvedValue({ id: 'a1', role: 'ADMIN', venueId: 'v2' })
+  it('accepts a live Access Role holder recording a notice at another venue', async () => {
+    prisma.staff.findFirst.mockResolvedValue({
+      id: 'a1',
+      venueId: 'v2',
+      accessRoles: [
+        {
+          deletedAt: null,
+          role: {
+            deletedAt: null,
+            isActive: true,
+            permissions: [{ permissionKey: 'settings.system.manage' }],
+          },
+        },
+      ],
+    })
     const result = await createBreachNotice({
       venueId: 'v1',
       submittedById: 'a1',

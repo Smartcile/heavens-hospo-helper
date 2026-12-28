@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -78,7 +79,7 @@ beforeEach(() => {
     },
   ])
   prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
-  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
+  prisma.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
 })
 
 describe('GET /api/admin/parking/staff-plates', () => {
@@ -102,7 +103,7 @@ describe('GET /api/admin/parking/staff-plates', () => {
   })
 
   it('forbids a restricted manager', async () => {
-    prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+    prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     expect((await GET(get())).status).toBe(403)
     expect(prisma.staffParkingPlateRequest.findMany).not.toHaveBeenCalled()
   })

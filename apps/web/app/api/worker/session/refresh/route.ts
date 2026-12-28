@@ -12,7 +12,6 @@ import {
   workerSessionExpiresAt,
 } from '@/lib/worker-session-timeout'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
-import { operationalStaffWhere } from '@/lib/staff-profile'
 
 // Sliding idle session: re-mint the current worker JWT with a fresh expiry.
 // Throttled server-side — a token with more than one refresh window left is
@@ -34,16 +33,16 @@ export async function POST() {
   // A live token must still belong to an active staff member at this venue.
   // Without this a deactivated/offboarded worker could keep renewing forever.
   // A shared link only counts while the HOME venue still shares STAFF (#322).
+  // #631: ADMIN_ONLY (not rostered) is no longer a worker-auth gate.
   const sourceVenueIds = await staffShareSourceVenueIds()
   const staff = await prisma.staff.findFirst({
     where: {
       id: session.staffId,
       deletedAt: null,
       isActive: true,
-      ...operationalStaffWhere(),
       ...staffVenueAccessWhere([session.venueId], sourceVenueIds),
     },
-    select: { departmentId: true, firstName: true, role: true },
+    select: { departmentId: true, firstName: true },
   })
   if (!staff) {
     clearWorkerSessionCookie()
@@ -64,11 +63,10 @@ export async function POST() {
   const token = await createWorkerSession({
     staffId: session.staffId,
     venueId: session.venueId,
-    // Re-mint from the CURRENT staff row, not the old token, so a demotion or
-    // department move sticks the next time the session slides.
+    // Re-mint from the CURRENT staff row, not the old token, so a department
+    // move sticks the next time the session slides.
     departmentId: staff.departmentId ?? null,
     firstName: staff.firstName,
-    role: staff.role,
   }, timeoutMinutes)
   setWorkerSessionCookie(token, timeoutMinutes)
 

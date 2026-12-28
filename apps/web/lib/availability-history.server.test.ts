@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { db } = vi.hoisted(() => ({
   db: {
     venue: { findUnique: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     availabilityEditRequest: { findMany: vi.fn() },
     staffAvailability: { findMany: vi.fn() },
     availabilityComment: { findMany: vi.fn() },

@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId, resolveScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { isAvailabilityDateKey } from '@/lib/availability-comments'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
@@ -22,7 +22,7 @@ import {
 } from '@/lib/availability-locks'
 
 type SessionLike = {
-  user: { id: string; role: string; venueId: string; availableVenueIds: string[] }
+  user: { id: string; venueId: string; availableVenueIds: string[] }
 }
 
 const utcDay = (key: string) => new Date(`${key}T00:00:00Z`)
@@ -30,7 +30,7 @@ const LOCKED_WINDOW_DAYS = 90
 
 /** ADMIN works in the cookie's active venue; MANAGER is locked to their own. */
 function activeVenueId(session: SessionLike, req: NextRequest): string {
-  if (session.user.role === 'MANAGER') return getManagerVenueId(session, req) ?? session.user.venueId
+  if (isVenueLocked(session)) return getManagerVenueId(session, req) ?? session.user.venueId
   const cookieVenueId = req.cookies.get('admin-active-venue')?.value
   return cookieVenueId && getAccessibleVenueIds(session).includes(cookieVenueId)
     ? cookieVenueId

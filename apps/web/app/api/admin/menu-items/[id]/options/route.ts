@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { normaliseOptionGroups, validateOptionGroups } from '@/lib/menu-options'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -13,13 +14,13 @@ interface Params {
 // The PUT is a replace-set: groups/choices not in the payload are soft-deleted,
 // matching soft-deleted rows are revived by their unique key.
 
-async function scopedItem(id: string, session: { user: { role: string; venueId: string } }) {
+async function scopedItem(id: string, session: { user: { venueId: string } }) {
   const item = await prisma.menuItem.findFirst({
     where: { id, deletedAt: null },
     select: { id: true, venueId: true },
   })
   if (!item) return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
-  if (session.user.role === 'MANAGER' && item.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && item.venueId !== session.user.venueId) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { item }

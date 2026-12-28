@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { guardAccess } from '@/lib/permissions'
 import { trainingStatusForVenue } from '@/lib/training-status.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 // Staff training status for the STATUS tab: on-shift staff first, traffic-light
 // level per person. Computation lives in lib/training-status.server.ts (also
@@ -14,7 +15,7 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const venueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? session.user.venueId
       : new URL(req.url).searchParams.get('venueId') || session.user.venueId
 

@@ -140,7 +140,7 @@ describe('StaffClient — generated floor PIN', () => {
     expect(screen.getByText('BEA HORAN')).toBeTruthy()
   })
 
-  it('hides positions and sections in the NEW STAFF modal when Software Role is ADMIN (#449)', async () => {
+  it('shows positions and sections for an ADMIN account in the NEW STAFF modal (#449 removed)', async () => {
     vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.startsWith('/api/admin/staff')) return jsonResponse([STAFF])
@@ -160,12 +160,10 @@ describe('StaffClient — generated floor PIN', () => {
 
     expect(screen.getByText('Positions (optional)')).toBeTruthy()
     expect(screen.getByText('Sections worked (optional)')).toBeTruthy()
-    fireEvent.change(screen.getByDisplayValue('STAFF'), { target: { value: 'ADMIN' } })
-    expect(screen.queryByText('Positions (optional)')).toBeNull()
-    expect(screen.queryByText('Sections worked (optional)')).toBeNull()
+    expect(screen.queryByText('Software Role')).toBeNull()
   })
 
-  it('edits an existing ADMIN with blank positions/sections and stays blank when switched to STAFF (#449)', async () => {
+  it('edits an existing ADMIN with positions and sections selected (#449 removed)', async () => {
     const adminStaff = {
       ...STAFF,
       id: 's2',
@@ -196,16 +194,10 @@ describe('StaffClient — generated floor PIN', () => {
     fireEvent.click(screen.getByRole('button', { name: 'EDIT' }))
     await screen.findByDisplayValue('ADA')
 
-    // ADMIN hides the controls entirely.
-    expect(screen.queryByText('Positions (optional)')).toBeNull()
-    expect(screen.queryByText('Sections worked (optional)')).toBeNull()
-
-    // Switching ADMIN → STAFF shows blank state (legacy selections were discarded on load).
-    fireEvent.change(screen.getByDisplayValue('ADMIN'), { target: { value: 'STAFF' } })
     expect(screen.getByText('Positions (optional)')).toBeTruthy()
     expect(screen.getByText('Sections worked (optional)')).toBeTruthy()
-    expect(screen.queryByDisplayValue('30')).toBeNull()
-    expect(screen.getByText('BAR').className).not.toContain('bg-white')
+    expect(screen.getByDisplayValue('30')).toBeTruthy()
+    expect(screen.getByText('BAR').className).toContain('bg-white')
   })
 
   it('hides operational fields in the NEW STAFF modal when ADMIN ACCESS ONLY is selected (#421)', async () => {
@@ -444,13 +436,14 @@ describe('StaffClient — duplicate staff email on create (#454)', () => {
     await screen.findByText('JANE SMITH')
     fireEvent.click(screen.getByRole('button', { name: '+ NEW STAFF' }))
 
-    fireEvent.change(screen.getByDisplayValue('STAFF'), { target: { value: 'MANAGER' } })
     fireEvent.change(screen.getByPlaceholderText('JANE'), { target: { value: 'NEW' } })
     fireEvent.change(screen.getByPlaceholderText('SMITH'), { target: { value: 'HIRE' } })
     fireEvent.change(screen.getByPlaceholderText('name@venue.com'), {
       target: { value: 'taken@example.com' },
     })
-    fireEvent.change(screen.getByPlaceholderText('••••••••'), { target: { value: 'supersecret' } })
+    const passwordInputs = document.querySelectorAll('input[type="password"]')
+    fireEvent.change(passwordInputs[0], { target: { value: 'supersecret' } })
+    fireEvent.change(passwordInputs[1], { target: { value: '1234' } })
     fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
 
     expect(await screen.findByText(/belongs to an existing staff member/)).toBeTruthy()
@@ -927,23 +920,23 @@ describe('StaffClient — grouped by position (#632)', () => {
     vi.restoreAllMocks()
   })
 
-  it('opens grouped by position with colour, count, one row per person, and ADMIN/ADMIN_ONLY/unassigned in NO POSITION', async () => {
+  it('opens grouped by position with colour, count, one row per person, and admin positions respected with ADMIN_ONLY/unassigned in NO POSITION', async () => {
     installFetchMock()
     render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
     await screen.findByText('BEN BROWN')
 
     expect(renderedNames()).toEqual([
       'BEN BROWN',
+      'ADA ADMIN',
       'ANN ADAMS',
       'CAL CLARK',
-      'ADA ADMIN',
       'NIA NIGHT',
       'UMA UNASSIGNED',
     ])
     expect(screen.getAllByText('BEN BROWN')).toHaveLength(1)
 
     const dutyHeader = screen.getByLabelText('DRAG TO REORDER GROUP DUTY MANAGER')
-    expect(dutyHeader.textContent).toMatch(/DUTY MANAGER1$/)
+    expect(dutyHeader.textContent).toMatch(/DUTY MANAGER2$/)
     expect((dutyHeader.querySelector('span[style]') as HTMLElement | null)?.style.backgroundColor).toBeTruthy()
 
     const barHeader = screen.getByLabelText('DRAG TO REORDER GROUP BARISTA')
@@ -951,7 +944,7 @@ describe('StaffClient — grouped by position (#632)', () => {
     expect((barHeader.querySelector('span[style]') as HTMLElement | null)?.style.backgroundColor).toBeTruthy()
 
     const noPosition = screen.getByText('NO POSITION').parentElement!
-    expect(noPosition.textContent).toMatch(/NO POSITION3$/)
+    expect(noPosition.textContent).toMatch(/NO POSITION2$/)
     expect(noPosition.getAttribute('aria-label')).toBeNull()
     expect(noPosition.textContent).not.toContain('⠿')
   })
@@ -982,9 +975,9 @@ describe('StaffClient — grouped by position (#632)', () => {
     expect(screen.getByText('NO POSITION')).toBeTruthy()
     expect(renderedNames()).toEqual([
       'BEN BROWN',
+      'ADA ADMIN',
       'ANN ADAMS',
       'CAL CLARK',
-      'ADA ADMIN',
       'NIA NIGHT',
       'UMA UNASSIGNED',
     ])
@@ -1004,17 +997,17 @@ describe('StaffClient — grouped by position (#632)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'OPERATIONAL' }))
     expect(renderedNames()).toEqual([
       'BEN BROWN',
+      'ADA ADMIN',
       'ANN ADAMS',
       'CAL CLARK',
-      'ADA ADMIN',
       'UMA UNASSIGNED',
     ])
     expect(screen.getByLabelText('DRAG TO REORDER GROUP DUTY MANAGER')).toBeTruthy()
     expect(screen.getByLabelText('DRAG TO REORDER GROUP BARISTA')).toBeTruthy()
-    expect(screen.getByText('NO POSITION').parentElement!.textContent).toMatch(/NO POSITION2$/)
+    expect(screen.getByText('NO POSITION').parentElement!.textContent).toMatch(/NO POSITION1$/)
 
     fireEvent.click(screen.getByRole('button', { name: 'ALL' }))
-    expect(screen.getByText('NO POSITION').parentElement!.textContent).toMatch(/NO POSITION3$/)
+    expect(screen.getByText('NO POSITION').parentElement!.textContent).toMatch(/NO POSITION2$/)
   })
 
   it('drags a position header to persist the full position order', async () => {
@@ -1057,9 +1050,9 @@ describe('StaffClient — grouped by position (#632)', () => {
     await waitFor(() => expect(screen.getByText('NOPE')).toBeTruthy())
     expect(renderedNames()).toEqual([
       'BEN BROWN',
+      'ADA ADMIN',
       'ANN ADAMS',
       'CAL CLARK',
-      'ADA ADMIN',
       'NIA NIGHT',
       'UMA UNASSIGNED',
     ])
@@ -1070,8 +1063,8 @@ describe('StaffClient — grouped by position (#632)', () => {
     render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
     await screen.findByText('BEN BROWN')
 
-    mockRowRects(['BEN BROWN', 'ANN ADAMS', 'CAL CLARK', 'ADA ADMIN', 'NIA NIGHT', 'UMA UNASSIGNED'])
-    dragRow('CAL CLARK', 100, 60)
+    mockRowRects(['BEN BROWN', 'ADA ADMIN', 'ANN ADAMS', 'CAL CLARK', 'NIA NIGHT', 'UMA UNASSIGNED'])
+    dragRow('CAL CLARK', 140, 100)
 
     await waitFor(() => {
       const call = calls.find((c) => c.url === '/api/admin/staff/reorder')
@@ -1085,9 +1078,9 @@ describe('StaffClient — grouped by position (#632)', () => {
     await waitFor(() => {
       expect(renderedNames()).toEqual([
         'BEN BROWN',
+        'ADA ADMIN',
         'CAL CLARK',
         'ANN ADAMS',
-        'ADA ADMIN',
         'NIA NIGHT',
         'UMA UNASSIGNED',
       ])
@@ -1099,15 +1092,15 @@ describe('StaffClient — grouped by position (#632)', () => {
     render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
     await screen.findByText('BEN BROWN')
 
-    mockRowRects(['BEN BROWN', 'ANN ADAMS', 'CAL CLARK', 'ADA ADMIN', 'NIA NIGHT', 'UMA UNASSIGNED'])
-    dragRow('CAL CLARK', 100, 20)
+    mockRowRects(['BEN BROWN', 'ADA ADMIN', 'ANN ADAMS', 'CAL CLARK', 'NIA NIGHT', 'UMA UNASSIGNED'])
+    dragRow('CAL CLARK', 140, 20)
 
     expect(calls.some((c) => c.url === '/api/admin/staff/reorder')).toBe(false)
     expect(renderedNames()).toEqual([
       'BEN BROWN',
+      'ADA ADMIN',
       'ANN ADAMS',
       'CAL CLARK',
-      'ADA ADMIN',
       'NIA NIGHT',
       'UMA UNASSIGNED',
     ])
@@ -1122,9 +1115,9 @@ describe('StaffClient — grouped by position (#632)', () => {
     expect(screen.getByText('NO POSITION')).toBeTruthy()
     expect(renderedNames()).toEqual([
       'BEN BROWN',
+      'ADA ADMIN',
       'ANN ADAMS',
       'CAL CLARK',
-      'ADA ADMIN',
       'NIA NIGHT',
       'UMA UNASSIGNED',
     ])

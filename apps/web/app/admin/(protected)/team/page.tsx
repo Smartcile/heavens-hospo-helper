@@ -8,6 +8,7 @@ import { canViewHiddenPay } from '@/lib/pay-visibility.server'
 import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
 import { TeamClient } from '@/components/admin/TeamClient'
+import { uiAccessRole } from '@/lib/access-tier.server'
 
 export default async function TeamPage() {
   const session = await getServerSession(authOptions)
@@ -17,15 +18,9 @@ export default async function TeamPage() {
   const pageVenueId = resolveActiveVenuePageId(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value ?? null)
   const effectiveVenueId = activeVenueId
 
-  const effective = session.user.role === 'MANAGER'
-    ? await effectiveGrants(session.user.id, effectiveVenueId)
-    : { restricted: false, grants: [] }
-  const canEditAvailability = resolveAccess({ role: session.user.role, ...effective }, 'team.availability.edit')
-  const access = {
-    role: session.user.role,
-    restricted: effective.restricted,
-    grants: effective.grants,
-  }
+  const effective = await effectiveGrants(session.user.id, effectiveVenueId)
+  const access = effective.grants
+  const canEditAvailability = resolveAccess(access, 'team.availability.edit')
 
   // Venue-local today for the Clocks tab (#419). Absent under ALL VENUES so the
   // client falls back to the device-local day.
@@ -40,7 +35,7 @@ export default async function TeamPage() {
 
   return (
     <TeamClient
-      role={session.user.role}
+      role={uiAccessRole(session)}
       sessionVenueId={session.user.venueId}
       defaultVenueId={pageVenueId}
       venueToday={venueToday}

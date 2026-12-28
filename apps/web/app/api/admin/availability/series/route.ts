@@ -8,7 +8,7 @@ import { formatDateKey } from '@/lib/scheduling'
 import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 type SessionLike = {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
 function resolveVenueId(session: SessionLike, req: NextRequest, requested?: string | null): string | null {
@@ -18,7 +18,7 @@ function resolveVenueId(session: SessionLike, req: NextRequest, requested?: stri
 /** An ADMIN may only act on a venue they can access; a MANAGER is locked by
  *  `getManagerVenueId` above. */
 function forbiddenVenue(session: SessionLike, venueId: string): boolean {
-  return session.user.role === 'ADMIN' && !getAccessibleVenueIds(session).includes(venueId)
+  return !getAccessibleVenueIds(session).includes(venueId)
 }
 
 /**

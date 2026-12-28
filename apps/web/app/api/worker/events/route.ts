@@ -84,8 +84,7 @@ export async function POST(req: NextRequest) {
       dateKey: (data.eventDate as Date).toISOString().slice(0, 10),
       startTime: data.startTime == null ? null : String(data.startTime),
       endTime: data.endTime == null ? null : String(data.endTime),
-      role: session!.role,
-      allowOverride: false,
+        allowOverride: false,
     })
     if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
   }

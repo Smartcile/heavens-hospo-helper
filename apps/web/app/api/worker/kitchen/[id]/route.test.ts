@@ -6,7 +6,7 @@ const { getWorkerSession, prisma } = vi.hoisted(() => ({
   getWorkerSession: vi.fn(),
   prisma: {
     wooOrderItem: { findUnique: vi.fn(), update: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
   },
 }))
 

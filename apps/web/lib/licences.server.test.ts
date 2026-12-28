@@ -5,7 +5,7 @@ import path from 'node:path'
 
 const { prisma } = vi.hoisted(() => ({
   prisma: {
-    staff: { findMany: vi.fn(), findFirst: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn(), findFirst: vi.fn() },
     staffLicence: {
       findMany: vi.fn(),
       findFirst: vi.fn(),

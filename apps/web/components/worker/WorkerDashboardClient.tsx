@@ -78,6 +78,7 @@ interface WorkerAccessPayload {
 }
 
 export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
+  void role
   const router = useRouter()
   const [data, setData] = useState<DashData | null>(null)
   const [loading, setLoading] = useState(true)
@@ -154,7 +155,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
       const progress = progressScope({
         tasks: list,
         checklists: Array.isArray(tasks.checklists) ? tasks.checklists : [],
-        role,
+        role: keyAllowed('worker.tasks.author') ? 'MANAGER' : 'STAFF',
       })
       setData((prev) => prev
         ? {
@@ -185,8 +186,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
     const firstNameFromAccess = accessPayload?.firstName ?? ''
 
     // Floor staff never request the tips payload at all.
-    const mayRequestTips =
-      (role === 'ADMIN' || role === 'MANAGER') && keyAllowed('worker.tips.view')
+    const mayRequestTips = keyAllowed('worker.tips.view')
     const mayRequestCalendar = keyAllowed('worker.calendar.view') || keyAllowed('worker.shifts.view')
     const [tasksR, noticesR, calR, guidesR, pathwayR, stocktakeR, clockR, eventsR, giftCardsR, parkingR, breachAccessR, staffBreachAccessR, foodSafetyR, tipsR] = await Promise.all([
       keyAllowed('worker.tasks.view')
@@ -277,7 +277,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
     const progress = progressScope({
       tasks: list,
       checklists: Array.isArray(tasks.checklists) ? tasks.checklists : [],
-      role,
+      role: keyAllowed('worker.tasks.author') ? 'MANAGER' : 'STAFF',
     })
     const pending = progress.total - progress.done
     const done = progress.done
@@ -566,7 +566,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
     },
     {
       id: 'training-status',
-      visible: keyAllowed('worker.training-status.view') && (role === 'ADMIN' || role === 'MANAGER'),
+      visible: keyAllowed('worker.training-status.view'),
       title: 'TRAINING STATUS',
       shortLabel: 'TRAINING',
       subtitle: 'STAFF TRAINING OVERVIEW',
@@ -582,7 +582,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
     },
     {
       id: 'team',
-      visible: keyAllowed('worker.team.view') && (role === 'ADMIN' || role === 'MANAGER'),
+      visible: keyAllowed('worker.team.view'),
       title: 'STAFF DIRECTORY',
       shortLabel: 'STAFF',
       subtitle: 'TEAM SUMMARY & ACCESS',
@@ -841,7 +841,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
               {layout === 'compact' ? '▤ CARDS' : '▦ SQUARES'}
             </button>
             <ThemeToggle />
-            {(role === 'ADMIN' || role === 'MANAGER') && (
+            {(
               <a
                 href="/admin"
                 className="font-mono text-xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white transition-colors"

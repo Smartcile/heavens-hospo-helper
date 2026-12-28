@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getManagerVenueId } from '@/lib/venue-scope'
+import { getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { buildTipsPeriodPayload } from '@/lib/tips.server'
 import { sortTipsShares, type TipsSort, type TipsSortKey } from '@/lib/tips'
 import { generateTipsPdf, tipsPdfToBuffer } from '@/lib/tips-pdf'
@@ -35,7 +35,7 @@ export async function GET(req: NextRequest, { params }: Params) {
     where: {
       id: params.id,
       deletedAt: null,
-      ...(session.user.role === 'MANAGER'
+      ...(isVenueLocked(session)
         ? { venueId: getManagerVenueId(session, req) ?? session.user.venueId }
         : {}),
     },

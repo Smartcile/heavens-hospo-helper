@@ -19,7 +19,7 @@ import {
   type OrderLineOption,
 } from '@/lib/order-options'
 import { loadOptionGroupsForItems } from '@/lib/order-options.server'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { effectiveMenuPrice } from '@/lib/venue-sharing'
 import { priceOverridesForVenue } from '@/lib/venue-sharing.server'
@@ -39,7 +39,7 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const venueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? session.user.venueId
       : req.nextUrl.searchParams.get('venueId') || session.user.venueId
 

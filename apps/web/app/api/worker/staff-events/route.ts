@@ -15,6 +15,7 @@ import {
   syncStaffEventNotice,
   type StaffEventWithAudiences,
 } from '@/lib/staff-events.server'
+import { staffAccessTier } from '@/lib/access-tier.server'
 
 function eventWithAudiences(
   event: Omit<StaffEventWithAudiences, 'audiences'>,
@@ -43,7 +44,7 @@ export async function GET() {
     select: { noticeResponseVisibility: true },
   })
   const responseVisibility = parseNoticeResponseVisibility(venue?.noticeResponseVisibility)
-  const canViewResponses = canViewNoticeResponses(session.role, 'STAFF_EVENT_RSVPS', responseVisibility)
+  const canViewResponses = canViewNoticeResponses(await staffAccessTier(session.staffId, session.venueId), 'STAFF_EVENT_RSVPS', responseVisibility)
 
   const events = await prisma.staffEvent.findMany({
     where: { venueId: session.venueId, deletedAt: null },

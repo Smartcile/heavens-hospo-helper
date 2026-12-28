@@ -5,6 +5,7 @@ import { Readable } from 'stream'
 import readXlsxFile from 'read-excel-file/node'
 import { parsePnlRows } from '@/lib/budget-lines-import'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024
 
@@ -17,7 +18,7 @@ export async function POST(req: NextRequest) {
   const body = await req.json()
   const { venueId, year, fileBase64 } = body as { venueId?: string; year: number; fileBase64: string }
 
-  if (session.user.role === 'MANAGER' && venueId && session.user.venueId !== venueId) {
+  if (isVenueLocked(session) && venueId && session.user.venueId !== venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   if (!fileBase64 || !year) {

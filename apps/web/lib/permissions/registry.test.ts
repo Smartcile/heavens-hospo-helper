@@ -112,29 +112,10 @@ describe('hidden pay (#453)', () => {
 })
 
 describe('resolveAccess', () => {
-  const full = { role: 'MANAGER', restricted: false, grants: [] }
-
-  it('ADMIN always passes, even restricted with no grants', () => {
-    expect(resolveAccess({ role: 'ADMIN', restricted: true, grants: [] }, 'anything')).toBe(true)
-  })
-
-  it('STAFF never passes', () => {
-    expect(resolveAccess({ role: 'STAFF', restricted: false, grants: ['x'] }, 'x')).toBe(false)
-  })
-
-  it('unrestricted MANAGER keeps full legacy access', () => {
-    expect(resolveAccess(full, 'team.payroll.close')).toBe(true)
-  })
-
-  it('restricted MANAGER passes only granted keys', () => {
-    const restricted = { role: 'MANAGER', restricted: true, grants: ['bookings.bookings.view'] }
-    expect(resolveAccess(restricted, 'bookings.bookings.view')).toBe(true)
-    expect(resolveAccess(restricted, 'bookings.bookings.delete')).toBe(false)
-    expect(resolveAccess(restricted, 'team.payroll.close')).toBe(false)
-  })
-
-  it('restricted MANAGER with no grants passes nothing', () => {
-    expect(resolveAccess({ role: 'MANAGER', restricted: true, grants: [] }, 'ops.inventory.view')).toBe(false)
+  it('is key-set membership only (no role bypass)', () => {
+    expect(resolveAccess(['team.payroll.close'], 'team.payroll.close')).toBe(true)
+    expect(resolveAccess(['team.payroll.close'], 'team.payroll.view')).toBe(false)
+    expect(resolveAccess([], 'anything')).toBe(false)
   })
 })
 

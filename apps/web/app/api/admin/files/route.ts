@@ -6,6 +6,7 @@ import { storageRootPath, resolveWithinRoot, STORAGE_ROOTS, type StorageRoot } f
 import { fileUsages } from '@/lib/file-usage'
 import { prisma } from '@hospo-ops/db'
 import path from 'path'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 interface FileEntry {
   name: string
@@ -27,9 +28,8 @@ function parseParams(url: string): { root: StorageRoot | null; path: string } {
 // backup route's gate.
 async function adminGuard(): Promise<NextResponse | null> {
   const session = await getServerSession(authOptions)
-  if (!session || session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
+  const denied = await guardGlobalAccess(session, 'settings.files.manage')
+  if (denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   return null
 }
 

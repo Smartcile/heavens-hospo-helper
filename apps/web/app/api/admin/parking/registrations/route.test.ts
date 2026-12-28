@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -58,7 +59,7 @@ beforeEach(() => {
     context: ownFtpContext(venueId),
   }))
   getServerSession.mockResolvedValue(ADMIN)
-  staffFindUnique.mockResolvedValue({ restricted: false })
+  staffFindUnique.mockResolvedValue(mockFullStaffAccess())
   registrationFindMany.mockResolvedValue([])
   venueFindUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
 })
@@ -71,7 +72,7 @@ describe('GET /api/admin/parking/registrations', () => {
 
   it('forbids a restricted manager before reading registrations', async () => {
     getServerSession.mockResolvedValue(MANAGER)
-    staffFindUnique.mockResolvedValue({ restricted: true })
+    staffFindUnique.mockResolvedValue(mockNoStaffAccess())
 
     expect((await GET(req())).status).toBe(403)
     expect(staffFindUnique).toHaveBeenCalled()
@@ -81,7 +82,7 @@ describe('GET /api/admin/parking/registrations', () => {
 
   it('lets an unrestricted manager read registrations', async () => {
     getServerSession.mockResolvedValue(MANAGER)
-    staffFindUnique.mockResolvedValue({ restricted: false })
+    staffFindUnique.mockResolvedValue(mockFullStaffAccess())
 
     const res = await GET(req())
     expect(res.status).toBe(200)

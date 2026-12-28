@@ -322,7 +322,8 @@ export type RoomOccupancyGuard =
   | { ok: false; status: 409 | 400; body: RoomBlockedBody | { error: string } }
 
 export interface GuardRoomOccupancyInput extends RoomBlockerQuery {
-  role: string
+  /** True when the actor holds `bookings.bookings.override` at this venue. */
+  canOverride?: boolean
   actorId?: string | null
   actorName?: string | null
   reason?: unknown
@@ -344,7 +345,7 @@ export async function guardRoomOccupancy(input: GuardRoomOccupancyInput): Promis
   if (!area) return { ok: true, stamps: null, areaName: null }
   if (blockers.length === 0) return { ok: true, stamps: null, areaName: area.name }
 
-  const canOverride = input.allowOverride !== false && input.role === 'ADMIN'
+  const canOverride = input.allowOverride !== false && input.canOverride === true
   const blocked: RoomBlockedBody = {
     error: `ROOM BLOCKED — ${area.name}`,
     code: 'ROOM_BLOCKED',
@@ -357,7 +358,7 @@ export async function guardRoomOccupancy(input: GuardRoomOccupancyInput): Promis
   const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
   if (!reason) return { ok: false, status: 409, body: blocked }
 
-  const validation = validateOccupancyOverride(input.role, input.reason)
+  const validation = validateOccupancyOverride(canOverride, input.reason)
   if (!validation.ok) {
     return {
       ok: false,

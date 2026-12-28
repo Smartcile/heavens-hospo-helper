@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { canAccessAtVenue, sessionGrantedAreas } from '@/lib/permissions'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { EventsClient } from '@/components/admin/EventsClient'
+import { uiAccessRole } from '@/lib/access-tier.server'
 
 export default async function EventsPage() {
   const session = await getServerSession(authOptions)
@@ -32,7 +33,7 @@ export default async function EventsPage() {
 
   return (
     <EventsClient
-      role={session.user.role}
+      role={uiAccessRole(session)}
       sessionVenueId={session.user.venueId}
       defaultVenueId={pageVenueId}
       grantedAreas={grantedAreas}

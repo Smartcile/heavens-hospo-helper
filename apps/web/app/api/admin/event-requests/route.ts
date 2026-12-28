@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { BEO_REQUEST_STATUS_VALUES } from '@/lib/events.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 /** GET /api/admin/event-requests — the customer-submitted queue, venue-scoped. */
 export async function GET(req: NextRequest) {
@@ -25,7 +26,7 @@ export async function GET(req: NextRequest) {
       event: {
         deletedAt: null,
         ...(venueId ? { venueId } : {}),
-        ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+        ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
       },
     },
     include: {

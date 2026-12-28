@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { guardAccess } from '@/lib/permissions'
 import { loadBlockLinks, saveBlockLinks, type BlockLinkInput } from '@/lib/beo-links.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 /**
  * GET  /api/admin/beo-block-links?venueId=&blockType= — playbook links.
@@ -17,7 +18,7 @@ export async function GET(req: NextRequest) {
 
   const params = new URL(req.url).searchParams
   const venueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? session.user.venueId
       : params.get('venueId') ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
@@ -35,7 +36,7 @@ export async function PUT(req: NextRequest) {
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   const venueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? session.user.venueId
       : typeof body.venueId === 'string'
         ? body.venueId

@@ -6,6 +6,7 @@ import { monthDays, formatDateKey } from '@/lib/calendar'
 import { guardAccess } from '@/lib/permissions'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { summariseBudgetEvents } from '@/lib/budget-events'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 function flattenAllocations(period: {
   categories: { id: string; name: string; allocations: { budgetDayId: string; amount: number; note: string | null; day: { date: Date } }[] }[]
@@ -44,7 +45,7 @@ export async function GET(req: NextRequest) {
   const month = Number(searchParams.get('month') ?? now.getUTCMonth() + 1)
   const venueId = searchParams.get('venueId')
   const listMonths = searchParams.get('listMonths') === '1'
-  const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId || undefined
+  const venueScope = isVenueLocked(session) ? session.user.venueId : venueId || undefined
 
   if (!venueScope) {
     return listMonths ? NextResponse.json({ months: [] }) : NextResponse.json({ period: null })
@@ -156,7 +157,7 @@ export async function POST(req: NextRequest) {
     month: number
     totalBudget: number
   }
-  const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId
+  const venueScope = isVenueLocked(session) ? session.user.venueId : venueId
   if (!venueScope || !year || !month) {
     return NextResponse.json({ error: 'venue, year and month are required' }, { status: 400 })
   }

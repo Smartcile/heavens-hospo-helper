@@ -26,7 +26,7 @@ const {
     timeClock: { count: vi.fn() },
     tipsPeriod: { findFirst: vi.fn() },
     backupSettings: { findUnique: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     staffLicence: { findMany: vi.fn() },
     publicHoliday: { findMany: vi.fn() },
     dutyManagerChange: { findMany: vi.fn() },
@@ -47,7 +47,10 @@ const {
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ canAccess, canAccessAtVenue }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), canAccess, canAccessAtVenue }))
 vi.mock('@/lib/training-status.server', () => ({ trainingStatusForVenue }))
 vi.mock('@/lib/parking-health.server', () => ({ parkingHealthForVenue }))
 vi.mock('@/lib/ftp-health-state.server', () => ({ ftpHealthForVenue, worstFtpHealth }))
@@ -250,11 +253,15 @@ describe('GET /api/admin/dashboard/widgets backup health (#296)', () => {
     expect(typeof body.backupHealth.lastRunAt).toBe('string')
   })
 
-  it('never sends the field to a manager', async () => {
+  it('never sends the field without settings.backups.view', async () => {
+    canAccess.mockImplementation(async (_session: unknown, _req: unknown, key: string) =>
+      key !== 'settings.backups.view',
+    )
     const body = await (await GET(req())).json()
 
     expect(body).not.toHaveProperty('backupHealth')
     expect(prisma.backupSettings.findUnique).not.toHaveBeenCalled()
+    expect(canAccess).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'settings.backups.view')
   })
 
   it('returns disabled defaults to an admin before the first save', async () => {
@@ -606,14 +613,13 @@ describe('GET /api/admin/dashboard/widgets licence warnings (#341)', () => {
       user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
     })
 
-    // A MANAGER's dashboard data is always their own venue (v1), even when the
-    // URL/left panel names another venue, so the per-venue grant must be read
-    // from v1 — never from the sidebar cookie.
+    // #631: a multi-venue manager may open the requested accessible venue, so
+    // the per-venue grant is read from the venue whose data is returned (v2).
     await GET(new NextRequest('http://localhost/api/admin/dashboard/widgets?venueId=v2'))
 
     expect(canAccessAtVenue).toHaveBeenCalledWith(
       expect.objectContaining({ user: expect.objectContaining({ id: 'm1' }) }),
-      'v1',
+      'v2',
       'team.licences.view',
     )
   })
@@ -730,9 +736,9 @@ describe('GET /api/admin/dashboard/widgets SwiftPOS location options (#443)', ()
     )
   })
 
-  it('keeps the home venue location options for a manager with an ALL cookie', async () => {
+  it('keeps the home venue location options for a single-venue manager with an ALL cookie', async () => {
     getServerSession.mockResolvedValue({
-      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
     prisma.venue.findUnique.mockResolvedValueOnce({
       timezone: 'Pacific/Auckland',

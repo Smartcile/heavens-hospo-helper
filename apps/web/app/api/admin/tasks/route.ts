@@ -10,6 +10,7 @@ import { syncTaskLists } from '@/lib/task-lists.server'
 import { sanitiseRichText } from '@/lib/rich-text'
 import { linkedItemSelect, linkedItemError } from '@/lib/task-linked-item.server'
 import { parseDueDate } from '@/lib/custom-tasks'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -36,7 +37,7 @@ export async function GET(req: NextRequest) {
     deletedAt: null,
     ...(venueId ? { venueId } : {}),
     ...(departmentIds ? { departmentId: { in: departmentIds } } : {}),
-    ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+    ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
   }
 
   const tasks = await prisma.task.findMany({

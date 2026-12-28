@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, sessionHasPermissionAnywhere } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { expandRoomFeed } from '@/lib/calendar-feeds'
@@ -14,11 +14,10 @@ import {
 } from '@/lib/area-combinations.server'
 
 type SessionLike = {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
 function canUseVenue(session: SessionLike, venueId: string): boolean {
-  if (session.user.role === 'ADMIN') return true
   return getAccessibleVenueIds(session).includes(venueId)
 }
 
@@ -145,8 +144,8 @@ export async function POST(req: NextRequest) {
   const rawSpaceId = body?.ivvySpaceId
   const hasSpace =
     rawSpaceId !== null && rawSpaceId !== undefined && String(rawSpaceId).trim() !== ''
-  if (hasSpace && session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'ONLY AN ADMIN CAN MAP AN IVVY SPACE' }, { status: 403 })
+  if (hasSpace && !(await sessionHasPermissionAnywhere(session, 'settings.integrations.manage'))) {
+    return NextResponse.json({ error: 'ONLY A SETTINGS MANAGER CAN MAP AN IVVY SPACE' }, { status: 403 })
   }
 
   let ivvySpaceId: number | null = null

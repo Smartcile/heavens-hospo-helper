@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 export async function GET(req: NextRequest) {
@@ -12,7 +12,7 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'ops.inventory.view')
   if (denied) return denied
 
-  const venueId = session.user.role === 'MANAGER'
+  const venueId = isVenueLocked(session)
     ? session.user.venueId
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
 

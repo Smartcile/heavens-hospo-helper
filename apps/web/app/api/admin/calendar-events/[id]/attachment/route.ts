@@ -11,7 +11,7 @@ import { storageRoot } from '@/lib/storage'
 const MAX_BYTES = 25 * 1024 * 1024
 
 type SessionLike = {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
 async function loadManualEvent(session: SessionLike, req: NextRequest, id: string) {
@@ -21,7 +21,7 @@ async function loadManualEvent(session: SessionLike, req: NextRequest, id: strin
   if (managerVenue && event.venueId !== managerVenue) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
-  if (session.user.role !== 'ADMIN' && !getAccessibleVenueIds(session).includes(event.venueId)) {
+  if (!getAccessibleVenueIds(session).includes(event.venueId)) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   if (event.source !== 'MANUAL') {

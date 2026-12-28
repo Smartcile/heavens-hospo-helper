@@ -159,7 +159,7 @@ describe('POST /api/worker/events — room scope (#189)', () => {
     )
     expect(res.status).toBe(409)
     expect(guardRoomOccupancy).toHaveBeenCalledWith(
-      expect.objectContaining({ areaId: 'a1', role: 'MANAGER', allowOverride: false }),
+      expect.objectContaining({ areaId: 'a1', allowOverride: false }),
     )
     expect(prisma.event.create).not.toHaveBeenCalled()
   })

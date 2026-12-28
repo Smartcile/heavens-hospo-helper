@@ -22,6 +22,7 @@ import {
 import { meetingAccessFor } from '@/lib/meetings-access.server'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { redactSharedRoomEvent } from '@/lib/room-sharing'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 interface DayData {
   shifts: { id: string; staffId: string; staffName: string; departmentName: string | null; startTime: string; endTime: string }[]
@@ -113,7 +114,7 @@ export async function GET(req: NextRequest) {
   const month = Number(searchParams.get('month') ?? now.getUTCMonth() + 1)
   const venueId = searchParams.get('venueId')
 
-  const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId || undefined
+  const venueScope = isVenueLocked(session) ? session.user.venueId : venueId || undefined
 
   const { first, last, days } = monthDays(year, month)
   const areaScope = venueScope ? await areaScopeWhereForVenue(venueScope) : null
@@ -421,7 +422,7 @@ export async function GET(req: NextRequest) {
   const notificationWindowEnd = new Date(last.getTime() + 86400000)
   for (const n of notifications) {
     const visibility = n.visibility as CalendarVisibilityValue
-    if (!notificationVisibleToRole(visibility, session.user.role)) continue
+    if (!notificationVisibleToRole(visibility, session.user.systemAccess ? 'ADMIN' : 'MANAGER')) continue
     const occurrences = calendarNotificationOccurrences(
       { startsAt: n.startsAt, endsAt: n.endsAt, recurrenceRule: n.recurrenceRule },
       first,

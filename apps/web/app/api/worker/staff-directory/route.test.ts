@@ -50,12 +50,11 @@ describe('GET /api/worker/staff-directory', () => {
     expect(mocks.staffDirectoryForVenue).not.toHaveBeenCalled()
   })
 
-  it('never grants the directory to floor STAFF even when the guard allows', async () => {
+  it('lets the key guard decide; the legacy role string is ignored', async () => {
     mocks.getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'STAFF', firstName: 'S' })
     const res = await GET()
-    expect(res.status).toBe(403)
-    expect(await res.json()).toMatchObject({ error: 'ACCESS DENIED' })
-    expect(mocks.staffDirectoryForVenue).not.toHaveBeenCalled()
+    expect(res.status).toBe(200)
+    expect(mocks.staffDirectoryForVenue).toHaveBeenCalledWith('v1')
   })
 
   it('returns the session-venue directory with no-store', async () => {

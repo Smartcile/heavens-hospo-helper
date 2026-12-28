@@ -6,6 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { mkdir, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { storageRoot } from '@/lib/storage'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 const MAX_BYTES = 25 * 1024 * 1024
 
@@ -23,7 +24,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     select: { id: true, venueId: true },
   })
   if (!guide) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && guide.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && guide.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

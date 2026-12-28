@@ -30,7 +30,6 @@ type SessionLike =
       user: {
         id?: string
         name?: string | null
-        role: string
         venueId: string
         availableVenueIds: string[]
       }

@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { operationalStaffWhere } from '@/lib/staff-profile'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 // End-of-day review summary: for a venue + date, each staff member's completed
 // task work that day plus any manager notes.
@@ -20,7 +21,7 @@ export async function GET(req: NextRequest) {
   const date = new Date(dateStr)
 
   const staffVenueFilter =
-    session.user.role === 'MANAGER' ? session.user.venueId : venueId || undefined
+    isVenueLocked(session) ? session.user.venueId : venueId || undefined
 
   const staff = await prisma.staff.findMany({
     where: {

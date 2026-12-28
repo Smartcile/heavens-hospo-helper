@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   resolveClockPosition: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn(), findMany: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     timeClock: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
     swiftPosIgnoredClerk: { findMany: vi.fn() },
     $transaction: vi.fn(),
@@ -19,7 +19,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess: mocks.guardAccess }))
 vi.mock('@/lib/clock-position.server', () => ({
   resolveClockPosition: mocks.resolveClockPosition,
 }))
@@ -127,8 +130,8 @@ describe('GET /api/admin/swiftpos/timeclock guards + venue scope', () => {
     expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
   })
 
-  it('locks a manager to their validated active venue and refuses another', async () => {
-    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+  it('locks a single-venue manager to their validated active venue and refuses another', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'B', ['B']))
 
     const ok = await GET(
       request('/api/admin/swiftpos/timeclock?from=2026-12-16&to=2026-12-16', {

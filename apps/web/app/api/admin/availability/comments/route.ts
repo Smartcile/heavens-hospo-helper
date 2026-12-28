@@ -3,13 +3,13 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { canAccess, guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId, resolveScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { AVAILABILITY_COMMENT_MAX_LENGTH, isAvailabilityDateKey } from '@/lib/availability-comments'
 import { mirrorAvailabilityCommentNotes } from '@/lib/availability-comments.server'
 import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 type SessionLike = {
-  user: { id: string; role: string; venueId: string; availableVenueIds: string[] }
+  user: { id: string; venueId: string; availableVenueIds: string[] }
 }
 
 interface CommentRow {
@@ -25,7 +25,7 @@ interface CommentRow {
  * (falling back to home); MANAGER is locked to their effective venue.
  */
 function activeVenueId(session: SessionLike, req: NextRequest): string {
-  if (session.user.role === 'MANAGER') return getManagerVenueId(session, req) ?? session.user.venueId
+  if (isVenueLocked(session)) return getManagerVenueId(session, req) ?? session.user.venueId
   const cookieVenueId = req.cookies.get('admin-active-venue')?.value
   return cookieVenueId && getAccessibleVenueIds(session).includes(cookieVenueId)
     ? cookieVenueId

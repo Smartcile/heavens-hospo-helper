@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => {
   }
   const prisma = {
     $transaction: vi.fn(),
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     department: { count: vi.fn() },
     section: { count: vi.fn() },
     position: { count: vi.fn() },
@@ -20,12 +20,23 @@ const mocks = vi.hoisted(() => {
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess: mocks.guardAccess }))
 
 import { POST } from './route'
 
 function session(role: 'ADMIN' | 'MANAGER', homeVenueId: string, availableVenueIds: string[] = [homeVenueId]) {
-  return { user: { id: 'staff-1', role, venueId: homeVenueId, availableVenueIds } }
+  return {
+    user: {
+      id: 'staff-1',
+      role,
+      venueId: homeVenueId,
+      availableVenueIds,
+      systemAccess: role === 'ADMIN',
+    },
+  }
 }
 
 function request(body: unknown, cookies?: Record<string, string>): NextRequest {
@@ -53,27 +64,43 @@ const body = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 })
 
+function tierAccess(tier: 'ADMIN' | 'MANAGER' | 'STAFF') {
+  if (tier === 'STAFF') return []
+  return [
+    {
+      deletedAt: null,
+      role: {
+        deletedAt: null,
+        isActive: true,
+        permissions: [
+          { permissionKey: tier === 'ADMIN' ? 'settings.system.manage' : 'team.roster.view' },
+        ],
+      },
+    },
+  ]
+}
+
 const STAFF = [
   {
     id: 'admin',
-    role: 'ADMIN',
     departmentId: 'bar',
     sections: [],
     positions: [],
+    accessRoles: tierAccess('ADMIN'),
   },
   {
     id: 'mgr',
-    role: 'MANAGER',
     departmentId: 'bar',
     sections: [],
     positions: [],
+    accessRoles: tierAccess('MANAGER'),
   },
   {
     id: 'floor',
-    role: 'STAFF',
     departmentId: 'bar',
     sections: [],
     positions: [],
+    accessRoles: tierAccess('STAFF'),
   },
 ]
 
@@ -180,7 +207,7 @@ describe('POST /api/admin/calendar-notifications', () => {
 
   it('rejects an empty MANAGERS or ADMIN target with 422', async () => {
     mocks.prisma.staff.findMany.mockResolvedValue([
-      { id: 'floor', role: 'STAFF', departmentId: 'bar', sections: [], positions: [] },
+      { id: 'floor', departmentId: 'bar', sections: [], positions: [], accessRoles: tierAccess('STAFF') },
     ])
     const managers = await POST(
       request(body({ visibility: 'MANAGERS', audiences: [], staffIds: [] })),
@@ -188,7 +215,7 @@ describe('POST /api/admin/calendar-notifications', () => {
     expect(managers.status).toBe(422)
 
     mocks.prisma.staff.findMany.mockResolvedValue([
-      { id: 'mgr', role: 'MANAGER', departmentId: 'bar', sections: [], positions: [] },
+      { id: 'mgr', departmentId: 'bar', sections: [], positions: [], accessRoles: tierAccess('MANAGER') },
     ])
     const admins = await POST(
       request(body({ visibility: 'ADMIN', audiences: [], staffIds: [] })),

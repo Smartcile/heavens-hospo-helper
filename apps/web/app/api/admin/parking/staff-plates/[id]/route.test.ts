@@ -1,3 +1,4 @@
+import { mockFullStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -65,7 +66,7 @@ beforeEach(() => {
     context: ownFtpContext(venueId),
   }))
   getServerSession.mockResolvedValue(MANAGER)
-  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
+  prisma.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   prisma.staffParkingPlate.findUnique.mockResolvedValue(PLATE)
   prisma.staffParkingPlate.findFirst.mockResolvedValue(null)
   prisma.staffParkingPlateRequest.findFirst.mockResolvedValue(null)

@@ -5,7 +5,7 @@ import { NextRequest } from 'next/server'
 const { db, getWorkerSession, mirrorNotes } = vi.hoisted(() => ({
   db: {
     venue: { findUnique: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     availabilityComment: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   },
   getWorkerSession: vi.fn(),

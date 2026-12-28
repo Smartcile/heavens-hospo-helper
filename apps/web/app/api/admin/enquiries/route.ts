@@ -6,7 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { createEnquiry } from '@/lib/enquiries.server'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
 import { eventInclude } from '@/lib/events.server'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 /**
@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
 
   const params = new URL(req.url).searchParams
   const venueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? session.user.venueId
       : params.get('venueId') ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })

@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { normaliseRoomSetupInput } from '@/lib/room-setup'
-import { getAccessibleVenueIds, resolveScopedVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, resolveScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { FLOORPLAN_IN_USE_ERROR } from '@/lib/floorplan-usage'
 import { findFloorPlanSetupBlockers } from '@/lib/floorplan-usage.server'
 
@@ -73,7 +73,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     include: { floorPlan: { select: { venueId: true } } },
   })
   if (!setup) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && setup.floorPlan.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && setup.floorPlan.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -91,7 +91,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   // 403 above refuses anything else), so the active-venue cookie must never turn
   // their own photo edit into a silent no-op.
   const ownsPlan =
-    session.user.role === 'MANAGER' ||
+    isVenueLocked(session) ||
     (!('error' in scoped) && scoped.venueId === setup.floorPlan.venueId)
 
   const data: Record<string, unknown> = {}

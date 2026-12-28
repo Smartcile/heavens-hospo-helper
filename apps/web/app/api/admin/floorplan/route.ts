@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   try {
@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
     const where: Record<string, unknown> = {
       deletedAt: null,
     }
-    if (session.user.role === 'MANAGER' && session.user.venueId) {
+    if (isVenueLocked(session) && session.user.venueId) {
       where.venueId = session.user.venueId
     } else if (venueId) {
       where.venueId = venueId

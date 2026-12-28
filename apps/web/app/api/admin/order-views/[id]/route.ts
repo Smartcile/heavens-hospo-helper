@@ -5,7 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
-async function loadScoped(id: string, session: { user: { id: string; role: string; venueId: string; availableVenueIds: string[] } }) {
+async function loadScoped(id: string, session: { user: { id: string; venueId: string; availableVenueIds: string[] } }) {
   const view = await prisma.orderView.findFirst({ where: { id, deletedAt: null } })
   if (!view) return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
   // A manager can only touch a view in a venue they can access (#326).

@@ -7,7 +7,6 @@ export interface Vertex {
   cp2y?: number
 }
 
-export type Role = 'ADMIN' | 'MANAGER' | 'STAFF'
 export type CompletionType = 'TICK' | 'TICK_NOTE' | 'TICK_PHOTO'
 export type ScheduleType = 'DAILY' | 'WEEKLY' | 'CUSTOM'
 
@@ -32,7 +31,6 @@ export interface StaffBasic {
   id: string
   firstName: string
   lastName: string
-  role: string
   venueId: string
   departmentId: string | null
   isActive: boolean
@@ -109,7 +107,6 @@ export interface WorkerSession {
   venueId: string
   departmentId: string | null
   firstName: string
-  role: Role
   expiresAt: number
 }
 

@@ -1,3 +1,4 @@
+import { mockStaffWithPermissionRows } from '@/test-helpers/access'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { NextRequest } from 'next/server'
 import { POST } from '@/app/api/admin/swiftpos/menu-links/import/route'
@@ -50,12 +51,7 @@ const ROW_CATEGORIES = [
 ]
 
 function grantKeys(...keys: string[]) {
-  mocks.prisma.staff.findUnique.mockResolvedValue({
-    role: 'MANAGER',
-    restricted: true,
-    permissions: keys.map((permissionKey) => ({ permissionKey })),
-    accessRoles: [],
-  })
+  mocks.prisma.staff.findUnique.mockResolvedValue(mockStaffWithPermissionRows(keys.map((permissionKey) => ({ permissionKey }))))
 }
 
 let idCounter = 0
@@ -67,12 +63,7 @@ function nextId(prefix: string): string {
 beforeEach(() => {
   vi.clearAllMocks()
   idCounter = 0
-  mocks.prisma.staff.findUnique.mockResolvedValue({
-    role: 'MANAGER',
-    restricted: true,
-    permissions: allPermissionKeys().map((permissionKey) => ({ permissionKey })),
-    accessRoles: [],
-  })
+  mocks.prisma.staff.findUnique.mockResolvedValue(mockStaffWithPermissionRows(allPermissionKeys().map((permissionKey) => ({ permissionKey }))))
   mocks.prisma.menuItem.findMany.mockResolvedValue([])
   mocks.prisma.recipe.findMany.mockResolvedValue([])
   mocks.prisma.inventoryItem.findMany.mockResolvedValue([])
@@ -180,8 +171,9 @@ describe('POST /api/admin/swiftpos/menu-links/import auth + guards', () => {
     expect(ok.status).toBe(200)
   })
 
-  it('returns 403 when a STAFF member calls the admin route', async () => {
+  it('returns 403 when the caller lacks the required grants', async () => {
     mocks.getServerSession.mockResolvedValue(session('STAFF', 'A', ['A']))
+    grantKeys()
     const res = await POST(
       request({
         body: { venueId: 'A', rows: [{ inventoryCode: 'X', target: 'RECIPE' }] },
@@ -226,8 +218,8 @@ describe('POST /api/admin/swiftpos/menu-links/import venue scoping', () => {
     expect(mocks.prisma.$transaction).not.toHaveBeenCalled()
   })
 
-  it('refuses a manager writing another venue while active elsewhere', async () => {
-    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+  it('refuses a single-venue manager writing another venue', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'B', ['B']))
     const res = await POST(
       request({
         cookies: { 'admin-active-venue': 'B' },

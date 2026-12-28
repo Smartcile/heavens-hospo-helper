@@ -55,7 +55,7 @@ describe('AccessRolesPanel', () => {
     vi.spyOn(global, 'fetch').mockImplementation(fetchMock)
 
     render(<AccessRolesPanel venueId="v1" venues={VENUES} onClose={() => {}} />)
-    await screen.findByText(/NO CUSTOM ROLES YET/)
+    await screen.findByText(/NO ACCESS ROLES YET/)
     fireEvent.click(screen.getByText('+ NEW ROLE'))
     fireEvent.change(screen.getByPlaceholderText('ROLE NAME'), { target: { value: 'H&S TEAM' } })
     // Tick H&S TASKS → VIEW (checkboxes are rendered in the permission tree).

@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { reviewSectionWork, type SectionWorkAction } from '@/lib/section-work.server'
 
 interface Params {
@@ -30,7 +30,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   // currently working in (admin-active-venue cookie), falling back to home.
   const cookieVenueId = req.cookies.get('admin-active-venue')?.value
   const activeVenueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? getManagerVenueId(session, req)
       : cookieVenueId && getAccessibleVenueIds(session).includes(cookieVenueId)
         ? cookieVenueId

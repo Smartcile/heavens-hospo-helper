@@ -14,7 +14,7 @@ interface Section { id: string; name: string; venueId: string; departmentId: str
 interface Venue { id: string; name: string }
 
 interface StaffData {
-  id: string; firstName: string; lastName: string; email: string | null; role: string
+  id: string; firstName: string; lastName: string; email: string | null
   workProfile?: string | null
   venueId: string; departmentId: string | null
   hourlyRate: number | null; payHidden?: boolean; canViewHiddenPay?: boolean; employmentType: string | null
@@ -28,15 +28,13 @@ interface StaffData {
   positions?: { positionId: string; hourlyRate: number | null }[]
   staffVenues: { venueId: string }[]
   pinSet?: boolean
+  accessRoleByVenue?: { venueId: string; roleId: string; roleName?: string | null }[]
+  workerProfileByVenue?: { venueId: string; profileId: string; profileName?: string | null }[]
 }
 
 interface PositionOption { id: string; name: string; venueId: string; hourlyRate?: number | null }
-
-const ROLE_OPTIONS = [
-  { value: 'STAFF', label: 'STAFF' },
-  { value: 'MANAGER', label: 'MANAGER' },
-  { value: 'ADMIN', label: 'ADMIN' },
-]
+interface AccessRoleOption { id: string; venueId: string; name: string }
+interface WorkerProfileOption { id: string; venueId: string; name: string }
 
 const WORK_PROFILE_OPTIONS = [
   { value: 'OPERATIONAL', label: WORK_PROFILE_LABELS.OPERATIONAL },
@@ -60,8 +58,20 @@ const REASON_POLICY_OPTIONS = [
   { value: 'WAIVE', label: "DON'T ASK" },
 ]
 
-export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: string; role: string; onClose: () => void; onSaved: () => void }) {
-  const isAdmin = role === 'ADMIN'
+export function StaffEditModal({
+  staffId,
+  role,
+  canManageAccess,
+  onClose,
+  onSaved,
+}: {
+  staffId: string
+  role: string
+  canManageAccess?: boolean
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const isAdmin = role === 'ADMIN' || canManageAccess === true
   const [staff, setStaff] = useState<StaffData | null>(null)
   const [venues, setVenues] = useState<Venue[]>([])
   const [departments, setDepartments] = useState<Department[]>([])
@@ -71,6 +81,10 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
   const [positionIds, setPositionIds] = useState<string[]>([])
   const [positionRates, setPositionRates] = useState<Record<string, string>>({})
   const [venueIds, setVenueIds] = useState<string[]>([])
+  const [accessRoles, setAccessRoles] = useState<AccessRoleOption[]>([])
+  const [workerProfiles, setWorkerProfiles] = useState<WorkerProfileOption[]>([])
+  const [accessRoleByVenue, setAccessRoleByVenue] = useState<Record<string, string>>({})
+  const [workerProfileByVenue, setWorkerProfileByVenue] = useState<Record<string, string>>({})
   const [pin, setPin] = useState('')
   const [generatedPin, setGeneratedPin] = useState('')
   const [revealedPin, setRevealedPin] = useState('')
@@ -92,14 +106,14 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
       fetch('/api/admin/departments').then((r) => r.json()),
       fetch('/api/admin/sections').then((r) => r.json()),
       fetch('/api/admin/positions').then((r) => (r.ok ? r.json() : [])),
-    ]).then(([s, v, d, sec, pos]) => {
+      fetch('/api/admin/access-roles').then((r) => (r.ok ? r.json() : [])).catch(() => []),
+      fetch('/api/admin/worker-profiles').then((r) => (r.ok ? r.json() : [])).catch(() => []),
+    ]).then(([s, v, d, sec, pos, roles, profiles]) => {
       if (!active) return
       setStaff(s)
-      // #449: an ADMIN holds no positions or sections — always start blank.
-      const isAdminTarget = s.role === 'ADMIN'
-      setSectionIds(isAdminTarget ? [] : (s.sections ?? []).map((x: { sectionId: string }) => x.sectionId))
-      setPositionIds(isAdminTarget ? [] : (s.positions ?? []).map((x: { positionId: string }) => x.positionId))
-      setPositionRates(isAdminTarget ? {} : Object.fromEntries(
+      setSectionIds((s.sections ?? []).map((x: { sectionId: string }) => x.sectionId))
+      setPositionIds((s.positions ?? []).map((x: { positionId: string }) => x.positionId))
+      setPositionRates(Object.fromEntries(
         (s.positions ?? [])
           .filter((x: { hourlyRate: number | null }) => x.hourlyRate != null)
           .map((x: { positionId: string; hourlyRate: number }) => [x.positionId, String(x.hourlyRate)]),
@@ -109,6 +123,14 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
       setVenues(Array.isArray(v) ? v : [])
       setDepartments(Array.isArray(d) ? d : [])
       setSections(Array.isArray(sec) ? sec : [])
+      setAccessRoles(Array.isArray(roles) ? roles : [])
+      setWorkerProfiles(Array.isArray(profiles) ? profiles : [])
+      setAccessRoleByVenue(Object.fromEntries(
+        (s.accessRoleByVenue ?? []).map((x: { venueId: string; roleId: string }) => [x.venueId, x.roleId]),
+      ))
+      setWorkerProfileByVenue(Object.fromEntries(
+        (s.workerProfileByVenue ?? []).map((x: { venueId: string; profileId: string }) => [x.venueId, x.profileId]),
+      ))
       setLoading(false)
     })
     return () => { active = false }
@@ -116,16 +138,6 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
 
   function patch(p: Partial<StaffData>) {
     setStaff((prev) => (prev ? { ...prev, ...p } : prev))
-  }
-  function changeRole(nextRole: string) {
-    patch({ role: nextRole })
-    // #449: switching to ADMIN clears the relation state so an ADMIN → STAFF
-    // switch in the same modal starts blank.
-    if (nextRole === 'ADMIN') {
-      setSectionIds([])
-      setPositionIds([])
-      setPositionRates({})
-    }
   }
   function toggleSection(id: string) {
     setSectionIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
@@ -137,14 +149,11 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
     setVenueIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
 
-  const isWebUser = staff ? (staff.role === 'ADMIN' || staff.role === 'MANAGER') : false
-  const isSoftwareAdmin = staff?.role === 'ADMIN'
   const workProfile = normaliseWorkProfile(staff?.workProfile)
   const isAdminAccess = workProfile === 'ADMIN_ONLY'
-  // Credential changes for a web-login profile are ADMIN-only (the server
-  // refuses a manager resetting a peer/admin password or PIN). Managers can
-  // still manage a floor STAFF PIN.
-  const canEditPin = isAdmin || !isWebUser
+  const hasAccessRole = Object.values(accessRoleByVenue).some(Boolean)
+  const hasWorkerProfile = Object.values(workerProfileByVenue).some(Boolean)
+  const staffVenueIds = staff ? [staff.venueId, ...venueIds] : []
   const canEditPassword = isAdmin
   const canViewHiddenPay = staff?.canViewHiddenPay ?? isAdmin
   const payHidden = staff?.payHidden === true
@@ -173,10 +182,10 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
   async function handleSave() {
     if (!staff) return
     if (!staff.firstName.trim() || !staff.lastName.trim()) { setError('FIRST AND LAST NAME ARE REQUIRED'); return }
-    if (isAdminAccess && !isWebUser) { setError('ADMIN ACCESS ONLY REQUIRES AN ADMIN OR MANAGER ROLE'); return }
-    if (isWebUser && !(staff.email ?? '').trim()) { setError('EMAIL IS REQUIRED FOR ADMIN / MANAGER'); return }
+    if (hasAccessRole && !(staff.email ?? '').trim()) { setError('EMAIL IS REQUIRED FOR AN ACCESS ROLE'); return }
     if (password && password.length < 8) { setError('PASSWORD MUST BE AT LEAST 8 CHARACTERS'); return }
     if (pin && !/^\d{2,4}$/.test(pin)) { setError('PIN MUST BE 2-4 DIGITS'); return }
+    if (hasWorkerProfile && !hasAccessRole && !staff.pinSet && !pin) { setError('A PIN IS REQUIRED FOR A WORKER PROFILE'); return }
     setSaving(true); setError('')
     const body: Record<string, unknown> = {
       firstName: staff.firstName, lastName: staff.lastName,
@@ -192,27 +201,32 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
     // server preserves the real base rate + per-position overrides.
     if (!hidePay) body.hourlyRate = staff.hourlyRate
     if (canViewHiddenPay) body.payHidden = payHidden
-    // #449: an ADMIN holds no positions or sections — omit stale relation values.
-    if (!isSoftwareAdmin) {
-      body.sectionIds = sectionIds
-      if (hidePay) {
-        body.positionIds = positionIds
-      } else {
-        body.positions = positionIds.map((positionId) => ({
-          positionId,
-          hourlyRate: positionRates[positionId]?.trim() ? Number(positionRates[positionId]) : null,
-        }))
-      }
+    // #631: positions and sections apply to all staff, including admins.
+    body.sectionIds = sectionIds
+    if (hidePay) {
+      body.positionIds = positionIds
+    } else {
+      body.positions = positionIds.map((positionId) => ({
+        positionId,
+        hourlyRate: positionRates[positionId]?.trim() ? Number(positionRates[positionId]) : null,
+      }))
     }
-    // Venue access is ADMIN-only on the server; a manager never sends it.
-    if (isAdmin) body.venueIds = venueIds
-    if (pin && canEditPin) body.pin = pin
-    if (password && canEditPassword) body.password = password
+    // Venue/access assignments are gated by team.staff.access on the server.
     if (isAdmin) {
-      body.role = staff.role
+      body.venueIds = venueIds
       body.workProfile = workProfile
       body.venueId = staff.venueId
+      body.accessRoleByVenue = staffVenueIds.map((venueId) => ({
+        venueId,
+        roleId: accessRoleByVenue[venueId] || null,
+      }))
+      body.workerProfileByVenue = staffVenueIds.map((venueId) => ({
+        venueId,
+        profileId: workerProfileByVenue[venueId] || null,
+      }))
     }
+    if (pin) body.pin = pin
+    if (password && canEditPassword) body.password = password
     const r = await fetch(`/api/admin/staff/${staff.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     setSaving(false)
     if (!r.ok) { const d = await r.json(); setError(d.error ?? 'SAVE FAILED'); return }
@@ -239,9 +253,6 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
             <Input label="First Name" value={staff.firstName} onChange={(e) => patch({ firstName: e.target.value })} placeholder="JANE" />
             <Input label="Last Name" value={staff.lastName} onChange={(e) => patch({ lastName: e.target.value })} placeholder="SMITH" />
           </div>
-          {isAdmin && (
-            <Select label="Software Role" value={staff.role} onChange={(e) => changeRole(e.target.value)} options={ROLE_OPTIONS} />
-          )}
           {isAdmin ? (
             <div className="space-y-2">
               <Select
@@ -271,6 +282,35 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
           {!isAdminAccess && (
             <Select label="Department" value={staff.departmentId ?? ''} onChange={(e) => patch({ departmentId: e.target.value })} options={deptOptions} />
           )}
+          {staffVenueIds.map((venueId) => {
+            const venueName = venues.find((v) => v.id === venueId)?.name ?? venueId
+            const roleOptions = [
+              { value: '', label: 'NO ACCESS ROLE' },
+              ...accessRoles.filter((r) => r.venueId === venueId).map((r) => ({ value: r.id, label: r.name })),
+            ]
+            const profileOptions = [
+              { value: '', label: 'NO WORKER PROFILE' },
+              ...workerProfiles.filter((p) => p.venueId === venueId).map((p) => ({ value: p.id, label: p.name })),
+            ]
+            return (
+              <div key={`access-${venueId}`} className="grid grid-cols-2 gap-3">
+                <Select
+                  label={`Access Role — ${venueName}`}
+                  value={accessRoleByVenue[venueId] ?? ''}
+                  onChange={(e) => setAccessRoleByVenue((prev) => ({ ...prev, [venueId]: e.target.value }))}
+                  options={roleOptions}
+                  disabled={!isAdmin}
+                />
+                <Select
+                  label={`Worker Profile — ${venueName}`}
+                  value={workerProfileByVenue[venueId] ?? ''}
+                  onChange={(e) => setWorkerProfileByVenue((prev) => ({ ...prev, [venueId]: e.target.value }))}
+                  options={profileOptions}
+                  disabled={!isAdmin}
+                />
+              </div>
+            )
+          })}
           {!isAdminAccess && (
           <div className="grid grid-cols-2 gap-3">
             {hidePay ? (
@@ -346,7 +386,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
           </div>
           )}
 
-          {!isAdminAccess && !isSoftwareAdmin && formSections.length > 0 && (
+          {formSections.length > 0 && (
             <div className="flex flex-col gap-1">
               <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Sections worked (optional)</label>
               <div className="flex flex-wrap gap-1">
@@ -368,7 +408,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
             </div>
           )}
 
-          {!isAdminAccess && !isSoftwareAdmin && formPositions.length > 0 && (
+          {formPositions.length > 0 && (
             <div className="flex flex-col gap-1">
               <div className="flex items-baseline justify-between gap-2">
                 <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Positions held (optional)</label>
@@ -438,19 +478,17 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
             </div>
           )}
 
-          {isWebUser && (
-            <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
-              <p className="font-mono text-xs uppercase tracking-wider text-grey-light">WEB LOGIN</p>
-              <Input label="Email" type="email" value={staff.email ?? ''} onChange={(e) => patch({ email: e.target.value })} placeholder="name@venue.com" autoComplete="off" disabled={!isAdmin} />
-              {canEditPassword && (
-                <Input label="New Password (leave blank to keep)" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" autoComplete="new-password" />
-              )}
-            </div>
-          )}
+          <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
+            <p className="font-mono text-xs uppercase tracking-wider text-grey-light">WEB LOGIN</p>
+            <Input label="Email" type="email" value={staff.email ?? ''} onChange={(e) => patch({ email: e.target.value })} placeholder="name@venue.com" autoComplete="off" disabled={!isAdmin} />
+            {canEditPassword && (
+              <Input label="New Password (leave blank to keep)" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" autoComplete="new-password" />
+            )}
+          </div>
 
-          {!isAdminAccess && canEditPin ? (
+          {true ? (
             <div className="space-y-2">
-              <Input label={isWebUser ? 'Floor PIN — optional (leave blank to keep)' : 'New PIN (leave blank to keep)'} type="password" value={pin} onChange={(e) => { setPin(e.target.value); setGeneratedPin('') }} placeholder="••••" maxLength={4} pattern="\d{2,4}" />
+              <Input label={hasAccessRole ? 'Floor PIN — optional (leave blank to keep)' : 'New PIN (leave blank to keep)'} type="password" value={pin} onChange={(e) => { setPin(e.target.value); setGeneratedPin('') }} placeholder="••••" maxLength={4} pattern="\d{2,4}" />
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"

@@ -10,7 +10,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess: mocks.guardAccess }))
 vi.mock('@/lib/meeting-templates.server', () => ({
   listMeetingTemplates: mocks.listMeetingTemplates,
   createMeetingTemplate: mocks.createMeetingTemplate,
@@ -55,9 +58,14 @@ describe('GET /api/admin/meeting-templates', () => {
     expect(await res.json()).toEqual({ templates: [{ id: 't1' }] })
   })
 
-  it('locks a manager to the active venue', async () => {
+  it('a single-venue manager stays on the active venue; a multi-venue manager may request another', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'v1', ['v1']))
+    await GET(request('/api/admin/meeting-templates', undefined, { 'admin-active-venue': 'v2' }))
+    expect(mocks.listMeetingTemplates).toHaveBeenCalledWith('v1')
+
+    mocks.listMeetingTemplates.mockClear()
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'v1', ['v1', 'v2']))
-    await GET(request('/api/admin/meeting-templates?venueId=v1', undefined, { 'admin-active-venue': 'v2' }))
+    await GET(request('/api/admin/meeting-templates?venueId=v2', undefined, { 'admin-active-venue': 'v1' }))
     expect(mocks.listMeetingTemplates).toHaveBeenCalledWith('v2')
   })
 })
@@ -75,6 +83,7 @@ describe('POST /api/admin/meeting-templates', () => {
   })
 
   it('rejects an inaccessible venue and passes a validation error through', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'v1', ['v1', 'v2']))
     expect(
       (await POST(request('/api/admin/meeting-templates', { venueId: 'v9', name: 'X' }))).status,
     ).toBe(403)

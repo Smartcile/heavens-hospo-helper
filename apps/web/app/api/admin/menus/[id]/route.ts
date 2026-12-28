@@ -9,11 +9,12 @@ import { validateServingWindows } from '@/lib/menu-availability'
 import { menuServiceRefs } from '@/lib/service-menus'
 import { menuServicesAdminInclude } from '@/lib/service-menus.server'
 import { liveProductSharesForVenue } from '@/lib/venue-sharing.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
-async function loadScoped(id: string, session: { user: { role: string; venueId: string } }) {
+async function loadScoped(id: string, session: { user: { venueId: string } }) {
   const menu = await prisma.menu.findFirst({ where: { id, deletedAt: null } })
   if (!menu) return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
-  if (session.user.role === 'MANAGER' && menu.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && menu.venueId !== session.user.venueId) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { menu }

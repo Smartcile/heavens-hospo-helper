@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { canAccess, guardAccess } from '@/lib/permissions'
 import { previewGuideRetrain, scheduleGuideRetrain } from '@/lib/guide-retrain.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -27,7 +28,7 @@ async function resolveGuide(req: NextRequest, params: GuideRef) {
   if (!guide || guide.deletedAt) {
     return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
   }
-  if (session.user.role === 'MANAGER' && guide.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && guide.venueId !== session.user.venueId) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { session, venueId: guide.venueId }

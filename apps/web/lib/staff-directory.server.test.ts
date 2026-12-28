@@ -39,7 +39,10 @@ vi.mock('@/lib/staff-venues.server', () => ({
   staffVenueAccessWhere: mocks.staffVenueAccessWhere,
   liveSharedVenueIdsForStaff: mocks.liveSharedVenueIdsForStaff,
 }))
-vi.mock('@/lib/permissions', () => ({ effectiveGrants: mocks.effectiveGrants }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), effectiveGrants: mocks.effectiveGrants }))
 vi.mock('@/lib/ftp-source.server', () => ({ resolveFtpContext: mocks.resolveFtpContext }))
 vi.mock('@/lib/training-status.server', () => ({ trainingStatusForVenue: mocks.trainingStatusForVenue }))
 vi.mock('@/lib/guide-warnings.server', () => ({ guideWarningsForVenue: mocks.guideWarningsForVenue }))
@@ -84,7 +87,19 @@ function resetMocks() {
   mocks.staffShareSourceVenueIds.mockReset().mockResolvedValue([])
   mocks.staffVenueAccessWhere.mockReset().mockReturnValue({ id: { in: ['s1'] } })
   mocks.liveSharedVenueIdsForStaff.mockReset().mockResolvedValue([])
-  mocks.effectiveGrants.mockReset().mockResolvedValue({ restricted: false, grants: [] })
+  mocks.effectiveGrants.mockReset().mockResolvedValue({
+    grants: [
+      'team.staff.view',
+      'team.staff.access',
+      'training.playbook.view',
+      'team.roster.view',
+      'team.availability.view',
+      'performance.reports.view',
+      'team.staffbreaches.view',
+      'team.licences.view',
+      'settings.integrations.manage',
+    ],
+  })
   mocks.resolveFtpContext.mockReset().mockResolvedValue({
     ok: true,
     context: { ...ftpSharedContext, shared: false, effectiveVenueId: 'v1', sourceVenueId: null, sharedFrom: null },
@@ -210,9 +225,9 @@ describe('staffDirectoryForVenue', () => {
 describe('staffSummaryForVenue', () => {
   it('returns null for an unknown venue or an out-of-scope person', async () => {
     mocks.prisma.staff.findFirst.mockResolvedValue(null)
-    expect(await staffSummaryForVenue('v1', 's1', { role: 'ADMIN', staffId: 'a1' })).toBeNull()
+    expect(await staffSummaryForVenue('v1', 's1', { staffId: 'a1' })).toBeNull()
     mocks.prisma.venue.findFirst.mockResolvedValue(null)
-    expect(await staffSummaryForVenue('v1', 's1', { role: 'ADMIN', staffId: 'a1' })).toBeNull()
+    expect(await staffSummaryForVenue('v1', 's1', { staffId: 'a1' })).toBeNull()
   })
 
   it('builds every box for an unrestricted ADMIN', async () => {
@@ -284,7 +299,7 @@ describe('staffSummaryForVenue', () => {
       summary: {},
     })
 
-    const summary = (await staffSummaryForVenue('v1', 's1', { role: 'ADMIN', staffId: 'admin' }))!
+    const summary = (await staffSummaryForVenue('v1', 's1', { staffId: 'admin' }))!
     expect(summary).not.toBeNull()
     expect(summary.person).toMatchObject({ id: 's1', name: 'JANE SMITH', shared: false })
     expect(summary.today).toBe('2026-12-18')
@@ -323,16 +338,15 @@ describe('staffSummaryForVenue', () => {
     // Licences.
     expect(summary.licences).toMatchObject({ total: 1, expiring: 1 })
     // Access summary — includes role + worker areas.
-    expect(summary.access?.role).toBe('STAFF')
+    expect(summary.access?.venues[0]?.adminAccess).toBe(false)
     expect(summary.access?.venues[0]).toMatchObject({ venueName: 'MAIN', isHome: true })
   })
 
   it('strips denied boxes server-side and skips their queries for a restricted manager', async () => {
     mocks.effectiveGrants.mockResolvedValue({
-      restricted: true,
-      grants: ['team.availability.view'],
+      grants: ['team.availability.view', 'team.staff.view'],
     })
-    const summary = (await staffSummaryForVenue('v1', 's1', { role: 'MANAGER', staffId: 'm1' }))!
+    const summary = (await staffSummaryForVenue('v1', 's1', { staffId: 'm1' }))!
     expect(summary.boxes.find((b) => b.key === 'training')).toMatchObject({
       allowed: false,
       headline: 'NO ACCESS',
@@ -362,7 +376,7 @@ describe('staffSummaryForVenue', () => {
     mocks.prisma.staffParkingPlate.findMany.mockResolvedValue([
       { id: 'pl1', plate: 'SHR123', status: 'ACTIVE', area: { name: 'SHARED LOT' } },
     ])
-    const shared = (await staffSummaryForVenue('v1', 's1', { role: 'ADMIN', staffId: 'admin' }))!
+    const shared = (await staffSummaryForVenue('v1', 's1', { staffId: 'admin' }))!
     expect(shared.parking?.sharedFrom).toEqual({ venueId: 'source-v', venueName: 'SOURCE' })
     expect(mocks.prisma.staffParkingPlate.findMany.mock.calls[0][0].where).toMatchObject({
       venueId: 'source-v',
@@ -376,7 +390,7 @@ describe('staffSummaryForVenue', () => {
     vi.clearAllMocks()
     resetMocks()
     mocks.resolveFtpContext.mockResolvedValue({ ok: false, status: 409, error: 'SHARED VENUE INACTIVE' })
-    const broken = (await staffSummaryForVenue('v1', 's1', { role: 'ADMIN', staffId: 'admin' }))!
+    const broken = (await staffSummaryForVenue('v1', 's1', { staffId: 'admin' }))!
     expect(broken.boxes.find((b) => b.key === 'parking')).toMatchObject({
       allowed: false,
       headline: 'FREE THE PARKING SHARE IS BROKEN',
@@ -387,7 +401,7 @@ describe('staffSummaryForVenue', () => {
 
   it('reports staff parking disabled and never queries plates', async () => {
     mocks.prisma.ftpSettings.findUnique.mockResolvedValue({ staffParkingEnabled: false, deletedAt: null })
-    const summary = (await staffSummaryForVenue('v1', 's1', { role: 'ADMIN', staffId: 'admin' }))!
+    const summary = (await staffSummaryForVenue('v1', 's1', { staffId: 'admin' }))!
     expect(summary.boxes.find((b) => b.key === 'parking')).toMatchObject({
       allowed: false,
       headline: 'STAFF PARKING IS NOT ENABLED',
@@ -397,11 +411,8 @@ describe('staffSummaryForVenue', () => {
 
   it('summarises the access box with role, custom role, worker profile and venues', async () => {
     mocks.prisma.staff.findUnique.mockResolvedValue({
-      role: 'MANAGER',
       workProfile: 'OPERATIONAL',
-      restricted: true,
       venueId: 'v1',
-      permissions: [{ venueId: 'v2', permissionKey: 'team.staff.view' }],
       staffVenues: [{ venueId: 'v2' }],
       accessRoles: [
         {
@@ -434,12 +445,9 @@ describe('staffSummaryForVenue', () => {
       { id: 'v2', name: 'SECOND' },
     ])
 
-    const summary = (await staffSummaryForVenue('v1', 's1', { role: 'ADMIN', staffId: 'admin' }))!
+    const summary = (await staffSummaryForVenue('v1', 's1', { staffId: 'admin' }))!
     const access = summary.access!
     expect(access).toMatchObject({
-      role: 'MANAGER',
-      effectivelyRestricted: true,
-      adminOverride: false,
       canEdit: true,
     })
     expect(access.venues.map((v) => v.venueName)).toEqual(['MAIN', 'SECOND'])
@@ -453,8 +461,8 @@ describe('staffSummaryForVenue', () => {
     expect(access.venues[1]).toMatchObject({
       isHome: false,
       venueAccess: 'SHARED STAFF',
-      manualGrantCount: 1,
-      workerIsDefault: true,
+      adminAccess: false,
+      workerDenied: true,
     })
     // No secrets ever leave the builder.
     expect(JSON.stringify(summary)).not.toMatch(/password|pinEncrypted/i)
@@ -462,7 +470,7 @@ describe('staffSummaryForVenue', () => {
 
   it('hides an ADMIN_ONLY person from the target lookup via the operational filter', async () => {
     mocks.prisma.staff.findFirst.mockResolvedValue(null)
-    expect(await staffSummaryForVenue('v1', 'admin-only', { role: 'ADMIN', staffId: 'admin' })).toBeNull()
+    expect(await staffSummaryForVenue('v1', 'admin-only', { staffId: 'admin' })).toBeNull()
     expect(mocks.prisma.staff.findFirst.mock.calls[0][0].where).toMatchObject({
       workProfile: 'OPERATIONAL',
       deletedAt: null,

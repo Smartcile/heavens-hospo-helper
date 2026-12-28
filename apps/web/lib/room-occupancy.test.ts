@@ -134,28 +134,28 @@ describe('status rules', () => {
 })
 
 describe('validateOccupancyOverride', () => {
-  it('never lets a non-admin override, even with a reason', () => {
-    expect(validateOccupancyOverride('MANAGER', 'A sufficiently long reason')).toEqual({
+  it('never lets a viewer without the override key override, even with a reason', () => {
+    expect(validateOccupancyOverride(false, 'A sufficiently long reason')).toEqual({
       ok: false,
       code: 'ADMIN_ONLY',
     })
-    expect(validateOccupancyOverride('STAFF', 'A sufficiently long reason')).toEqual({
+    expect(validateOccupancyOverride(false, 'A sufficiently long reason')).toEqual({
       ok: false,
       code: 'ADMIN_ONLY',
     })
   })
 
-  it('requires an ADMIN reason of 10–500 trimmed characters', () => {
-    expect(validateOccupancyOverride('ADMIN', '')).toEqual({ ok: false, code: 'REASON_REQUIRED' })
-    expect(validateOccupancyOverride('ADMIN', 'TOO SHORT')).toEqual({
+  it('requires a permitted reason of 10–500 trimmed characters', () => {
+    expect(validateOccupancyOverride(true, '')).toEqual({ ok: false, code: 'REASON_REQUIRED' })
+    expect(validateOccupancyOverride(true, 'TOO SHORT')).toEqual({
       ok: false,
       code: 'REASON_REQUIRED',
     })
-    expect(validateOccupancyOverride('ADMIN', 'x'.repeat(501))).toEqual({
+    expect(validateOccupancyOverride(true, 'x'.repeat(501))).toEqual({
       ok: false,
       code: 'REASON_TOO_LONG',
     })
-    expect(validateOccupancyOverride('ADMIN', '  A valid reason  ')).toEqual({
+    expect(validateOccupancyOverride(true, '  A valid reason  ')).toEqual({
       ok: true,
       reason: 'A valid reason',
     })

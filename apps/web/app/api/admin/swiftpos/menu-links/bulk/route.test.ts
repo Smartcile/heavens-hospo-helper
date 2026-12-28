@@ -1,3 +1,4 @@
+import { mockNoStaffAccess, mockStaffWithPermissionRows } from '@/test-helpers/access'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { NextRequest } from 'next/server'
 import { POST } from '@/app/api/admin/swiftpos/menu-links/bulk/route'
@@ -39,12 +40,7 @@ function request(
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.prisma.staff.findUnique.mockResolvedValue({
-    role: 'MANAGER',
-    restricted: true,
-    permissions: allPermissionKeys().map((permissionKey) => ({ permissionKey })),
-    accessRoles: [],
-  })
+  mocks.prisma.staff.findUnique.mockResolvedValue(mockStaffWithPermissionRows(allPermissionKeys().map((permissionKey) => ({ permissionKey }))))
   mocks.prisma.menuItem.findMany.mockResolvedValue([])
   mocks.prisma.menuItem.updateMany.mockResolvedValue({ count: 1 })
   mocks.prisma.$transaction.mockImplementation(async (fn: (tx: typeof mocks.prisma) => unknown) =>
@@ -64,12 +60,7 @@ describe('POST /api/admin/swiftpos/menu-links/bulk auth + validation', () => {
 
   it('returns 403 when the manager lacks ops.menus.edit', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
-    mocks.prisma.staff.findUnique.mockResolvedValue({
-      role: 'MANAGER',
-      restricted: true,
-      permissions: [],
-      accessRoles: [],
-    })
+    mocks.prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     const res = await POST(
       request({ body: { venueId: 'A', pairs: [{ menuItemId: 'm1', inventoryCode: 'X' }] } }),
     )
@@ -77,8 +68,9 @@ describe('POST /api/admin/swiftpos/menu-links/bulk auth + validation', () => {
     expect(mocks.prisma.menuItem.findMany).not.toHaveBeenCalled()
   })
 
-  it('returns 403 when a staff member calls the admin route', async () => {
+  it('returns 403 when the caller lacks ops.menus.edit', async () => {
     mocks.getServerSession.mockResolvedValue(session('STAFF', 'A', ['A']))
+    mocks.prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     const res = await POST(
       request({ body: { venueId: 'A', pairs: [{ menuItemId: 'm1', inventoryCode: 'X' }] } }),
     )
@@ -133,8 +125,8 @@ describe('POST /api/admin/swiftpos/menu-links/bulk auth + validation', () => {
 })
 
 describe('POST /api/admin/swiftpos/menu-links/bulk apply', () => {
-  it('locks a manager to the active venue and ignores the body venueId', async () => {
-    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+  it('locks a single-venue manager to the active venue and ignores the body venueId', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'B', ['B']))
     mocks.prisma.menuItem.findMany.mockResolvedValue([
       { id: 'mb', name: 'B ITEM', swiftPosId: null },
     ])

@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -13,7 +14,7 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const status = searchParams.get('status')
   const venueId = searchParams.get('venueId')
-  const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId || undefined
+  const venueScope = isVenueLocked(session) ? session.user.venueId : venueId || undefined
 
   const requests = await prisma.timeOffRequest.findMany({
     where: {
@@ -59,7 +60,7 @@ export async function POST(req: NextRequest) {
 
   const staff = await prisma.staff.findUnique({ where: { id: staffId }, select: { venueId: true } })
   if (!staff) return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && staff.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && staff.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

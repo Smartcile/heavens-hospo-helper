@@ -20,6 +20,7 @@ import {
   type GuidePdfLink,
 } from '@/lib/guide-pdf'
 import { mergePdfBuffers } from '@/lib/gift-card-template'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 // PDF export for a GROUP of guides — `?ids=a,b,c` (or every published guide
 // for the venue when ids is omitted). One merged PDF, each guide on its own
@@ -31,7 +32,7 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const venueId =
-    session.user.role === 'MANAGER'
+    isVenueLocked(session)
       ? session.user.venueId
       : new URL(req.url).searchParams.get('venueId')
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })

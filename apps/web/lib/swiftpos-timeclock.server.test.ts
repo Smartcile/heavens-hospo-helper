@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   resolveClockPosition: vi.fn(),
   prisma: {
     timeClock: { create: vi.fn(), update: vi.fn(), findMany: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     venue: { findMany: vi.fn() },
     swiftPosIgnoredClerk: { findMany: vi.fn() },
     $transaction: vi.fn(),

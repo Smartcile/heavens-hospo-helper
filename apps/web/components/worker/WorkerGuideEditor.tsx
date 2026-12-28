@@ -113,11 +113,11 @@ export function WorkerGuideEditor({
 }: {
   guideId: string | null
   canPublish: boolean
-  role: string
+  role?: string
   onClose: () => void
   onSaved: () => void
 }) {
-  const canNotify = role === 'ADMIN' || role === 'MANAGER'
+  const canNotify = canPublish
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')

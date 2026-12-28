@@ -4,6 +4,7 @@
 // never block the notice itself.
 
 import { prisma, type BreachNotice } from '@hospo-ops/db'
+import { accessTierFromRoleAssignments } from '@/lib/access-tier.server'
 import { staffVenueIsLive } from '@/lib/staff-venues.server'
 import { resolveFtpContext } from '@/lib/ftp-source.server'
 import { normalisePlate } from './parking'
@@ -195,15 +196,32 @@ export async function createBreachNotice(args: CreateBreachNoticeArgs): Promise<
     return { ok: false, status: 403, error: 'YOU CAN ONLY SUBMIT YOUR OWN STAFF NOTICE' }
   }
 
-  // The person must exist. ADMIN may act across venues; everyone else must
-  // either be based at the acting venue or be explicitly linked to it via
-  // StaffVenue (the shared-venue / multi-venue login path).
+  // The person must exist. A live Access Role at the acting venue grants
+  // cross-venue authority; everyone else must be based at that venue or
+  // explicitly linked to it via StaffVenue (the shared-venue login path).
   const submitter = await prisma.staff.findFirst({
     where: { id: args.submittedById, deletedAt: null },
-    select: { id: true, role: true, venueId: true },
+    select: {
+      id: true,
+      venueId: true,
+      accessRoles: {
+        where: { deletedAt: null, venueId: args.venueId },
+        select: {
+          deletedAt: true,
+          role: {
+            select: {
+              deletedAt: true,
+              isActive: true,
+              permissions: { select: { permissionKey: true } },
+            },
+          },
+        },
+      },
+    },
   })
   if (!submitter) return { ok: false, status: 403, error: 'YOU ARE NOT A STAFF MEMBER' }
-  if (submitter.role !== 'ADMIN' && submitter.venueId !== args.venueId) {
+  const hasAccessAtVenue = accessTierFromRoleAssignments(submitter.accessRoles) !== 'STAFF'
+  if (!hasAccessAtVenue && submitter.venueId !== args.venueId) {
     if (!(await staffVenueIsLive(args.submittedById, args.venueId))) {
       return { ok: false, status: 403, error: 'YOU ARE NOT A STAFF MEMBER AT THIS VENUE' }
     }

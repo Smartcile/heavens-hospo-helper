@@ -57,7 +57,6 @@ export async function POST(req: NextRequest, { params }: Params) {
         startTime: enquiry.startTime,
         endTime: enquiry.endTime,
         exclude: { eventIds: [enquiry.id] },
-        role: session!.role,
         allowOverride: false,
       })
       if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })

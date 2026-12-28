@@ -5,7 +5,7 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { validateBlockPayload, type EventBlockInput } from '@/lib/events.server'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 /** GET /api/admin/event-templates — venue templates plus built-ins (venueId null). */
@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const venueId = new URL(req.url).searchParams.get('venueId')
-  const visibleVenue = session.user.role === 'MANAGER' ? session.user.venueId : venueId
+  const visibleVenue = isVenueLocked(session) ? session.user.venueId : venueId
 
   const templates = await prisma.beoTemplate.findMany({
     where: {

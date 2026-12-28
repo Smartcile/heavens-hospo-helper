@@ -20,7 +20,7 @@ vi.mock('@/lib/worker-session', () => ({
 vi.mock('@hospo-ops/db', () => ({
   prisma: {
     venue: { findFirst: mocks.venueFindFirst, findMany: mocks.venueFindMany },
-    staff: { findFirst: mocks.staffFindFirst },
+    staff: { findUnique: vi.fn(), findFirst: mocks.staffFindFirst },
   },
 }))
 
@@ -176,17 +176,16 @@ describe.each([
     expect(mocks.clearWorkerSessionCookie).toHaveBeenCalled()
   })
 
-  it('returns 401 for a staff member switched to ADMIN_ONLY (#421)', async () => {
+  it('keeps a staff member switched to ADMIN_ONLY when the Worker Profile is active (#631)', async () => {
     setStaff({ workProfile: 'ADMIN_ONLY' })
     const res = await call()
-    expect(res.status).toBe(401)
-    expect(mocks.clearWorkerSessionCookie).toHaveBeenCalled()
-    expect(mocks.createWorkerSession).not.toHaveBeenCalled()
+    expect(res.status).toBe(200)
+    expect(mocks.clearWorkerSessionCookie).not.toHaveBeenCalled()
   })
 })
 
 describe('POST /api/worker/session/refresh re-mint', () => {
-  it('re-mints with the current staff role and department so a demotion sticks', async () => {
+  it('re-mints with the current staff department and name (no role claim)', async () => {
     setStaff({ role: 'STAFF', departmentId: 'dept-2', firstName: 'NEW NAME' })
     mocks.getWorkerSession.mockResolvedValue(
       session({ role: 'MANAGER', departmentId: 'dept-1', firstName: 'TAYLOR' })
@@ -201,7 +200,6 @@ describe('POST /api/worker/session/refresh re-mint', () => {
         venueId: 'venue-1',
         departmentId: 'dept-2',
         firstName: 'NEW NAME',
-        role: 'STAFF',
       },
       30
     )

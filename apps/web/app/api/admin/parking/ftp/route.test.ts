@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -62,7 +63,7 @@ beforeEach(() => {
   prisma.ftpSettings.findUnique.mockResolvedValue(null)
   prisma.parkingConfig.findUnique.mockResolvedValue(null)
   prisma.ftpParkingType.count.mockResolvedValue(0)
-  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
+  prisma.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   prisma.ftpSettings.upsert.mockImplementation(async ({ create }: { create: Record<string, unknown> }) => ({
     id: 'f1',
     ...create,
@@ -122,7 +123,7 @@ describe('GET /api/admin/parking/ftp', () => {
 
   it('forbids a restricted manager', async () => {
     getServerSession.mockResolvedValue(MANAGER)
-    prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+    prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     const res = await GET(get())
     expect(res.status).toBe(403)
     expect(prisma.ftpSettings.findUnique).not.toHaveBeenCalled()
@@ -193,7 +194,7 @@ describe('PUT /api/admin/parking/ftp', () => {
 
   it('forbids a restricted manager on save', async () => {
     getServerSession.mockResolvedValue(MANAGER)
-    prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+    prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     const res = await PUT(put({ kioskEnabled: false }))
     expect(res.status).toBe(403)
     expect(prisma.ftpSettings.upsert).not.toHaveBeenCalled()

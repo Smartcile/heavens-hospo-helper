@@ -273,10 +273,10 @@ describe('guardRoomOccupancy', () => {
     prisma.calendarEvent.findMany.mockResolvedValue([IVVY])
   })
 
-  it('answers 409 with canOverride false for a manager', async () => {
+  it('answers 409 with canOverride false without the override key', async () => {
     const result = await guardRoomOccupancy({
       ...QUERY,
-      role: 'MANAGER',
+      canOverride: false,
       reason: 'A perfectly good reason',
     })
     expect(result).toMatchObject({
@@ -290,24 +290,24 @@ describe('guardRoomOccupancy', () => {
     })
   })
 
-  it('answers 409 (never 403) when a manager sends a reason', async () => {
+  it('answers 409 (never 403) when a non-override viewer sends a reason', async () => {
     const result = await guardRoomOccupancy({
       ...QUERY,
-      role: 'MANAGER',
+      canOverride: false,
       reason: 'A perfectly good reason',
     })
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.status).toBe(409)
   })
 
-  it('returns the normal blocker panel when an admin has not typed a reason', async () => {
-    const result = await guardRoomOccupancy({ ...QUERY, role: 'ADMIN', reason: '' })
+  it('returns the normal blocker panel when an override viewer has not typed a reason', async () => {
+    const result = await guardRoomOccupancy({ ...QUERY, canOverride: true, reason: '' })
     expect(result).toMatchObject({ ok: false, status: 409 })
     if (!result.ok && 'canOverride' in result.body) expect(result.body.canOverride).toBe(true)
   })
 
-  it('answers 400 for a too-short admin reason', async () => {
-    const result = await guardRoomOccupancy({ ...QUERY, role: 'ADMIN', reason: 'TOO SHORT' })
+  it('answers 400 for a too-short override reason', async () => {
+    const result = await guardRoomOccupancy({ ...QUERY, canOverride: true, reason: 'TOO SHORT' })
     expect(result).toMatchObject({
       ok: false,
       status: 400,
@@ -315,8 +315,8 @@ describe('guardRoomOccupancy', () => {
     })
   })
 
-  it('answers 400 for a too-long admin reason', async () => {
-    const result = await guardRoomOccupancy({ ...QUERY, role: 'ADMIN', reason: 'x'.repeat(501) })
+  it('answers 400 for a too-long override reason', async () => {
+    const result = await guardRoomOccupancy({ ...QUERY, canOverride: true, reason: 'x'.repeat(501) })
     expect(result).toMatchObject({
       ok: false,
       status: 400,
@@ -327,7 +327,7 @@ describe('guardRoomOccupancy', () => {
   it('returns audit stamps for a valid admin override', async () => {
     const result = await guardRoomOccupancy({
       ...QUERY,
-      role: 'ADMIN',
+      canOverride: true,
       actorId: 'u1',
       actorName: 'ADMIN ONE',
       reason: '  APPROVED BY THE OWNER  ',
@@ -347,7 +347,7 @@ describe('guardRoomOccupancy', () => {
   it('never overrides when allowOverride is false (worker routes)', async () => {
     const result = await guardRoomOccupancy({
       ...QUERY,
-      role: 'ADMIN',
+      canOverride: true,
       allowOverride: false,
       reason: 'APPROVED BY THE OWNER',
     })
@@ -357,7 +357,7 @@ describe('guardRoomOccupancy', () => {
 
   it('passes a clean save and returns no stamps', async () => {
     prisma.calendarEvent.findMany.mockResolvedValue([])
-    const result = await guardRoomOccupancy({ ...QUERY, role: 'ADMIN' })
+    const result = await guardRoomOccupancy({ ...QUERY, canOverride: true })
     expect(result).toEqual({ ok: true, stamps: null, areaName: 'RESTAURANT' })
   })
 })

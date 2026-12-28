@@ -10,7 +10,7 @@ const { db } = vi.hoisted(() => ({
       update: vi.fn(),
     },
     managerMeeting: { updateMany: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     department: { count: vi.fn() },
     section: { count: vi.fn() },
     position: { count: vi.fn() },

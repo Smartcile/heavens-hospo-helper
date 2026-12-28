@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -14,7 +15,7 @@ export async function GET(req: NextRequest) {
   const year = Number(searchParams.get('year'))
   const month = Number(searchParams.get('month'))
   const venueId = searchParams.get('venueId')
-  const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId || undefined
+  const venueScope = isVenueLocked(session) ? session.user.venueId : venueId || undefined
 
   if (!venueScope || !year || !month) {
     return NextResponse.json({ period: null, lines: [], sections: [] })
@@ -82,7 +83,7 @@ export async function POST(req: NextRequest) {
   if (!name?.trim() || !isLineKind(kind)) {
     return NextResponse.json({ error: 'name and kind are required' }, { status: 400 })
   }
-  const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId
+  const venueScope = isVenueLocked(session) ? session.user.venueId : venueId
   if (!venueScope || !year || !month) {
     return NextResponse.json({ error: 'venue, year and month are required' }, { status: 400 })
   }

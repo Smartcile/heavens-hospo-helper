@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 import { decryptSecret } from '@/lib/secret-encryption.server'
+import { sessionHasPermissionAnywhere } from '@/lib/permissions'
 
 // Reveal a parking type's stored PINs (admin PIN, event PIN, customer-entry
 // PIN). ADMIN only; the response is no-store and the PINs never appear in any
@@ -16,7 +17,7 @@ const NO_STORE = { 'Cache-Control': 'no-store' } as const
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') {
+  if (!(await sessionHasPermissionAnywhere(session, 'settings.integrations.manage'))) {
     return NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403 })
   }
 

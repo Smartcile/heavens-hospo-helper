@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { releaseSnapshot } from '@/lib/release-updates.server'
 import { versionMatches } from '@/lib/release-updates'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 // Admin-only, one row per request so concurrent tabs cannot clobber each other.
 async function requireAdmin() {
@@ -11,7 +12,8 @@ async function requireAdmin() {
   if (!session) {
     return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   }
-  if (session.user.role !== 'ADMIN') {
+  const deniedUpdate = await guardGlobalAccess(session, 'settings.updates.view')
+  if (deniedUpdate) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { session }

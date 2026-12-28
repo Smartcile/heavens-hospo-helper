@@ -20,14 +20,18 @@ const {
     staffSection: { count: vi.fn() },
     staffPosition: { count: vi.fn() },
     staffVenue: { count: vi.fn() },
-    staff: { delete: vi.fn() },
+    staff: { findUnique: vi.fn(), delete: vi.fn() },
     staffPurgeEvent: { create: vi.fn() },
+    staffAccessRole: { upsert: vi.fn(), updateMany: vi.fn() },
+    staffWorkerProfile: { upsert: vi.fn(), updateMany: vi.fn() },
   }
   return {
     tx,
     prisma: {
       staff: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
       staffVenue: { deleteMany: vi.fn(), createMany: vi.fn() },
+      accessRole: { findMany: vi.fn() },
+      workerProfile: { findMany: vi.fn() },
       $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
     },
     getServerSession: vi.fn(),
@@ -48,7 +52,10 @@ vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('bcryptjs', () => ({ default: bcrypt }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 vi.mock('@/lib/section-work.server', () => ({ dismissPendingSectionWorkForGrant }))
 vi.mock('@/lib/secret-encryption.server', () => ({
   encryptSecret: vi.fn(() => 'v1:encrypted'),
@@ -75,7 +82,34 @@ function request(method: string, body?: unknown): NextRequest {
 
 const params = { params: { id: 's1' } }
 
-const TARGET = { id: 's1', role: 'STAFF', email: null, venueId: 'v1' }
+const TARGET = {
+  id: 's1',
+  role: 'STAFF',
+  email: null,
+  password: null,
+  pin: null,
+  venueId: 'v1',
+  workProfile: 'OPERATIONAL',
+  isActive: true,
+  payHidden: false,
+  positions: [],
+  staffVenues: [],
+  accessRoles: [],
+  workerProfileAssignments: [],
+}
+
+function liveRoleAssignment(venueId = 'v1') {
+  return {
+    venueId,
+    roleId: 'r1',
+    deletedAt: null,
+    role: { deletedAt: null, isActive: true },
+  }
+}
+
+function deniedAccess() {
+  return { status: 403, json: async () => ({ error: 'Forbidden' }) }
+}
 
 function manager(availableVenueIds = ['v1']) {
   return { user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds } }
@@ -87,10 +121,22 @@ function admin(availableVenueIds = ['v1', 'v2']) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  guardAccess.mockResolvedValue(null)
+  guardAccess.mockImplementation(async (session: { user?: { role?: string } } | null, _req: unknown, key: string) => {
+    if (!session) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }
+    if (key === 'team.staff.access' || key === 'team.staff.purge') {
+      return session.user?.role === 'ADMIN' ? null : deniedAccess()
+    }
+    return null
+  })
   getServerSession.mockResolvedValue(manager())
   prisma.staff.findFirst.mockResolvedValue(TARGET)
-  prisma.staff.update.mockResolvedValue({ id: 's1' })
+  prisma.staff.update.mockResolvedValue({ id: 's1', staffVenues: [], accessRoles: [], workerProfileAssignments: [] })
+  prisma.accessRole.findMany.mockResolvedValue([])
+  prisma.workerProfile.findMany.mockResolvedValue([])
+  tx.staffAccessRole.upsert.mockResolvedValue({})
+  tx.staffAccessRole.updateMany.mockResolvedValue({ count: 0 })
+  tx.staffWorkerProfile.upsert.mockResolvedValue({})
+  tx.staffWorkerProfile.updateMany.mockResolvedValue({ count: 0 })
   bcrypt.hash.mockResolvedValue('hashed-pin')
   dismissPendingSectionWorkForGrant.mockResolvedValue(1)
   validateStaffVenueAssignments.mockResolvedValue({ ok: true, venueIds: ['v2'] })
@@ -191,23 +237,40 @@ describe('PUT /api/admin/staff/[id]', () => {
     )
   })
 
-  it('refuses a manager changing an admin/manager PIN', async () => {
-    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'MANAGER', isActive: true })
+  it('refuses a manager changing an access-role holder PIN', async () => {
+    prisma.staff.findFirst.mockResolvedValue({
+      ...TARGET,
+      role: 'MANAGER',
+      isActive: true,
+      accessRoles: [liveRoleAssignment()],
+    })
     const res = await PUT(request('PUT', { pin: '1234' }), params)
     expect(res.status).toBe(403)
     expect(prisma.staff.update).not.toHaveBeenCalled()
   })
 
-  it('refuses a manager deactivating an admin/manager', async () => {
-    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'ADMIN', isActive: true })
+  it('refuses a manager deactivating an access-role holder', async () => {
+    prisma.staff.findFirst.mockResolvedValue({
+      ...TARGET,
+      role: 'ADMIN',
+      isActive: true,
+      accessRoles: [liveRoleAssignment()],
+    })
     const res = await PUT(request('PUT', { isActive: false }), params)
     expect(res.status).toBe(403)
     expect(prisma.staff.update).not.toHaveBeenCalled()
   })
 
-  it('lets an admin change a manager PIN and status', async () => {
+  it('lets an admin change an access-role holder PIN and status', async () => {
     getServerSession.mockResolvedValue(admin())
-    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'MANAGER', isActive: true })
+    prisma.staff.findFirst.mockResolvedValue({
+      ...TARGET,
+      role: 'MANAGER',
+      email: 'holder@example.com',
+      password: 'hashed-password',
+      isActive: true,
+      accessRoles: [liveRoleAssignment()],
+    })
     const pinRes = await PUT(request('PUT', { pin: '1234' }), params)
     expect(pinRes.status).toBe(200)
     const statusRes = await PUT(request('PUT', { isActive: false }), params)
@@ -221,9 +284,9 @@ describe('PUT /api/admin/staff/[id]', () => {
     expect(prisma.staff.update).not.toHaveBeenCalled()
   })
 
-  it('ignores venueIds from a manager (no venue grants)', async () => {
+  it('requires team.staff.access for a manager to change venueIds', async () => {
     const res = await PUT(request('PUT', { venueIds: ['v2'] }), params)
-    expect(res.status).toBe(200)
+    expect(res.status).toBe(403)
     expect(validateStaffVenueAssignments).not.toHaveBeenCalled()
     expect(prisma.staffVenue.deleteMany).not.toHaveBeenCalled()
   })
@@ -251,17 +314,14 @@ describe('PUT /api/admin/staff/[id]', () => {
     )
   })
 
-  it('422s ADMIN_ONLY + STAFF and a role change to STAFF while ADMIN_ONLY (#421)', async () => {
+  it('allows ADMIN_ONLY independent of the retired Software Role field (#631)', async () => {
     getServerSession.mockResolvedValue(admin())
     prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'MANAGER', workProfile: 'OPERATIONAL' })
-    const badProfile = await PUT(request('PUT', { workProfile: 'ADMIN_ONLY', role: 'STAFF' }), params)
-    expect(badProfile.status).toBe(422)
-    expect(prisma.staff.update).not.toHaveBeenCalled()
-
-    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'MANAGER', workProfile: 'ADMIN_ONLY' })
-    const badRole = await PUT(request('PUT', { role: 'STAFF' }), params)
-    expect(badRole.status).toBe(422)
-    expect(prisma.staff.update).not.toHaveBeenCalled()
+    const res = await PUT(request('PUT', { workProfile: 'ADMIN_ONLY', role: 'STAFF' }), params)
+    expect(res.status).toBe(200)
+    const data = (prisma.staff.update.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    expect(data.workProfile).toBe('ADMIN_ONLY')
+    expect(data.role).toBeUndefined()
   })
 
   it('refuses a manager changing the work profile (#421)', async () => {
@@ -279,12 +339,17 @@ describe('PUT /api/admin/staff/[id]', () => {
     expect(prisma.staffVenue.createMany).not.toHaveBeenCalled()
   })
 
-  it('clears positions and sections when promoting staff to ADMIN, ignoring incoming relations (#449)', async () => {
+  it('keeps positions and sections for an admin access account (#449 removed)', async () => {
     getServerSession.mockResolvedValue(admin())
-    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'STAFF' })
+    prisma.staff.findFirst.mockResolvedValue({
+      ...TARGET,
+      role: 'ADMIN',
+      email: 'holder@example.com',
+      password: 'hashed-password',
+      accessRoles: [liveRoleAssignment()],
+    })
     const res = await PUT(
       request('PUT', {
-        role: 'ADMIN',
         sectionIds: ['sec1', 'sec2'],
         positions: [{ positionId: 'p1', hourlyRate: 30 }],
       }),
@@ -294,47 +359,51 @@ describe('PUT /api/admin/staff/[id]', () => {
     expect(prisma.staff.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          role: 'ADMIN',
-          sections: { deleteMany: {}, create: [] },
-          positions: { deleteMany: {}, create: [] },
+          sections: { deleteMany: {}, create: [{ sectionId: 'sec1' }, { sectionId: 'sec2' }] },
+          positions: { deleteMany: {}, create: [{ positionId: 'p1', hourlyRate: 30 }] },
         }),
       }),
     )
-    expect(dismissPendingSectionWorkForGrant).not.toHaveBeenCalled()
+    expect(dismissPendingSectionWorkForGrant).toHaveBeenCalledWith('s1', ['sec1', 'sec2'], 'a1')
   })
 
-  it('clears legacy positions and sections when saving an existing ADMIN without relation fields (#449)', async () => {
-    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'ADMIN' })
+  it('does not blank existing positions and sections when saving an access account without relation fields (#449 removed)', async () => {
+    prisma.staff.findFirst.mockResolvedValue({
+      ...TARGET,
+      email: 'holder@example.com',
+      password: 'hashed-password',
+      accessRoles: [liveRoleAssignment()],
+    })
     const res = await PUT(request('PUT', { firstName: 'JANE' }), params)
     expect(res.status).toBe(200)
-    expect(prisma.staff.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          sections: { deleteMany: {}, create: [] },
-          positions: { deleteMany: {}, create: [] },
-        }),
-      }),
-    )
+    const data = (prisma.staff.update.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    expect(data.sections).toBeUndefined()
+    expect(data.positions).toBeUndefined()
     expect(dismissPendingSectionWorkForGrant).not.toHaveBeenCalled()
   })
 
-  it('starts an ADMIN moved back to STAFF with no relation changes when none are sent (#449)', async () => {
+  it('ignores the retired Software Role field on update (#631)', async () => {
     getServerSession.mockResolvedValue(admin())
     prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'ADMIN' })
     const res = await PUT(request('PUT', { role: 'STAFF' }), params)
     expect(res.status).toBe(200)
     const data = (prisma.staff.update.mock.calls[0][0] as { data: Record<string, unknown> }).data
-    expect(data.role).toBe('STAFF')
+    expect(data.role).toBeUndefined()
     expect(data.sections).toBeUndefined()
     expect(data.positions).toBeUndefined()
   })
 
-  it('applies explicitly sent positions and sections when an ADMIN becomes a MANAGER (#449)', async () => {
+  it('applies explicitly sent positions and sections for an access account (#449 removed)', async () => {
     getServerSession.mockResolvedValue(admin())
-    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'ADMIN' })
+    prisma.staff.findFirst.mockResolvedValue({
+      ...TARGET,
+      role: 'ADMIN',
+      email: 'holder@example.com',
+      password: 'hashed-password',
+      accessRoles: [liveRoleAssignment()],
+    })
     const res = await PUT(
       request('PUT', {
-        role: 'MANAGER',
         sectionIds: ['sec1'],
         positions: [{ positionId: 'p1', hourlyRate: 20 }],
       }),
@@ -344,7 +413,6 @@ describe('PUT /api/admin/staff/[id]', () => {
     expect(prisma.staff.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          role: 'MANAGER',
           sections: { deleteMany: {}, create: [{ sectionId: 'sec1' }] },
           positions: { deleteMany: {}, create: [{ positionId: 'p1', hourlyRate: 20 }] },
         }),
@@ -479,8 +547,8 @@ describe('GET /api/admin/staff/[id]', () => {
 })
 
 describe('shared staff write protection (#423)', () => {
-  it('blocks a receiving-venue manager editing shared staff, allows the home venue and ADMIN', async () => {
-    getServerSession.mockResolvedValue(manager(['v1', 'v2']))
+  it('blocks a single-venue manager editing shared staff, allows ADMIN', async () => {
+    getServerSession.mockResolvedValue(manager(['v1']))
     prisma.staff.findFirst.mockResolvedValue({ ...TARGET, venueId: 'v2' })
 
     const blocked = await PUT(request('PUT', { firstName: 'JANE' }), params)
@@ -494,8 +562,8 @@ describe('shared staff write protection (#423)', () => {
     expect(prisma.staff.update).toHaveBeenCalled()
   })
 
-  it('blocks a receiving-venue manager deleting shared staff, allows ADMIN', async () => {
-    getServerSession.mockResolvedValue(manager(['v1', 'v2']))
+  it('blocks a single-venue manager deleting shared staff, allows ADMIN', async () => {
+    getServerSession.mockResolvedValue(manager(['v1']))
     prisma.staff.findFirst.mockResolvedValue({ ...TARGET, venueId: 'v2' })
 
     const blocked = await DELETE(request('DELETE'), params)
@@ -517,8 +585,13 @@ describe('DELETE /api/admin/staff/[id]', () => {
     )
   })
 
-  it('refuses to delete an admin from a manager session', async () => {
-    prisma.staff.findFirst.mockResolvedValue({ id: 's1', role: 'ADMIN', venueId: 'v1' })
+  it('refuses to delete an access-role holder from a manager session without team.staff.access', async () => {
+    prisma.staff.findFirst.mockResolvedValue({
+      id: 's1',
+      role: 'ADMIN',
+      venueId: 'v1',
+      accessRoles: [{ deletedAt: null, role: { deletedAt: null, isActive: true } }],
+    })
     const res = await DELETE(request('DELETE'), params)
     expect(res.status).toBe(403)
     expect(prisma.staff.update).not.toHaveBeenCalled()
@@ -753,6 +826,104 @@ describe('hidden pay on GET/PUT staff detail (#453)', () => {
     expect(data.positions).toEqual({
       deleteMany: {},
       create: [{ positionId: 'p1', hourlyRate: 33 }],
+    })
+  })
+})
+
+describe('PUT /api/admin/staff/[id] access assignments (#631)', () => {
+  it('writes per-venue access-role and worker-profile assignments', async () => {
+    getServerSession.mockResolvedValue(admin())
+    prisma.accessRole.findMany.mockResolvedValue([{ id: 'r1', venueId: 'v1' }])
+    prisma.workerProfile.findMany.mockResolvedValue([{ id: 'wp1', venueId: 'v1' }])
+    prisma.staff.findFirst.mockResolvedValue({
+      ...TARGET,
+      email: 'holder@example.com',
+      password: 'hashed-password',
+    })
+    const res = await PUT(
+      request('PUT', {
+        accessRoleByVenue: [{ venueId: 'v1', roleId: 'r1' }],
+        workerProfileByVenue: [{ venueId: 'v1', profileId: 'wp1' }],
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(tx.staffAccessRole.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { staffId_venueId: { staffId: 's1', venueId: 'v1' } },
+        create: expect.objectContaining({ roleId: 'r1' }),
+      }),
+    )
+    expect(tx.staffWorkerProfile.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { staffId_venueId: { staffId: 's1', venueId: 'v1' } },
+        create: expect.objectContaining({ profileId: 'wp1' }),
+      }),
+    )
+  })
+
+  it('rejects an access-role assignment for a venue the staff member does not belong to', async () => {
+    getServerSession.mockResolvedValue(admin())
+    const res = await PUT(
+      request('PUT', { accessRoleByVenue: [{ venueId: 'v2', roleId: 'r1' }] }),
+      params,
+    )
+    expect(res.status).toBe(422)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('requires team.staff.access for access changes and derives credential requirements from final state', async () => {
+    const res = await PUT(
+      request('PUT', { accessRoleByVenue: [{ venueId: 'v1', roleId: 'r1' }] }),
+      params,
+    )
+    expect(res.status).toBe(403)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+
+    getServerSession.mockResolvedValue(admin())
+    prisma.workerProfile.findMany.mockResolvedValue([{ id: 'wp1', venueId: 'v1' }])
+    prisma.accessRole.findMany.mockResolvedValue([{ id: 'r1', venueId: 'v1' }])
+    const noPin = await PUT(
+      request('PUT', { workerProfileByVenue: [{ venueId: 'v1', profileId: 'wp1' }] }),
+      params,
+    )
+    expect(noPin.status).toBe(400)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+
+    const noEmail = await PUT(
+      request('PUT', {
+        accessRoleByVenue: [{ venueId: 'v1', roleId: 'r1' }],
+        workerProfileByVenue: [{ venueId: 'v1', profileId: 'wp1' }],
+      }),
+      params,
+    )
+    expect(noEmail.status).toBe(400)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('clears an assignment by soft-deleting the row', async () => {
+    getServerSession.mockResolvedValue(admin())
+    prisma.staff.findFirst.mockResolvedValue({
+      ...TARGET,
+      email: 'holder@example.com',
+      password: 'hashed-password',
+      accessRoles: [liveRoleAssignment()],
+    })
+    const res = await PUT(
+      request('PUT', {
+        accessRoleByVenue: [{ venueId: 'v1', roleId: null }],
+        workerProfileByVenue: [{ venueId: 'v1', profileId: null }],
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(tx.staffAccessRole.updateMany).toHaveBeenCalledWith({
+      where: { staffId: 's1', venueId: 'v1', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    })
+    expect(tx.staffWorkerProfile.updateMany).toHaveBeenCalledWith({
+      where: { staffId: 's1', venueId: 'v1', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
     })
   })
 })

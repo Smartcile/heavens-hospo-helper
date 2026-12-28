@@ -7,6 +7,7 @@ import { generateAdminPin, hashAdminPin } from '@/lib/ftp-credentials.server'
 import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 import { encryptSecret } from '@/lib/secret-encryption.server'
 import { isValidAdminPin, pinHint } from '@/lib/vpermit'
+import { sessionHasPermissionAnywhere } from '@/lib/permissions'
 
 // Set or rotate the shared PIN that opens a customer-entry link. The bcrypt
 // hash stays the verification source; the encrypted copy is for the ADMIN-only
@@ -16,7 +17,7 @@ import { isValidAdminPin, pinHint } from '@/lib/vpermit'
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') {
+  if (!(await sessionHasPermissionAnywhere(session, 'settings.integrations.manage'))) {
     return NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403 })
   }
 

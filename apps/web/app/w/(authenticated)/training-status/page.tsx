@@ -13,7 +13,7 @@ export default async function WorkerTrainingStatusPage({
   searchParams: Record<string, string | string[] | undefined>
 }) {
   const session = await getWorkerSession()
-  if (!session || (session.role !== 'ADMIN' && session.role !== 'MANAGER')) {
+  if (!session) {
     redirect('/w/dashboard')
   }
   if (!(await workerPageAllowed(session, 'worker.training-status.view'))) {
@@ -26,7 +26,7 @@ export default async function WorkerTrainingStatusPage({
   return (
     <div className="min-h-screen bg-black p-4">
       <TrainingStatusClient
-        role={session.role}
+        role="MANAGER"
         sessionVenueId={session.venueId}
         defaultVenueId={session.venueId}
         initialStaffId={initialStaffId}

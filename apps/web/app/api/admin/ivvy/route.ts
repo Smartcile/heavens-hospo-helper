@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseIncludeStatuses, normaliseIvvyHost } from '@/lib/ivvy'
 import { ivvyConfigView, ivvyVenueContext } from '@/lib/ivvy.server'
@@ -33,7 +33,7 @@ export async function GET(req: NextRequest) {
       ? { id: context.sourceVenueId, name: context.sourceVenueName }
       : null,
     shared: context.shared,
-    canEdit: session.user.role === 'ADMIN' && !context.shared,
+    canEdit: !context.shared && (await staffHasPermission(session.user.id, context.venueId, 'settings.integrations.manage')),
     config: ivvyConfigView(context.integration),
   })
 }
@@ -47,10 +47,6 @@ function clampDays(value: unknown, fallback: number): number {
 export async function PUT(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'ONLY AN ADMIN CAN CHANGE THE IVVY CONNECTION' }, { status: 403 })
-  }
-
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   const scoped = resolveScopedVenueId(
     session,
@@ -58,6 +54,9 @@ export async function PUT(req: NextRequest) {
     typeof body.venueId === 'string' ? body.venueId : undefined,
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'settings.integrations.manage'))) {
+    return NextResponse.json({ error: 'ONLY A SETTINGS MANAGER CAN CHANGE THE IVVY CONNECTION' }, { status: 403 })
+  }
 
   const resolved = await ivvyVenueContext(scoped.venueId)
   if (!resolved.ok) {

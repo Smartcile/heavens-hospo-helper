@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockNoStaffAccess, mockStaffWithAccess } from '@/test-helpers/access'
 vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () => null) }))
 import { NextRequest } from 'next/server'
 
 const { prisma, getWorkerSession, workerNoticeAccess, validateNoticeTargets } = vi.hoisted(() => ({
   prisma: {
-    staff: { count: vi.fn(), findMany: vi.fn() },
+    staff: { findUnique: vi.fn(), count: vi.fn(), findMany: vi.fn() },
     venue: { findUnique: vi.fn() },
     staffEvent: { findMany: vi.fn(), create: vi.fn() },
     staffEventInvite: { findMany: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() },
@@ -58,6 +59,7 @@ beforeEach(() => {
   workerNoticeAccess.mockResolvedValue(fullAccess)
   validateNoticeTargets.mockResolvedValue(null)
   prisma.venue.findUnique.mockResolvedValue({ noticeResponseVisibility: null })
+  prisma.staff.findUnique.mockResolvedValue(mockStaffWithAccess(['team.staff.view']))
   prisma.staff.count.mockResolvedValue(1)
   prisma.staff.findMany.mockResolvedValue([
     { id: 'a', departmentId: 'kitchen', sections: [], positions: [] },
@@ -107,6 +109,7 @@ describe('GET /api/worker/staff-events', () => {
 
   it('strips the RSVP count for STAFF while keeping the event manageable', async () => {
     getWorkerSession.mockResolvedValue({ ...session, role: 'STAFF' })
+    prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     workerNoticeAccess.mockResolvedValue(viewOnly)
     prisma.staffEvent.findMany.mockResolvedValue([
       { ...created, allowMaybe: true, requireDeclineReason: false, responseDeadline: null, notes: null, reminderSentAt: null, audiences: [], invites: [{ response: 'ACCEPTED' }] },

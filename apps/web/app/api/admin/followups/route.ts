@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { generateVenueFollowUps } from '@/lib/followups'
 import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 // GET /api/admin/followups?generate=1
@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
   const generate = searchParams.get('generate') === '1'
 
   const venueScope =
-    session.user.role === 'MANAGER' ? session.user.venueId : searchParams.get('venueId') || undefined
+    isVenueLocked(session) ? session.user.venueId : searchParams.get('venueId') || undefined
 
   if (generate) {
     // A scan writes follow-ups: it needs a concrete venue. ALL VENUES is a

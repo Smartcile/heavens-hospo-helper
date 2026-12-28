@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { getTodayDate, completionPercent } from '@/lib/utils'
 import { isTaskDueOnDate, formatDateKey } from '@/lib/scheduling'
 import type { DashboardStats } from '@hospo-ops/types'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -13,7 +14,7 @@ export async function GET(req: NextRequest) {
   const venueWhere = {
     deletedAt: null,
     isActive: true,
-    ...(session.user.role === 'MANAGER' ? { id: session.user.venueId } : {}),
+    ...(isVenueLocked(session) ? { id: session.user.venueId } : {}),
   }
 
   const venues = await prisma.venue.findMany({
@@ -95,7 +96,7 @@ export async function GET(req: NextRequest) {
     where: {
       deletedAt: null,
       task: {
-        venueId: session.user.role === 'MANAGER' ? session.user.venueId : undefined,
+        venueId: isVenueLocked(session) ? session.user.venueId : undefined,
       },
     },
     include: {
@@ -111,7 +112,7 @@ export async function GET(req: NextRequest) {
   })
 
   // Par level alerts
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : undefined
+  const venueId = isVenueLocked(session) ? session.user.venueId : undefined
   const itemsWithPar = await prisma.inventoryItem.findMany({
     where: {
       ...(venueId ? { venueId } : {}),

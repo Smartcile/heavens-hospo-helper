@@ -17,7 +17,10 @@ const { prisma, getServerSession, guardAccess, syncShiftSeatLinks, releaseSeatFo
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 vi.mock('@/lib/open-shifts.server', () => ({ syncShiftSeatLinks, releaseSeatForShift }))
 
 import { PUT, DELETE } from './route'
@@ -73,8 +76,8 @@ describe('PUT /api/admin/shifts/[id]', () => {
     expect(prisma.shift.update).toHaveBeenCalled()
   })
 
-  it('refuses a manager editing another venue shift', async () => {
-    getServerSession.mockResolvedValue(MANAGER)
+  it('refuses a single-venue manager editing another venue shift', async () => {
+    getServerSession.mockResolvedValue({ ...MANAGER, user: { ...MANAGER.user, availableVenueIds: ['v1'] } })
     prisma.shift.findUnique.mockResolvedValue(shift('v2'))
     const res = await PUT(put({ note: 'CHANGED' }, 'admin-active-venue=v1'), params)
     expect(res.status).toBe(403)
@@ -107,8 +110,8 @@ describe('PUT /api/admin/shifts/[id]', () => {
 })
 
 describe('DELETE /api/admin/shifts/[id]', () => {
-  it('refuses a manager deleting another venue shift (B3)', async () => {
-    getServerSession.mockResolvedValue(MANAGER)
+  it('refuses a single-venue manager deleting another venue shift (B3)', async () => {
+    getServerSession.mockResolvedValue({ ...MANAGER, user: { ...MANAGER.user, availableVenueIds: ['v1'] } })
     prisma.shift.findUnique.mockResolvedValue(shift('v2'))
     const res = await DELETE(del('admin-active-venue=v1'), params)
     expect(res.status).toBe(403)

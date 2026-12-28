@@ -8,9 +8,10 @@ import { areaVisibleToVenue } from '@/lib/area-scope.server'
 import { findSetupForVenue, type VenueSetup } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { resolveEventCustomerId } from '@/lib/customer-link.server'
+import { staffHasPermission } from '@/lib/permissions'
 
 /** GET /api/admin/events — list events for a venue, optionally date/status filtered. */
 export async function GET(req: NextRequest) {
@@ -30,7 +31,7 @@ export async function GET(req: NextRequest) {
     where: {
       deletedAt: null,
       ...(venueId ? { venueId } : {}),
-      ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+      ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
       ...(status && (EVENT_STATUS_VALUES as readonly string[]).includes(status)
         ? { status: status as (typeof EVENT_STATUS_VALUES)[number] }
         : {}),
@@ -118,7 +119,7 @@ export async function POST(req: NextRequest) {
       dateKey: (data.eventDate as Date).toISOString().slice(0, 10),
       startTime: data.startTime == null ? null : String(data.startTime),
       endTime: data.endTime == null ? null : String(data.endTime),
-      role: session.user.role,
+      canOverride: await staffHasPermission(session.user.id, scoped.venueId, 'bookings.bookings.override'),
       actorId: session.user.id,
       actorName: session.user.name ?? null,
       reason: body.occupancyOverrideReason,

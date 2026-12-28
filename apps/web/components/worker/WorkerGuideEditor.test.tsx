@@ -173,18 +173,18 @@ describe('WorkerGuideEditor', () => {
     })
   })
 
-  it('shows SCHEDULE RETRAINING only on a published guide, and only for managers', async () => {
+  it('shows SCHEDULE RETRAINING only on a published guide, and only when the profile grants authoring', async () => {
     globalThis.fetch = mockFetch({ ...EXISTING_GUIDE, status: 'PUBLISHED' })
-    const staff = render(
-      <WorkerGuideEditor guideId="g1" canPublish role="STAFF" onClose={() => {}} onSaved={() => {}} />,
+    const readOnly = render(
+      <WorkerGuideEditor guideId="g1" canPublish={false} onClose={() => {}} onSaved={() => {}} />,
     )
     await screen.findByDisplayValue('CLEANING BASICS')
     expect(screen.queryByText('SCHEDULE RETRAINING')).toBeNull()
-    staff.unmount()
+    readOnly.unmount()
 
     globalThis.fetch = mockFetch({ ...EXISTING_GUIDE, status: 'PUBLISHED' })
     const manager = render(
-      <WorkerGuideEditor guideId="g1" canPublish role="MANAGER" onClose={() => {}} onSaved={() => {}} />,
+      <WorkerGuideEditor guideId="g1" canPublish onClose={() => {}} onSaved={() => {}} />,
     )
     await screen.findByDisplayValue('CLEANING BASICS')
     expect(screen.getByText('SCHEDULE RETRAINING')).toBeTruthy()
@@ -193,7 +193,7 @@ describe('WorkerGuideEditor', () => {
     // A draft cannot be scheduled yet.
     globalThis.fetch = mockFetch(EXISTING_GUIDE)
     const draft = render(
-      <WorkerGuideEditor guideId="g1" canPublish role="MANAGER" onClose={() => {}} onSaved={() => {}} />,
+      <WorkerGuideEditor guideId="g1" canPublish onClose={() => {}} onSaved={() => {}} />,
     )
     await screen.findByDisplayValue('CLEANING BASICS')
     expect(screen.queryByText('SCHEDULE RETRAINING')).toBeNull()

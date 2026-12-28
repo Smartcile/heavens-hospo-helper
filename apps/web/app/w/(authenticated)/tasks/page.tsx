@@ -12,7 +12,6 @@ export default async function WorkerTasksPage() {
   const access = await workerTaskAccess(session)
   return (
     <WorkerTasksClient
-      role={session?.role ?? null}
       sessionVenueId={session?.venueId ?? null}
       access={access}
     />

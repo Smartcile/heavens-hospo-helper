@@ -6,6 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { requiredGuideIds } from '@/lib/position-requirements'
 import { loadPositionRequirements, sectionGuidesFor } from '@/lib/position-requirements.server'
 import { operationalStaffWhere } from '@/lib/staff-profile'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -24,7 +25,7 @@ export async function POST(_req: NextRequest, { params }: Params) {
     select: { venueId: true, deletedAt: true },
   })
   if (!position || position.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && position.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && position.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

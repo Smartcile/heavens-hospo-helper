@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
 import { createRetrainRequests } from '@/lib/guide-warnings.server'
 import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
   }
 
   let venueId: string | null = null
-  if (session.user.role === 'MANAGER') {
+  if (isVenueLocked(session)) {
     // Same effective venue as the read route (GET /api/admin/guide-warnings).
     venueId = session.user.venueId
   } else {

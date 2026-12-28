@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { guardAccess } from '@/lib/permissions'
-import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { resolveScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { buildClerkRows } from '@/lib/swiftpos-staff'
 import {
   bulkLinkSuggested,
@@ -123,7 +123,7 @@ export async function POST(req: NextRequest) {
   const venueId = scoped.venueId
   const { actorId, actorName } = actorOf(session)
   // Receiving-venue edits to shared staff are read-only unless ADMIN (#423).
-  const allowSharedStaff = session.user.role === 'ADMIN'
+  const allowSharedStaff = !isVenueLocked(session)
 
   if (action === 'REFRESH') {
     const result = await runVenueStaffSync(venueId, {

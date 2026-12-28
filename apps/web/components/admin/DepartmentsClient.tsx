@@ -35,7 +35,7 @@ const DEPT_COLOURS = [
   { value: '#6B6B6B', label: 'GREY' }, { value: '#F5F5F5', label: 'WHITE' },
 ]
 
-export function DepartmentsClient({ venueId }: { role: string; venueId: string }) {
+export function DepartmentsClient({ venueId }: { role?: string; venueId: string }) {
   const [departments, setDepartments] = useState<Department[]>([])
   const [venues, setVenues] = useState<Venue[]>([])
   const [loading, setLoading] = useState(true)

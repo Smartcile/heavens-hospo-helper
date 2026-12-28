@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
 import { publicSwiftPosVenue } from '@/lib/swiftpos-auth.server'
 import { SWIFTPOS_SOURCE_FIELDS } from '@/lib/swiftpos-source.server'
 import { LOCATION_SOURCE_NESTED_SELECT } from '@/lib/location-source.server'
 import { serializeVenueForAdmin } from '@/lib/venue-admin-serialization.server'
+import { guardGlobalAccess } from '@/lib/permissions'
 
 export async function GET() {
   const session = await getServerSession(authOptions)
@@ -15,7 +16,7 @@ export async function GET() {
   const where = {
     deletedAt: null,
     NOT: { isDemo: true, isActive: false },
-    ...(session.user.role === 'MANAGER'
+    ...(isVenueLocked(session)
       ? { id: { in: getAccessibleVenueIds(session) } }
       : {}),
   }
@@ -42,9 +43,8 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
-  if (!session || session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
+  const denied = await guardGlobalAccess(session, 'settings.system.manage')
+  if (denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const body = await req.json()
   const { name, address, timezone } = body

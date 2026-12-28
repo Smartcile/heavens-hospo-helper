@@ -5,11 +5,12 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { validateBlockPayload, type EventBlockInput } from '@/lib/events.server'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 type Params = { params: { id: string } }
 
-function scope(session: { user: { role: string; venueId: string } }) {
-  return session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}
+function scope(session: { user: { venueId: string } }) {
+  return isVenueLocked(session) ? { venueId: session.user.venueId } : {}
 }
 
 /** GET /api/admin/event-templates/[id] */

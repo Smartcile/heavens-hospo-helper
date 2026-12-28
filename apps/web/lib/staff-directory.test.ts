@@ -23,7 +23,6 @@ function tile(id: string, firstName: string, positions: StaffDirectoryTile['posi
     firstName,
     lastName: 'TEST',
     name: `${firstName} TEST`,
-    role: 'STAFF',
     workProfile: 'OPERATIONAL',
     isActive: true,
     venueId: 'v1',
@@ -62,26 +61,30 @@ describe('buildStaffDirectoryGroups', () => {
 
 describe('summaryBoxPermissions', () => {
   const ctx = (over: Partial<Parameters<typeof summaryBoxPermissions>[0]> = {}) => ({
-    viewerRole: 'MANAGER',
-    viewerRestricted: false,
-    viewerGrants: [],
+    viewerGrants: [
+      'team.staff.view',
+      'training.playbook.view',
+      'team.roster.view',
+      'team.availability.view',
+      'performance.reports.view',
+      'team.staffbreaches.view',
+      'team.licences.view',
+      'performance.tips.view',
+      'settings.integrations.manage',
+    ],
     staffParkingEnabled: true,
     ...over,
   })
 
-  it('ADMIN and unrestricted managers see every box', () => {
-    const admin = summaryBoxPermissions(ctx({ viewerRole: 'ADMIN' }))
-    const manager = summaryBoxPermissions(ctx())
+  it('allows exactly the boxes the viewer holds keys for', () => {
+    const perms = summaryBoxPermissions(ctx())
     for (const key of STAFF_SUMMARY_BOX_KEYS) {
-      expect(admin[key].allowed).toBe(true)
-      expect(manager[key].allowed).toBe(true)
+      expect(perms[key].allowed).toBe(true)
     }
   })
 
-  it('a restricted manager only sees granted boxes; parking stays unrestricted-only', () => {
-    const perms = summaryBoxPermissions(
-      ctx({ viewerRestricted: true, viewerGrants: ['team.roster.view', 'team.licences.view'] }),
-    )
+  it('denies boxes without the matching key (no role bypass)', () => {
+    const perms = summaryBoxPermissions(ctx({ viewerGrants: ['team.roster.view', 'team.licences.view'] }))
     expect(perms.shifts.allowed).toBe(true)
     expect(perms.licences.allowed).toBe(true)
     expect(perms.training).toEqual({ allowed: false, reason: 'NO ACCESS' })
@@ -89,23 +92,16 @@ describe('summaryBoxPermissions', () => {
     expect(perms.activity.allowed).toBe(false)
     expect(perms.breaches.allowed).toBe(false)
     expect(perms.parking.allowed).toBe(false)
+    expect(perms.access.allowed).toBe(false)
+  })
+
+  it('access box needs team.staff.view', () => {
+    const perms = summaryBoxPermissions(ctx({ viewerGrants: ['team.staff.view'] }))
     expect(perms.access.allowed).toBe(true)
+    expect(summaryBoxPermissions(ctx({ viewerGrants: [] })).access.allowed).toBe(false)
   })
 
-  it('a restricted manager with no grants sees only Permissions & access', () => {
-    const perms = summaryBoxPermissions(ctx({ viewerRestricted: true, viewerGrants: [] }))
-    for (const key of ['training', 'shifts', 'availability', 'activity', 'breaches', 'parking', 'licences'] as const) {
-      expect(perms[key]).toEqual({ allowed: false, reason: 'NO ACCESS' })
-    }
-    expect(perms.access.allowed).toBe(true)
-  })
-
-  it('floor staff never get the directory boxes', () => {
-    const perms = summaryBoxPermissions(ctx({ viewerRole: 'STAFF' }))
-    for (const key of STAFF_SUMMARY_BOX_KEYS) expect(perms[key].allowed).toBe(false)
-  })
-
-  it('parking is gated on staff parking enabled and a broken share fails closed', () => {
+  it('parking is gated on the integrations key, staff parking enabled and a broken share fails closed', () => {
     expect(summaryBoxPermissions(ctx({ staffParkingEnabled: false })).parking).toEqual({
       allowed: false,
       reason: 'STAFF PARKING IS NOT ENABLED',
@@ -115,18 +111,14 @@ describe('summaryBoxPermissions', () => {
       reason: 'FREE THE PARKING SHARE IS BROKEN',
     })
     expect(
-      summaryBoxPermissions(ctx({ viewerRole: 'ADMIN', staffParkingEnabled: false })).parking.allowed,
-    ).toBe(false)
+      summaryBoxPermissions(ctx({ viewerGrants: ['team.staff.view'], staffParkingEnabled: true })).parking,
+    ).toEqual({ allowed: false, reason: 'NO ACCESS' })
   })
 
   it('activity accepts either reports view or export grants', () => {
-    const view = summaryBoxPermissions(
-      ctx({ viewerRestricted: true, viewerGrants: ['performance.reports.view'] }),
-    )
+    const view = summaryBoxPermissions(ctx({ viewerGrants: ['performance.reports.view'] }))
     expect(view.activity.allowed).toBe(true)
-    const exp = summaryBoxPermissions(
-      ctx({ viewerRestricted: true, viewerGrants: ['performance.reports.export'] }),
-    )
+    const exp = summaryBoxPermissions(ctx({ viewerGrants: ['performance.reports.export'] }))
     expect(exp.activity.allowed).toBe(true)
   })
 })
@@ -212,14 +204,10 @@ describe('box content builders', () => {
 })
 
 describe('summariseStaffAccess', () => {
-  const allAreaLabels = PERMISSION_TREE.map((a) => a.label)
-
-  it('reports full access for an unrestricted manager and all admin areas', () => {
+  it('reports the access role areas and worker profile keys per venue', () => {
     const access = summariseStaffAccess({
-      role: 'MANAGER',
       workProfile: 'OPERATIONAL',
-      staffRestricted: false,
-      viewerRole: 'MANAGER',
+      canEdit: true,
       venues: [
         {
           venueId: 'v1',
@@ -227,59 +215,25 @@ describe('summariseStaffAccess', () => {
           isHome: true,
           operationalShare: false,
           adminAccessLink: true,
-          manualGrants: [],
-          customRole: null,
-          workerProfile: null,
-          anyRoleAssigned: false,
-        },
-      ],
-    })
-    expect(access.adminOverride).toBe(true)
-    expect(access.effectivelyRestricted).toBe(false)
-    expect(access.canEdit).toBe(false)
-    expect(access.venues[0].adminAreas).toEqual(allAreaLabels)
-    expect(access.venues[0].workerIsAdminOverride).toBe(true)
-    expect(access.venues[0].workerIsDefault).toBe(true)
-  })
-
-  it('unions a custom role with manual grants for a restricted manager and applies the worker profile', () => {
-    const access = summariseStaffAccess({
-      role: 'MANAGER',
-      workProfile: 'OPERATIONAL',
-      staffRestricted: true,
-      viewerRole: 'ADMIN',
-      venues: [
-        {
-          venueId: 'v1',
-          venueName: 'MAIN',
-          isHome: true,
-          operationalShare: false,
-          adminAccessLink: true,
-          manualGrants: ['team.staff.view'],
           customRole: { id: 'r1', name: 'ROSTER ONLY', permissionKeys: ['team.roster.view', 'team.roster.edit'] },
           workerProfile: { id: 'wp1', name: 'FLOOR ESSENTIALS', permissionKeys: ['worker.tasks.view', 'worker.kitchen.view'] },
-          anyRoleAssigned: true,
         },
       ],
     })
-    expect(access.effectivelyRestricted).toBe(true)
-    expect(access.adminOverride).toBe(false)
     expect(access.canEdit).toBe(true)
     const venue = access.venues[0]
     expect(venue.customRoleName).toBe('ROSTER ONLY')
-    expect(venue.manualGrantCount).toBe(1)
+    expect(venue.adminAccess).toBe(true)
     expect(venue.adminAreas).toEqual(['TEAM & PAY'])
     expect(venue.workerProfileName).toBe('FLOOR ESSENTIALS')
     expect(venue.workerAreas).toEqual(['TASKS', 'KITCHEN'])
-    expect(venue.workerIsDefault).toBe(false)
+    expect(venue.workerDenied).toBe(false)
   })
 
-  it('marks ADMIN_ONLY profiles as having no worker access', () => {
+  it('denies admin access with no access role and worker access with no profile', () => {
     const access = summariseStaffAccess({
-      role: 'MANAGER',
       workProfile: 'ADMIN_ONLY',
-      staffRestricted: false,
-      viewerRole: 'ADMIN',
+      canEdit: false,
       venues: [
         {
           venueId: 'v1',
@@ -287,10 +241,8 @@ describe('summariseStaffAccess', () => {
           isHome: true,
           operationalShare: false,
           adminAccessLink: true,
-          manualGrants: [],
           customRole: null,
           workerProfile: null,
-          anyRoleAssigned: false,
         },
         {
           venueId: 'v2',
@@ -298,24 +250,22 @@ describe('summariseStaffAccess', () => {
           isHome: false,
           operationalShare: false,
           adminAccessLink: true,
-          manualGrants: [],
           customRole: null,
           workerProfile: null,
-          anyRoleAssigned: false,
         },
       ],
     })
+    expect(access.venues[0].adminAccess).toBe(false)
+    expect(access.venues[0].adminAreas).toEqual([])
     expect(access.venues[0].workerDenied).toBe(true)
     expect(access.venues[1].venueAccess).toBe('ADMIN ACCESS')
     expect(access.venues[1].workerDenied).toBe(true)
   })
 
-  it('floor staff show no admin areas and only worker grants', () => {
+  it('a dead worker profile assignment denies worker access', () => {
     const access = summariseStaffAccess({
-      role: 'STAFF',
       workProfile: 'OPERATIONAL',
-      staffRestricted: false,
-      viewerRole: 'MANAGER',
+      canEdit: false,
       venues: [
         {
           venueId: 'v1',
@@ -323,17 +273,13 @@ describe('summariseStaffAccess', () => {
           isHome: true,
           operationalShare: false,
           adminAccessLink: false,
-          manualGrants: [],
           customRole: null,
           workerProfile: null,
-          anyRoleAssigned: false,
+          workerProfileDead: true,
         },
       ],
     })
-    expect(access.venues[0].adminAccess).toBe(false)
-    expect(access.venues[0].adminAreas).toEqual([])
-    expect(access.venues[0].workerIsDefault).toBe(true)
-    expect(access.venues[0].workerAreas).not.toContain('TIPS')
+    expect(access.venues[0].workerDenied).toBe(true)
   })
 })
 
@@ -343,7 +289,6 @@ describe('buildStaffSummary', () => {
     firstName: 'JANE',
     lastName: 'SMITH',
     name: 'JANE SMITH',
-    role: 'STAFF',
     workProfile: 'OPERATIONAL' as const,
     isActive: true,
     venueId: 'v1',
@@ -359,8 +304,6 @@ describe('buildStaffSummary', () => {
     generatedAt: '2026-12-18T00:00:00.000Z',
     person,
     permissions: summaryBoxPermissions({
-      viewerRole: 'MANAGER',
-      viewerRestricted: true,
       viewerGrants: ['team.roster.view'],
       staffParkingEnabled: true,
     }),
@@ -400,9 +343,7 @@ describe('buildStaffSummary', () => {
     const summary = buildStaffSummary(
       draft({
         permissions: summaryBoxPermissions({
-          viewerRole: 'ADMIN',
-          viewerRestricted: false,
-          viewerGrants: [],
+          viewerGrants: ['team.staff.view', 'training.playbook.view', 'settings.integrations.manage'],
           staffParkingEnabled: true,
         }),
         parking: {

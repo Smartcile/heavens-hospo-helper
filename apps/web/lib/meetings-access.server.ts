@@ -1,7 +1,5 @@
-// One permission resolver for the meeting routes. ADMIN and an unrestricted
-// MANAGER keep full access; a restricted MANAGER (or one holding a custom
-// access role) gets only their effective grants; a floor STAFF member gets
-// nothing (admin routes are not for the floor).
+// One permission resolver for the meeting routes (#631): admin-side access is
+// purely the permission keys granted by the live Access Role at the venue.
 
 import { effectiveGrants, resolveAccess } from '@/lib/permissions'
 
@@ -13,14 +11,14 @@ export interface MeetingAccess {
 }
 
 interface SessionLike {
-  user: { id: string; role: string }
+  user: { id: string }
 }
 
 export async function meetingAccessFor(
   session: SessionLike | null,
   venueId: string | null,
 ): Promise<MeetingAccess> {
-  if (!session) {
+  if (!session || !venueId) {
     return {
       can: () => false,
       canView: false,
@@ -29,25 +27,8 @@ export async function meetingAccessFor(
     }
   }
 
-  if (session.user.role === 'ADMIN') {
-    return { can: () => true, canView: true, canManage: true, canCreateTask: true }
-  }
-
-  if (session.user.role !== 'MANAGER' || !venueId) {
-    return { can: () => false, canView: false, canManage: false, canCreateTask: false }
-  }
-
   const effective = await effectiveGrants(session.user.id, venueId)
-  if (!effective.restricted) {
-    return { can: () => true, canView: true, canManage: true, canCreateTask: true }
-  }
-
-  const access = {
-    role: session.user.role,
-    restricted: true,
-    grants: effective.grants,
-  }
-  const can = (key: string) => resolveAccess(access, key)
+  const can = (key: string) => resolveAccess(effective.grants, key)
   return {
     can,
     canView: can('team.meetings.view'),

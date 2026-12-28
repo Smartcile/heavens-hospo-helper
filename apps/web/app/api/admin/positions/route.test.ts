@@ -10,12 +10,15 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 
 import { GET } from './route'
 
 const ADMIN = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] } }
-const MANAGER = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] } }
+const MANAGER = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } }
 
 function request(url = 'http://localhost/api/admin/positions', cookie?: string) {
   const headers: Record<string, string> = {}
@@ -64,11 +67,11 @@ describe('GET /api/admin/positions', () => {
     expect(prisma.position.findMany).not.toHaveBeenCalled()
   })
 
-  it('honours a shared manager active-venue cookie', async () => {
+  it('lets a multi-venue manager read a requested accessible venue (#631)', async () => {
     getServerSession.mockResolvedValue(MANAGER)
     await GET(request('http://localhost/api/admin/positions?venueId=v1', 'admin-active-venue=v2'))
     expect(prisma.position.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ deletedAt: null, venueId: 'v2' }) }),
+      expect.objectContaining({ where: expect.objectContaining({ deletedAt: null, venueId: 'v1' }) }),
     )
   })
 })

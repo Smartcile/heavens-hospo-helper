@@ -169,14 +169,15 @@ accident. When enabled:
 - **Staff** can be assigned to multiple venues (**Team → STAFF → Edit → SHARED VENUES**; for
   operational staff both venues need the master gate on and the home venue must enable the
   **STAFF** scope). A staff member can instead be given the **ADMIN ACCESS ONLY — NOT ROSTERED**
-  work profile (ADMIN or MANAGER role): they use the admin panel and their per-venue permission
-  grants across their home and shared venues, are excluded from every operational surface (roster,
-  availability, clocks, payroll, live staff, training, tasks, tips, staff events and the worker app)
-  and can be linked to extra venues without enabling staff sharing — admin-access links are not
-  counted or revoked by Settings → SHARING. The staff list shows an `ADMIN ACCESS` badge, shared
-  venue chips and an ALL / OPERATIONAL / ADMIN ACCESS filter. Switching someone to admin access
-  keeps their existing operational records in history. The shared
-  person can then sign in with their PIN at either venue, use the worker app (tasks, clocks) there,
+  work profile and a per-venue **Access Role**: they use the admin panel with that role's permission
+  keys across their home and shared venues, are excluded from every operational surface (roster,
+  availability, clocks, payroll, live staff, training, tasks, tips, staff events) and can be linked
+  to extra venues without enabling staff sharing — admin-access links are not counted or revoked by
+  Settings → SHARING. Worker-app access is decided separately by their assigned **Worker Profile**.
+  The staff list shows an `ADMIN ACCESS` badge, shared venue chips and an ALL / OPERATIONAL / ADMIN
+  ACCESS filter. Switching someone to admin access keeps their existing operational records in
+  history. The shared person can sign in with their PIN where their Worker Profile allows it, use
+  the worker app (tasks, clocks) there,
   and a manager with access to both venues sees them in the venue's staff list (marked shared with
   their home venue). Roster, availability, payroll and shift planning stay venue-scoped — a shared
   staff member is **login / task / clock-in access only**, not a cross-venue roster record.
@@ -1102,9 +1103,8 @@ The customer-facing parking layer. Everything lives in **Settings → FTP**. The
 page opens with a read-only **ACCESS SUMMARY** (parking option · kind · who can
 use it · credential · public surfaces · configured — **SET / NOT SET** only, never
 a secret), then **KIOSK · 90 MINUTE · 4 HOUR PARKING TYPES · GUEST LINKS · STAFF
-PLATES · HEALTH**. FTP settings are **ADMIN + unrestricted managers only**; a
-restricted manager does not see the tab (no new permission key) and the parking
-routes return 403. A venue can share FTP from another venue via **Settings →
+PLATES · HEALTH**. FTP settings require **`settings.integrations.manage`**; without it the tab is
+not shown and the parking routes return 403. A venue can share FTP from another venue via **Settings →
 SHARING → FREE THE PARKING / FREE THE PARKING SOURCE** (#424); a receiving venue
 is read-only and shows the `SHARED FROM <venue> - MANAGE FREE THE PARKING IN
 <venue>` banner.
@@ -1127,8 +1127,8 @@ is read-only and shows the `SHARED FROM <venue> - MANAGE FREE THE PARKING IN
 - **Five credentials** — the kiosk code, a member's membership number, the
   per-type **kiosk event PIN**, the per-type **guest link PIN**, and the per-type
   **admin PIN**. Admins set and reveal every PIN/code except the admin PIN;
-  FTP editors (admin + unrestricted managers) set that one through **SAVE TYPE**,
-  and only an admin reveals it. Nothing is “shown once and lost”.
+  FTP editors (holders of `settings.integrations.manage`) set that one through
+  **SAVE TYPE**; revealing credentials also requires that key. Nothing is “shown once and lost”.
 - **Privacy** — the **90-minute** kiosk does **not** store guest plates; the
   plate disappears when the timer ends. The **4-hour** flow deliberately logs
   the plate, type, time and vendor confirmation so you have evidence for
@@ -1770,23 +1770,32 @@ the existing issue endpoint. No schema change.
 
 ## CUSTOM ACCESS ROLES
 
-**Team > Roster & Pay > STAFF > ACCESS ROLES** (ADMIN only) lets you define
-named user roles from the permission tree — for example a **CALENDAR + PARKING** role granting
-only the Calendar area and the Parking page (`performance.parking.view`). Each role belongs to one
-venue, shows its permission summary and holder count, and can be created, edited, renamed or
-archived; recreating a deleted name restores the record.
+**Team > Roster & Pay > STAFF > ACCESS ROLES** (requires `team.staff.access`)
+lets you define named access roles from the permission tree — for example a
+**CALENDAR + PARKING** role granting only the Calendar area and the Parking page
+(`performance.parking.view`). Each role belongs to one venue, shows its
+permission summary and holder count, and can be created, edited, renamed or
+archived; recreating a deleted name restores the record. Seed/migration creates
+an editable **OWNER** role carrying every key on each venue — no special-case
+bypass, and a removed key stays removed on later boots.
 
-Assign a role per venue in a staff member's **ACCESS** drawer (Team > STAFF > ACCESS):
-one custom role per staff member per venue, combined with any manual permission grants. A live role
-assignment makes the account effectively **RESTRICTED** (shown in the drawer) without changing the
-stored RESTRICTED flag; removing the role restores the previous behaviour. Role edits take effect on
-the holder's next request — no re-login. **SAVE AS NEW ROLE** in the drawer turns the current
-permission ticks into a reusable role and assigns it.
+Assign one role per staff member per venue directly in the **NEW STAFF / EDIT
+STAFF** form (home venue + each shared venue). Access Role is the sole
+admin-side authority: a live role grants admin-panel login and exactly the
+permission keys it lists; no live role means no admin access, and there is no
+role-level ADMIN bypass. Manual grants, the RESTRICTED flag and the separate
+ACCESS drawer are retired. Role edits take effect on the holder's next request
+— no re-login.
 
-Custom roles apply to web-login **ADMIN / MANAGER** accounts only; floor STAFF PIN accounts stay
-worker-app only. ADMIN always bypasses every guard. Position role defaults (Settings > VENUE
-SETUP > ROLES) are separate and unchanged. Free the Parking settings/kiosk/staff plates/plate
-log and venue sharing stay restricted-manager blocked regardless of role keys.
+An Access Role requires an email + password (admin-panel login); a Worker
+Profile requires a PIN (worker-app login). A worker-only account gets
+admin-panel login once an Access Role is assigned. Position roles, Department
+and Venue remain org data and are unchanged. System actions that used to be
+hardcoded ADMIN-only now map to explicit keys (`settings.system.manage`,
+`settings.backups.*`, `settings.files.*`, `settings.updates.view`,
+`settings.integrations.manage`, `settings.sharing.manage`,
+`settings.holidays.manage`, `team.staff.purge`, `bookings.bookings.override`,
+`team.staff.access`).
 
 ---
 
@@ -1799,27 +1808,27 @@ tile) and **Team > Roster & Pay > STAFF > SUMMARY** on the admin panel.
 - **Worker directory** — square tiles of the session venue's operational staff
   (home + live shared-in; ADMIN_ONLY excluded), grouped by derived Position (same
   grouping as roster/availability). Floor staff are redirected; access needs the
-  manager-only `worker.team.view` worker key (profiles only narrow).
+  `worker.team.view` worker-profile key.
 - **Summary boxes** — Training, Shifts (next 14 days + open-shift claims),
   Availability (today + next 7 days; PARTIAL counts as available),
   Activity (last 30 days: DONE tasks, guide completions, notice acks, approved
   clock hours), Staff breaches, Parking (staff plate + pending requests),
-  Licences (`team.licences.view`) and Permissions & access (read-only role, work
-  profile, custom access role, effective permission areas, worker-app profile and
-  effective worker areas, venue access). Boxes are permission-stripped
-  server-side using the viewer's effective grants at the venue; a denied box is
-  rendered **NO ACCESS** (its query is skipped and its data omitted). ADMIN and
-  unrestricted managers see every box; number plates are ADMIN + unrestricted
-  manager only and resolve through the shared Free the Parking source (a broken
-  share fails closed).
+  Licences (`team.licences.view`) and Permissions & access (per-venue Access
+  Role + effective admin permission areas, Worker Profile + effective worker
+  areas, work-profile roster visibility and venue access). Boxes are
+  permission-stripped server-side using the viewer's Access Role keys at the
+  venue; a denied box is rendered **NO ACCESS** (its query is skipped and its
+  data omitted). Number plates require `settings.integrations.manage` and
+  resolve through the shared Free the Parking source (a broken share fails
+  closed).
 - **Routes** — worker-session `GET /api/worker/staff-directory`,
   `GET /api/worker/staff-directory/[id]`, and admin `GET /api/admin/staff/[id]/summary`
   (all read-only, `no-store`). No schema change. Worker deep links
   `/w/training-status?staffId=` and `/w/breaches?staffId=` prefill the person;
   admin box taps deep link with `?staffId=` (prefills the person on the training
   status board, roster, availability, staff breaches, licences and reports).
-  The admin summary is read-only except ADMIN's **OPEN ACCESS CONTROLS** (the
-  existing editable access drawer).
+  The admin summary is read-only; edit Access Roles and Worker Profiles in the
+  Staff form.
 - **Known limitation:** `/w/training-status` still calls admin APIs, so a manager
   logged in by PIN only (no admin cookie) may get a failed load there; the
   summary itself is served by worker-session routes.
@@ -1828,35 +1837,49 @@ tile) and **Team > Roster & Pay > STAFF > SUMMARY** on the admin panel.
 
 ## WORKER ACCESS PROFILES
 
-**Team > Roster & Pay > STAFF > WORKER PROFILES** lets a venue create and manage named
-allow-lists for the **worker app**: each profile is a set of `worker.<area>.<function>` keys
-covering the worker screens/tiles (tasks, notices, guides, schedule, availability, shifts,
-time clock, floor plan, stocktake, deliveries, kitchen, food safety, events, gift cards,
-parking, breach notices, staff breaches, training status, staff directory, tips, help) and key actions (e.g. task/guide/event
-authoring, notice management, delivery recording, stocktake counting, clocking in, kitchen
-status, gift-card issue, tips approve/issue). Profiles are venue-owned, created from a preset
-or the grouped checklist, and editable/archived; deleting a profile still assigned to staff
-returns **409 IN USE** (unassign or move people first).
+**Team > Roster & Pay > STAFF > WORKER PROFILES** (requires
+`team.staff.access`) lets a venue create and manage named profiles for the
+**worker app**: each profile is a set of `worker.<area>.<function>` keys
+covering the worker screens/tiles (tasks, notices, guides, schedule,
+availability, shifts, time clock, floor plan, stocktake, deliveries, kitchen,
+food safety, events, gift cards, parking, breach notices, staff breaches,
+training status, staff directory, tips, help) and key actions (e.g. task/guide/
+event authoring, notice management, delivery recording, stocktake counting,
+clocking in, kitchen status, gift-card issue, tips approve/issue, staff-breach
+create/resolve, floor-plan manage). Profiles are venue-owned, created from a
+preset or the grouped checklist, and editable/archived; deleting a profile
+still assigned to staff returns **409 IN USE** (unassign or move people first).
 
-Assign one profile per staff member per venue in the staff **ACCESS** drawer →
-**WORKER APP ACCESS** (`DEFAULT — ALL ALLOWED` + a profile selector/effective-keys preview).
-No assignment keeps the legacy default (everything the worker can see today). Profiles only
-**narrow** the existing role/grant baseline; they can never grant capabilities floor staff
-lack today (tips, the training-status board, the staff directory and the staff-breach register stay manager-only).
-**ADMIN and unrestricted MANAGER accounts bypass worker profiles** (every worker function is
-always available); a restricted manager's worker access is the existing baseline **and** the
-assigned profile. Profile edits apply on the next request (no worker JWT change).
+A Worker Profile is the **sole** worker-app authority: picking a profile grants
+exactly the worker screens/actions in that profile (no baseline/intersection and
+no ADMIN/unrestricted-manager override). No live profile — or a dead/deleted
+profile — denies every worker key. Assign one profile per staff member per venue
+in the **NEW STAFF / EDIT STAFF** form. `Staff.workProfile` is only the
+roster-visibility choice (`OPERATIONAL` vs `ADMIN ACCESS ONLY — NOT ROSTERED`);
+it no longer gates worker login or worker access, so a not-rostered admin with a
+Worker Profile can still open worker view. The **HIDE PAY** option
+(`Staff.payHidden` + `team.payroll.viewhidden`) stays a separate toggle.
 
-Enforcement is server-side: every non-infrastructure `/api/worker/**` route calls the shared
-`requireWorkerKey` guard (with a coverage test), each worker page renders **ACCESS DENIED** when
-its profile excludes the area, and `/api/worker/access` feeds the dashboard so disallowed tiles
-are hidden and their fetches skipped. The worker routes for login/logout/switch, session,
-uploads, weather and `/api/worker/access` are the documented infrastructure allowlist.
+Enforcement is server-side: every non-infrastructure `/api/worker/**` route calls
+the shared `requireWorkerKey` guard (with a coverage test), each worker page
+renders **ACCESS DENIED** when its profile excludes the area, and
+`/api/worker/access` feeds the dashboard so disallowed tiles are hidden and
+their fetches skipped. The worker routes for login/logout/switch, session,
+uploads, weather and `/api/worker/access` are the documented infrastructure
+allowlist.
 
-**New-permission review prompt:** a release that adds a worker key leaves it unreviewed per
-venue; the worker-profiles panel shows a review strip (new keys, profiles missing them, and a
-reminder that the legacy default grants them) and the admin dashboard ATTENTION block shows a
-yellow line until **MARK REVIEWED** persists the current key set for that venue.
+**New-permission review prompt:** a release that adds a worker key leaves it
+unreviewed per venue; the worker-profiles panel shows a review strip (new keys,
+profiles missing them) and the admin dashboard ATTENTION block shows a yellow
+line until **MARK REVIEWED** persists the current key set for that venue.
+
+**Legacy data migration:** the boot script `db:migrate-access-unification` maps
+legacy ADMIN → OWNER at every live venue, unrestricted MANAGER → FULL MANAGER
+(all keys except the new system-only keys), restricted/custom role + manual
+grants → the matching/existing or a materialised role, floor STAFF → no access
+role, and operational staff → a Worker Profile carrying exactly today's
+effective worker keys (ADMIN_ONLY gets none by default). Existing live
+assignments and later edits are preserved; the migration is idempotent.
 
 ---
 

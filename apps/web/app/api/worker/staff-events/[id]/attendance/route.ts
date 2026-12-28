@@ -4,6 +4,7 @@ import { getWorkerSession } from '@/lib/worker-session'
 import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { attendanceFor } from '@/lib/staff-events'
 import { canViewNoticeResponses } from '@/lib/notice-visibility'
+import { staffAccessTier } from '@/lib/access-tier.server'
 
 interface Params {
   params: { id: string }
@@ -48,7 +49,7 @@ export async function GET(_req: Request, { params }: Params) {
   if (!event) return NextResponse.json({ error: 'EVENT NOT FOUND' }, { status: 404 })
 
   const canView = canViewNoticeResponses(
-    session.role,
+    await staffAccessTier(session.staffId, session.venueId),
     'STAFF_EVENT_RSVPS',
     event.venue.noticeResponseVisibility,
   )

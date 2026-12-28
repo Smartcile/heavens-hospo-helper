@@ -3,5 +3,5 @@ import { getWorkerSession } from '@/lib/worker-session'
 
 export default async function DashboardPage() {
   const session = await getWorkerSession()
-  return <WorkerDashboardClient role={session?.role ?? 'STAFF'} />
+  return <WorkerDashboardClient />
 }

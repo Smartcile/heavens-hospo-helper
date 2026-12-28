@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { createIvvyClient, ivvyVenueContext } from '@/lib/ivvy.server'
@@ -105,7 +105,7 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json({
     venue: { id: scoped.venueId },
-    canEdit: session.user.role === 'ADMIN',
+    canEdit: await staffHasPermission(session.user.id, scoped.venueId, 'settings.integrations.manage'),
     rooms,
     spaces,
     spaceError,
@@ -115,10 +115,6 @@ export async function GET(req: NextRequest) {
 export async function PUT(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') {
-    return NextResponse.json({ error: 'ONLY AN ADMIN CAN MAP IVVY ROOMS' }, { status: 403 })
-  }
-
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   const scoped = resolveScopedVenueId(
     session,
@@ -126,6 +122,9 @@ export async function PUT(req: NextRequest) {
     typeof body.venueId === 'string' ? body.venueId : undefined,
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'settings.integrations.manage'))) {
+    return NextResponse.json({ error: 'ONLY A SETTINGS MANAGER CAN MAP IVVY ROOMS' }, { status: 403 })
+  }
 
   const mapping = Array.isArray(body.mapping) ? body.mapping : []
   const usedSpaces = new Set<number>()

@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -25,7 +26,8 @@ const {
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
+vi.mock('@/lib/venue-scope', () => ({
+  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, resolveScopedVenueId }))
 vi.mock('@/lib/ftp-credentials.server', () => ({ hashAdminPin }))
 vi.mock('@/lib/secret-encryption.server', () => ({ encryptSecret }))
 vi.mock('@hospo-ops/db', () => ({
@@ -118,7 +120,7 @@ beforeEach(() => {
     ok: true,
     context: ownFtpContext(venueId),
   }))
-  getServerSession.mockResolvedValue({ user: { role: 'ADMIN' } })
+  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] } })
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   typeFindMany.mockResolvedValue([row({ _count: { members: 2, claims: 5 } })])
   typeFindFirst.mockResolvedValue(null)
@@ -127,7 +129,7 @@ beforeEach(() => {
   )
   hashAdminPin.mockResolvedValue('hashed-pin')
   healthFindFirst.mockResolvedValue(null)
-  prismaStaffFindUnique.mockResolvedValue({ restricted: false })
+  prismaStaffFindUnique.mockResolvedValue(mockFullStaffAccess())
 })
 
 describe('/api/admin/parking/ftp/types', () => {
@@ -296,7 +298,7 @@ describe('/api/admin/parking/ftp/types', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
-    prismaStaffFindUnique.mockResolvedValue({ restricted: true })
+    prismaStaffFindUnique.mockResolvedValue(mockNoStaffAccess())
 
     expect((await GET(req())).status).toBe(403)
     expect((await POST(req(VALID))).status).toBe(403)
@@ -308,7 +310,7 @@ describe('/api/admin/parking/ftp/types', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
-    prismaStaffFindUnique.mockResolvedValue({ restricted: false })
+    prismaStaffFindUnique.mockResolvedValue(mockFullStaffAccess())
 
     expect((await GET(req())).status).toBe(200)
   })

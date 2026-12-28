@@ -8,7 +8,6 @@ import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
 import { StaffGuidesModal } from '@/components/admin/StaffGuidesModal'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
-import { StaffAccessDrawer } from '@/components/admin/StaffAccessDrawer'
 import { StaffSummaryModal } from '@/components/admin/StaffSummaryModal'
 import { StaffLicencesModal } from '@/components/admin/StaffLicencesModal'
 import { AccessRolesPanel } from '@/components/admin/AccessRolesPanel'
@@ -28,12 +27,12 @@ interface StaffMember {
   firstName: string
   lastName: string
   email: string | null
-  role: string
   workProfile?: string | null
+  accessRoleByVenue?: { venueId: string; roleId: string; roleName?: string | null }[]
+  workerProfileByVenue?: { venueId: string; profileId: string; profileName?: string | null }[]
   venueId: string
   departmentId: string | null
   isActive: boolean
-  restricted: boolean
   profilePhotoUrl: string | null
   hourlyRate: number | null
   payHidden?: boolean
@@ -80,14 +79,18 @@ interface Position {
   sortOrder?: number | null
 }
 
+interface AccessRoleOption { id: string; venueId: string; name: string }
+interface WorkerProfileOption { id: string; venueId: string; name: string }
+
 interface FormState {
   firstName: string
   lastName: string
   pin: string
   email: string
   password: string
-  role: string
   workProfile: string
+  accessRoleByVenue: Record<string, string>
+  workerProfileByVenue: Record<string, string>
   venueId: string
   sharedVenueIds: string[]
   departmentId: string
@@ -115,8 +118,9 @@ const EMPTY_FORM: FormState = {
   pin: '',
   email: '',
   password: '',
-  role: 'STAFF',
   workProfile: 'OPERATIONAL',
+  accessRoleByVenue: {},
+  workerProfileByVenue: {},
   venueId: '',
   sharedVenueIds: [],
   departmentId: '',
@@ -148,12 +152,6 @@ const KIWISAVER_OPTIONS = [
   { value: '10', label: '10%' },
 ]
 
-const ROLE_OPTIONS = [
-  { value: 'STAFF', label: 'STAFF' },
-  { value: 'MANAGER', label: 'MANAGER' },
-  { value: 'ADMIN', label: 'ADMIN' },
-]
-
 const WORK_PROFILE_OPTIONS = [
   { value: 'OPERATIONAL', label: WORK_PROFILE_LABELS.OPERATIONAL },
   { value: 'ADMIN_ONLY', label: WORK_PROFILE_LABELS.ADMIN_ONLY },
@@ -166,10 +164,11 @@ const PROFILE_FILTERS: { value: ProfileFilter; label: string }[] = [
   { value: 'ADMIN_ONLY', label: 'ADMIN ACCESS' },
 ]
 
-// #632: ADMIN and ADMIN_ONLY people always group under NO POSITION — even if
-// a legacy row still carries position links (an ADMIN holds none, #449).
+// #632/#631: every operational person (including admins) groups by their
+// highest-ranked held position. #631: ADMIN access accounts can hold positions
+// too, so only the not-rostered ADMIN_ONLY work profile stays in NO POSITION.
 function staffPositionIds(s: StaffMember): string[] {
-  if (s.role === 'ADMIN' || normaliseWorkProfile(s.workProfile) === 'ADMIN_ONLY') return []
+  if (normaliseWorkProfile(s.workProfile) === 'ADMIN_ONLY') return []
   return (s.positions ?? []).map((p) => p.positionId)
 }
 
@@ -196,12 +195,13 @@ export function StaffClient({
   const [departments, setDepartments] = useState<Department[]>([])
   const [sections, setSections] = useState<Section[]>([])
   const [positions, setPositions] = useState<Position[]>([])
+  const [accessRoles, setAccessRoles] = useState<AccessRoleOption[]>([])
+  const [workerProfiles, setWorkerProfiles] = useState<WorkerProfileOption[]>([])
   const [loading, setLoading] = useState(true)
   const [modalOpen, setModalOpen] = useState(false)
   const [guidesFor, setGuidesFor] = useState<StaffMember | null>(null)
   const [licencesFor, setLicencesFor] = useState<StaffMember | null>(null)
   const [summaryFor, setSummaryFor] = useState<StaffMember | null>(null)
-  const [accessFor, setAccessFor] = useState<StaffMember | null>(null)
   const [rolesOpen, setRolesOpen] = useState(false)
   const [workerProfilesOpen, setWorkerProfilesOpen] = useState(false)
   const [editing, setEditing] = useState<StaffMember | null>(null)
@@ -243,7 +243,7 @@ export function StaffClient({
   const groupDragRef = useRef<{ key: string; x: number; y: number; moved: boolean } | null>(null)
   const overGroupRef = useRef<string | null>(null)
 
-  const isAdmin = role === 'ADMIN'
+  const isAdmin = role === 'ADMIN' || canManageWorkerProfiles === true
   const visibleStaff = staff.filter((s) =>
     profileFilter === 'ALL' ? true : normaliseWorkProfile(s.workProfile) === profileFilter,
   )
@@ -261,19 +261,25 @@ export function StaffClient({
   async function load() {
     const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
     const venueParam = isAdmin && activeVenueId ? `?venueId=${encodeURIComponent(activeVenueId)}` : ''
-    const [sR, vR, dR, secR, pR] = await Promise.all([
+    const [sR, vR, dR, secR, pR, rR, wpR] = await Promise.all([
       fetch(`/api/admin/staff${venueParam}`),
       fetch('/api/admin/venues'),
       fetch('/api/admin/departments'),
       fetch('/api/admin/sections'),
       fetch(`/api/admin/positions${venueParam}`),
+      fetch('/api/admin/access-roles').catch(() => null),
+      fetch('/api/admin/worker-profiles').catch(() => null),
     ])
     const [staffData, venueData, deptData, sectionData, positionData] = await Promise.all([sR.json(), vR.json(), dR.json(), secR.json(), pR.json()])
+    const roleData = rR && rR.ok ? await rR.json().catch(() => []) : []
+    const profileData = wpR && wpR.ok ? await wpR.json().catch(() => []) : []
     setStaff(staffData)
     setVenues(venueData)
     setDepartments(deptData)
     setSections(sectionData)
     setPositions(Array.isArray(positionData) ? positionData : [])
+    setAccessRoles(Array.isArray(roleData) ? roleData : [])
+    setWorkerProfiles(Array.isArray(profileData) ? profileData : [])
     setLoading(false)
   }
 
@@ -548,16 +554,19 @@ export function StaffClient({
 
   function openEdit(s: StaffMember) {
     setEditing(s)
-    // #449: an ADMIN holds no positions or sections — always start blank.
-    const isAdminTarget = s.role === 'ADMIN'
     setForm({
       firstName: s.firstName,
       lastName: s.lastName,
       pin: '',
       email: s.email ?? '',
       password: '',
-      role: s.role,
       workProfile: normaliseWorkProfile(s.workProfile),
+      accessRoleByVenue: Object.fromEntries(
+        (s.accessRoleByVenue ?? []).map((x) => [x.venueId, x.roleId]),
+      ),
+      workerProfileByVenue: Object.fromEntries(
+        (s.workerProfileByVenue ?? []).map((x) => [x.venueId, x.profileId]),
+      ),
       venueId: s.venueId,
       sharedVenueIds: (s.staffVenues ?? []).map((v) => v.venueId).filter((id) => id !== s.venueId),
       departmentId: s.departmentId ?? '',
@@ -573,10 +582,10 @@ export function StaffClient({
       taxCode: s.taxCode ?? '',
       kiwiSaverRate: s.kiwiSaverRate != null ? String(s.kiwiSaverRate) : '',
       studentLoan: s.studentLoan ?? false,
-      sectionIds: isAdminTarget ? [] : (s.sections ?? []).map((x) => x.sectionId),
-      positionIds: isAdminTarget ? [] : (s.positions ?? []).map((x) => x.positionId),
+      sectionIds: (s.sections ?? []).map((x) => x.sectionId),
+      positionIds: (s.positions ?? []).map((x) => x.positionId),
       // Only an explicit per-role override is shown; the role default stays a placeholder.
-      positionRates: isAdminTarget ? {} : Object.fromEntries(
+      positionRates: Object.fromEntries(
         (s.positions ?? [])
           .filter((x) => x.hourlyRate != null)
           .map((x) => [x.positionId, String(x.hourlyRate)]),
@@ -608,25 +617,22 @@ export function StaffClient({
   }
 
   async function handleSave() {
-    const isWebUser = form.role === 'ADMIN' || form.role === 'MANAGER'
+    const formVenues = [form.venueId, ...form.sharedVenueIds.filter((id) => id !== form.venueId)]
+    const hasAccessRole = formVenues.some((venueId) => Boolean(form.accessRoleByVenue[venueId]))
+    const hasWorkerProfile = formVenues.some((venueId) => Boolean(form.workerProfileByVenue[venueId]))
     const isAdminAccess = form.workProfile === 'ADMIN_ONLY'
-    const isSoftwareAdmin = form.role === 'ADMIN'
 
-    if (isAdminAccess && !isWebUser) {
-      setError('ADMIN ACCESS ONLY REQUIRES AN ADMIN OR MANAGER ROLE')
-      return
-    }
     if (!form.firstName.trim() || !form.lastName.trim() || !form.venueId) {
       setError('FIRST NAME, LAST NAME AND VENUE ARE REQUIRED')
       return
     }
-    if (isWebUser) {
+    if (hasAccessRole) {
       if (!form.email.trim()) {
-        setError('EMAIL IS REQUIRED FOR ADMIN / MANAGER')
+        setError('EMAIL IS REQUIRED FOR AN ACCESS ROLE')
         return
       }
       if (!editing && form.password.length < 8) {
-        setError('PASSWORD (MIN 8 CHARS) IS REQUIRED FOR ADMIN / MANAGER')
+        setError('PASSWORD (MIN 8 CHARS) IS REQUIRED FOR AN ACCESS ROLE')
         return
       }
       if (form.password && form.password.length < 8) {
@@ -635,6 +641,10 @@ export function StaffClient({
       }
     } else if (!editing && !form.pin) {
       setError('PIN IS REQUIRED FOR FLOOR STAFF')
+      return
+    }
+    if (hasWorkerProfile && !hasAccessRole && !editing && !form.pin) {
+      setError('PIN IS REQUIRED FOR A WORKER PROFILE')
       return
     }
     if (form.pin && !/^\d{2,4}$/.test(form.pin)) {
@@ -671,25 +681,29 @@ export function StaffClient({
     // the server also preserves stored rates. The toggle is admin/grant-gated.
     if (!hidePay) body.hourlyRate = form.hourlyRate ? Number(form.hourlyRate) : null
     if (canToggleHiddenPay) body.payHidden = form.payHidden
-    // #449: an ADMIN holds no positions or sections — omit stale relation values.
-    if (!isSoftwareAdmin) {
-      body.sectionIds = form.sectionIds
-      if (hidePay) {
-        body.positionIds = form.positionIds
-      } else {
-        body.positions = form.positionIds.map((positionId) => ({
-          positionId,
-          hourlyRate: form.positionRates[positionId]?.trim() ? Number(form.positionRates[positionId]) : null,
-        }))
-      }
+    // #631: positions and sections apply to all staff, including admins.
+    body.sectionIds = form.sectionIds
+    if (hidePay) {
+      body.positionIds = form.positionIds
+    } else {
+      body.positions = form.positionIds.map((positionId) => ({
+        positionId,
+        hourlyRate: form.positionRates[positionId]?.trim() ? Number(form.positionRates[positionId]) : null,
+      }))
     }
     if (form.pin) body.pin = form.pin
     if (form.password) body.password = form.password
-    if (!editing) body.role = form.role
     if (isAdmin) {
-      body.role = form.role
       body.workProfile = form.workProfile
       body.venueIds = form.sharedVenueIds
+      body.accessRoleByVenue = formVenues.map((venueId) => ({
+        venueId,
+        roleId: form.accessRoleByVenue[venueId] || null,
+      }))
+      body.workerProfileByVenue = formVenues.map((venueId) => ({
+        venueId,
+        profileId: form.workerProfileByVenue[venueId] || null,
+      }))
     }
 
     const r = await fetch(url, {
@@ -733,8 +747,8 @@ export function StaffClient({
       .map((d) => ({ value: d.id, label: d.name })),
   ]
   const formSections = sections.filter((s) => s.venueId === form.venueId)
-  const isWebUser = form.role === 'ADMIN' || form.role === 'MANAGER'
-  const isSoftwareAdmin = form.role === 'ADMIN'
+  const formVenueIds = [form.venueId, ...form.sharedVenueIds.filter((id) => id !== form.venueId)].filter(Boolean)
+  const hasAccessRole = formVenueIds.some((venueId) => Boolean(form.accessRoleByVenue[venueId]))
   const isAdminAccess = form.workProfile === 'ADMIN_ONLY'
   const canToggleHiddenPay = canViewHiddenPay ?? editing?.canViewHiddenPay ?? isAdmin
   const hidePay = form.payHidden && !canToggleHiddenPay
@@ -745,12 +759,6 @@ export function StaffClient({
   const formPositions = positions.filter(
     (p) => p.venueId === form.venueId && positionInDept(p, form.departmentId || null),
   )
-
-  function setRole(nextRole: string) {
-    setForm((f) => (nextRole === 'ADMIN'
-      ? { ...f, role: nextRole, sectionIds: [], positionIds: [], positionRates: {} }
-      : { ...f, role: nextRole }))
-  }
 
   function toggleSection(id: string) {
     setForm((f) => ({
@@ -824,7 +832,14 @@ export function StaffClient({
           </div>
         </td>
         <td className="px-4 py-2.5">
-          <Badge variant={s.role === 'ADMIN' ? 'warning' : 'default'}>{s.role}</Badge>
+          <div className="flex flex-col gap-0.5">
+            <span className="font-mono text-xs uppercase text-white">
+              {(s.accessRoleByVenue ?? []).map((a) => a.roleName).filter(Boolean).join(', ') || 'NO ACCESS ROLE'}
+            </span>
+            <span className="font-mono text-2xs uppercase text-grey-light">
+              {(s.workerProfileByVenue ?? []).map((a) => a.profileName).filter(Boolean).join(', ') || 'NO WORKER PROFILE'}
+            </span>
+          </div>
         </td>
         <td className="px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-1">
@@ -872,11 +887,6 @@ export function StaffClient({
             <button onClick={() => setSummaryFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
               SUMMARY
             </button>
-            {isAdmin && (
-              <button onClick={() => setAccessFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
-                {s.restricted ? 'ACCESS ●' : 'ACCESS'}
-              </button>
-            )}
             <button onClick={() => setGuidesFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
               GUIDES
             </button>
@@ -885,7 +895,7 @@ export function StaffClient({
                 LICENCES
               </button>
             )}
-            {(isAdmin || (!s.shared && s.role === 'STAFF')) && (
+            {(isAdmin || !s.shared) && (
               <button onClick={() => toggleActive(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
                 {s.isActive ? 'DEACTIVATE' : 'ACTIVATE'}
               </button>
@@ -982,7 +992,7 @@ export function StaffClient({
           <table className="w-full border border-grey-mid">
             <thead>
               <tr className="border-b border-grey-mid">
-                {['NAME', 'SOFTWARE ROLE', 'POSITIONS', 'VENUE', 'DEPARTMENT', 'STATUS', 'ACTIONS'].map((h) => (
+                {['NAME', 'ACCESS ROLE / WORKER PROFILE', 'POSITIONS', 'VENUE', 'DEPARTMENT', 'STATUS', 'ACTIONS'].map((h) => (
                   <th key={h} className="px-4 py-2 font-mono text-xs uppercase text-grey-light text-left">
                     {h}
                   </th>
@@ -1089,7 +1099,6 @@ export function StaffClient({
                           SHARED · {s.venue.name}
                         </span>
                       )}
-                      <Badge variant={s.role === 'ADMIN' ? 'warning' : 'default'}>{s.role}</Badge>
                       <span className="font-mono text-xs text-grey-light">{venueName}</span>
                       {s.deletedAt && (
                         <span className="font-mono text-xs text-grey-light">
@@ -1148,14 +1157,6 @@ export function StaffClient({
             />
           </div>
 
-          {isAdmin && (
-            <Select
-              label="Software Role"
-              value={form.role}
-              onChange={(e) => setRole(e.target.value)}
-              options={ROLE_OPTIONS}
-            />
-          )}
           {isAdmin ? (
             <div className="space-y-2">
               <Select
@@ -1224,7 +1225,43 @@ export function StaffClient({
             />
           )}
 
-          {!isAdminAccess && !isSoftwareAdmin && formPositions.length > 0 && (
+          {formVenueIds.map((venueId) => {
+            const venueName = venues.find((v) => v.id === venueId)?.name ?? venueId
+            const roleOptions = [
+              { value: '', label: 'NO ACCESS ROLE' },
+              ...accessRoles.filter((r) => r.venueId === venueId).map((r) => ({ value: r.id, label: r.name })),
+            ]
+            const profileOptions = [
+              { value: '', label: 'NO WORKER PROFILE' },
+              ...workerProfiles.filter((p) => p.venueId === venueId).map((p) => ({ value: p.id, label: p.name })),
+            ]
+            return (
+              <div key={`access-${venueId}`} className="grid grid-cols-2 gap-3">
+                <Select
+                  label={`Access Role — ${venueName}`}
+                  value={form.accessRoleByVenue[venueId] ?? ''}
+                  onChange={(e) => setForm((f) => ({
+                    ...f,
+                    accessRoleByVenue: { ...f.accessRoleByVenue, [venueId]: e.target.value },
+                  }))}
+                  options={roleOptions}
+                  disabled={!isAdmin}
+                />
+                <Select
+                  label={`Worker Profile — ${venueName}`}
+                  value={form.workerProfileByVenue[venueId] ?? ''}
+                  onChange={(e) => setForm((f) => ({
+                    ...f,
+                    workerProfileByVenue: { ...f.workerProfileByVenue, [venueId]: e.target.value },
+                  }))}
+                  options={profileOptions}
+                  disabled={!isAdmin}
+                />
+              </div>
+            )
+          })}
+
+          {formPositions.length > 0 && (
             <div className="flex flex-col gap-1">
               <label className="font-mono text-xs uppercase text-grey-light tracking-wider">
                 Positions{form.departmentId ? ' in this department' : ''} (optional)
@@ -1368,7 +1405,7 @@ export function StaffClient({
           </div>
           )}
 
-          {!isAdminAccess && !isSoftwareAdmin && formSections.length > 0 && (
+          {formSections.length > 0 && (
             <div className="flex flex-col gap-1">
               <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Sections worked (optional)</label>
               <div className="flex flex-wrap gap-1">
@@ -1390,35 +1427,33 @@ export function StaffClient({
             </div>
           )}
 
-          {/* Web login (admins/managers) */}
-          {isWebUser && (
-            <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
-              <p className="font-mono text-xs uppercase tracking-wider text-grey-light">WEB LOGIN</p>
-              <Input
-                label="Email"
-                type="email"
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                placeholder="name@venue.com"
-                autoComplete="off"
-              />
-              <Input
-                label={editing ? 'New Password (leave blank to keep)' : 'Password (min 8 chars)'}
-                type="password"
-                value={form.password}
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
-                placeholder="••••••••"
-                autoComplete="new-password"
-              />
-            </div>
-          )}
+          {/* Web login (an Access Role grants admin-panel login) */}
+          <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
+            <p className="font-mono text-xs uppercase tracking-wider text-grey-light">WEB LOGIN</p>
+            <Input
+              label="Email"
+              type="email"
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              placeholder="name@venue.com"
+              autoComplete="off"
+              disabled={!isAdmin}
+            />
+            <Input
+              label={editing ? 'New Password (leave blank to keep)' : 'Password (min 8 chars)'}
+              type="password"
+              value={form.password}
+              onChange={(e) => setForm({ ...form, password: e.target.value })}
+              placeholder="••••••••"
+              autoComplete="new-password"
+            />
+          </div>
 
-          {/* Worker PIN (floor login via QR + numpad) */}
-          {!isAdminAccess && (
+          {/* Worker PIN (QR login / ADMIN_ONLY worker view with a profile) */}
           <div className="space-y-2">
             <Input
               label={
-                isWebUser
+                hasAccessRole
                   ? editing
                     ? 'Floor PIN — optional (leave blank to keep)'
                     : 'Floor PIN — optional (2-4 digits)'
@@ -1478,7 +1513,6 @@ export function StaffClient({
               </p>
             )}
           </div>
-          )}
 
           {/* One profile, linked across systems */}
           <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
@@ -1539,6 +1573,7 @@ export function StaffClient({
         <StaffEditModal
           staffId={existingEditId}
           role={role}
+          canManageAccess={isAdmin}
           onClose={() => setExistingEditId(null)}
           onSaved={() => {
             setExistingEditId(null)
@@ -1573,34 +1608,6 @@ export function StaffClient({
           staffName={`${summaryFor.firstName} ${summaryFor.lastName}`}
           venueId={getActiveVenueId(role, sessionVenueId, defaultVenueId) || summaryFor.venueId}
           onClose={() => setSummaryFor(null)}
-          onOpenAccessControls={
-            isAdmin
-              ? () => {
-                  const target = summaryFor
-                  setSummaryFor(null)
-                  setAccessFor(target)
-                }
-              : undefined
-          }
-        />
-      )}
-
-      {accessFor && (
-        <StaffAccessDrawer
-          staffId={accessFor.id}
-          staffName={`${accessFor.firstName} ${accessFor.lastName}`}
-          staffRole={accessFor.role}
-          venues={venues}
-          activeVenueId={getActiveVenueId(role, sessionVenueId, defaultVenueId)}
-          onClose={() => setAccessFor(null)}
-          onOpenWorkerProfiles={
-            canManageWorkerProfiles
-              ? () => {
-                  setAccessFor(null)
-                  setWorkerProfilesOpen(true)
-                }
-              : undefined
-          }
         />
       )}
 
@@ -1637,7 +1644,7 @@ export function StaffClient({
             <div className="space-y-4">
               <div className="border border-danger/60 p-3 space-y-1">
                 <p className="font-mono text-xs uppercase text-white">{name}</p>
-                <p className="font-mono text-2xs uppercase text-grey-light">{purgeTarget.role} · {venueName}</p>
+                <p className="font-mono text-2xs uppercase text-grey-light"></p>
                 <p className="font-mono text-2xs uppercase text-grey-light">{purgeTarget.email ?? 'NO EMAIL'}</p>
               </div>
               <p className="font-mono text-xs uppercase text-danger leading-relaxed">

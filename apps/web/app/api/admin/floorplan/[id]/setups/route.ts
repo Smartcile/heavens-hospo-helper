@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { ensureDefaultSetup } from '@/lib/furniture-server'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
 import { normaliseRoomSetupInput } from '@/lib/room-setup'
 
 interface Params { params: { id: string } }
@@ -55,7 +55,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     select: { id: true, venueId: true },
   })
   if (!plan) return NextResponse.json({ error: 'Floor plan not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && plan.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && plan.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

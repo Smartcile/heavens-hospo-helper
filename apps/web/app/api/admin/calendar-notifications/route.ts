@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
   if (!built.ok) return NextResponse.json({ error: built.error }, { status: 400 })
   const fields = built.value
 
-  if (fields.visibility === 'ADMIN' && session.user.role !== 'ADMIN') {
+  if (fields.visibility === 'ADMIN' && session.user.systemAccess !== true) {
     return NextResponse.json(
       { error: 'ONLY AN ADMIN CAN POST AN ADMIN-ONLY NOTIFICATION' },
       { status: 403 },

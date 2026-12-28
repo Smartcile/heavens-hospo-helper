@@ -164,6 +164,7 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'status', label: 'CHANGE STATUS' },
           { key: 'delete', label: 'DELETE' },
           { key: 'restore', label: 'RECOVER DELETED' },
+          { key: 'override', label: 'OVERRIDE ROOM OCCUPANCY' },
         ],
       },
     ],
@@ -241,6 +242,7 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'create', label: 'CREATE' },
           { key: 'edit', label: 'EDIT' },
           { key: 'delete', label: 'DELETE' },
+          { key: 'purge', label: 'PERMANENTLY DELETE STAFF' },
           { key: 'access', label: 'ACCESS CONTROLS' },
         ],
       },
@@ -543,6 +545,68 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'view', label: 'VIEW' },
           { key: 'post', label: 'POST' },
           { key: 'delete', label: 'DELETE' },
+        ],
+      },
+    ],
+  },
+  {
+    // Install-wide / system surfaces that used to be hardcoded ADMIN-only
+    // checks. OWNER is seeded with every key; any custom role can be granted
+    // these explicitly.
+    key: 'settings',
+    label: 'SETTINGS',
+    subAreas: [
+      {
+        key: 'system',
+        label: 'SYSTEM',
+        functions: [
+          { key: 'view', label: 'VIEW SYSTEM SETTINGS' },
+          { key: 'manage', label: 'MANAGE VENUES, DEMO & SEED' },
+        ],
+      },
+      {
+        key: 'backups',
+        label: 'BACKUPS',
+        functions: [
+          { key: 'view', label: 'VIEW & DOWNLOAD BACKUPS' },
+          { key: 'manage', label: 'RUN, RESTORE & SCHEDULE BACKUPS' },
+        ],
+      },
+      {
+        key: 'files',
+        label: 'FILES & MEDIA',
+        functions: [
+          { key: 'view', label: 'BROWSE FILES & MEDIA' },
+          { key: 'manage', label: 'DELETE FILES & EDIT ANNOTATIONS' },
+        ],
+      },
+      {
+        key: 'updates',
+        label: 'RELEASE UPDATES',
+        functions: [{ key: 'view', label: 'VIEW RELEASE UPDATES' }],
+      },
+      {
+        key: 'integrations',
+        label: 'INTEGRATIONS',
+        functions: [
+          { key: 'view', label: 'VIEW INTEGRATIONS & PARKING' },
+          { key: 'manage', label: 'MANAGE FTP, IVVY, PARKING & INTEGRATIONS' },
+        ],
+      },
+      {
+        key: 'sharing',
+        label: 'VENUE SHARING',
+        functions: [
+          { key: 'view', label: 'VIEW VENUE SHARING' },
+          { key: 'manage', label: 'MANAGE VENUE SHARING' },
+        ],
+      },
+      {
+        key: 'holidays',
+        label: 'PUBLIC HOLIDAYS',
+        functions: [
+          { key: 'view', label: 'VIEW PUBLIC HOLIDAYS' },
+          { key: 'manage', label: 'MANAGE NATIONAL & VENUE HOLIDAYS' },
         ],
       },
     ],

@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { validateAccessRoleInput } from '@/lib/access-roles'
+import { guardAccess } from '@/lib/permissions'
 
 // Single custom access role (#451) — ADMIN-only. Deletes are soft: the role
 // and its live staff assignments are archived, never hard-deleted.
@@ -48,7 +49,10 @@ function shapeRole(role: RoleRow) {
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  {
+    const denied = await guardAccess(session, req, 'team.staff.access')
+    if (denied) return denied
+  }
 
   const role = await prisma.accessRole.findUnique({
     where: { id: params.id },
@@ -117,10 +121,13 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   }
 }
 
-export async function DELETE(_req: NextRequest, { params }: { params: { id: string } }) {
+export async function DELETE(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  {
+    const denied = await guardAccess(session, req, 'team.staff.access')
+    if (denied) return denied
+  }
 
   const role = await prisma.accessRole.findUnique({
     where: { id: params.id },

@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { PUSH_FAILURE_MESSAGES, pushEventToBookings } from '@/lib/event-booking'
 import { roomBlockedBody } from '@/lib/room-occupancy.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 type Params = { params: { id: string } }
 
@@ -19,7 +20,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     where: {
       id: params.id,
       deletedAt: null,
-      ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+      ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
     },
     select: { venueId: true },
   })

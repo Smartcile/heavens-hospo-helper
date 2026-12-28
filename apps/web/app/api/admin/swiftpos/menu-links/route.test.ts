@@ -1,3 +1,4 @@
+import { mockStaffWithAccess, mockStaffWithPermissionRows } from '@/test-helpers/access'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { NextRequest } from 'next/server'
 import { GET, PUT } from '@/app/api/admin/swiftpos/menu-links/route'
@@ -82,12 +83,7 @@ beforeEach(() => {
     message: 'SWIFTDOSNET — API 1 — AUTH NONE',
     canProceed: true,
   })
-  mocks.prisma.staff.findUnique.mockResolvedValue({
-    role: 'MANAGER',
-    restricted: true,
-    permissions: allPermissionKeys().map((permissionKey) => ({ permissionKey })),
-    accessRoles: [],
-  })
+  mocks.prisma.staff.findUnique.mockResolvedValue(mockStaffWithPermissionRows(allPermissionKeys().map((permissionKey) => ({ permissionKey }))))
   mocks.prisma.menuItem.findMany.mockResolvedValue([])
   mocks.prisma.recipe.findMany.mockResolvedValue([])
   mocks.prisma.inventoryItem.findMany.mockResolvedValue([])
@@ -109,7 +105,7 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
     ])
 
     const res = await GET(
-      request('/api/admin/swiftpos/menu-links?venueId=A', {
+      request('/api/admin/swiftpos/menu-links', {
         cookies: { 'admin-active-venue': 'B' },
       }),
     )
@@ -330,22 +326,14 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
       'ops.recipes.create',
     ])
     mocks.prisma.staff.findUnique.mockImplementation(
-      async ({ select }: { select: { permissions?: { where?: { venueId?: string } } } }) => {
-        const venueId = select.permissions?.where?.venueId
-        return {
-          role: 'MANAGER',
-          restricted: true,
-          permissions:
-            venueId === 'B'
-              ? [...granted].map((permissionKey) => ({ permissionKey }))
-              : [],
-          accessRoles: [],
-        }
+      async ({ select }: { select: { accessRoles?: { where?: { venueId?: string } } } }) => {
+        const venueId = select.accessRoles?.where?.venueId
+        return mockStaffWithAccess(venueId === 'B' ? [...granted] : [])
       },
     )
 
     const res = await GET(
-      request('/api/admin/swiftpos/menu-links?venueId=A', {
+      request('/api/admin/swiftpos/menu-links', {
         cookies: { 'admin-active-venue': 'B' },
       }),
     )
@@ -364,17 +352,9 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
     const granted = new Set(['ops.menus.view'])
     mocks.prisma.staff.findUnique.mockImplementation(
-      async ({ select }: { select: { permissions?: { where?: { venueId?: string } } } }) => {
-        const venueId = select.permissions?.where?.venueId
-        return {
-          role: 'MANAGER',
-          restricted: true,
-          permissions:
-            venueId === 'A'
-              ? [...granted].map((permissionKey) => ({ permissionKey }))
-              : [],
-          accessRoles: [],
-        }
+      async ({ select }: { select: { accessRoles?: { where?: { venueId?: string } } } }) => {
+        const venueId = select.accessRoles?.where?.venueId
+        return mockStaffWithAccess(venueId === 'A' ? [...granted] : [])
       },
     )
 
@@ -391,7 +371,7 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
 })
 
 describe('PUT /api/admin/swiftpos/menu-links venue scoping', () => {
-  it('writes a product in the manager active venue even when the body names home', async () => {
+  it('writes a product in the active venue when no body venue is named', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
     mocks.prisma.menuItem.findFirst.mockResolvedValue({ id: 'mb', name: 'B ITEM', venueId: 'B' })
     mocks.prisma.menuItem.update.mockResolvedValue({ id: 'mb', name: 'B ITEM', swiftPosId: 'NEW' })
@@ -400,7 +380,7 @@ describe('PUT /api/admin/swiftpos/menu-links venue scoping', () => {
       request('/api/admin/swiftpos/menu-links', {
         method: 'PUT',
         cookies: { 'admin-active-venue': 'B' },
-        body: { venueId: 'A', menuItemId: 'mb', swiftPosId: 'NEW' },
+        body: { menuItemId: 'mb', swiftPosId: 'NEW' },
       }),
     )
 

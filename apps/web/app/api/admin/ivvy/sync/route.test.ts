@@ -1,3 +1,4 @@
+import { mockFullStaffAccess, mockNoStaffAccess } from '@/test-helpers/access'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
@@ -24,7 +25,7 @@ const ADMIN = {
   user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
 }
 const MANAGER = {
-  user: { id: 'u2', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+  user: { id: 'u2', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
 }
 
 function post(body: Record<string, unknown> = {}) {
@@ -38,7 +39,7 @@ function post(body: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(ADMIN)
-  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
+  prisma.staff.findUnique.mockResolvedValue(mockFullStaffAccess())
   prisma.staffPermission.findUnique.mockResolvedValue(null)
   syncIvvyVenue.mockResolvedValue({
     ok: true,
@@ -74,7 +75,7 @@ describe('POST /api/admin/ivvy/sync', () => {
   })
 
   it('refuses an inaccessible admin venue', async () => {
-    getServerSession.mockResolvedValue({ ...ADMIN, user: { ...ADMIN.user, availableVenueIds: ['v1'] } })
+    getServerSession.mockResolvedValue({ ...ADMIN, user: { ...ADMIN.user, availableVenueIds: ['v1', 'v2'] } })
     const res = await POST(post({ venueId: 'v9' }))
     expect(res.status).toBe(403)
     expect(syncIvvyVenue).not.toHaveBeenCalled()
@@ -82,7 +83,7 @@ describe('POST /api/admin/ivvy/sync', () => {
 
   it('denies a restricted manager without the events edit grant', async () => {
     getServerSession.mockResolvedValue(MANAGER)
-    prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+    prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
     const res = await POST(post())
     expect(res.status).toBe(403)
     expect(syncIvvyVenue).not.toHaveBeenCalled()

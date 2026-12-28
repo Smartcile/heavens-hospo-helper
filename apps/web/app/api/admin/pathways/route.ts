@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -16,7 +17,7 @@ export async function GET(req: NextRequest) {
     where: {
       deletedAt: null,
       ...(venueId ? { venueId } : {}),
-      ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
+      ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
     },
     include: {
       department: { select: { id: true, name: true } },
@@ -50,7 +51,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Name is required' }, { status: 400 })
   }
 
-  const scopedVenueId = session.user.role === 'MANAGER' ? session.user.venueId : venueId
+  const scopedVenueId = isVenueLocked(session) ? session.user.venueId : venueId
   if (!scopedVenueId) {
     return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
   }

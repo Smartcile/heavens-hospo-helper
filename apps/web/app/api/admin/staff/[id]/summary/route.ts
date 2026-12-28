@@ -24,7 +24,6 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const summary = await staffSummaryForVenue(scoped.venueId, params.id, {
-    role: session.user.role,
     staffId: session.user.id,
   })
   if (!summary) {

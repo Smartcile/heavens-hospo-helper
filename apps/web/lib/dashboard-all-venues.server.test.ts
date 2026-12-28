@@ -54,13 +54,16 @@ describe('isAllVenuesScope', () => {
     expect(isAllVenuesScope(session('ADMIN'), request('/api/x?venueId=', 'all'))).toBe(true)
   })
 
-  it('is false for a venue cookie, missing cookie, explicit venue or non-admin', () => {
+  it('is false for a venue cookie, missing cookie, explicit venue or single-venue session', () => {
     expect(isAllVenuesScope(session('ADMIN'), request('/api/x', 'B'))).toBe(false)
     expect(isAllVenuesScope(session('ADMIN'), request('/api/x'))).toBe(false)
     expect(isAllVenuesScope(session('ADMIN'), request('/api/x?venueId=B', 'all'))).toBe(false)
-    expect(isAllVenuesScope(session('MANAGER'), request('/api/x', 'all'))).toBe(false)
-    expect(isAllVenuesScope(session('STAFF'), request('/api/x', 'all'))).toBe(false)
+    expect(isAllVenuesScope(session('MANAGER', ['A']), request('/api/x', 'all'))).toBe(false)
+    expect(isAllVenuesScope(session('STAFF', ['A']), request('/api/x', 'all'))).toBe(false)
     expect(isAllVenuesScope(null, request('/api/x', 'all'))).toBe(false)
+    // #631: any multi-venue session may use ALL VENUES, not only ADMIN role.
+    expect(isAllVenuesScope(session('MANAGER'), request('/api/x', 'all'))).toBe(true)
+    expect(isAllVenuesScope(session('STAFF'), request('/api/x', 'all'))).toBe(true)
   })
 })
 

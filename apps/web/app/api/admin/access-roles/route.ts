@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { validateAccessRoleInput } from '@/lib/access-roles'
+import { guardAccess } from '@/lib/permissions'
 
 // Custom admin access roles (#451) — ADMIN-only, same level as the staff
 // permissions route. Roles are per venue and built from registry permission
@@ -49,7 +50,10 @@ function shapeRole(role: RoleRow) {
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  {
+    const denied = await guardAccess(session, req, 'team.staff.access')
+    if (denied) return denied
+  }
 
   const venueId = new URL(req.url).searchParams.get('venueId')?.trim() || null
   const roles = await prisma.accessRole.findMany({
@@ -63,7 +67,10 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (session.user.role !== 'ADMIN') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  {
+    const denied = await guardAccess(session, req, 'team.staff.access')
+    if (denied) return denied
+  }
 
   const raw = await req.json().catch(() => null)
   const body = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}

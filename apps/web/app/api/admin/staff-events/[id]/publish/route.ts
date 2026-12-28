@@ -8,6 +8,7 @@ import {
   syncStaffEventNotice,
   type StaffEventWithAudiences,
 } from '@/lib/staff-events.server'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -24,7 +25,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     include: { audiences: { select: { kind: true, targetId: true } } },
   })
   if (!existing) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && existing.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && existing.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   if (existing.status === 'CANCELLED') return NextResponse.json({ error: 'THIS EVENT IS CANCELLED' }, { status: 409 })

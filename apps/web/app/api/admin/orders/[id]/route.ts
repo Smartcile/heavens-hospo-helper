@@ -15,6 +15,7 @@ import {
 import { loadOptionGroupsForItems } from '@/lib/order-options.server'
 import { menuServingViolation } from '@/lib/menu-availability'
 import { dayOfWeekForDate } from '@/lib/service-schedule'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 const VALID_STATUSES: OrderStatus[] = ['PENDING', 'PROCESSING', 'COMPLETED', 'CANCELLED']
 const VALID_OP_STATUSES: OrderOpStatus[] = [
@@ -35,12 +36,12 @@ const OP_STATUS_STAMPS: Partial<Record<OrderOpStatus, 'arrivedAt' | 'deliveredAt
   FINALISED: 'finalisedAt',
 }
 
-async function loadScoped(id: string, session: { user: { role: string; venueId: string } }) {
+async function loadScoped(id: string, session: { user: { venueId: string } }) {
   const order = await prisma.wooOrder.findFirst({
     where: { id, deletedAt: null },
   })
   if (!order) return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
-  if (session.user.role === 'MANAGER' && order.venueId !== session.user.venueId) {
+  if (isVenueLocked(session) && order.venueId !== session.user.venueId) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { order }

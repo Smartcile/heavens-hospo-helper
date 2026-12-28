@@ -178,14 +178,18 @@ describe('WorkerTasksClient', () => {
     })
   })
 
-  it('shows edit mode button for MANAGER role', async () => {
-    const { findByText } = render(<WorkerTasksClient role="MANAGER" sessionVenueId="v1" />)
+  it('shows edit mode button when the profile grants tasks.author', async () => {
+    mockEditApi({ access: FULL_ACCESS })
+    const { findByText } = render(<WorkerTasksClient sessionVenueId="v1" access={FULL_ACCESS} />)
     const btn = await findByText('EDIT MODE')
     expect(btn).toBeDefined()
   })
 
   it('toggling edit mode shows ARMED banner and action buttons', async () => {
-    const { findByText, getByText, queryByText } = render(<WorkerTasksClient role="ADMIN" sessionVenueId="v1" />)
+    mockEditApi({ access: FULL_ACCESS })
+    const { findByText, getByText, queryByText } = render(
+      <WorkerTasksClient sessionVenueId="v1" access={FULL_ACCESS} />,
+    )
     const toggle = await findByText('EDIT MODE')
     fireEvent.click(toggle)
 
@@ -193,7 +197,6 @@ describe('WorkerTasksClient', () => {
       expect(getByText('EDIT MODE ACTIVE // ARMED')).toBeDefined()
       expect(getByText('+ NEW TASK')).toBeDefined()
     })
-    // ADMIN fallback has every authoring flag.
     expect(queryByText('+ NEW CHECKLIST')).toBeDefined()
   })
 
@@ -1318,12 +1321,12 @@ describe('WorkerTasksClient', () => {
     expect(screen.queryByText(/0 OF 2 TASKS DONE/)).toBeNull()
   })
 
-  it('counts the whole day for a MANAGER', async () => {
+  it('counts the whole day for a tasks author', async () => {
     mockTasks(
       [BASE_TASK, { ...BASE_TASK, id: 't2', title: 'CLOSE DOWN' }],
       [OPEN_LIST, CLOSED_LIST],
     )
-    render(<WorkerTasksClient role="MANAGER" sessionVenueId="v1" />)
+    render(<WorkerTasksClient sessionVenueId="v1" access={FULL_ACCESS} />)
 
     await waitFor(() => expect(screen.getByText(/0 OF 2 TASKS DONE/)).toBeDefined())
   })

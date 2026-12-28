@@ -6,7 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { isGiftCardCategorized } from '@/lib/gift-cards-woo'
 import { optionGroupInclude } from '@/lib/menu-lines.server'
 import { inheritedAllergensFromRecipe } from '@/lib/menu-item-allergens'
-import { requireScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { effectiveMenuPrice, venueSharesScope } from '@/lib/venue-sharing'
 import { todayKeyForTimezone } from '@/lib/food-safety-report'
@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'ops.menus.view')
   if (denied) return denied
 
-  const venueId = session.user.role === 'MANAGER'
+  const venueId = isVenueLocked(session)
     ? session.user.venueId
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
 

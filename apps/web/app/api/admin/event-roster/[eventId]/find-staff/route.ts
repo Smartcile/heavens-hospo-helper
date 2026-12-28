@@ -15,7 +15,7 @@ export async function POST(req: NextRequest, { params }: { params: { eventId: st
   const body = (await req.json().catch(() => null)) as { venueId?: string } | null
   const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
-  if (session.user.role !== 'ADMIN' && !getAccessibleVenueIds(session).includes(venueId)) {
+  if (!getAccessibleVenueIds(session).includes(venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

@@ -24,7 +24,10 @@ const {
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess, canAccess }))
+vi.mock('@/lib/permissions', () => ({
+  sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
+  staffHasPermission: vi.fn(async () => true),
+  guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess, canAccess }))
 vi.mock('@/lib/task-comments.server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/task-comments.server')>()
   return {
@@ -78,7 +81,7 @@ describe('/api/admin/tasks/[id]/comments', () => {
     expect(res.status).toBe(404)
   })
 
-  it('returns comments and sign-off flags', async () => {
+  it('returns comments and the sign-off flag from the edit grant only', async () => {
     listTaskComments.mockResolvedValue([{ id: 'c1' }])
     const res = await GET(req(), params)
     const body = await res.json()
@@ -86,8 +89,12 @@ describe('/api/admin/tasks/[id]/comments', () => {
     expect(res.status).toBe(200)
     expect(body.comments).toHaveLength(1)
     expect(body.canAdd).toBe(true)
-    expect(body.canSignOff).toBe(true)
+    expect(body.canSignOff).toBe(false)
     expect(guardAccess).toHaveBeenCalledWith(SESSION, expect.anything(), 'execution.tasks.view')
+
+    canAccess.mockResolvedValue(true)
+    const granted = await GET(req(), params)
+    expect((await granted.json()).canSignOff).toBe(true)
   })
 
   it('rejects an empty body', async () => {

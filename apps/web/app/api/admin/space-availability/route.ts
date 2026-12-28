@@ -11,11 +11,10 @@ import { sharedBookingContactLabel } from '@/lib/room-sharing'
 import { spaceAvailabilityForDay } from '@/lib/space-availability'
 
 type SessionLike = {
-  user: { role: string; venueId: string; availableVenueIds: string[] }
+  user: { venueId: string; availableVenueIds: string[] }
 }
 
 function canUseVenue(session: SessionLike, venueId: string): boolean {
-  if (session.user.role === 'ADMIN') return true
   return getAccessibleVenueIds(session).includes(venueId)
 }
 

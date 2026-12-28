@@ -15,6 +15,7 @@ import {
   type GuideStepInput,
 } from '@/lib/guides.server'
 import type { ImportRowAction, ImportSummary } from '@/lib/import/types'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 const MAX_ROWS = 400
 const DRAFT_NOTE = 'IMPORTED GUIDES ARE DRAFT - PUBLISH THEM WHEN THEY ARE READY FOR THE FLOOR'
@@ -131,7 +132,7 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'training.playbook.view')
   if (denied) return denied
 
-  const venueId = session.user.role === 'MANAGER'
+  const venueId = isVenueLocked(session)
     ? session.user.venueId
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
@@ -158,7 +159,7 @@ export async function POST(req: NextRequest) {
   if (deniedCreate) return deniedCreate
 
   const body = await req.json().catch(() => null) as { venueId?: string; rows?: RawRow[] } | null
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : body?.venueId || session.user.venueId
+  const venueId = isVenueLocked(session) ? session.user.venueId : body?.venueId || session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
   if (!Array.isArray(body?.rows) || body.rows.length === 0) {
     return NextResponse.json({ error: 'NO ROWS TO IMPORT' }, { status: 400 })

@@ -24,7 +24,13 @@ interface StaffLite {
   firstName: string
   lastName: string
   venueId: string
-  role: string
+  accessTier: 'ADMIN' | 'MANAGER' | 'STAFF'
+}
+
+function tierEligible(tier: StaffLite['accessTier'], visibility: CalendarVisibilityValue): boolean {
+  if (visibility === 'ADMIN') return tier === 'ADMIN'
+  if (visibility === 'MANAGERS') return tier === 'ADMIN' || tier === 'MANAGER'
+  return true
 }
 
 /** The admin-calendar shape the edit form is opened with. */
@@ -185,12 +191,9 @@ export function CalendarNotificationFormModal({
     POSITION: positions.filter((p) => p.venueId === venueId).map((p) => ({ value: p.id, label: p.name })),
   }
 
-  const eligibleStaff = staff.filter((s) => {
-    if (s.venueId !== venueId) return false
-    if (form.visibility === 'ADMIN') return s.role === 'ADMIN'
-    if (form.visibility === 'MANAGERS') return s.role === 'ADMIN' || s.role === 'MANAGER'
-    return true
-  })
+  const eligibleStaff = staff.filter(
+    (s) => s.venueId === venueId && tierEligible(s.accessTier, form.visibility),
+  )
   const staffLabel = (id: string) => {
     const p = staff.find((s) => s.id === id)
     return p ? `${p.firstName} ${p.lastName}` : 'STAFF'
@@ -218,10 +221,7 @@ export function CalendarNotificationFormModal({
       // reject a stale selection.
       staffIds: f.staffIds.filter((id) => {
         const p = staff.find((s) => s.id === id)
-        if (!p) return false
-        if (visibility === 'ADMIN') return p.role === 'ADMIN'
-        if (visibility === 'MANAGERS') return p.role === 'ADMIN' || p.role === 'MANAGER'
-        return true
+        return Boolean(p) && tierEligible(p!.accessTier, visibility)
       }),
     }))
   }

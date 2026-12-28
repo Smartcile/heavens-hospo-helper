@@ -1,3 +1,4 @@
+import { mockNoStaffAccess, mockStaffWithAccess } from '@/test-helpers/access'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { NextRequest } from 'next/server'
 import { PATCH } from '@/app/api/admin/swiftpos/dockets/status/route'
@@ -65,15 +66,7 @@ beforeEach(() => {
   globalThis.fetch = vi.fn() as unknown as typeof fetch
   mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
   mocks.prisma.venue.findUnique.mockResolvedValue({ id: 'A' })
-  mocks.prisma.staff.findUnique.mockResolvedValue({
-    role: 'MANAGER',
-    restricted: true,
-    permissions: [
-      { permissionKey: 'orders.orders.view' },
-      { permissionKey: 'orders.orders.status' },
-    ],
-    accessRoles: [],
-  })
+  mocks.prisma.staff.findUnique.mockResolvedValue(mockStaffWithAccess(["orders.orders.view","orders.orders.status"]))
   mocks.prisma.staff.findMany.mockResolvedValue([
     { id: 'staff-1', firstName: 'JANE', lastName: 'COOK' },
   ])
@@ -101,12 +94,7 @@ describe('PATCH /api/admin/swiftpos/dockets/status', () => {
 
   it('requires orders.orders.status for a restricted manager', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
-    mocks.prisma.staff.findUnique.mockResolvedValue({
-      role: 'MANAGER',
-      restricted: true,
-      permissions: [],
-      accessRoles: [],
-    })
+    mocks.prisma.staff.findUnique.mockResolvedValue(mockNoStaffAccess())
 
     const res = await PATCH(request(url, validBody))
     expect(res.status).toBe(403)
@@ -114,7 +102,7 @@ describe('PATCH /api/admin/swiftpos/dockets/status', () => {
       expect.objectContaining({
         where: { id: 'staff-1' },
         select: expect.objectContaining({
-          permissions: expect.objectContaining({
+          accessRoles: expect.objectContaining({
             where: expect.objectContaining({ venueId: 'A', deletedAt: null }),
           }),
         }),
@@ -333,7 +321,7 @@ describe('PATCH /api/admin/swiftpos/dockets/status', () => {
   })
 
   it('scopes the venue (manager cannot write another venue; admin venue must be accessible)', async () => {
-    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
     const wrong = await PATCH(
       request(url, { ...validBody, venueId: 'B' }, { 'admin-active-venue': 'A' }),
     )
@@ -722,17 +710,12 @@ describe('PATCH /api/admin/swiftpos/dockets/status — holds (#464)', () => {
 
   it('requires orders.orders.status and scopes the venue for hold actions too', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
-    mocks.prisma.staff.findUnique.mockResolvedValue({
-      role: 'MANAGER',
-      restricted: true,
-      permissions: [{ permissionKey: 'orders.orders.view' }],
-      accessRoles: [],
-    })
+    mocks.prisma.staff.findUnique.mockResolvedValue(mockStaffWithAccess(["orders.orders.view"]))
     const denied = await PATCH(request(url, lineHoldBody))
     expect(denied.status).toBe(403)
     expect(mocks.prisma.swiftPosDocketHold.upsert).not.toHaveBeenCalled()
 
-    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
     const wrongVenue = await PATCH(
       request(url, { ...lineHoldBody, venueId: 'B' }, { 'admin-active-venue': 'A' }),
     )

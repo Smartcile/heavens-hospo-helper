@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { canAccess } from '@/lib/permissions'
 import { completionReportWheres } from '@/lib/report-filters'
+import { isVenueLocked } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -29,7 +30,7 @@ export async function GET(req: NextRequest) {
     staffId,
     from,
     to,
-    managerVenueId: session.user.role === 'MANAGER' ? session.user.venueId : null,
+    managerVenueId: isVenueLocked(session) ? session.user.venueId : null,
   })
 
   if (exportCsv) {
