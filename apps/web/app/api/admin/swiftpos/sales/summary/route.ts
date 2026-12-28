@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { clampSwiftPosRefreshMinutes } from '@/lib/dashboard-refresh'
+import { endOfMonthKey } from '@/lib/date-nav'
 import {
   allVenuesComplete,
   allVenuesPartial,
@@ -550,7 +551,12 @@ async function loadVenueSalesSummary(args: LoadVenueSummaryArgs): Promise<Summar
     : {
         from: monthFrom,
         to: date,
+        // Whole-month figures (#624): the month end, the live BudgetPeriod
+        // totalBudget target and the whole month's REVENUE allocation sum.
+        monthEnd: budgetInfo.monthBudget ? budgetInfo.monthBudget.monthEnd : endOfMonthKey(monthFrom),
         budgetAmount: budgetInfo.monthBudget ? budgetInfo.monthBudget.amount : null,
+        monthTarget: budgetInfo.monthBudget ? budgetInfo.monthBudget.monthTarget : null,
+        monthAllocated: budgetInfo.monthBudget ? budgetInfo.monthBudget.monthAllocated : null,
         actualGross: budgetInfo.monthBudget ? monthSalesActual : null,
         salesOk: budgetInfo.monthBudget ? monthSalesOk : false,
         ...(budgetInfo.monthBudget && monthSalesPartial ? { salesPartial: true } : {}),

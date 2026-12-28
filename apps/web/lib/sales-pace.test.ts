@@ -5,6 +5,7 @@ import {
   buildHourlySalesSeries,
   computeBudgetAchievement,
   computeSalesPace,
+  computeWholeMonthBudget,
   monthToDateCaption,
   parseHourBucket,
   parseSalesPacePayload,
@@ -431,10 +432,60 @@ describe('parseSalesPacePayload', () => {
     expect(parsed?.monthToDate).toEqual({
       from: '2026-12-01',
       to: '2026-12-15',
+      monthEnd: null,
       budgetAmount: 20000.56,
+      monthTarget: null,
+      monthAllocated: null,
       actualGross: 9500.5,
       salesOk: true,
       salesPartial: true,
+    })
+  })
+
+  it('parses the additive whole-month figures and nulls them when absent or malformed (#624)', () => {
+    const parsed = parseSalesPacePayload({
+      hourly: [],
+      budgetAccess: true,
+      monthToDate: {
+        from: '2026-12-01',
+        to: '2026-12-15',
+        monthEnd: '2026-12-31',
+        budgetAmount: 20000,
+        monthTarget: '27999.999',
+        monthAllocated: 28500.555,
+        actualGross: 9500,
+        salesOk: true,
+      },
+    })
+    expect(parsed?.monthToDate).toEqual({
+      from: '2026-12-01',
+      to: '2026-12-15',
+      monthEnd: '2026-12-31',
+      budgetAmount: 20000,
+      monthTarget: 28000,
+      monthAllocated: 28500.56,
+      actualGross: 9500,
+      salesOk: true,
+    })
+
+    const malformed = parseSalesPacePayload({
+      hourly: [],
+      budgetAccess: true,
+      monthToDate: {
+        from: '2026-12-01',
+        to: '2026-12-15',
+        monthEnd: '2026-13-40',
+        monthTarget: 'x',
+        monthAllocated: null,
+        budgetAmount: 20000,
+        actualGross: 9500,
+        salesOk: true,
+      },
+    })
+    expect(malformed?.monthToDate).toMatchObject({
+      monthEnd: null,
+      monthTarget: null,
+      monthAllocated: null,
     })
   })
 
@@ -482,9 +533,114 @@ describe('parseSalesPacePayload', () => {
     expect(nulls?.monthToDate).toEqual({
       from: '2026-12-01',
       to: '2026-12-15',
+      monthEnd: null,
       budgetAmount: null,
+      monthTarget: null,
+      monthAllocated: null,
       actualGross: null,
       salesOk: false,
+    })
+  })
+})
+
+describe('computeWholeMonthBudget (#624)', () => {
+  const base = {
+    from: '2026-12-01',
+    to: '2026-12-15',
+    monthEnd: '2026-12-31',
+    budgetAmount: 20000,
+    actualGross: 9500,
+    salesOk: true,
+  }
+
+  it('computes % achieved and $ remaining against the whole-month target', () => {
+    const whole = computeWholeMonthBudget({
+      ...base,
+      monthTarget: 28000,
+      monthAllocated: 28000,
+    })
+    expect(whole).not.toBeNull()
+    expect(whole).toMatchObject({
+      target: 28000,
+      allocated: 28000,
+      allocatedDiffers: false,
+      achievedPercent: 33.93,
+      remaining: 18500,
+    })
+    expect(whole?.achievement?.status).toBe('BELOW')
+    expect(whole?.achievement?.variance).toBe(-18500)
+  })
+
+  it('flags when the allocated total differs from the target', () => {
+    const whole = computeWholeMonthBudget({
+      ...base,
+      monthTarget: 28000,
+      monthAllocated: 29000,
+    })
+    expect(whole?.allocatedDiffers).toBe(true)
+    // % achieved and remaining stay against the target, not the allocated total.
+    expect(whole?.achievedPercent).toBe(33.93)
+    expect(whole?.remaining).toBe(18500)
+  })
+
+  it('treats a zero target as zero budget (no %) and still flags a non-zero allocated total', () => {
+    const whole = computeWholeMonthBudget({
+      ...base,
+      monthTarget: 0,
+      monthAllocated: 5000,
+    })
+    expect(whole?.target).toBe(0)
+    expect(whole?.allocated).toBe(5000)
+    expect(whole?.allocatedDiffers).toBe(true)
+    expect(whole?.achievement?.status).toBe('ZERO_BUDGET')
+    expect(whole?.achievedPercent).toBeNull()
+    expect(whole?.remaining).toBe(-9500)
+  })
+
+  it('returns a negative remaining when sales are above the target', () => {
+    const whole = computeWholeMonthBudget({
+      ...base,
+      actualGross: 30000,
+      monthTarget: 28000,
+      monthAllocated: 28000,
+    })
+    expect(whole?.remaining).toBe(-2000)
+    expect(whole?.achievedPercent).toBe(107.14)
+    expect(whole?.achievement?.status).toBe('ABOVE')
+  })
+
+  it('omits % and remaining when sales are missing or unavailable', () => {
+    const failed = computeWholeMonthBudget({
+      ...base,
+      actualGross: null,
+      salesOk: false,
+      monthTarget: 28000,
+      monthAllocated: 29000,
+    })
+    expect(failed?.target).toBe(28000)
+    expect(failed?.allocated).toBe(29000)
+    expect(failed?.allocatedDiffers).toBe(true)
+    expect(failed?.achievement).toBeNull()
+    expect(failed?.achievedPercent).toBeNull()
+    expect(failed?.remaining).toBeNull()
+  })
+
+  it('returns null without whole-month figures (legacy payloads) and tolerates a missing target', () => {
+    expect(
+      computeWholeMonthBudget({ ...base, monthTarget: null, monthAllocated: null }),
+    ).toBeNull()
+    expect(computeWholeMonthBudget(null)).toBeNull()
+    const allocatedOnly = computeWholeMonthBudget({
+      ...base,
+      monthTarget: null,
+      monthAllocated: 29000,
+    })
+    expect(allocatedOnly).toMatchObject({
+      target: null,
+      allocated: 29000,
+      allocatedDiffers: false,
+      achievedPercent: null,
+      remaining: null,
     })
   })
 })

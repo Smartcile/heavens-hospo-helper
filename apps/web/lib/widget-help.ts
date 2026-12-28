@@ -91,12 +91,32 @@ export const WIDGET_HELP = {
   'SALES_PACE.MONTH_TO_DATE': {
     id: 'SALES_PACE.MONTH_TO_DATE',
     term: 'MONTH TO DATE',
-    body: "This month's budget from live REVENUE allocations through today's trading day compared with actual gross sales over the same range: BUDGET TO DATE, ACTUAL SALES, VARIANCE and ACHIEVED.",
+    body: "This month's budget from live REVENUE allocations through today's trading day compared with actual gross sales over the same range: BUDGET TO DATE, ACTUAL SALES, VARIANCE and ACHIEVED. The WHOLE MONTH section adds the month's target, the sum of its daily allocations when different, % OF MONTH ACHIEVED and $ REMAINING so you can see how close month-to-date sales are to the whole month's budget.",
   },
   'SALES_PACE.BUDGET_TO_DATE': {
     id: 'SALES_PACE.BUDGET_TO_DATE',
     term: 'BUDGET TO DATE',
     body: "This month's budgeted REVENUE from the 1st through today's trading day; closed days count as $0.",
+  },
+  'SALES_PACE.MONTH_TARGET': {
+    id: 'SALES_PACE.MONTH_TARGET',
+    term: 'MONTH TARGET',
+    body: "The whole month's budget target (BudgetPeriod total) including GST — the full amount the venue aims to take across the calendar month.",
+  },
+  'SALES_PACE.MONTH_ALLOCATED': {
+    id: 'SALES_PACE.MONTH_ALLOCATED',
+    term: 'MONTH ALLOCATED',
+    body: "The sum of live REVENUE allocations for every trading day in the month; closed days count as $0. It can differ from MONTH TARGET because daily budgets round to the nearest $100 and pinned days are exact.",
+  },
+  'SALES_PACE.MONTH_ACHIEVED': {
+    id: 'SALES_PACE.MONTH_ACHIEVED',
+    term: '% OF MONTH ACHIEVED',
+    body: "Month-to-date actual gross sales ÷ the whole-month budget target: how much of the whole month's target has been taken so far (not a pace). — at a zero target.",
+  },
+  'SALES_PACE.MONTH_REMAINING': {
+    id: 'SALES_PACE.MONTH_REMAINING',
+    term: '$ REMAINING',
+    body: 'The whole-month budget target minus month-to-date actual sales: how much more is needed to reach the target. Negative when sales are already above it.',
   },
   'SALES_PACE.NO_BUDGET': {
     id: 'SALES_PACE.NO_BUDGET',

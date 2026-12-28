@@ -234,7 +234,10 @@ describe('parseSalesSummaryResponse', () => {
         monthToDate: {
           from: '2026-12-01',
           to: '2026-12-15',
+          monthEnd: '2026-12-31',
           budgetAmount: 20000.555,
+          monthTarget: 28000.555,
+          monthAllocated: 27999.999,
           actualGross: 9500,
           salesOk: true,
         },
@@ -245,7 +248,39 @@ describe('parseSalesSummaryResponse', () => {
       expect(withMonth.view.pace?.monthToDate).toEqual({
         from: '2026-12-01',
         to: '2026-12-15',
+        monthEnd: '2026-12-31',
         budgetAmount: 20000.56,
+        monthTarget: 28000.56,
+        monthAllocated: 28000,
+        actualGross: 9500,
+        salesOk: true,
+      })
+    }
+
+    const legacyMonth = parseSalesSummaryResponse(200, {
+      state: 'OK',
+      ...VIEW,
+      pace: {
+        hourly: [],
+        budgetAccess: true,
+        monthToDate: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          budgetAmount: 20000,
+          actualGross: 9500,
+          salesOk: true,
+        },
+      },
+    })
+    expect(legacyMonth.status).toBe('OK')
+    if (legacyMonth.status === 'OK') {
+      expect(legacyMonth.view.pace?.monthToDate).toEqual({
+        from: '2026-12-01',
+        to: '2026-12-15',
+        monthEnd: null,
+        budgetAmount: 20000,
+        monthTarget: null,
+        monthAllocated: null,
         actualGross: 9500,
         salesOk: true,
       })
@@ -508,37 +543,62 @@ describe('summariseAllVenuesSalesPace (#494)', () => {
       gross: number
       budget?: number | null
       budgetAccess?: boolean
-      mtd?: { from: string; to: string; budgetAmount: number | null; actualGross: number | null; salesOk: boolean; salesPartial?: boolean }
+      mtd?: {
+        from: string
+        to: string
+        monthEnd?: string | null
+        budgetAmount: number | null
+        monthTarget?: number | null
+        monthAllocated?: number | null
+        actualGross: number | null
+        salesOk: boolean
+        salesPartial?: boolean
+      }
       sharedFrom?: string | null
     },
-  ) => ({
-    state: 'OK' as const,
-    sharedFrom: options.sharedFrom ?? null,
-    view: {
-      ...(VIEW as SwiftPosSalesSummaryView),
-      venueId,
-      venueName: `VENUE ${venueId}`,
-      totals: { ...VIEW.totals, gross: options.gross },
-      pace: {
-        hourly: [],
-        hourTruncated: false,
-        hourPartial: false,
-        hourOk: true,
-        locationPartial: false,
-        currentHour: 12,
-        nowClock: '12:00',
-        elapsedFraction: 0.5,
-        tradingDayStart: '06:00',
-        openHours: null,
-        budgetAccess: options.budgetAccess ?? true,
-        budget:
-          options.budget == null
-            ? null
-            : { date: '2026-12-15', amount: options.budget },
-        monthToDate: options.mtd ?? null,
+  ) => {
+    const mtd = options.mtd
+    return {
+      state: 'OK' as const,
+      sharedFrom: options.sharedFrom ?? null,
+      view: {
+        ...(VIEW as SwiftPosSalesSummaryView),
+        venueId,
+        venueName: `VENUE ${venueId}`,
+        totals: { ...VIEW.totals, gross: options.gross },
+        pace: {
+          hourly: [],
+          hourTruncated: false,
+          hourPartial: false,
+          hourOk: true,
+          locationPartial: false,
+          currentHour: 12,
+          nowClock: '12:00',
+          elapsedFraction: 0.5,
+          tradingDayStart: '06:00',
+          openHours: null,
+          budgetAccess: options.budgetAccess ?? true,
+          budget:
+            options.budget == null
+              ? null
+              : { date: '2026-12-15', amount: options.budget },
+          monthToDate: mtd
+            ? {
+                from: mtd.from,
+                to: mtd.to,
+                monthEnd: mtd.monthEnd ?? null,
+                budgetAmount: mtd.budgetAmount,
+                monthTarget: mtd.monthTarget ?? null,
+                monthAllocated: mtd.monthAllocated ?? null,
+                actualGross: mtd.actualGross,
+                salesOk: mtd.salesOk,
+                ...(mtd.salesPartial ? { salesPartial: true } : {}),
+              }
+            : null,
+        },
       },
-    },
-  })
+    }
+  }
 
   it('sums sales across contributing venues, budget only on budgeted venues, and MTD on budgeted month venues', () => {
     const rows = [
@@ -548,7 +608,10 @@ describe('summariseAllVenuesSalesPace (#494)', () => {
         mtd: {
           from: '2026-12-01',
           to: '2026-12-15',
+          monthEnd: '2026-12-31',
           budgetAmount: 20000,
+          monthTarget: 30000,
+          monthAllocated: 29500,
           actualGross: 9500,
           salesOk: true,
         },
@@ -559,7 +622,10 @@ describe('summariseAllVenuesSalesPace (#494)', () => {
         mtd: {
           from: '2026-12-01',
           to: '2026-12-15',
+          monthEnd: '2026-12-31',
           budgetAmount: 8000,
+          monthTarget: 12000,
+          monthAllocated: 12000,
           actualGross: 4200,
           salesOk: true,
         },
@@ -567,7 +633,21 @@ describe('summariseAllVenuesSalesPace (#494)', () => {
       // No budget for today or month.
       pace('C', { gross: 500, budget: null }),
       // Shared receiver excluded entirely.
-      pace('D', { gross: 9999, budget: 9999, sharedFrom: 'VENUE A' }),
+      pace('D', {
+        gross: 9999,
+        budget: 9999,
+        sharedFrom: 'VENUE A',
+        mtd: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          monthEnd: '2026-12-31',
+          budgetAmount: 9999,
+          monthTarget: 9999,
+          monthAllocated: 9999,
+          actualGross: 9999,
+          salesOk: true,
+        },
+      }),
       {
         state: 'ERROR' as const,
         venueId: 'E',
@@ -585,11 +665,79 @@ describe('summariseAllVenuesSalesPace (#494)', () => {
     expect(summary.monthToDate).toEqual({
       from: '2026-12-01',
       to: '2026-12-15',
+      monthEnd: '2026-12-31',
       budgetAmount: 28000,
+      monthTarget: 42000,
+      monthAllocated: 41500,
       actualGross: 13700,
       salesOk: true,
       salesPartial: false,
       achievedPercent: 48.93,
+    })
+  })
+
+  it('excludes venues without a month budget from the whole-month sums', () => {
+    const summary = summariseAllVenuesSalesPace([
+      pace('A', {
+        gross: 1200,
+        budget: 2000,
+        mtd: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          monthEnd: '2026-12-31',
+          budgetAmount: 20000,
+          monthTarget: 30000,
+          monthAllocated: 29500,
+          actualGross: 9500,
+          salesOk: true,
+        },
+      }),
+      // Budget access but no month budget days → excluded from the month sums.
+      pace('B', {
+        gross: 800,
+        budget: 1000,
+        mtd: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          monthEnd: '2026-12-31',
+          budgetAmount: null,
+          monthTarget: 9999,
+          monthAllocated: 9999,
+          actualGross: null,
+          salesOk: false,
+        },
+      }),
+      // No budget access → excluded.
+      pace('C', { gross: 500, budget: null, budgetAccess: false }),
+    ])
+    expect(summary.monthToDate).toMatchObject({
+      monthEnd: '2026-12-31',
+      budgetAmount: 20000,
+      monthTarget: 30000,
+      monthAllocated: 29500,
+      actualGross: 9500,
+    })
+  })
+
+  it('keeps whole-month sums null for legacy payloads without the new fields', () => {
+    const summary = summariseAllVenuesSalesPace([
+      pace('A', {
+        gross: 100,
+        budget: 100,
+        mtd: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          budgetAmount: 1000,
+          actualGross: 500,
+          salesOk: true,
+        },
+      }),
+    ])
+    expect(summary.monthToDate).toMatchObject({
+      budgetAmount: 1000,
+      monthEnd: null,
+      monthTarget: null,
+      monthAllocated: null,
     })
   })
 
@@ -612,7 +760,10 @@ describe('summariseAllVenuesSalesPace (#494)', () => {
         mtd: {
           from: '2026-12-01',
           to: '2026-12-15',
+          monthEnd: '2026-12-31',
           budgetAmount: 1000,
+          monthTarget: 2000,
+          monthAllocated: 1900,
           actualGross: 500,
           salesOk: true,
           salesPartial: true,
@@ -624,14 +775,20 @@ describe('summariseAllVenuesSalesPace (#494)', () => {
         mtd: {
           from: '2026-12-01',
           to: '2026-12-15',
+          monthEnd: '2026-12-31',
           budgetAmount: 2000,
+          monthTarget: 3000,
+          monthAllocated: 3000,
           actualGross: null,
           salesOk: false,
         },
       }),
     ])
     expect(summary.monthToDate).toMatchObject({
+      monthEnd: '2026-12-31',
       budgetAmount: 3000,
+      monthTarget: 5000,
+      monthAllocated: 4900,
       actualGross: null,
       salesOk: false,
       salesPartial: true,

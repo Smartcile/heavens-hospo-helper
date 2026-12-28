@@ -138,7 +138,13 @@ export interface SwiftPosSalesSummaryAllVenuesView {
 export interface SalesSummaryAllVenuesMonthToDate {
   from: string
   to: string
+  /** Latest month end across the budgeted venues; null on legacy payloads. */
+  monthEnd: string | null
   budgetAmount: number | null
+  /** Summed whole-month BudgetPeriod targets across the venues with a month budget. */
+  monthTarget: number | null
+  /** Summed whole-month REVENUE allocations across the venues with a month budget. */
+  monthAllocated: number | null
   actualGross: number | null
   salesOk: boolean
   salesPartial: boolean
@@ -302,6 +308,15 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100
 }
 
+/** Sum finite numbers across venues; null when none carry a value. */
+function sumOptional(values: readonly (number | null | undefined)[]): number | null {
+  const present = values.filter(
+    (value): value is number => typeof value === 'number' && Number.isFinite(value),
+  )
+  if (present.length === 0) return null
+  return round2(present.reduce((sum, value) => sum + value, 0))
+}
+
 /**
  * Combined SALES VS BUDGET figures for the ALL VENUES breakdown. Only OK,
  * non-shared venues contribute. Today's sales sum across every contributing
@@ -352,10 +367,20 @@ export function summariseAllVenuesSalesPace(
       actualGross !== null
         ? computeBudgetAchievement({ actualGross, budgetAmount }).achievedPercent
         : null
+    // Whole-month figures (#624): summed across venues that already have a
+    // month budget (venues without one are left out). Legacy payloads without
+    // the fields contribute nothing, so the combined figure is null.
+    const monthEnds = mtdBudgeted
+      .map((mtd) => mtd.monthEnd)
+      .filter((key): key is string => typeof key === 'string' && key.length > 0)
+      .sort()
     monthToDate = {
       from,
       to,
+      monthEnd: monthEnds.length > 0 ? monthEnds[monthEnds.length - 1] : null,
       budgetAmount,
+      monthTarget: sumOptional(mtdBudgeted.map((mtd) => mtd.monthTarget)),
+      monthAllocated: sumOptional(mtdBudgeted.map((mtd) => mtd.monthAllocated)),
       actualGross,
       salesOk,
       salesPartial: mtdBudgeted.some((mtd) => mtd.salesPartial === true),

@@ -63,25 +63,48 @@ export interface SalesPaceBudget {
 }
 
 /**
- * Month-to-date budget vs sales block (#442). The range follows the
- * venue-local **trading-day** date keys: `from` is the 1st of the month `to`
- * (today's trading day) belongs to, so pre-06:00 on the 1st stays in the prior
- * month. `budgetAmount` is null when the venue has no budget days in range;
- * `actualGross` is null when the month sales read failed or was skipped.
+ * Month-to-date budget vs sales block (#442) with whole-month budget figures
+ * (#624). The range follows the venue-local **trading-day** date keys: `from`
+ * is the 1st of the month `to` (today's trading day) belongs to, so pre-06:00
+ * on the 1st stays in the prior month. `budgetAmount` is null when the venue
+ * has no budget days in range; `actualGross` is null when the month sales read
+ * failed or was skipped. `monthEnd`, `monthTarget` and `monthAllocated` are
+ * null on legacy payloads or when unavailable.
  */
 export interface SalesPaceMonthToDate {
   /** Venue-local trading-day date key of the month start (YYYY-MM-DD). */
   from: string
   /** Today's venue-local trading-day date key (YYYY-MM-DD). */
   to: string
+  /** Last calendar day of the budget month (YYYY-MM-DD); null on legacy payloads. */
+  monthEnd: string | null
   /** Sum of live REVENUE allocations for the month through today; null when no budget days exist. */
   budgetAmount: number | null
+  /** Whole-month budget target (live BudgetPeriod.totalBudget); null when unavailable. */
+  monthTarget: number | null
+  /** Whole-month sum of live REVENUE daily allocations; null when unavailable. */
+  monthAllocated: number | null
   /** Month-to-date GST-inclusive gross sales; null when unavailable. */
   actualGross: number | null
   /** False when the vendor month read failed or drifted. */
   salesOk: boolean
   /** True when the vendor month totals are known incomplete. */
   salesPartial?: boolean
+}
+
+export interface SalesPaceWholeMonthBudget {
+  /** Whole-month target (BudgetPeriod.totalBudget); null when unavailable. */
+  target: number | null
+  /** Whole-month allocated total (sum of daily REVENUE allocations); null when unavailable. */
+  allocated: number | null
+  /** True when both figures are present and differ (daily budgets round to $100; pins are exact). */
+  allocatedDiffers: boolean
+  /** Month-to-date actual sales compared against the whole-month target; null when unavailable. */
+  achievement: BudgetAchievementResult | null
+  /** Actual sales ÷ whole-month target × 100; null without actuals, without a target, or at zero target. */
+  achievedPercent: number | null
+  /** Whole-month target − month-to-date actual sales (negative when above target); null when unavailable. */
+  remaining: number | null
 }
 
 /** Additive `pace` payload on GET /api/admin/swiftpos/sales/summary?pace=1. */
@@ -330,6 +353,48 @@ export function computeBudgetAchievement(input: BudgetAchievementInput): BudgetA
   }
 }
 
+/**
+ * Whole-month budget figures for the MONTH TO DATE block (#624): compares
+ * month-to-date actual sales against the whole-month target (BudgetPeriod
+ * totalBudget) and flags when the sum of the month's daily REVENUE allocations
+ * differs from it. Returns null for legacy payloads without whole-month data.
+ */
+export function computeWholeMonthBudget(
+  monthToDate:
+    | Pick<SalesPaceMonthToDate, 'monthTarget' | 'monthAllocated' | 'actualGross' | 'salesOk'>
+    | null
+    | undefined,
+): SalesPaceWholeMonthBudget | null {
+  if (!monthToDate) return null
+  const targetRaw = monthToDate.monthTarget
+  const allocatedRaw = monthToDate.monthAllocated
+  const target =
+    typeof targetRaw === 'number' && Number.isFinite(targetRaw) ? round2(targetRaw) : null
+  const allocated =
+    typeof allocatedRaw === 'number' && Number.isFinite(allocatedRaw)
+      ? round2(allocatedRaw)
+      : null
+  if (target === null && allocated === null) return null
+  const actual =
+    monthToDate.salesOk &&
+    typeof monthToDate.actualGross === 'number' &&
+    Number.isFinite(monthToDate.actualGross)
+      ? round2(monthToDate.actualGross)
+      : null
+  const achievement =
+    target !== null && actual !== null
+      ? computeBudgetAchievement({ actualGross: actual, budgetAmount: target })
+      : null
+  return {
+    target,
+    allocated,
+    allocatedDiffers: target !== null && allocated !== null && target !== allocated,
+    achievement,
+    achievedPercent: achievement?.achievedPercent ?? null,
+    remaining: achievement?.remaining ?? null,
+  }
+}
+
 const MONTH_LABELS = [
   'JAN',
   'FEB',
@@ -511,12 +576,18 @@ function parseMonthToDate(raw: unknown): SalesPaceMonthToDate | null {
   const from = text(raw.from)
   const to = text(raw.to)
   if (!isTradingDayKey(from) || !isTradingDayKey(to)) return null
+  const monthEnd = text(raw.monthEnd)
   const budgetAmount = numOrNull(raw.budgetAmount)
+  const monthTarget = numOrNull(raw.monthTarget)
+  const monthAllocated = numOrNull(raw.monthAllocated)
   const actualGross = numOrNull(raw.actualGross)
   return {
     from,
     to,
+    monthEnd: isTradingDayKey(monthEnd) ? monthEnd : null,
     budgetAmount: budgetAmount === null ? null : round2(budgetAmount),
+    monthTarget: monthTarget === null ? null : round2(monthTarget),
+    monthAllocated: monthAllocated === null ? null : round2(monthAllocated),
     actualGross: actualGross === null ? null : round2(actualGross),
     salesOk: raw.salesOk === true,
     ...(raw.salesPartial === true ? { salesPartial: true } : {}),
