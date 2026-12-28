@@ -18,6 +18,82 @@ import { normaliseDocketPrintGroupCategoryKey } from '@/lib/docket-print-groups'
 
 export const SWIFTPOS_PRINTER_MAPPING_UNAVAILABLE_NOTE =
   'SwiftPOS does not expose a reliable print-group to kitchen-printer mapping; manage printer assignments locally.'
+export const SWIFTPOS_PRINT_GROUP_NAME_MAX = 80
+export const SWIFTPOS_PRINTER_NAME_MAX = 80
+export const SWIFTPOS_PRINT_GROUP_NUMBER_MAX = 32767
+export const SWIFTPOS_PRINT_GROUP_CATEGORY_LABEL_MAX = 120
+
+export type ParsedTextInput =
+  | { ok: true; value: string }
+  | { ok: false; error: string }
+
+/** Validate a required print-group / printer name input (trimmed, bounded). */
+export function parseRequiredNameInput(
+  value: unknown,
+  label: string,
+  maxLength: number,
+): ParsedTextInput {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text) return { ok: false, error: `${label} IS REQUIRED` }
+  if (text.length > maxLength) {
+    return { ok: false, error: `${label} TOO LONG (MAX ${maxLength} CHARACTERS)` }
+  }
+  return { ok: true, value: text }
+}
+
+export function parseSwiftPosPrintGroupNameInput(value: unknown): ParsedTextInput {
+  return parseRequiredNameInput(value, 'PRINT GROUP NAME', SWIFTPOS_PRINT_GROUP_NAME_MAX)
+}
+
+export function parseSwiftPosPrinterNameInput(value: unknown): ParsedTextInput {
+  return parseRequiredNameInput(value, 'PRINTER NAME', SWIFTPOS_PRINTER_NAME_MAX)
+}
+
+/**
+ * Parse a replace-set of local print-group ids. `undefined` means "untouched"
+ * (`ids: null`); an array of non-empty strings is deduped; anything else is an
+ * error.
+ */
+export function parsePrintGroupIdListInput(
+  value: unknown,
+): { ok: true; ids: string[] | null } | { ok: false; error: string } {
+  if (value === undefined) return { ok: true, ids: null }
+  if (!Array.isArray(value)) {
+    return { ok: false, error: 'PRINT GROUP IDS MUST BE A LIST' }
+  }
+  const ids: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string' || !entry.trim()) {
+      return { ok: false, error: 'PRINT GROUP IDS MUST BE NON-EMPTY STRINGS' }
+    }
+    const id = entry.trim()
+    if (!ids.includes(id)) ids.push(id)
+  }
+  return { ok: true, ids }
+}
+
+/** Validate an optional SwiftPOS print-group / category number (0..32767). */
+export function parseOptionalSwiftPosNumberInput(
+  value: unknown,
+  label = 'PRINT GROUP NUMBER',
+): { ok: true; value: number | null } | { ok: false; error: string } {
+  if (value === undefined || value === null) return { ok: true, value: null }
+  const raw = typeof value === 'string' ? value.trim() : value
+  if (raw === '') return { ok: true, value: null }
+  const n =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && /^\d+$/.test(raw)
+        ? Number(raw)
+        : Number.NaN
+  if (!Number.isInteger(n) || n < 0 || n > SWIFTPOS_PRINT_GROUP_NUMBER_MAX) {
+    return {
+      ok: false,
+      error: `${label} MUST BE A WHOLE NUMBER BETWEEN 0 AND ${SWIFTPOS_PRINT_GROUP_NUMBER_MAX}`,
+    }
+  }
+  return { ok: true, value: n }
+}
 
 export interface SwiftPosPrintGroupCategoryInfo {
   categoryNumber: number | null
