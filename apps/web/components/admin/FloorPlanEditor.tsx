@@ -2728,9 +2728,6 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                       <p className="font-mono text-xs text-grey-light uppercase tracking-wider">CHAIRS</p>
                       <Input label="Count" type="number" min="0" value={(selected.chairCount ?? 0).toString()}
                         onChange={(e) => updateElement(selected.id!, { chairCount: parseInt(e.target.value) || 0 })} />
-                      <Select label="Style" value={((selected.style as any)?.chairStyle ?? 'bracket') as string}
-                        onChange={(e) => updateElement(selected.id!, { style: { ...(selected.style ?? {}), chairStyle: e.target.value } })}
-                        options={[{ value: 'round', label: 'ROUND' }, { value: 'bracket', label: 'BRACKET' }]} />
                       <p className="font-mono text-xs text-grey-light uppercase">On Sides</p>
                       <div className="grid grid-cols-2 gap-1">
                         {['top', 'bottom', 'left', 'right'].map((side) => {
