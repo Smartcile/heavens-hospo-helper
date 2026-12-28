@@ -11,9 +11,9 @@ export interface SwiftPosProduct {
   description: string
   category: string
   /** Raw `StockCategory` number (#630) when the build supplies it. */
-  categoryNumber: number | null
+  categoryNumber?: number | null
   /** Raw `PrintGroup` number (#630) when the build supplies it. */
-  printGroupNumber: number | null
+  printGroupNumber?: number | null
   printGroupName: string
   /** Numeric `MasterGroup` id as text (empty when absent) — map key (#482). */
   masterGroup?: string

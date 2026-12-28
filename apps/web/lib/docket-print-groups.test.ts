@@ -103,7 +103,7 @@ describe('resolveDocketTicketPrintGroupIds — instructions follow their dish', 
       [
         { inventoryCode: 'STEAK', printGroupNumber: 1, instruction: false },
         { inventoryCode: 'SAUCE', printGroupNumber: 0, instruction: true },
-        { description: 'NO ICE', printGroupNumber: 20, instruction: true } as never,
+        { inventoryCode: '', printGroupNumber: 20, instruction: true },
         { inventoryCode: 'PIZZA-MARG', printGroupNumber: 4, instruction: false },
       ],
       CONTEXT,
@@ -114,9 +114,9 @@ describe('resolveDocketTicketPrintGroupIds — instructions follow their dish', 
   it('keeps a leading instruction (before any dish) on its own resolution and an unmapped dish unmapped', () => {
     const ids = resolveDocketTicketPrintGroupIds(
       [
-        { description: 'GLOBAL NOTE', printGroupNumber: 20, instruction: true } as never,
+        { inventoryCode: 'NOTE', printGroupNumber: 20, instruction: true },
         { inventoryCode: 'SIDE', printGroupNumber: 555, instruction: false },
-        { description: 'EXTRA', printGroupNumber: 999, instruction: true },
+        { inventoryCode: 'EXTRA', printGroupNumber: 999, instruction: true },
       ],
       CONTEXT,
     )
