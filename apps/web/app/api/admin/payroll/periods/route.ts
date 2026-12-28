@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 
 function scopedError(error: 'FORBIDDEN' | 'VENUE_REQUIRED') {
@@ -22,6 +22,9 @@ export async function GET(req: NextRequest) {
   // can access (#326).
   const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return scopedError(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.payroll.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   const periods = await prisma.payPeriod.findMany({
@@ -57,6 +60,9 @@ export async function POST(req: NextRequest) {
   // Never trust an arbitrary body venueId (#326).
   const scoped = requireScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
   if ('error' in scoped) return scopedError(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.payroll.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   // Overlapping OPEN periods would double-pay on close — refuse.

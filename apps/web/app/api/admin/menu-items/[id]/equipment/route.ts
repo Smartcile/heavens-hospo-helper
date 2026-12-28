@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { normaliseEquipmentQtyBasis } from '@/lib/event-equipment'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
@@ -39,6 +39,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
   const scoped = await scopedItem(params.id, session)
   if (scoped.error) return scoped.error
+  if (!(await staffHasPermission(session.user.id, scoped.item!.venueId, 'ops.menus.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const links = await prisma.menuItemInventoryItem.findMany({
     where: { menuItemId: params.id, deletedAt: null },
@@ -57,6 +60,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const scoped = await scopedItem(params.id, session)
   if (scoped.error) return scoped.error
   const venueId = scoped.item!.venueId
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.menus.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = await req.json()
   const raw = Array.isArray(body.links) ? body.links : []

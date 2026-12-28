@@ -3,7 +3,7 @@ import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 
 interface Params {
   params: { id: string }
@@ -30,6 +30,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   const scoped = await loadScoped(params.id, getAccessibleVenueIds(session))
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
+  if (!(await staffHasPermission(session.user.id, scoped.position.venueId, 'training.playbook.edit'))) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const body = await req.json()
   const updates: Record<string, unknown> = {}
@@ -62,6 +63,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
 
   const scoped = await loadScoped(params.id, getAccessibleVenueIds(session))
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
+  if (!(await staffHasPermission(session.user.id, scoped.position.venueId, 'training.playbook.edit'))) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   // Soft delete, and drop the staff links so nobody keeps inheriting guides from
   // a role that no longer exists.

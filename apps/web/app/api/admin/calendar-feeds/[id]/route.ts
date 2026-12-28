@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { canAttachFeedToArea } from '@/lib/room-sharing'
 import { expandRoomFeed } from '@/lib/calendar-feeds'
@@ -33,6 +33,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const loaded = await loadFeed(session, req, params.id)
   if ('error' in loaded) return loaded.error
   const { feed } = loaded
+  if (!(await staffHasPermission(session.user.id, feed.venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = (await req.json().catch(() => null)) as {
     name?: string
@@ -79,6 +82,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
         select: { id: true, venueId: true },
       })
       if (!area) return NextResponse.json({ error: 'UNKNOWN AREA' }, { status: 400 })
+      if (area.venueId && !(await staffHasPermission(session.user.id, area.venueId, 'team.roster.edit'))) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
       if (!canAttachFeedToArea(area.venueId, feed.venueId)) {
         return NextResponse.json(
           { error: 'THAT ROOM BELONGS TO ANOTHER VENUE — ADD THE CALENDAR IN ITS OWN VENUE' },
@@ -123,6 +129,9 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   const loaded = await loadFeed(session, req, params.id)
   if ('error' in loaded) return loaded.error
   const { feed } = loaded
+  if (!(await staffHasPermission(session.user.id, feed.venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   await prisma.$transaction([
     prisma.calendarEvent.updateMany({

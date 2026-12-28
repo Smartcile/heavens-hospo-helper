@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
@@ -17,6 +17,16 @@ export async function GET(req: NextRequest) {
 
     const scope = resolveVenueScopeIds(session, venueId)
     if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    const allowedScopeVenueIds: string[] = []
+    for (const scopeVenueId of scope.venueIds) {
+      if (await staffHasPermission(session.user.id, scopeVenueId, 'floorplans.plans.view')) {
+        allowedScopeVenueIds.push(scopeVenueId)
+      }
+    }
+    if (allowedScopeVenueIds.length === 0) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    scope.venueIds = allowedScopeVenueIds
     const where: Record<string, unknown> = {
       deletedAt: null,
       venueId: venueIdFilter(scope.venueIds),
@@ -65,6 +75,9 @@ export async function POST(req: NextRequest) {
     // Same venue gate as the plan PUT/DELETE (#318): a plan may be created or
     // restored only into a venue this session can access.
     if (!getAccessibleVenueIds(session).includes(venueId)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    if (!(await staffHasPermission(session.user.id, venueId, 'floorplans.plans.edit'))) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 

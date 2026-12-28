@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess, canAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
@@ -30,7 +30,13 @@ export async function GET(req: NextRequest) {
   const params = new URL(req.url).searchParams
   const venueId = getManagerVenueId(session, req) ?? params.get('venueId') ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!canUseVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },

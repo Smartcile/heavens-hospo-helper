@@ -5,7 +5,7 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { resolveCustomer } from '@/lib/customer-match'
 import { logOrderEvent } from '@/lib/gift-card-history'
 import type { OrderStatus, OrderOpStatus, PaymentStatus, FulfillmentType } from '@prisma/client'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import {
   optionPriceDelta,
   validateOptionSelection,
@@ -36,12 +36,15 @@ const OP_STATUS_STAMPS: Partial<Record<OrderOpStatus, 'arrivedAt' | 'deliveredAt
   FINALISED: 'finalisedAt',
 }
 
-async function loadScoped(id: string, session: { user: { venueId: string } }) {
+async function loadScoped(id: string, session: { user: { id: string; venueId: string } }, key: string) {
   const order = await prisma.wooOrder.findFirst({
     where: { id, deletedAt: null },
   })
   if (!order) return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
   if (!sessionCanAccessVenue(session, order.venueId)) {
+    return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  }
+  if (!(await staffHasPermission(session.user.id, order.venueId, key))) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { order }
@@ -53,7 +56,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   const denied = await guardAccess(session, req, 'orders.orders.status')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, session)
+  const scoped = await loadScoped(params.id, session, 'orders.orders.status')
   if (scoped.error) return scoped.error
   const order = scoped.order!
 
@@ -200,7 +203,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const denied = await guardAccess(session, req, 'orders.orders.preorder')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, session)
+  const scoped = await loadScoped(params.id, session, 'orders.orders.preorder')
   if (scoped.error) return scoped.error
 
   const body = await req.json()
@@ -350,7 +353,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
   const denied = await guardAccess(session, _req, 'orders.orders.delete')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, session)
+  const scoped = await loadScoped(params.id, session, 'orders.orders.delete')
   if (scoped.error) return scoped.error
 
   await prisma.wooOrder.update({

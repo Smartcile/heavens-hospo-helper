@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { readinessSummaries } from '@/lib/position-requirements.server'
 import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 
@@ -24,6 +24,9 @@ export async function GET(req: NextRequest) {
   }
   const venueId = managerVenueId ?? requestedVenueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'training.playbook.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   return NextResponse.json(await readinessSummaries(venueId))
 }

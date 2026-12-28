@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { geocodeLocation, WeatherError } from '@/lib/weather.server'
 
@@ -23,6 +23,9 @@ export async function GET(req: NextRequest) {
   // from a page they can actually open.
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'dashboard.overview.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   try {
     const results = await geocodeLocation(query)

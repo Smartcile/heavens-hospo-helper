@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -12,6 +13,12 @@ export async function GET(req: NextRequest) {
 
   const url = new URL(req.url)
   const venueId = url.searchParams.get('venueId') ?? session.user.venueId
+  if (
+    !sessionCanAccessVenue(session, venueId) ||
+    !(await staffHasPermission(session.user.id, venueId, 'ops.inventory.view'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const sections = await prisma.section.findMany({
     where: { venueId, deletedAt: null },

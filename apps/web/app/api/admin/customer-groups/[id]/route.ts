@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseGroupInput, swiftPosMappingFromGroup } from '@/lib/customer-groups'
 import {
@@ -27,6 +27,9 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'customers.customers.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const group = await findGroup(scoped.venueId, params.id)
   if (!group) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   return NextResponse.json({ group: customerGroupView(group) })
@@ -41,6 +44,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const body = await req.json().catch(() => ({}))
   const scoped = resolveScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : undefined)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'customers.customers.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const existing = await findGroup(scoped.venueId, params.id)
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -105,6 +111,9 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'customers.customers.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const result = await prisma.customerGroup.updateMany({
     where: { id: params.id, venueId: scoped.venueId, deletedAt: null },

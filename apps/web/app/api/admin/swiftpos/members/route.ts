@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseSwiftPosMapping, swiftPosMappingFromGroup } from '@/lib/customer-groups'
 import { customerGroupInclude, customerGroupView } from '@/lib/customer-groups.server'
@@ -15,6 +15,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'customers.customers.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const groups = await prisma.customerGroup.findMany({
     where: { venueId: scoped.venueId, deletedAt: null },
@@ -33,6 +36,9 @@ export async function PUT(req: NextRequest) {
   const body = await req.json().catch(() => ({}))
   const scoped = resolveScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : undefined)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'customers.customers.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   if (!body.groupId) return NextResponse.json({ error: 'groupId is required' }, { status: 422 })
 

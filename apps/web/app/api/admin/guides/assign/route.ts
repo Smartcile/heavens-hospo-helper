@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 export async function POST(req: NextRequest) {
@@ -23,6 +23,9 @@ export async function POST(req: NextRequest) {
   })
   if (!staff) return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
   if (!sessionCanAccessVenue(session, staff.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, staff.venueId, 'training.playbook.assign'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -51,6 +54,18 @@ export async function DELETE(req: NextRequest) {
   const staffId = searchParams.get('staffId')
   if (!guideId || !staffId) {
     return NextResponse.json({ error: 'guideId and staffId required' }, { status: 400 })
+  }
+
+  const [staff, guide] = await Promise.all([
+    prisma.staff.findUnique({ where: { id: staffId }, select: { venueId: true } }),
+    prisma.guide.findUnique({ where: { id: guideId }, select: { venueId: true } }),
+  ])
+  if (!staff || !guide) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (
+    !sessionCanAccessVenue(session, staff.venueId) ||
+    !(await staffHasPermission(session.user.id, staff.venueId, 'training.playbook.assign'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   await prisma.guideAssignment.updateMany({

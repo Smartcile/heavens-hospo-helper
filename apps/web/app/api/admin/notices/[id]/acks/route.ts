@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import {
   buildNoticeResponseRows,
   noticeAudienceRows,
@@ -34,6 +34,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
   })
   if (!notice || notice.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!sessionCanAccessVenue(session, notice.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, notice.venueId, 'notices.notices.view'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

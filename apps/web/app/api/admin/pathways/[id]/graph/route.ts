@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { findPathwayCycle, type PathwayNodeKind } from '@/lib/pathway-progress'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params {
@@ -49,6 +49,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
   if (!sessionCanAccessVenue(session, pathway.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, pathway.venueId, 'training.pathways.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

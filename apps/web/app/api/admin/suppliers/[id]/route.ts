@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
@@ -17,6 +17,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   })
   if (!supplier) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!sessionCanAccessVenue(session, supplier.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, supplier.venueId, 'ops.inventory.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -74,6 +77,9 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
   })
   if (!supplier) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!sessionCanAccessVenue(session, supplier.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, supplier.venueId, 'ops.inventory.delete'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

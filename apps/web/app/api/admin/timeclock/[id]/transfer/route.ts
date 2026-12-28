@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
+import { canAccessAtVenue, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds, requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { liveSharedVenueIdsForStaff } from '@/lib/staff-venues.server'
@@ -88,6 +88,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   // venue, so both source and destination grants are required.
   const scoped = requireScopedVenueId(session, req, existing.venueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.clocks.transfer'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!(await canAccessAtVenue(session, existing.venueId, 'team.clocks.transfer'))) {
     return NextResponse.json(
       { error: 'TRANSFER ACCESS IS REQUIRED AT THE SOURCE VENUE' },

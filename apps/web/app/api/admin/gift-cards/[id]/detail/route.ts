@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import type { GiftCardHistoryEvent } from '@/lib/gift-card-history'
 import {
@@ -25,6 +25,9 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
 
   const scoped = resolveScopedVenueId(session, _req, _req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   const card = await prisma.giftCard.findFirst({

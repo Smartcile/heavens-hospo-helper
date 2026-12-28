@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { cogsForMenuItems } from '@/lib/menu-cogs.server'
 import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
@@ -18,6 +18,9 @@ export async function POST(req: NextRequest) {
   const menuItemIds: string[] = Array.isArray(body.menuItemIds) ? body.menuItemIds.map(String) : []
   const venueId = isVenueLocked(session) ? session.user.venueId : (body.venueId ? String(body.venueId) : null)
   if (venueId && !sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (venueId && !(await staffHasPermission(session.user.id, venueId, 'ops.menus.view'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

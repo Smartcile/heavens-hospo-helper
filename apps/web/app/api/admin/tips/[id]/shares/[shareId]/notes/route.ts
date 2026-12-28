@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { TIPS_NOTE_MAX_LENGTH } from '@/lib/tips'
 
@@ -46,7 +46,7 @@ function serialise(row: NoteRow, names: Map<string, string>, canDelete: boolean)
  * client. MANAGER is locked to their effective venue; an ADMIN must be able to
  * access the period's venue.
  */
-async function loadScoped(req: NextRequest, params: RouteParams) {
+async function loadScoped(req: NextRequest, params: RouteParams, key: string) {
   const period = await prisma.tipsPeriod.findFirst({
     where: { id: params.id, deletedAt: null },
     select: { id: true, venueId: true },
@@ -61,6 +61,9 @@ async function loadScoped(req: NextRequest, params: RouteParams) {
       return { error: 'Forbidden', status: 403 as const }
     }
   } else if (!getAccessibleVenueIds(session).includes(period.venueId)) {
+    return { error: 'Forbidden', status: 403 as const }
+  }
+  if (!(await staffHasPermission(session.user.id, period.venueId, key))) {
     return { error: 'Forbidden', status: 403 as const }
   }
 
@@ -85,7 +88,7 @@ export async function GET(req: NextRequest, { params }: { params: RouteParams })
   const denied = await guardAccess(session, req, 'performance.tips.view')
   if (denied) return denied
 
-  const scoped = await loadScoped(req, params)
+  const scoped = await loadScoped(req, params, 'performance.tips.view')
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
 
   const canEdit = await canAccess(session, req, 'performance.tips.edit')
@@ -113,7 +116,7 @@ export async function POST(req: NextRequest, { params }: { params: RouteParams }
   const denied = await guardAccess(session, req, 'performance.tips.edit')
   if (denied) return denied
 
-  const scoped = await loadScoped(req, params)
+  const scoped = await loadScoped(req, params, 'performance.tips.edit')
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
 
   const body = (await req.json().catch(() => null)) as { body?: string } | null
@@ -147,7 +150,7 @@ export async function DELETE(req: NextRequest, { params }: { params: RouteParams
   const denied = await guardAccess(session, req, 'performance.tips.edit')
   if (denied) return denied
 
-  const scoped = await loadScoped(req, params)
+  const scoped = await loadScoped(req, params, 'performance.tips.edit')
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
 
   const body = (await req.json().catch(() => null)) as { id?: string } | null

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
 import { createRetrainRequests } from '@/lib/guide-warnings.server'
 import { isOperationalWorkProfile } from '@/lib/staff-profile'
@@ -29,6 +29,9 @@ export async function POST(req: NextRequest) {
     select: { venueId: true, workProfile: true },
   })
   if (!target) return NextResponse.json({ error: 'STAFF NOT FOUND' }, { status: 404 })
+  if (target.venueId && !(await staffHasPermission(session.user.id, target.venueId, 'training.playbook.assign'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!isOperationalWorkProfile(target.workProfile)) {
     return NextResponse.json({ error: 'STAFF IS ADMIN ACCESS ONLY' }, { status: 400 })
   }

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import {
@@ -28,6 +28,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req, new URL(req.url).searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.staff.access'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venue = await loadVenue(scoped.venueId)
   if (!venue || venue.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
@@ -51,6 +54,9 @@ export async function POST(req: NextRequest) {
 
   const scoped = requireScopedVenueId(session, req, requested)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.staff.access'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const { venueId } = scoped
 
   const venue = await loadVenue(venueId)

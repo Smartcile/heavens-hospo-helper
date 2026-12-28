@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { mkdir, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { storageRoot } from '@/lib/storage'
@@ -25,6 +25,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   })
   if (!guide) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!sessionCanAccessVenue(session, guide.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, guide.venueId, 'training.playbook.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

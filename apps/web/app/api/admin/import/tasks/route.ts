@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { isVenueLocked, requireScopedVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { normaliseImportKey } from '@/lib/import/similarity'
@@ -105,6 +105,9 @@ export async function GET(req: NextRequest) {
   if (!sessionCanAccessVenue(session, venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
+  if (!(await staffHasPermission(session.user.id, venueId, 'execution.tasks.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const refs = await loadRefs(prisma as Tx, venueId)
   const tasks = await prisma.task.findMany({
@@ -128,6 +131,9 @@ export async function POST(req: NextRequest) {
   const scoped = requireScopedVenueId(session, req, typeof body?.venueId === 'string' ? body.venueId : null)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   const venueId = scoped.venueId
+  if (!(await staffHasPermission(session.user.id, venueId, 'execution.tasks.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!Array.isArray(body?.rows) || body.rows.length === 0) {
     return NextResponse.json({ error: 'NO ROWS TO IMPORT' }, { status: 400 })
   }
@@ -139,6 +145,9 @@ export async function POST(req: NextRequest) {
   if (touchesExisting) {
     const deniedEdit = await guardAccess(session, req, 'execution.tasks.edit')
     if (deniedEdit) return deniedEdit
+    if (!(await staffHasPermission(session.user.id, venueId, 'execution.tasks.edit'))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
   }
 
   try {

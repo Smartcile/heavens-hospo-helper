@@ -4,7 +4,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { jsonOrNull } from '@/lib/furniture-server'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { adminServiceMenus, normaliseMenuIds } from '@/lib/service-menus'
 import {
   loadLiveVenueMenuIds,
@@ -35,6 +35,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
   const scoped = await loadScoped(params.id, getAccessibleVenueIds(session))
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
+  if (!(await staffHasPermission(session.user.id, scoped.service.venueId, 'ops.services.view'))) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const service = await prisma.service.findUnique({
     where: { id: params.id },
@@ -89,6 +90,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   const scoped = await loadScoped(params.id, getAccessibleVenueIds(session))
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
+  if (!(await staffHasPermission(session.user.id, scoped.service.venueId, 'ops.services.edit'))) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const body = await req.json()
 
@@ -203,6 +205,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
 
   const scoped = await loadScoped(params.id, getAccessibleVenueIds(session))
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
+  if (!(await staffHasPermission(session.user.id, scoped.service.venueId, 'ops.services.delete'))) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   await prisma.$transaction([
     prisma.serviceSlot.deleteMany({ where: { serviceId: params.id } }),

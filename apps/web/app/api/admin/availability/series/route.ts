@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getAccessibleVenueIds, resolveScopedVenueId } from '@/lib/venue-scope'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { formatDateKey } from '@/lib/scheduling'
 import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
@@ -46,6 +46,9 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.availability.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   if (forbiddenVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   if (!staffId) return NextResponse.json({ error: 'staffId is required' }, { status: 400 })

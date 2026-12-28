@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sanitisePdfFilename } from '@/lib/pdf-actions'
 import { generateStaffEventAttendancePdf, staffEventPdfToBuffer } from '@/lib/staff-event-pdf'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
@@ -78,6 +78,9 @@ export async function GET(req: NextRequest, { params }: Params) {
     },
   })
   if (!event) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })
+  if (event.venueId && !(await staffHasPermission(session.user.id, event.venueId, 'notices.notices.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (managerBlocked(session, event.venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const doc = generateStaffEventAttendancePdf({

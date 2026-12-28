@@ -42,6 +42,7 @@ vi.mock('@/lib/venue-scope', () => ({
 }))
 
 import { GET, POST } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const ADMIN = {
   user: { id: 'u1', name: 'Admin User', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
@@ -105,6 +106,7 @@ function row(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue(ADMIN)
   guardAccess.mockResolvedValue(null)
   canAccess.mockResolvedValue(true)
@@ -150,6 +152,13 @@ describe('GET /api/admin/feedback', () => {
     expect(body.venueId).toBe('v1')
     expect(body.venueIds).toEqual(['v1'])
     expect(body.items).toHaveLength(1)
+  })
+
+  it('refuses a venue filter where the caller lacks feedback.inbox.view', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await GET(getReq('venueId=v2'))
+    expect(res.status).toBe(403)
+    expect(prisma.feedbackItem.findMany).not.toHaveBeenCalled()
   })
 
   it('refuses an inaccessible venue filter for an ADMIN', async () => {

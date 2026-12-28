@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveVenueScopeIds, sessionCanAccessVenue, venueIdFilter } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
@@ -15,6 +15,16 @@ export async function GET(req: NextRequest) {
   const requestedVenueId = searchParams.get('venueId')
   const scope = resolveVenueScopeIds(session, requestedVenueId)
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'training.playbook.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
 
   const where = {
     deletedAt: null,
@@ -47,6 +57,9 @@ export async function POST(req: NextRequest) {
   }
 
   if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'training.playbook.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

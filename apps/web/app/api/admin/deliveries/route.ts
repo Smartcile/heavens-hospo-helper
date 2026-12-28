@@ -8,11 +8,12 @@ import {
   deliveryAlertSeverity,
   type Verdict,
 } from '@/lib/food-safety'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { withEvidencePhotoCount } from '@/lib/delivery-captures'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
-import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 interface DeliveryLineInput {
   inventoryItemId: string
@@ -40,6 +41,9 @@ export async function GET(req: NextRequest) {
   const requestedVenue = searchParams.get('venueId')
   const scopedVenue = resolveScopedVenueId(session, req, requestedVenue)
   if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'compliance.deliveries.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = requestedVenue || scopedVenue.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
 
@@ -120,8 +124,11 @@ export async function POST(req: NextRequest) {
   if (denied) return denied
 
   const body = await req.json()
-  const scopedVenue = resolveScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
-  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const scopedVenue = requireScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
+  if ('error' in scopedVenue) return venueScopeErrorResponse(scopedVenue.error)
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'compliance.deliveries.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scopedVenue.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
 

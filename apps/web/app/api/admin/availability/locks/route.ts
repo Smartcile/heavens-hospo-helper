@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds, getManagerVenueId, resolveScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { isAvailabilityDateKey } from '@/lib/availability-comments'
 import { formatDateKey } from '@/lib/scheduling'
@@ -61,6 +61,9 @@ export async function GET(req: NextRequest) {
   const requested = req.nextUrl.searchParams.get('venueId') ?? activeVenueId(session, req)
   const scoped = resolveScopedVenueId(session, req, requested)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.availability.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   const params = req.nextUrl.searchParams

@@ -23,6 +23,16 @@ export async function GET(req: NextRequest) {
   const params = new URL(req.url).searchParams
   const scope = resolveVenueScopeIds(session, params.get('venueId'))
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'events.events.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
   const venueId = venueIdFilter(scope.venueIds)
   const status = params.get('status')
   const from = params.get('from')
@@ -77,6 +87,9 @@ export async function POST(req: NextRequest) {
     typeof body.venueId === 'string' ? body.venueId : null,
   )
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'events.events.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const scopedVenueId = scoped.venueId
 
   const { data, error } = buildEventData(body)

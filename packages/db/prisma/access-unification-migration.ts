@@ -26,6 +26,10 @@
  *  - Never overwrite later edits: existing access-role rows (live or removed)
  *    act as the one-time marker for admins/managers; consumed manual grants are
  *    folded into a live role and soft-deleted so a later role edit is stable.
+ *  - Worker profiles use an explicit per-venue migration marker row: the FIRST
+ *    run normalises every staff/venue assignment from the legacy effective
+ *    keys (including any live-profile intersection), and later runs preserve
+ *    every edit or removal.
  */
 
 import type { PrismaClient } from '@prisma/client'
@@ -48,6 +52,9 @@ export const OWNER_ROLE_NAME = 'OWNER'
 export const FULL_MANAGER_ROLE_NAME = 'FULL MANAGER'
 export const MIGRATED_ROLE_DESCRIPTION = 'MIGRATED LEGACY ACCESS (#631)'
 export const MIGRATED_PROFILE_DESCRIPTION = 'MIGRATED LEGACY WORKER ACCESS (#631)'
+/** Reserved soft-deleted WorkerProfile row marking a venue's one-time backfill. */
+export const PROFILE_MIGRATION_MARKER_NAME = 'ACCESS UNIFICATION MIGRATION MARKER (#631)'
+export const PROFILE_MIGRATION_MARKER_DESCRIPTION = 'SYSTEM MIGRATION MARKER — NOT A WORKER PROFILE'
 
 const NEW_WORKER_KEYS = new Set([
   'worker.breaches.create',
@@ -174,6 +181,8 @@ export interface AccessUnificationStore {
     permissionKeys: string[],
   ): Promise<MigrationWorkerProfileRow>
   reviveWorkerProfile(profileId: string): Promise<void>
+  hasWorkerProfileMigrationMarker(venueId: string): Promise<boolean>
+  setWorkerProfileMigrationMarker(venueId: string): Promise<void>
   setStaffAccessRole(staffId: string, venueId: string, roleId: string): Promise<void>
   setStaffWorkerProfile(staffId: string, venueId: string, profileId: string): Promise<void>
   softDeleteManualPermissions(staffId: string, venueId: string): Promise<void>
@@ -402,6 +411,12 @@ export async function runAccessUnificationMigration(
   const venues = await store.listVenues()
   const liveVenues = venues.filter((venue) => isLive(venue))
   const liveVenueIds = new Set(liveVenues.map((venue) => venue.id))
+  const migratedProfileVenues = new Set<string>()
+  for (const venue of liveVenues) {
+    if (await store.hasWorkerProfileMigrationMarker(venue.id)) {
+      migratedProfileVenues.add(venue.id)
+    }
+  }
 
   const rolesByVenue = new Map<string, MigrationAccessRoleRow[]>()
   const profilesByVenue = new Map<string, MigrationWorkerProfileRow[]>()
@@ -763,32 +778,82 @@ export async function runAccessUnificationMigration(
         : accessibleVenues.filter((venueId) => liveVenueIds.has(venueId))
 
     for (const venueId of workerVenues) {
-      // One-time backfill per staff/venue: any assignment row (live or
-      // soft-deleted) means this venue was already migrated or edited in the
-      // new model, so never re-derive it from legacy role/profile data.
-      const hasAnyProfileRow = staff.workerProfileAssignments.some(
-        (assignment) => assignment.venueId === venueId,
-      )
-      if (hasAnyProfileRow) {
+      // Later runs preserve every edit/removal once the venue's one-time
+      // marker exists. The first run always normalises: legacy effective keys
+      // already include the live-profile intersection for restricted/floor
+      // staff, and ADMIN/unrestricted managers widen back to all worker keys
+      // (profiles no longer have an admin bypass).
+      if (migratedProfileVenues.has(venueId)) {
         report.workerProfileAssignmentsPreserved++
         continue
       }
 
       const desired = legacyEffectiveWorkerKeys(staff, venueId)
+      const liveAssignment = staff.workerProfileAssignments.find(
+        (assignment) =>
+          assignment.venueId === venueId &&
+          !assignment.deletedAt &&
+          assignment.profile &&
+          !assignment.profile.deletedAt &&
+          assignment.profile.isActive,
+      )
+      if (
+        liveAssignment &&
+        sameKeySet(
+          normaliseWorkerPermissionKeys(liveAssignment.profile?.permissionKeys ?? []),
+          desired,
+        )
+      ) {
+        report.workerProfileAssignmentsPreserved++
+        continue
+      }
+
       const profile = await findOrCreateProfileForKeys(venueId, desired, staff)
       await store.setStaffWorkerProfile(staff.id, venueId, profile.id)
-      staff.workerProfileAssignments.push({
-        venueId,
-        profileId: profile.id,
-        deletedAt: null,
-        profile: {
+      if (liveAssignment) {
+        liveAssignment.profileId = profile.id
+        liveAssignment.deletedAt = null
+        liveAssignment.profile = {
           id: profile.id,
           isActive: true,
           deletedAt: null,
           permissionKeys: profile.permissionKeys,
-        },
-      })
+        }
+      } else {
+        const existing = staff.workerProfileAssignments.find(
+          (assignment) => assignment.venueId === venueId,
+        )
+        if (existing) {
+          existing.profileId = profile.id
+          existing.deletedAt = null
+          existing.profile = {
+            id: profile.id,
+            isActive: true,
+            deletedAt: null,
+            permissionKeys: profile.permissionKeys,
+          }
+        } else {
+          staff.workerProfileAssignments.push({
+            venueId,
+            profileId: profile.id,
+            deletedAt: null,
+            profile: {
+              id: profile.id,
+              isActive: true,
+              deletedAt: null,
+              permissionKeys: profile.permissionKeys,
+            },
+          })
+        }
+      }
       report.workerProfileAssignmentsSet++
+    }
+  }
+
+  for (const venue of liveVenues) {
+    if (!migratedProfileVenues.has(venue.id)) {
+      await store.setWorkerProfileMigrationMarker(venue.id)
+      migratedProfileVenues.add(venue.id)
     }
   }
 
@@ -872,7 +937,7 @@ export function createAccessUnificationStore(
     },
     async listWorkerProfiles(venueId) {
       const rows = await prisma.workerProfile.findMany({
-        where: { venueId },
+        where: { venueId, name: { not: PROFILE_MIGRATION_MARKER_NAME } },
         select: PROFILE_SELECT,
       })
       return rows.map(mapProfileRow)
@@ -1036,6 +1101,31 @@ export function createAccessUnificationStore(
       await prisma.workerProfile.update({
         where: { id: profileId },
         data: { deletedAt: null, isActive: true },
+      })
+    },
+    async hasWorkerProfileMigrationMarker(venueId) {
+      const row = await prisma.workerProfile.findUnique({
+        where: { venueId_name: { venueId, name: PROFILE_MIGRATION_MARKER_NAME } },
+        select: { id: true },
+      })
+      return Boolean(row)
+    },
+    async setWorkerProfileMigrationMarker(venueId) {
+      await prisma.workerProfile.upsert({
+        where: { venueId_name: { venueId, name: PROFILE_MIGRATION_MARKER_NAME } },
+        update: {
+          description: PROFILE_MIGRATION_MARKER_DESCRIPTION,
+          isActive: false,
+          deletedAt: new Date(),
+        },
+        create: {
+          venueId,
+          name: PROFILE_MIGRATION_MARKER_NAME,
+          description: PROFILE_MIGRATION_MARKER_DESCRIPTION,
+          isActive: false,
+          deletedAt: new Date(),
+        },
+        select: { id: true },
       })
     },
     async setStaffAccessRole(staffId, venueId, roleId) {

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import {
   applyVenueShareAction,
   grantProductShares,
@@ -32,6 +32,9 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   if (!sessionCanAccessVenue(session, item.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
+  if (!(await staffHasPermission(session.user.id, item.venueId, 'ops.menus.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   return NextResponse.json(item)
 }
 
@@ -47,6 +50,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   })
   if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!sessionCanAccessVenue(session, item.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, item.venueId, 'ops.menus.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -205,6 +211,9 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
   })
   if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!sessionCanAccessVenue(session, item.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, item.venueId, 'ops.menus.delete'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

@@ -132,6 +132,9 @@ export async function POST(req: NextRequest) {
 
   const scoped = requireScopedVenueId(session, req, requestedVenueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.staff.access'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   const { error, value } = validateAccessRoleInput(body)

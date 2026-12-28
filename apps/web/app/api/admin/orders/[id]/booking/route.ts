@@ -5,7 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { seatPartyOnServicePlan } from '@/lib/service-seating.server'
 import { slotEndForTime, addMinutesHHMM, type ServiceScheduleInput } from '@/lib/service-schedule'
 import { serviceWindowsForDate } from '@/lib/service-windows'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 import { resolveBookingCustomerId } from '@/lib/customer-link.server'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
@@ -27,6 +27,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const order = await prisma.wooOrder.findFirst({ where: { id: params.id, deletedAt: null } })
   if (!order) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!sessionCanAccessVenue(session, order.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, order.venueId, 'orders.orders.create'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

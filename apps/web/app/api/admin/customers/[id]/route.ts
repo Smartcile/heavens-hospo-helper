@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import {
   customerAccessibleVenueIds,
   getCustomerDetail,
@@ -18,18 +18,36 @@ export async function GET(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'customers.customers.view')
   if (denied) return denied
 
-  const venueIds = customerAccessibleVenueIds(session, req)
+  const accessibleVenueIds = customerAccessibleVenueIds(session, req)
+  const venueIds: string[] = []
+  for (const id of accessibleVenueIds) {
+    if (await staffHasPermission(session.user.id, id, 'customers.customers.view')) {
+      venueIds.push(id)
+    }
+  }
   if (venueIds.length === 0) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const detail = await getCustomerDetail(params.id, venueIds)
   if (!detail) return NextResponse.json({ error: 'CUSTOMER NOT FOUND' }, { status: 404 })
+  if (
+    !(await staffHasPermission(
+      session.user.id,
+      detail.customer.venueId,
+      'customers.customers.view',
+    ))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
-  const [canEdit, canViewCustomers, canViewGiftCards, canRequestReview] = await Promise.all([
+  const [canEditAny, canViewCustomers, canViewGiftCards, canRequestReview] = await Promise.all([
     canAccess(session, req, 'customers.customers.edit'),
     canAccess(session, req, 'customers.customers.view'),
     canAccess(session, req, 'performance.giftcards.view'),
     canAccess(session, req, 'feedback.requests.manage'),
   ])
+  const canEdit =
+    canEditAny &&
+    (await staffHasPermission(session.user.id, detail.customer.venueId, 'customers.customers.edit'))
   // Celebration cards need customer view + gift-card/profile view at this
   // venue; do NOT gate the entry on customers.customers.edit.
   const canCelebrate = canViewCustomers && canViewGiftCards
@@ -43,7 +61,13 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'customers.customers.edit')
   if (denied) return denied
 
-  const venueIds = customerAccessibleVenueIds(session, req)
+  const accessibleVenueIds = customerAccessibleVenueIds(session, req)
+  const venueIds: string[] = []
+  for (const id of accessibleVenueIds) {
+    if (await staffHasPermission(session.user.id, id, 'customers.customers.edit')) {
+      venueIds.push(id)
+    }
+  }
   if (venueIds.length === 0) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
@@ -64,7 +88,13 @@ export async function DELETE(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'customers.customers.edit')
   if (denied) return denied
 
-  const venueIds = customerAccessibleVenueIds(session, req)
+  const accessibleVenueIds = customerAccessibleVenueIds(session, req)
+  const venueIds: string[] = []
+  for (const id of accessibleVenueIds) {
+    if (await staffHasPermission(session.user.id, id, 'customers.customers.edit')) {
+      venueIds.push(id)
+    }
+  }
   if (venueIds.length === 0) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const result = await hideCustomer(params.id, venueIds)

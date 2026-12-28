@@ -5,7 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
 import { healthWidgetMetrics } from '@/lib/food-safety'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { isVenueLocked, resolveScopedVenueId } from '@/lib/venue-scope'
 
 // One round trip for the Compliance hub's TASKS tab: the health widget, the
@@ -24,6 +24,9 @@ export async function GET(req: NextRequest) {
   }
   const scopedVenue = resolveScopedVenueId(session, req, requestedVenue)
   if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'compliance.tasks.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scopedVenue.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
 

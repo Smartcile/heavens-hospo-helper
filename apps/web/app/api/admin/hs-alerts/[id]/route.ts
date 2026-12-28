@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 
 interface Params {
   params: { id: string }
@@ -14,6 +14,15 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, req, 'compliance.alerts.resolve')
   if (denied) return denied
+
+  const existing = await prisma.hsAlert.findFirst({
+    where: { id: params.id, deletedAt: null },
+    select: { venueId: true },
+  })
+  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'compliance.alerts.resolve'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = await req.json()
   if (body.action !== 'resolve') {
@@ -38,6 +47,15 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, _req, 'compliance.alerts.resolve')
   if (denied) return denied
+
+  const existing = await prisma.hsAlert.findFirst({
+    where: { id: params.id, deletedAt: null },
+    select: { venueId: true },
+  })
+  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'compliance.alerts.resolve'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   await prisma.hsAlert.update({
     where: { id: params.id },

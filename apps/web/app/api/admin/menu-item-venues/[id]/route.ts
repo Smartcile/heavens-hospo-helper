@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { recordVenueShareEvent } from '@/lib/venue-sharing.server'
 
@@ -37,6 +37,9 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     select: { venueId: true, deletedAt: true, menuItem: { select: { venueId: true } } },
   })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (existing.venueId && !(await staffHasPermission(session.user.id, existing.venueId, 'ops.menus.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!canManageTarget(session as SessionLike, req, existing.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
@@ -88,6 +91,9 @@ export async function DELETE(req: NextRequest, { params }: Params) {
     },
   })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (existing.venueId && !(await staffHasPermission(session.user.id, existing.venueId, 'ops.menus.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!canManageTarget(session as SessionLike, req, existing.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }

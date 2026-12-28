@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 // A narrow item picker for tasks-only managers. It deliberately returns only
@@ -17,6 +17,9 @@ export async function GET(req: NextRequest) {
   const venueId = isVenueLocked(session) ? session.user.venueId : requestedVenueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
   if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'execution.tasks.view'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

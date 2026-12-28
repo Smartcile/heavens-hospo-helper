@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { reportFileBaseName } from '@/lib/food-safety-report'
 import { resolveFoodSafetyReportRequest } from '@/lib/food-safety-report-request.server'
 import {
@@ -25,6 +25,15 @@ export async function GET(req: NextRequest) {
 
   const resolved = await resolveFoodSafetyReportRequest(req, session)
   if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  if (
+    !(await staffHasPermission(
+      session.user.id,
+      resolved.venueId,
+      'compliance.records.view',
+    ))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const inline = req.nextUrl.searchParams.get('inline') === '1'
   const doc = generateFoodSafetyReportPdf(resolved.model)

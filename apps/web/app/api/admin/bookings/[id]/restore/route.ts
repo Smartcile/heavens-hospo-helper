@@ -51,6 +51,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (!sessionCanAccessVenue(session, booking.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
+  if (!(await staffHasPermission(session.user.id, booking.venueId, 'bookings.bookings.restore'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!booking.deletedAt) {
     return NextResponse.json({ error: 'Booking is not deleted' }, { status: 409 })
   }

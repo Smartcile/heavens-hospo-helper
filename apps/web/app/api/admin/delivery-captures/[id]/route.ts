@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { dismissDeliveryCapture } from '@/lib/delivery-captures.server'
 
@@ -31,6 +31,9 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
   const scoped = resolveScopedVenueId(session, req, body.venueId ?? null)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'compliance.deliveries.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const result = await dismissDeliveryCapture({
     id: params.id,

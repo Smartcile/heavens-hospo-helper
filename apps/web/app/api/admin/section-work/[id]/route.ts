@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { reviewSectionWork, type SectionWorkAction } from '@/lib/section-work.server'
 
@@ -25,6 +25,9 @@ export async function POST(req: NextRequest, { params }: Params) {
     select: { venueId: true },
   })
   if (!review) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (review.venueId && !(await staffHasPermission(session.user.id, review.venueId, 'training.playbook.assign'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   // MANAGER is scoped to their active venue; ADMIN respects the venue they are
   // currently working in (admin-active-venue cookie), falling back to home.

@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { operationalStaffWhere } from '@/lib/staff-profile'
 import { postRetrainNotice } from '@/lib/retrain'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { normaliseOutcomes } from '@/lib/task-outcomes'
 import { parentLinkError, nextSubtaskOrder, hasLiveSubtasks, softDeleteTask } from '@/lib/task-subtasks.server'
 import { syncTaskLists } from '@/lib/task-lists.server'
@@ -49,6 +49,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
     },
   })
   if (!task) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (task.venueId && !(await staffHasPermission(session.user.id, task.venueId, 'execution.tasks.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const { parent, checklistLinks, ...rest } = task
   return NextResponse.json({
     ...rest,
@@ -72,6 +75,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
     select: { id: true, venueId: true, parentTaskId: true, linkedItemId: true },
   })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (existing.venueId && !(await staffHasPermission(session.user.id, existing.venueId, 'execution.tasks.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   // List membership + assignee are validated against this task's venue before
   // anything is written.
@@ -248,6 +254,18 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, _req, 'execution.tasks.delete')
   if (denied) return denied
+
+  const existing = await prisma.task.findUnique({
+    where: { id: params.id },
+    select: { venueId: true },
+  })
+  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (
+    existing.venueId &&
+    !(await staffHasPermission(session.user.id, existing.venueId, 'execution.tasks.delete'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   // Soft-delete the task; its children are unparented and stay usable as
   // top-level tasks. Never hard-delete.

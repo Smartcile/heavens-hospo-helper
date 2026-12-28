@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { appendHistoryEvent, type GiftCardHistoryEvent } from '@/lib/gift-card-history'
 import { syncGiftCardMembership } from '@/lib/customer-memberships.server'
 import { deleteGiftCards } from '@/lib/gift-cards'
@@ -27,6 +27,9 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
 
   const scoped = requireScopedVenueId(session, _req)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const card = await prisma.giftCard.findFirst({
     where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
@@ -46,6 +49,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
   const scoped = requireScopedVenueId(session, req)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.redeem'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const card = await prisma.giftCard.findFirst({
     where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
@@ -173,6 +179,9 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
 
   const scoped = requireScopedVenueId(session, _req)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.redeem'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   // Shared with the bulk delete route: only DRAFT / VOIDED cards can be
   // deleted. The row is soft-deleted (the number stays retired and the history

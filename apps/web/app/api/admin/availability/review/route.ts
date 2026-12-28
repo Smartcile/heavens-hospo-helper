@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { requireScopedVenueId } from '@/lib/venue-scope'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import {
   approvalLockFields,
   describeWindows,
@@ -72,6 +72,9 @@ export async function POST(req: NextRequest) {
 
   const scoped = requireScopedVenueId(session, req, typeof body?.venueId === 'string' ? body.venueId : null)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.availability.approve'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
   const action = body?.action
   if (action !== 'APPROVE' && action !== 'DECLINE' && action !== 'DELETE' && action !== 'NOTE') {

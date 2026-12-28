@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { previewGuideRetrain, scheduleGuideRetrain } from '@/lib/guide-retrain.server'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
@@ -41,11 +41,17 @@ export async function GET(req: NextRequest, { params }: Params) {
   const { session, venueId } = resolved
   const denied = await guardAccess(session, req, 'training.playbook.view')
   if (denied) return denied
+  if (!(await staffHasPermission(session.user.id, venueId, 'training.playbook.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
-  const [preview, canAssign] = await Promise.all([
+  const [preview, canAssignAny] = await Promise.all([
     previewGuideRetrain({ venueId, guideId: params.id }),
     canAccess(session, req, 'training.playbook.assign'),
   ])
+  const canAssign =
+    canAssignAny &&
+    (await staffHasPermission(session.user.id, venueId, 'training.playbook.assign'))
   if (!preview) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   return NextResponse.json({ ...preview, canAssign })
 }
@@ -58,6 +64,9 @@ export async function POST(req: NextRequest, { params }: Params) {
   const { session, venueId } = resolved
   const denied = await guardAccess(session, req, 'training.playbook.assign')
   if (denied) return denied
+  if (!(await staffHasPermission(session.user.id, venueId, 'training.playbook.assign'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = await req.json().catch(() => ({}))
   const result = await scheduleGuideRetrain({

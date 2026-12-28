@@ -7,7 +7,7 @@ import { resolveStepLinks } from '@/lib/guide-links.server'
 import { loadMenuItemIndex } from '@/lib/reference-table.server'
 import type { ReferenceColumn } from '@/lib/reference-table'
 import { prisma } from '@hospo-ops/db'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { isSupplierInfo } from '@/lib/guide-types'
 import {
   cleanAudiences,
@@ -52,6 +52,12 @@ export async function GET(_req: NextRequest, { params }: Params) {
   if (!guide || guide.deletedAt) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
+  if (!sessionCanAccessVenue(session, guide.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, guide.venueId, 'training.playbook.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   // One batched resolve for the whole guide rather than per step.
   const allLinks = guide.steps.flatMap((s) => s.links)
@@ -90,6 +96,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
   if (!sessionCanAccessVenue(session, existing.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'training.playbook.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -239,6 +248,9 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
   if (!sessionCanAccessVenue(session, existing.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'training.playbook.delete'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

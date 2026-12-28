@@ -38,6 +38,16 @@ export async function GET(req: NextRequest) {
   const deletedOnly = searchParams.get('deleted') === '1'
   const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'bookings.bookings.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
 
   // `deleted=1` lists soft-deleted bookings for the recover flow — venue-wide
   // (any date), newest deletion first.
@@ -101,6 +111,9 @@ export async function POST(req: NextRequest) {
     typeof body.venueId === 'string' ? body.venueId : null,
   )
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'bookings.bookings.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const scopedVenueId = scoped.venueId
 
   const isHold = hold === true

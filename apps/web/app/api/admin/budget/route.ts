@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { monthDays, formatDateKey } from '@/lib/calendar'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { summariseBudgetEvents } from '@/lib/budget-events'
 import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
@@ -50,6 +50,9 @@ export async function GET(req: NextRequest) {
     venueScope = session.user.venueId
   } else if (venueId) {
     if (!sessionCanAccessVenue(session, venueId)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    if (!(await staffHasPermission(session.user.id, venueId, 'performance.budget.view'))) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     venueScope = venueId
@@ -170,6 +173,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'venue, year and month are required' }, { status: 400 })
   }
   if (!sessionCanAccessVenue(session, venueScope)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueScope, 'performance.budget.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

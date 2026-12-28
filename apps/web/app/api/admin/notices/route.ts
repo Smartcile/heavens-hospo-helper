@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { cleanNoticeAudiences, noticeAppliesTo, type NoticeAudienceKind } from '@/lib/notice-audience'
@@ -17,6 +17,16 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'notices.notices.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
   const venueFilter = venueIdFilter(scope.venueIds)
 
   const notices = await prisma.notice.findMany({
@@ -120,6 +130,9 @@ export async function POST(req: NextRequest) {
     typeof venueId === 'string' ? venueId : null,
   )
   if ('error' in venueScope) return venueScopeErrorResponse(venueScope.error)
+  if (!(await staffHasPermission(session.user.id, venueScope.venueId, 'notices.notices.post'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const notice = await prisma.notice.create({
     data: {

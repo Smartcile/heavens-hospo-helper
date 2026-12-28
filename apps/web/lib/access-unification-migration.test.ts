@@ -14,6 +14,7 @@ import {
   type MigrationWorkerProfileRow,
 } from '../../../packages/db/prisma/access-unification-migration'
 import { allPermissionKeys } from '@/lib/permissions/registry'
+import { WORKER_PERMISSION_KEYS } from '@/lib/worker-permissions/registry'
 
 function makeStore(input: {
   venues: MigrationVenueRow[]
@@ -41,6 +42,7 @@ function makeStore(input: {
     ...profile,
     permissionKeys: [...profile.permissionKeys],
   }))
+  const migratedVenues = new Set<string>()
   const calls = { rolesCreated: 0, profilesCreated: 0, assignments: 0, workerAssignments: 0, manualCleared: 0 }
   let seq = 0
   const nextId = (prefix: string) => `${prefix}-${++seq}`
@@ -100,6 +102,12 @@ function makeStore(input: {
         row.isActive = true
       }
     },
+    async hasWorkerProfileMigrationMarker(venueId) {
+      return migratedVenues.has(venueId)
+    },
+    async setWorkerProfileMigrationMarker(venueId) {
+      migratedVenues.add(venueId)
+    },
     async setStaffAccessRole(staffId, venueId, roleId) {
       const member = staff.find((row) => row.id === staffId)!
       const role = roles.find((row) => row.id === roleId)!
@@ -151,7 +159,7 @@ function makeStore(input: {
     },
   }
 
-  return { store, venues, staff, roles, profiles, calls }
+  return { store, venues, staff, roles, profiles, calls, migratedVenues }
 }
 
 function venue(id: string, over: Partial<MigrationVenueRow> = {}): MigrationVenueRow {
@@ -428,26 +436,31 @@ describe('access unification migration (#631)', () => {
     expect(keys).not.toContain('worker.giftcards.issue')
   })
 
-  it('preserves any existing live worker profile assignment (never re-derives once assigned)', async () => {
+  it('normalises pre-existing profiles on the first run (floor narrows, admin widens)', async () => {
     const equivalentProfile = profileRow({
       id: 'p-eq',
       name: 'FLOOR EXACT',
       permissionKeys: ['worker.tasks.view', 'worker.calendar.view', 'worker.help.view'],
     })
-    const editedProfile = profileRow({
+    const broadProfile = profileRow({
       id: 'p-broad',
-      name: 'EDITED LATER',
-      // A later owner edit (manager-only + action keys) must survive re-runs.
+      name: 'EDITED BEFORE MIGRATION',
       permissionKeys: [
         'worker.tasks.view',
         'worker.tasks.author',
+        'worker.tips.view',
         'worker.breaches.view',
         'worker.calendar.view',
       ],
     })
+    const narrowProfile = profileRow({
+      id: 'p-narrow',
+      name: 'NARROW ADMIN',
+      permissionKeys: ['worker.tasks.view'],
+    })
     const fake = makeStore({
       venues: [venue('v1')],
-      profiles: [equivalentProfile, editedProfile],
+      profiles: [equivalentProfile, broadProfile, narrowProfile],
       staff: [
         staffRow({
           id: 'keep',
@@ -469,10 +482,10 @@ describe('access unification migration (#631)', () => {
           ],
         }),
         staffRow({
-          id: 'edited',
-          role: 'MANAGER',
-          firstName: 'EDITED',
-          lastName: 'ME',
+          id: 'floor',
+          role: 'STAFF',
+          firstName: 'FLOOR',
+          lastName: 'EDITED',
           workerProfileAssignments: [
             {
               venueId: 'v1',
@@ -482,7 +495,26 @@ describe('access unification migration (#631)', () => {
                 id: 'p-broad',
                 isActive: true,
                 deletedAt: null,
-                permissionKeys: editedProfile.permissionKeys,
+                permissionKeys: broadProfile.permissionKeys,
+              },
+            },
+          ],
+        }),
+        staffRow({
+          id: 'admin1',
+          role: 'ADMIN',
+          firstName: 'ADMIN',
+          lastName: 'LOCKED',
+          workerProfileAssignments: [
+            {
+              venueId: 'v1',
+              profileId: 'p-narrow',
+              deletedAt: null,
+              profile: {
+                id: 'p-narrow',
+                isActive: true,
+                deletedAt: null,
+                permissionKeys: narrowProfile.permissionKeys,
               },
             },
           ],
@@ -490,16 +522,133 @@ describe('access unification migration (#631)', () => {
       ],
     })
 
+    const expectedFloor = legacyEffectiveWorkerKeys(
+      fake.staff.find((row) => row.id === 'floor')!,
+      'v1',
+    )
+    const expectedAdmin = legacyEffectiveWorkerKeys(
+      fake.staff.find((row) => row.id === 'admin1')!,
+      'v1',
+    )
+    expect(expectedFloor).not.toContain('worker.tips.view')
+    expect(expectedFloor).not.toContain('worker.breaches.view')
+    expect(expectedFloor).not.toContain('worker.tasks.author')
+    expect(expectedAdmin).toContain('worker.tips.view')
+    expect(expectedAdmin).toContain('worker.breaches.view')
+
     const result = await runAccessUnificationMigration(fake.store)
     const keep = fake.staff.find((row) => row.id === 'keep')!
     expect(keep.workerProfileAssignments[0].profileId).toBe('p-eq')
-    const edited = fake.staff.find((row) => row.id === 'edited')!
-    expect(edited.workerProfileAssignments[0].profileId).toBe('p-broad')
-    expect(fake.profiles.find((row) => row.id === 'p-broad')!.permissionKeys).toEqual(
-      editedProfile.permissionKeys,
-    )
-    expect(result.workerProfileAssignmentsSet).toBe(0)
-    expect(result.workerProfileAssignmentsPreserved).toBe(2)
+    const floor = fake.staff.find((row) => row.id === 'floor')!
+    const floorProfile = fake.profiles.find(
+      (row) => row.id === floor.workerProfileAssignments[0].profileId,
+    )!
+    expect(floorProfile.permissionKeys).toEqual(expectedFloor)
+    const admin = fake.staff.find((row) => row.id === 'admin1')!
+    const adminProfile = fake.profiles.find(
+      (row) => row.id === admin.workerProfileAssignments[0].profileId,
+    )!
+    expect(adminProfile.permissionKeys).toEqual(expectedAdmin)
+    expect(result.workerProfileAssignmentsPreserved).toBe(1)
+    expect(result.workerProfileAssignmentsSet).toBe(2)
+    expect(fake.migratedVenues.has('v1')).toBe(true)
+  })
+
+  it('first run re-grants a pre-existing soft-deleted assignment, later runs preserve removals', async () => {
+    const broadProfile = profileRow({
+      id: 'p-broad',
+      name: 'DELETED ASSIGNMENT PROFILE',
+      permissionKeys: ['worker.tasks.view', 'worker.tips.view', 'worker.calendar.view'],
+    })
+    const fake = makeStore({
+      venues: [venue('v1')],
+      profiles: [broadProfile],
+      staff: [
+        staffRow({
+          id: 'floor',
+          role: 'STAFF',
+          workerProfileAssignments: [
+            {
+              venueId: 'v1',
+              profileId: 'p-broad',
+              deletedAt: new Date('2026-01-01T00:00:00Z'),
+              profile: {
+                id: 'p-broad',
+                isActive: true,
+                deletedAt: null,
+                permissionKeys: broadProfile.permissionKeys,
+              },
+            },
+          ],
+        }),
+      ],
+    })
+    const expected = legacyEffectiveWorkerKeys(fake.staff[0], 'v1')
+    const first = await runAccessUnificationMigration(fake.store)
+    const member = fake.staff.find((row) => row.id === 'floor')!
+    expect(first.workerProfileAssignmentsSet).toBe(1)
+    expect(first.workerProfileAssignmentsPreserved).toBe(0)
+    expect(member.workerProfileAssignments).toHaveLength(1)
+    expect(member.workerProfileAssignments[0].deletedAt).toBeNull()
+    expect(
+      fake.profiles.find((row) => row.id === member.workerProfileAssignments[0].profileId)!
+        .permissionKeys,
+    ).toEqual(expected)
+
+    // A later owner removes the assignment; a re-run must not re-grant it.
+    member.workerProfileAssignments[0].deletedAt = new Date()
+    const second = await runAccessUnificationMigration(fake.store)
+    expect(second.workerProfileAssignmentsSet).toBe(0)
+    expect(second.workerProfileAssignmentsPreserved).toBe(1)
+    expect(member.workerProfileAssignments).toHaveLength(1)
+    expect(member.workerProfileAssignments[0].deletedAt).toBeTruthy()
+  })
+
+  it('a seeded H&S-style restricted manager drops tips even with ALL WORKER SCREENS assigned', async () => {
+    const allProfile = profileRow({
+      id: 'p-full',
+      name: 'ALL WORKER SCREENS',
+      permissionKeys: [...WORKER_PERMISSION_KEYS],
+    })
+    const hs = staffRow({
+      id: 'hs',
+      role: 'MANAGER',
+      restricted: true,
+      manualPermissions: [
+        { venueId: 'v1', permissionKey: 'compliance.tasks.view', deletedAt: null },
+        { venueId: 'v1', permissionKey: 'compliance.tasks.create', deletedAt: null },
+        { venueId: 'v1', permissionKey: 'compliance.tasks.edit', deletedAt: null },
+        { venueId: 'v1', permissionKey: 'ops.inventory.view', deletedAt: null },
+      ],
+      workerProfileAssignments: [
+        {
+          venueId: 'v1',
+          profileId: 'p-full',
+          deletedAt: null,
+          profile: {
+            id: 'p-full',
+            isActive: true,
+            deletedAt: null,
+            permissionKeys: [...WORKER_PERMISSION_KEYS],
+          },
+        },
+      ],
+    })
+    const keys = legacyEffectiveWorkerKeys(hs, 'v1')
+    expect(keys).not.toContain('worker.tips.view')
+    expect(keys).not.toContain('worker.tips.approve')
+    expect(keys).not.toContain('worker.tips.issue')
+    expect(keys).not.toContain('worker.tasks.author')
+    expect(keys).not.toContain('worker.breaches.view')
+
+    const fake = makeStore({ venues: [venue('v1')], profiles: [allProfile], staff: [hs] })
+    await runAccessUnificationMigration(fake.store)
+    const member = fake.staff[0]
+    const assigned = fake.profiles.find(
+      (row) => row.id === member.workerProfileAssignments[0].profileId,
+    )!
+    expect(assigned.permissionKeys).toEqual(keys)
+    expect(assigned.permissionKeys).not.toContain('worker.tips.view')
   })
 
   it('does not re-grant a removed worker profile or overwrite owner-edited keys on a re-run', async () => {

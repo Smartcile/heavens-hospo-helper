@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { deliveryLineVerdict, vehicleVerdict, deliveryAlertSeverity } from '@/lib/food-safety'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { withEvidencePhotoCount } from '@/lib/delivery-captures'
 
 interface Params {
@@ -25,6 +25,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
     },
   })
   if (!delivery) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, delivery.venueId, 'compliance.deliveries.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   return NextResponse.json(withEvidencePhotoCount(delivery))
 }
 
@@ -36,6 +39,17 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, req, 'compliance.deliveries.edit')
   if (denied) return denied
+
+  const existing = await prisma.delivery.findFirst({
+    where: { id: params.id, deletedAt: null },
+    select: { venueId: true },
+  })
+  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (
+    !(await staffHasPermission(session.user.id, existing.venueId, 'compliance.deliveries.edit'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = await req.json()
   const items: {
@@ -123,6 +137,17 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, _req, 'compliance.deliveries.delete')
   if (denied) return denied
+
+  const existing = await prisma.delivery.findFirst({
+    where: { id: params.id, deletedAt: null },
+    select: { venueId: true },
+  })
+  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (
+    !(await staffHasPermission(session.user.id, existing.venueId, 'compliance.deliveries.delete'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   await prisma.delivery.update({
     where: { id: params.id },

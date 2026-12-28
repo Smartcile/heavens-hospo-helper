@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveVenueScopeIds, sessionCanAccessVenue, venueIdFilter } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
@@ -15,6 +15,16 @@ export async function GET(req: NextRequest) {
   const status = searchParams.get('status')
   const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'calendar.calendar.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
 
   const requests = await prisma.timeOffRequest.findMany({
     where: {
@@ -61,6 +71,9 @@ export async function POST(req: NextRequest) {
   const staff = await prisma.staff.findUnique({ where: { id: staffId }, select: { venueId: true } })
   if (!staff) return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
   if (!sessionCanAccessVenue(session, staff.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, staff.venueId, 'calendar.calendar.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

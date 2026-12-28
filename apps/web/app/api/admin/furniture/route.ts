@@ -15,7 +15,7 @@ import {
   isFurnitureType,
   writeBom,
 } from '@/lib/furniture-server'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 
 /**
  * Furniture is an InventoryItem with geometry set. This route is the planner's
@@ -30,6 +30,16 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'ops.inventory.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
   const venueId = scope.venueIds[0] ?? session.user.venueId
   const venueFilter = venueIdFilter(scope.venueIds)
   const type = searchParams.get('type') // e.g. ?type=CHAIR for the chair picker
@@ -61,6 +71,9 @@ export async function POST(req: NextRequest) {
 
   const scopedVenue = resolveScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
   if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'ops.inventory.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scopedVenue.venueId
 
   const categoryId = body.categoryId ?? (await furnitureCategoryId(venueId))

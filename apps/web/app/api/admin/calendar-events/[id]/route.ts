@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { validateManualEvent } from '@/lib/manual-event'
@@ -39,6 +39,9 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const loaded = await loadManualEvent(session, req, params.id)
   if ('error' in loaded) return loaded.error
   const { event } = loaded
+  if (!(await staffHasPermission(session.user.id, event.venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const staffing = await prisma.eventStaffing.findMany({
     where: { calendarEventId: event.id, deletedAt: null },
@@ -68,6 +71,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const loaded = await loadManualEvent(session, req, params.id)
   if ('error' in loaded) return loaded.error
   const { event } = loaded
+  if (!(await staffHasPermission(session.user.id, event.venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
   if (!body) return NextResponse.json({ error: 'INVALID BODY' }, { status: 400 })
@@ -137,6 +143,9 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   const loaded = await loadManualEvent(session, req, params.id)
   if ('error' in loaded) return loaded.error
   const { event } = loaded
+  if (!(await staffHasPermission(session.user.id, event.venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const now = new Date()
   await prisma.$transaction([

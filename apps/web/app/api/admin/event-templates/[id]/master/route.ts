@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { setMasterTemplate } from '@/lib/enquiries.server'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 
@@ -28,6 +28,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
     select: { id: true, venueId: true, isBuiltIn: true },
   })
   if (!template) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (template.venueId && !(await staffHasPermission(session.user.id, template.venueId, 'events.templates.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (template.isBuiltIn || !template.venueId) {
     return NextResponse.json({ error: 'Built-in templates cannot be the master' }, { status: 403 })
   }

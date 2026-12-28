@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { prisma } from '@hospo-ops/db'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { loadGiftCardPosLinkReport } from '@/lib/swiftpos-members.server'
@@ -40,6 +40,9 @@ export async function GET(req: NextRequest) {
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return json({ error: 'Forbidden' }, 403)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const force = req.nextUrl.searchParams.get('refresh') === '1'
   try {
@@ -100,6 +103,9 @@ export async function POST(req: NextRequest) {
     const res = venueScopeErrorResponse(scoped.error)
     res.headers.set('Cache-Control', 'no-store')
     return res
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.issue'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   let memberNumbers: number[]

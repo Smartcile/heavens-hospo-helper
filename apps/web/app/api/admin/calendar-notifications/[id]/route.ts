@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { cleanNoticeAudiences } from '@/lib/notice-audience'
 import { validateNoticeTargets } from '@/lib/notice-audiences.server'
@@ -51,6 +51,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (existing.notice.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!scopedToNotification(session, req, existing.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'calendar.calendar.notify'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   if (existing.visibility === 'ADMIN' && session.user.systemAccess !== true) {
@@ -136,6 +139,9 @@ export async function DELETE(req: NextRequest, { params }: Params) {
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (existing.notice.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!scopedToNotification(session, req, existing.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'calendar.calendar.notify'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   if (existing.visibility === 'ADMIN' && session.user.systemAccess !== true) {

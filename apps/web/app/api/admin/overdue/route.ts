@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getTodayDate, clamp } from '@/lib/utils'
 import { computeMissedTasks } from '@/lib/missed-tasks'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
 
 // Missed tasks: for each active task and each day in the window (yesterday back
@@ -20,6 +20,16 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url)
   const days = clamp(Number(searchParams.get('days') ?? 7), 1, 30)
+  const accessibleVenueIds = getAccessibleVenueIds(session)
+  const permittedVenueIds: string[] = []
+  for (const venueId of accessibleVenueIds) {
+    if (await staffHasPermission(session.user.id, venueId, 'execution.tasks.view')) {
+      permittedVenueIds.push(venueId)
+    }
+  }
+  if (permittedVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const taskWhere = {
     deletedAt: null,
@@ -27,7 +37,7 @@ export async function GET(req: NextRequest) {
     ...(isVenueLocked(session)
       ? { venueId: session.user.venueId }
       : {
-          venueId: { in: getAccessibleVenueIds(session) },
+          venueId: { in: permittedVenueIds },
           venue: { NOT: { isDemo: true, isActive: false } },
         }),
   }

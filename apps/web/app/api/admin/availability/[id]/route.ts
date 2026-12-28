@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { leaveProcessedCommentBody, normaliseLeaveNote } from '@/lib/availability-leave'
 import { recordAvailabilityLockEvents } from '@/lib/availability.server'
 import { formatDateKey } from '@/lib/scheduling'
@@ -37,6 +37,9 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   if (!row || row.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   if (!sessionCanAccessVenue(session, row.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, row.venueId, 'team.availability.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

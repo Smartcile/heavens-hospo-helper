@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { menuInclude, shapeMenuLine, filterVisibleMenuItems } from '@/lib/menu-lines.server'
 import { cleanSizes } from '@/lib/menu-lines'
 import { validateServingWindows } from '@/lib/menu-availability'
@@ -11,10 +11,13 @@ import { menuServicesAdminInclude } from '@/lib/service-menus.server'
 import { liveProductSharesForVenue } from '@/lib/venue-sharing.server'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
-async function loadScoped(id: string, session: { user: { venueId: string } }) {
+async function loadScoped(id: string, session: { user: { id: string; venueId: string } }, key: string) {
   const menu = await prisma.menu.findFirst({ where: { id, deletedAt: null } })
   if (!menu) return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
   if (!sessionCanAccessVenue(session, menu.venueId)) {
+    return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  }
+  if (!(await staffHasPermission(session.user.id, menu.venueId, key))) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { menu }
@@ -46,7 +49,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   const denied = await guardAccess(session, _req, 'ops.menus.view')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, session)
+  const scoped = await loadScoped(params.id, session, 'ops.menus.view')
   if (scoped.error) return scoped.error
 
   return NextResponse.json(await shapeMenu(scoped.menu))
@@ -58,7 +61,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const denied = await guardAccess(session, req, 'ops.menus.edit')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, session)
+  const scoped = await loadScoped(params.id, session, 'ops.menus.edit')
   if (scoped.error) return scoped.error
 
   const body = await req.json()
@@ -252,7 +255,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
   const denied = await guardAccess(session, _req, 'ops.menus.delete')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, session)
+  const scoped = await loadScoped(params.id, session, 'ops.menus.delete')
   if (scoped.error) return scoped.error
 
   await prisma.menu.update({

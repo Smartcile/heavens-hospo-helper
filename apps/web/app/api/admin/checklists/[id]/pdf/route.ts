@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { generateChecklistPdf, checklistPdfToBuffer } from '@/lib/checklist-pdf'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 
 interface Params {
@@ -35,6 +35,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
     },
   })
   if (!checklist) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (checklist.venueId && !(await staffHasPermission(session.user.id, checklist.venueId, 'execution.tasks.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const doc = generateChecklistPdf({
     venueName: checklist.venue.name,

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 
 // Reorder the venue's areas (Venue Setup list + event roster ordering).
@@ -15,6 +15,9 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => null)) as { venueId?: string; order?: unknown } | null
   const scoped = requireScopedVenueId(session, req, typeof body?.venueId === 'string' ? body.venueId : null)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.roster.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   const order = Array.isArray(body?.order)

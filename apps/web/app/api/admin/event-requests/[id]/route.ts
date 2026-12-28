@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { BEO_REQUEST_STATUS_VALUES, logEventEvent } from '@/lib/events.server'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 
@@ -30,9 +30,19 @@ export async function PATCH(req: NextRequest, { params }: Params) {
         venueId: { in: getAccessibleVenueIds(session) },
       },
     },
-    select: { id: true, eventId: true, kind: true, status: true, requestedByName: true },
+    select: {
+      id: true,
+      eventId: true,
+      kind: true,
+      status: true,
+      requestedByName: true,
+      event: { select: { venueId: true } },
+    },
   })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, existing.event.venueId, 'events.events.requests'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const responseNote = String(body.responseNote ?? '').trim() || null
 

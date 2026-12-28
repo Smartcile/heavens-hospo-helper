@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params {
@@ -42,6 +42,9 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
 
   if (!sessionCanAccessVenue(session, department.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, department.venueId, 'execution.tasks.create'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

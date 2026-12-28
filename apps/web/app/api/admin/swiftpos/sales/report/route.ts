@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
+import { canAccessAtVenue, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
 import { SWIFTPOS_SALES_CACHE_TTL_MS, swiftPosSalesCache } from '@/lib/swiftpos-route-cache.server'
@@ -144,6 +144,9 @@ export async function GET(req: NextRequest) {
       })
     }
     return json({ error: 'Forbidden' }, 403)
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'ops.inventory.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   const venueId = scoped.venueId
 

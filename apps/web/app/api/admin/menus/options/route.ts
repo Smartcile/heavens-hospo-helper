@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { isGiftCardCategorized } from '@/lib/gift-cards-woo'
 import { optionGroupInclude } from '@/lib/menu-lines.server'
 import { effectiveMenuPrice, venueSharesScope } from '@/lib/venue-sharing'
@@ -26,6 +26,9 @@ export async function GET(req: NextRequest) {
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
 
   if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.menus.view'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   const [local, shared, inventory] = await Promise.all([

@@ -107,6 +107,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
     },
   })
   if (!staff) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (staff.venueId && !(await staffHasPermission(session.user.id, staff.venueId, 'team.staff.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const { pin: pinHash, accessRoles, workerProfileAssignments, ...rest } = staff
   const viewerVenueId = isVenueLocked(session)
     ? getManagerVenueId(session, _req) ?? staff.venueId
@@ -192,9 +195,12 @@ export async function PUT(req: NextRequest, { params }: Params) {
   // venue must be the person's home venue.
   if (target.venueId !== actingVenueId) {
     return NextResponse.json(
-      { error: 'SHARED STAFF CAN ONLY BE EDITED AT THEIR HOME VENUE OR BY AN ADMIN' },
+      { error: 'SHARED STAFF CAN ONLY BE EDITED AT THEIR HOME VENUE' },
       { status: 403 },
     )
+  }
+  if (!(await staffHasPermission(session.user.id, target.venueId, 'team.staff.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   // #453: hidden-pay access is graded at the venue being acted on.
   const canSeeHiddenPay = await canViewHiddenPay(session, actingVenueId)
@@ -265,6 +271,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     const gate = await requireAccessGrant()
     if (gate) return gate
   }
+  const statusChanged = isActive !== undefined && isActive !== target.isActive
   if (venueIds !== undefined) {
     const gate = await requireAccessGrant()
     if (gate) return gate
@@ -278,7 +285,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       const gate = await requireAccessGrant()
       if (gate) return gate
     }
-    if (isActive !== undefined && isActive !== target.isActive) {
+    if (statusChanged) {
       const gate = await requireAccessGrant()
       if (gate) return gate
     }
@@ -463,7 +470,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
   const roleEntries = assignmentCheck.roleEntries
   const profileEntries = assignmentCheck.profileEntries
+  const unchangedRoleGrants = new Set(
+    existingLiveRoles.map((assignment) => `${assignment.venueId}:${assignment.roleId}`),
+  )
   for (const grant of assignmentCheck.roleGrants) {
+    if (unchangedRoleGrants.has(`${grant.venueId}:${grant.roleId}`)) continue
     if (!(await actorCanGrantKeys(session, grant.venueId, grant.permissionKeys))) {
       return NextResponse.json(
         { error: 'CANNOT GRANT PERMISSIONS YOU DO NOT HOLD' },
@@ -512,7 +523,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     Boolean(password) ||
     (normalisedEmail !== undefined && normalisedEmail !== target.email) ||
     Boolean(pin)
-  if (credentialsChanging) {
+  if (credentialsChanging || statusChanged || workProfileChanged) {
     const finalRoleKeys = new Map<string, Set<string>>()
     for (const assignment of existingLiveRoles) {
       const keys = finalRoleKeys.get(assignment.venueId) ?? new Set<string>()
@@ -534,7 +545,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
     for (const [venueId, keys] of finalRoleKeys) {
       if (!(await actorCanGrantKeys(session, venueId, [...keys]))) {
         return NextResponse.json(
-          { error: 'CANNOT CHANGE CREDENTIALS FOR AN ACCOUNT WITH PERMISSIONS YOU DO NOT HOLD' },
+          {
+            error: credentialsChanging
+              ? 'CANNOT CHANGE CREDENTIALS FOR AN ACCOUNT WITH PERMISSIONS YOU DO NOT HOLD'
+              : 'CANNOT CHANGE ACCESS FOR AN ACCOUNT WITH PERMISSIONS YOU DO NOT HOLD',
+          },
           { status: 403 },
         )
       }
@@ -658,6 +673,9 @@ export async function DELETE(req: NextRequest, { params }: Params) {
       select: { id: true, firstName: true, lastName: true, email: true, role: true, venueId: true, deletedAt: true },
     })
     if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    if (!(await staffHasPermission(session.user.id, target.venueId, 'team.staff.purge'))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
     if (!target.deletedAt) {
       return NextResponse.json({ error: 'SOFT-DELETE THIS STAFF MEMBER FIRST' }, { status: 409 })
     }
@@ -707,7 +725,16 @@ export async function DELETE(req: NextRequest, { params }: Params) {
       venueId: true,
       accessRoles: {
         where: { deletedAt: null },
-        select: { role: { select: { deletedAt: true, isActive: true } } },
+        select: {
+          venueId: true,
+          role: {
+            select: {
+              deletedAt: true,
+              isActive: true,
+              permissions: { select: { permissionKey: true } },
+            },
+          },
+        },
       },
     },
   })
@@ -715,15 +742,33 @@ export async function DELETE(req: NextRequest, { params }: Params) {
   const actingVenueId = resolveActiveVenueId(session, req) ?? session.user.venueId
   if (target.venueId !== actingVenueId) {
     return NextResponse.json(
-      { error: 'SHARED STAFF CAN ONLY BE DELETED AT THEIR HOME VENUE OR BY AN ADMIN' },
+      { error: 'SHARED STAFF CAN ONLY BE DELETED AT THEIR HOME VENUE' },
       { status: 403 },
     )
+  }
+  if (!(await staffHasPermission(session.user.id, target.venueId, 'team.staff.delete'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   const targetHasAccessRole = (target.accessRoles ?? []).some(isLiveRoleAssignment)
   if (targetHasAccessRole) {
     const accessDenied = await guardAccess(session, req, 'team.staff.access')
     if (accessDenied) {
       return NextResponse.json({ error: 'ONLY AN ACCESS MANAGER CAN DELETE AN ACCESS ACCOUNT' }, { status: 403 })
+    }
+  }
+  const roleKeysByVenue = new Map<string, Set<string>>()
+  for (const assignment of target.accessRoles ?? []) {
+    if (!isLiveRoleAssignment(assignment)) continue
+    const keys = roleKeysByVenue.get(assignment.venueId) ?? new Set<string>()
+    for (const permission of assignment.role?.permissions ?? []) keys.add(permission.permissionKey)
+    roleKeysByVenue.set(assignment.venueId, keys)
+  }
+  for (const [venueId, keys] of roleKeysByVenue) {
+    if (!(await actorCanGrantKeys(session, venueId, [...keys]))) {
+      return NextResponse.json(
+        { error: 'CANNOT DELETE AN ACCOUNT WITH PERMISSIONS YOU DO NOT HOLD' },
+        { status: 403 },
+      )
     }
   }
 

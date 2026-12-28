@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { normaliseRoomSetupInput } from '@/lib/room-setup'
 import { getAccessibleVenueIds, resolveScopedVenueId, isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { FLOORPLAN_IN_USE_ERROR } from '@/lib/floorplan-usage'
@@ -25,6 +25,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
   })
   if (!plan) return NextResponse.json({ error: 'Floor plan not found' }, { status: 404 })
   if (!getAccessibleVenueIds(session).includes(plan.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, plan.venueId, 'floorplans.plans.view'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -74,6 +77,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
   })
   if (!setup) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!sessionCanAccessVenue(session, setup.floorPlan.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, setup.floorPlan.venueId, 'floorplans.plans.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -170,6 +176,9 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   if (!setup) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   // Same accessible-venue check as the plan DELETE/PUT.
   if (!getAccessibleVenueIds(session).includes(setup.floorPlan.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, setup.floorPlan.venueId, 'floorplans.plans.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

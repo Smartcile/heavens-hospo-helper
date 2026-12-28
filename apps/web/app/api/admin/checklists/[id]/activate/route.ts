@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getTodayDate } from '@/lib/utils'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
@@ -19,6 +19,9 @@ async function loadChecklist(req: NextRequest, params: { id: string }) {
   const existing = await prisma.checklist.findUnique({ where: { id: params.id }, select: { venueId: true, deletedAt: true } })
   if (!existing || existing.deletedAt) return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
   if (!sessionCanAccessVenue(session, existing.venueId)) {
+    return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  }
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'execution.tasks.edit'))) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { existing }

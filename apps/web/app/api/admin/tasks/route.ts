@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { operationalStaffWhere } from '@/lib/staff-profile'
 import { normaliseOutcomes } from '@/lib/task-outcomes'
 import { parentLinkError, nextSubtaskOrder } from '@/lib/task-subtasks.server'
@@ -21,6 +21,16 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'execution.tasks.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
   const venueId = venueIdFilter(scope.venueIds)
   const departmentId = searchParams.get('departmentId')
 
@@ -134,6 +144,9 @@ export async function POST(req: NextRequest) {
   }
   const scopedVenue = resolveScopedVenueId(session, req, typeof rawVenueId === 'string' ? rawVenueId : null)
   if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'execution.tasks.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scopedVenue.venueId
 
   // Ad-hoc / one-off fields. `dueDate` is a date-only, venue-local calendar day.

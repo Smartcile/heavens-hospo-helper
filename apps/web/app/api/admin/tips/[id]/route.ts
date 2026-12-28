@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma, TipsShareStatus } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 import { cleanCashCounts, cleanTipsShareRows, isTipsPeriodLocked } from '@/lib/tips'
 import { buildTipsPeriodPayload } from '@/lib/tips.server'
@@ -29,13 +29,20 @@ function parseDate(value: unknown): Date | null {
 }
 
 /** The period must exist and be in the caller's venue (MANAGER is locked). */
-async function loadScoped(id: string, session: Parameters<typeof sessionCanAccessVenue>[0]) {
+async function loadScoped(
+  id: string,
+  session: { user: { id: string; venueId: string; availableVenueIds?: string[] | null } } | null,
+  key: string,
+) {
   const period = await prisma.tipsPeriod.findUnique({
     where: { id },
     select: { id: true, venueId: true, deletedAt: true },
   })
   if (!period || period.deletedAt) return { error: 'Not found', status: 404 as const }
   if (!sessionCanAccessVenue(session, period.venueId)) {
+    return { error: 'Forbidden', status: 403 as const }
+  }
+  if (!session || !(await staffHasPermission(session.user.id, period.venueId, key))) {
     return { error: 'Forbidden', status: 403 as const }
   }
   return { period }
@@ -47,7 +54,7 @@ export async function GET(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'performance.tips.view')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, session)
+  const scoped = await loadScoped(params.id, session, 'performance.tips.view')
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
 
   const period = await prisma.tipsPeriod.findUnique({ where: { id: params.id }, include: SHARES_INCLUDE })
@@ -62,11 +69,14 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'performance.tips.edit')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, session)
+  const scoped = await loadScoped(params.id, session, 'performance.tips.edit')
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
 
   const existing = await prisma.tipsPeriod.findUnique({ where: { id: params.id }, include: SHARES_INCLUDE })
   if (!existing || existing.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (existing.venueId && !(await staffHasPermission(session.user.id, existing.venueId, 'performance.tips.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const liveShares = existing.shares.filter((s) => !s.deletedAt)
   if (isTipsPeriodLocked(liveShares)) {
@@ -204,7 +214,7 @@ export async function DELETE(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'performance.tips.delete')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, session)
+  const scoped = await loadScoped(params.id, session, 'performance.tips.delete')
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
 
   await prisma.tipsPeriod.update({ where: { id: params.id }, data: { deletedAt: new Date() } })

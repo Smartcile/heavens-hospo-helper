@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params {
@@ -22,6 +22,9 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   if (!sessionCanAccessVenue(session, existing.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'execution.review.signoff'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = await req.json()
   const updates: Record<string, unknown> = {}
@@ -38,6 +41,17 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, _req, 'execution.review.signoff')
   if (denied) return denied
+
+  const existing = await prisma.shiftNote.findUnique({ where: { id: params.id } })
+  if (!existing || existing.deletedAt) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  }
+  if (!sessionCanAccessVenue(session, existing.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'execution.review.signoff'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   await prisma.shiftNote.update({
     where: { id: params.id },

@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { isValidTime } from '@/lib/calendar'
 import { syncShiftSeatLinks } from '@/lib/open-shifts.server'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { isOperationalWorkProfile } from '@/lib/staff-profile'
@@ -48,6 +48,9 @@ export async function POST(req: NextRequest) {
   // the old home-venue comparison, which 403'd a manager on a shared venue.
   const scoped = requireScopedVenueId(session, req, staff.venueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'calendar.calendar.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   if (calendarEventId) {
     const event = await prisma.calendarEvent.findFirst({

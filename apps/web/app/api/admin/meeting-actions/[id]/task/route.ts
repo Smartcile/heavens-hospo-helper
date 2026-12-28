@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { makeTaskFromMeetingAction, meetingActionVenueId } from '@/lib/meeting-actions.server'
 
@@ -22,6 +22,12 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (!venueId) return NextResponse.json({ error: 'ACTION NOT FOUND' }, { status: 404 })
   const scoped = resolveScopedVenueId(session, req, venueId)
   if ('error' in scoped || scoped.venueId !== venueId) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (
+    !(await staffHasPermission(session.user.id, venueId, 'team.meetings.manage')) ||
+    !(await staffHasPermission(session.user.id, venueId, 'execution.tasks.create'))
+  ) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

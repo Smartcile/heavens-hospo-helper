@@ -3,7 +3,7 @@ import type { Session } from 'next-auth'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { feedbackVenueAllowed } from '@/lib/feedback.server'
 import { cleanFeedbackText } from '@/lib/feedback'
 import {
@@ -60,11 +60,24 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 
   const loaded = await loadRequest(session, req, params.id)
   if (!loaded.ok) return loaded.error
+  if (
+    !(await staffHasPermission(session.user.id, loaded.request.venueId, 'feedback.requests.view'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
-  const [canManage, canViewGiftCards, canIssueGiftCards] = await Promise.all([
+  const [canManageAny, canViewGiftCardsAny, canIssueGiftCardsAny] = await Promise.all([
     canAccess(session, req, 'feedback.requests.manage'),
     canAccess(session, req, 'performance.giftcards.view'),
     canAccess(session, req, 'performance.giftcards.issue'),
+  ])
+  const [canManage, canViewGiftCards, canIssueGiftCards] = await Promise.all([
+    canManageAny &&
+      staffHasPermission(session.user.id, loaded.request.venueId, 'feedback.requests.manage'),
+    canViewGiftCardsAny &&
+      staffHasPermission(session.user.id, loaded.request.venueId, 'performance.giftcards.view'),
+    canIssueGiftCardsAny &&
+      staffHasPermission(session.user.id, loaded.request.venueId, 'performance.giftcards.issue'),
   ])
 
   return NextResponse.json({
@@ -101,6 +114,11 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   const loaded = await loadRequest(session, req, params.id)
   if (!loaded.ok) return loaded.error
   const request = loaded.request
+  if (
+    !(await staffHasPermission(session.user.id, request.venueId, 'feedback.requests.manage'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const actor = reviewRequestActor(session)
   const now = new Date()
@@ -198,6 +216,15 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     if (modeRaw === 'EXISTING') {
       const voucherDenied = await guardAccess(session, req, 'performance.giftcards.view')
       if (voucherDenied) return voucherDenied
+      if (
+        !(await staffHasPermission(
+          session.user.id,
+          request.venueId,
+          'performance.giftcards.view',
+        ))
+      ) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
       const found = await loadVoucherForReviewRequest(request.venueId, voucher.giftCardId)
       if (!found.ok) return NextResponse.json({ error: found.error }, { status: found.status })
       linkedVoucher = found.card
@@ -211,6 +238,15 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     } else {
       const issueDenied = await guardAccess(session, req, 'performance.giftcards.issue')
       if (issueDenied) return issueDenied
+      if (
+        !(await staffHasPermission(
+          session.user.id,
+          request.venueId,
+          'performance.giftcards.issue',
+        ))
+      ) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
       if (voucher.confirmIssue !== true) {
         return NextResponse.json(
           { error: 'EXPLICIT CONFIRMATION IS REQUIRED TO ISSUE A NEW VOUCHER' },
@@ -346,6 +382,11 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   const loaded = await loadRequest(session, req, params.id)
   if (!loaded.ok) return loaded.error
   const request = loaded.request
+  if (
+    !(await staffHasPermission(session.user.id, request.venueId, 'feedback.requests.manage'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const actor = reviewRequestActor(session)
   const history = [

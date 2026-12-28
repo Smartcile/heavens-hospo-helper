@@ -31,6 +31,7 @@ vi.mock('@/lib/venue-scope', () => ({
   isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, resolveScopedVenueId: mocks.resolveScopedVenueId }))
 
 import { DELETE, PUT } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const ADMIN = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] } }
 const MANAGER = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } }
@@ -69,6 +70,7 @@ const params = { params: { id: 'p1' } }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   mocks.getServerSession.mockResolvedValue(ADMIN)
   mocks.guardAccess.mockResolvedValue(null)
   mocks.resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
@@ -84,6 +86,13 @@ beforeEach(() => {
 })
 
 describe('PUT /api/admin/worker-profiles/[id]', () => {
+  it('refuses the target profile venue without team.staff.access there', async () => {
+    vi.mocked(staffHasPermission).mockResolvedValue(false)
+    const res = await PUT(req('PUT', { name: 'NEW NAME' }), params)
+    expect(res.status).toBe(403)
+    expect(mocks.prisma.workerProfile.update).not.toHaveBeenCalled()
+  })
+
   it('requires a session, the grant and venue access', async () => {
     mocks.getServerSession.mockResolvedValueOnce(null)
     expect((await PUT(req('PUT', {}), params)).status).toBe(401)
@@ -154,6 +163,13 @@ describe('PUT /api/admin/worker-profiles/[id]', () => {
 })
 
 describe('DELETE /api/admin/worker-profiles/[id]', () => {
+  it('refuses the target profile venue without team.staff.access there', async () => {
+    vi.mocked(staffHasPermission).mockResolvedValue(false)
+    const res = await DELETE(req('DELETE'), params)
+    expect(res.status).toBe(403)
+    expect(mocks.prisma.workerProfile.update).not.toHaveBeenCalled()
+  })
+
   it('requires a session and the grant', async () => {
     mocks.getServerSession.mockResolvedValueOnce(null)
     expect((await DELETE(req('DELETE'), params)).status).toBe(401)

@@ -36,6 +36,9 @@ export async function GET(req: NextRequest, { params }: Params) {
     },
   })
   if (!event) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (event.venueId && !(await staffHasPermission(session.user.id, event.venueId, 'events.events.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   return NextResponse.json(event)
 }
 
@@ -197,9 +200,12 @@ export async function DELETE(req: NextRequest, { params }: Params) {
 
   const existing = await prisma.event.findFirst({
     where: { id: params.id, deletedAt: null, ...scope(session) },
-    select: { id: true },
+    select: { id: true, venueId: true },
   })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, existing.venueId, 'events.events.delete'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   await prisma.event.update({ where: { id: params.id }, data: { deletedAt: new Date() } })
   return NextResponse.json({ ok: true })

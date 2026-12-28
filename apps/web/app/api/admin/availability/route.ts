@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
 import { parseAvailabilityCutoff, requestTargetDates, resolveAvailabilityPresets, venueNow } from '@/lib/availability'
@@ -35,6 +35,9 @@ export async function GET(req: NextRequest) {
   const url = req.nextUrl
   const scoped = resolveScopedVenueId(session, req, url.searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.availability.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
   const startKey = url.searchParams.get('start') || formatDateKey(new Date())
   const endKey = url.searchParams.get('end') || startKey
@@ -182,6 +185,9 @@ export async function POST(req: NextRequest) {
 
   const scopedVenue = requireScopedVenueId(session, req, typeof body?.venueId === 'string' ? body.venueId : null)
   if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: scopedVenue.error === 'VENUE_REQUIRED' ? 400 : 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'team.availability.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scopedVenue.venueId
   if (!body?.staffId) return NextResponse.json({ error: 'staffId is required' }, { status: 400 })
   if (!body.date || !DATE_KEY.test(body.date)) return NextResponse.json({ error: 'PICK A DAY' }, { status: 400 })

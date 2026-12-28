@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { buildBeoPdfData } from '@/lib/events.server'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
 import { beoPdfFilename, beoPdfToBuffer, generateBeoPdf, type BeoPdfVariant } from '@/lib/beo-pdf'
@@ -33,6 +33,9 @@ export async function GET(req: NextRequest, { params }: Params) {
     select: { venueId: true },
   })
   if (!event) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (event.venueId && !(await staffHasPermission(session.user.id, event.venueId, 'events.events.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const data = await buildBeoPdfData(params.id, event.venueId)
   if (!data) return NextResponse.json({ error: 'Not found' }, { status: 404 })

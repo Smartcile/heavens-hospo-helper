@@ -8,7 +8,7 @@ import { menuServingViolation } from '@/lib/menu-availability'
 import { dayOfWeekForDate } from '@/lib/service-schedule'
 import { autoLinkBooking } from '@/lib/order-booking-link'
 import type { OrderView, OrderLineView } from '@/lib/order-views'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { optionGroupInclude } from '@/lib/menu-lines.server'
 import { normaliseOptionGroups } from '@/lib/menu-options'
 import {
@@ -44,6 +44,9 @@ export async function GET(req: NextRequest) {
       : req.nextUrl.searchParams.get('venueId') || session.user.venueId
 
   if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'orders.orders.view'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   // ── scope=all — every synced order, newest first (debug view) ──
@@ -387,6 +390,9 @@ export async function POST(req: NextRequest) {
     typeof body.venueId === 'string' ? body.venueId : null,
   )
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'orders.orders.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   if (!body.serviceDate || !/^\d{4}-\d{2}-\d{2}$/.test(body.serviceDate)) {

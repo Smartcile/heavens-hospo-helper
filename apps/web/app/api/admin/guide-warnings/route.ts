@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { guideWarningsForVenue } from '@/lib/guide-warnings.server'
 import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
@@ -18,6 +18,9 @@ export async function GET(req: NextRequest) {
       ? session.user.venueId
       : new URL(req.url).searchParams.get('venueId') || session.user.venueId
   if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'training.playbook.view'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

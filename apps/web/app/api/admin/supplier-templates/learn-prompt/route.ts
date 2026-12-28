@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { extractPdfText } from '@/lib/pdf-text.server'
 import { buildInvoiceLearnPrompt } from '@/lib/invoice-import'
 import { resolvePurchasingVenue } from '@/lib/purchasing-api'
@@ -22,6 +22,9 @@ export async function POST(req: NextRequest) {
 
   const venueId = resolvePurchasingVenue(session.user, body?.venueId)
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.purchasing.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!body?.supplierId) return NextResponse.json({ error: 'supplierId is required' }, { status: 400 })
 
   const supplier = await prisma.supplier.findFirst({

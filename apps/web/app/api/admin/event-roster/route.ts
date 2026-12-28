@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { formatDateKey } from '@/lib/scheduling'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
@@ -22,6 +22,9 @@ export async function GET(req: NextRequest) {
   const url = req.nextUrl
   const scopedVenue = resolveScopedVenueId(session, req, url.searchParams.get('venueId'))
   if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'team.roster.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scopedVenue.venueId
 
   const startKey = url.searchParams.get('start') || formatDateKey(new Date())

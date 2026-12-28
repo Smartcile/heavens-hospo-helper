@@ -190,6 +190,9 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
   if (!sessionCanAccessVenue(session, booking.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
+  if (!(await staffHasPermission(session.user.id, booking.venueId, 'bookings.bookings.delete'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const now = new Date()
   await prisma.$transaction(async (tx) => {

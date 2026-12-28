@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { getTodayDate } from '@/lib/utils'
 import { meetingAccessFor } from '@/lib/meetings-access.server'
@@ -28,6 +28,9 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const scoped = resolveScopedVenueId(session, req, searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.meetings.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const venue = await prisma.venue.findUnique({
     where: { id: scoped.venueId },

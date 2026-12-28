@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { searchSwiftPosGiftCardMembers } from '@/lib/swiftpos-members.server'
 
@@ -30,6 +30,9 @@ export async function GET(req: NextRequest) {
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: NO_STORE })
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'performance.giftcards.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   const query = req.nextUrl.searchParams.get('q') ?? ''

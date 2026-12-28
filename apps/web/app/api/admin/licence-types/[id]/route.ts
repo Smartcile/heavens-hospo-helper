@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { deleteLicenceType, updateLicenceType } from '@/lib/licences.server'
 
@@ -23,6 +23,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
   const scoped = resolveScopedVenueId(session, req, requestedVenue(body))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.licences.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const result = await updateLicenceType({ id: params.id, venueId: scoped.venueId, input: body })
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
@@ -41,6 +44,9 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
 
   const scoped = resolveScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.licences.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const result = await deleteLicenceType({ id: params.id, venueId: scoped.venueId })
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })

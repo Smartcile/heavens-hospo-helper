@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { invoiceTotals, lineTotals, resolvePurchasingVenue, round2, toFiniteNumber } from '@/lib/purchasing-api'
 
 interface Params {
@@ -45,6 +45,9 @@ export async function GET(req: NextRequest, { params }: Params) {
 
   const venueId = resolvePurchasingVenue(session.user, req.nextUrl.searchParams.get('venueId'))
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.purchasing.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const invoice = await loadInvoice(params.id, venueId)
   if (!invoice) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -71,6 +74,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   const venueId = resolvePurchasingVenue(session.user, body?.venueId)
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.purchasing.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const invoice = await prisma.supplierInvoice.findFirst({
     where: { id: params.id, venueId, deletedAt: null },
@@ -192,6 +198,9 @@ export async function DELETE(req: NextRequest, { params }: Params) {
 
   const venueId = resolvePurchasingVenue(session.user, req.nextUrl.searchParams.get('venueId'))
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.purchasing.delete'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const invoice = await prisma.supplierInvoice.findFirst({
     where: { id: params.id, venueId, deletedAt: null },

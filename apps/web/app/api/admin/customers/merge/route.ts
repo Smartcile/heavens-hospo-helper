@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { customerAccessibleVenueIds } from '@/lib/customers.server'
 import { mergeCustomers } from '@/lib/customer-merge.server'
 
@@ -29,7 +29,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'CANNOT MERGE A CUSTOMER INTO ITSELF' }, { status: 422 })
   }
 
-  const venueIds = customerAccessibleVenueIds(session, req)
+  const accessibleVenueIds = customerAccessibleVenueIds(session, req)
+  const venueIds: string[] = []
+  for (const id of accessibleVenueIds) {
+    if (await staffHasPermission(session.user.id, id, 'customers.customers.edit')) {
+      venueIds.push(id)
+    }
+  }
   if (venueIds.length === 0) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const customers = await prisma.customer.findMany({
@@ -54,7 +60,10 @@ export async function POST(req: NextRequest) {
   if (winner.venueId !== loser.venueId) {
     return NextResponse.json({ error: 'CUSTOMERS ARE AT DIFFERENT VENUES' }, { status: 403 })
   }
-  if (!venueIds.includes(winner.venueId)) {
+  if (
+    !venueIds.includes(winner.venueId) ||
+    !(await staffHasPermission(session.user.id, winner.venueId, 'customers.customers.edit'))
+  ) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   if (winner.deletedAt || loser.deletedAt) {

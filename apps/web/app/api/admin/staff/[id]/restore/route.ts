@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolveActiveVenueId } from '@/lib/venue-scope'
 import { staffShareSourceVenueIds } from '@/lib/staff-venues.server'
 import { staffScopeWhere } from '@/lib/staff-scope.server'
@@ -32,7 +32,10 @@ export async function POST(req: NextRequest, { params }: Params) {
       deletedAt: true,
       accessRoles: {
         where: { deletedAt: null },
-        select: { role: { select: { deletedAt: true, isActive: true } } },
+        select: {
+          venueId: true,
+          role: { select: { deletedAt: true, isActive: true } },
+        },
       },
     },
   })
@@ -43,9 +46,12 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   if (target.venueId !== (resolveActiveVenueId(session, req) ?? session.user.venueId)) {
     return NextResponse.json(
-      { error: 'SHARED STAFF CAN ONLY BE RESTORED AT THEIR HOME VENUE OR BY AN ADMIN' },
+      { error: 'SHARED STAFF CAN ONLY BE RESTORED AT THEIR HOME VENUE' },
       { status: 403 },
     )
+  }
+  if (!(await staffHasPermission(session.user.id, target.venueId, 'team.staff.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   const targetHasAccessRole = (target.accessRoles ?? []).some(
     (assignment) =>
@@ -54,6 +60,12 @@ export async function POST(req: NextRequest, { params }: Params) {
   if (targetHasAccessRole) {
     const accessDenied = await guardAccess(session, req, 'team.staff.access')
     if (accessDenied) {
+      return NextResponse.json(
+        { error: 'ONLY AN ACCESS MANAGER CAN RESTORE AN ACCESS ACCOUNT' },
+        { status: 403 },
+      )
+    }
+    if (!(await staffHasPermission(session.user.id, target.venueId, 'team.staff.access'))) {
       return NextResponse.json(
         { error: 'ONLY AN ACCESS MANAGER CAN RESTORE AN ACCESS ACCOUNT' },
         { status: 403 },

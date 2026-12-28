@@ -41,6 +41,7 @@ vi.mock('@/lib/venue-scope', () => ({
 }))
 
 import { GET, POST } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const ADMIN = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] } }
 const MANAGER = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } }
@@ -70,6 +71,7 @@ function postReq(body: unknown) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   mocks.getServerSession.mockResolvedValue(ADMIN)
   mocks.guardAccess.mockResolvedValue(null)
   mocks.getAccessibleVenueIds.mockReturnValue(['v1', 'v2'])
@@ -140,9 +142,38 @@ describe('GET /api/admin/worker-profiles', () => {
   it('rejects an inaccessible admin venue', async () => {
     expect((await GET(getReq('/api/admin/worker-profiles?venueId=v9'))).status).toBe(403)
   })
+
+  it('filters accessible venues by team.staff.access at each venue', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await GET(getReq())
+    expect(res.status).toBe(200)
+    expect(mocks.prisma.workerProfile.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: { in: ['v1'] }, deletedAt: null } }),
+    )
+  })
+
+  it('rejects a requested venue where the caller lacks team.staff.access', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    expect((await GET(getReq('/api/admin/worker-profiles?venueId=v2'))).status).toBe(403)
+    expect(mocks.prisma.workerProfile.findMany).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when no accessible venue grants team.staff.access', async () => {
+    vi.mocked(staffHasPermission).mockResolvedValue(false)
+    expect((await GET(getReq())).status).toBe(403)
+    expect(mocks.prisma.workerProfile.findMany).not.toHaveBeenCalled()
+  })
 })
 
 describe('POST /api/admin/worker-profiles', () => {
+  it('refuses a target venue where the caller lacks team.staff.access', async () => {
+    mocks.requireScopedVenueId.mockReturnValue({ venueId: 'v2' })
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await POST(postReq({ venueId: 'v2', name: 'NEW PROFILE' }))
+    expect(res.status).toBe(403)
+    expect(mocks.prisma.workerProfile.create).not.toHaveBeenCalled()
+  })
+
   it('checks the session and guard', async () => {
     mocks.getServerSession.mockResolvedValueOnce(null)
     expect((await POST(postReq({}))).status).toBe(401)

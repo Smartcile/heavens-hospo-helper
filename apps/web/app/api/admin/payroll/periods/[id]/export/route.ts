@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sumBreakSplit } from '@/lib/nz-payroll'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
@@ -22,6 +22,9 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   // Only the manager's active venue / an admin's accessible venue (#326).
   const scoped = requireScopedVenueId(session, req, period.venueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.payroll.export'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const canSeeHiddenPay = await canViewHiddenPay(session, period.venueId)
   const entries = await prisma.payrollEntry.findMany({

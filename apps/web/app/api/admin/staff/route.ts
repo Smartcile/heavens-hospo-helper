@@ -158,6 +158,18 @@ export async function GET(req: NextRequest) {
   const venueId = searchParams.get('venueId')
   const deletedOnly = searchParams.get('deleted') === '1'
   const accessibleVenueIds = getAccessibleVenueIds(session)
+  if (venueId && !accessibleVenueIds.includes(venueId)) {
+    return NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
+  }
+  const permittedVenueIds: string[] = []
+  for (const id of venueId ? [venueId] : accessibleVenueIds) {
+    if (await staffHasPermission(session.user.id, id, 'team.staff.view')) {
+      permittedVenueIds.push(id)
+    }
+  }
+  if (permittedVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const sourceVenueIds = await staffShareSourceVenueIds()
 
   // #423: a venue-scoped list includes live shared staff (home venue shares
@@ -165,16 +177,13 @@ export async function GET(req: NextRequest) {
   // person; `homeVenueId` / `shared` let the UI label borrowed records.
   // #485: `?deleted=1` shows only soft-deleted staff in the same venue scope.
   const where: Record<string, unknown> = { deletedAt: deletedOnly ? { not: null } : null }
-  if (venueId && !accessibleVenueIds.includes(venueId)) {
-    return NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
-  }
   if (venueId) {
     Object.assign(where, staffVenueAccessWhere([venueId], sourceVenueIds))
   } else if (!isVenueLocked(session)) {
-    Object.assign(where, staffVenueAccessWhere(accessibleVenueIds, sourceVenueIds))
+    Object.assign(where, staffVenueAccessWhere(permittedVenueIds, sourceVenueIds))
     where.venue = { NOT: { isDemo: true, isActive: false } }
   } else {
-    Object.assign(where, staffVenueAccessWhere(accessibleVenueIds, sourceVenueIds))
+    Object.assign(where, staffVenueAccessWhere(permittedVenueIds, sourceVenueIds))
   }
 
   const staff = await prisma.staff.findMany({
@@ -295,6 +304,15 @@ export async function POST(req: NextRequest) {
   if (!getAccessibleVenueIds(session).includes(venueId)) {
     return NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
   }
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.staff.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (
+    finalWorkProfile !== 'OPERATIONAL' &&
+    !(await staffHasPermission(session.user.id, venueId, 'team.staff.access'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const homeVenue = await prisma.venue.findFirst({
     where: { id: venueId, deletedAt: null, isActive: true },
     select: { id: true },
@@ -333,6 +351,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: checked.error }, { status: checked.status })
     }
     checkedVenueIds = checked.venueIds
+    for (const targetVenueId of checkedVenueIds) {
+      if (!(await staffHasPermission(session.user.id, targetVenueId, 'team.staff.access'))) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
+    }
   }
 
   // Per-venue Access Role + Worker Profile assignments (#631).
@@ -351,6 +374,17 @@ export async function POST(req: NextRequest) {
   }
   const roleEntries = assignmentCheck.roleEntries
   const profileEntries = assignmentCheck.profileEntries
+  const assignmentVenueIds = [
+    ...new Set([
+      ...roleEntries.filter((entry) => entry.roleId).map((entry) => entry.venueId),
+      ...profileEntries.filter((entry) => entry.profileId).map((entry) => entry.venueId),
+    ]),
+  ]
+  for (const assignmentVenueId of assignmentVenueIds) {
+    if (!(await staffHasPermission(session.user.id, assignmentVenueId, 'team.staff.access'))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+  }
   for (const grant of assignmentCheck.roleGrants) {
     if (!(await actorCanGrantKeys(session, grant.venueId, grant.permissionKeys))) {
       return NextResponse.json(

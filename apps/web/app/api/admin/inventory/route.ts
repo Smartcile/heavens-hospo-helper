@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { cleanStorageLocations } from '@/lib/inventory-locations'
 import { getAccessibleVenueIds, requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
@@ -25,13 +25,22 @@ export async function GET(req: NextRequest) {
   if (furnitureOnly) where.furnitureType = { not: null }
 
   const accessibleVenueIds = getAccessibleVenueIds(session)
+  const permittedVenueIds: string[] = []
+  for (const id of accessibleVenueIds) {
+    if (await staffHasPermission(session.user.id, id, 'ops.inventory.view')) {
+      permittedVenueIds.push(id)
+    }
+  }
+  if (permittedVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (venueId) {
-    if (!accessibleVenueIds.includes(venueId)) {
+    if (!permittedVenueIds.includes(venueId)) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     where.venueId = venueId
   } else {
-    where.venueId = { in: accessibleVenueIds }
+    where.venueId = { in: permittedVenueIds }
   }
 
   const items = await prisma.inventoryItem.findMany({
@@ -67,6 +76,9 @@ export async function POST(req: NextRequest) {
 
   const scoped = requireScopedVenueId(session, req, typeof bodyVenueId === 'string' ? bodyVenueId : null)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'ops.inventory.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
 
   function computeNextService() {

@@ -7,7 +7,7 @@ import {
   fullManagerPermissionKeys,
   OWNER_ROLE_NAME,
 } from './access-unification-migration'
-import { allPermissionKeys } from '../../../apps/web/lib/permissions/registry'
+import { allPermissionKeys, PERMISSION_PRESETS } from '../../../apps/web/lib/permissions/registry'
 
 // ── UUID helpers ──
 function d(id: string) {
@@ -483,23 +483,12 @@ async function main() {
     'FULL MANAGER ACCESS',
     fullManagerPermissionKeys(),
   )
+  const hsPreset = PERMISSION_PRESETS.find((preset) => preset.key === 'hs')
   const hsRole = await ensureSeedAccessRole(
     demoVenue.id,
     'H&S OFFICER',
     'COMPLIANCE & H&S ACCESS',
-    [
-      'compliance.tasks.view',
-      'compliance.tasks.create',
-      'compliance.tasks.edit',
-      'compliance.deliveries.view',
-      'compliance.deliveries.create',
-      'compliance.deliveries.edit',
-      'compliance.alerts.view',
-      'compliance.alerts.raise',
-      'compliance.alerts.resolve',
-      'ops.inventory.view',
-      'notices.notices.view',
-    ],
+    hsPreset ? [...hsPreset.keys] : [],
   )
 
   const demoWorkerProfiles = new Map<string, { id: string }>()
@@ -523,7 +512,8 @@ async function main() {
   await ensureSeedStaffWorkerProfile(adminStaff.id, demoVenue.id, fullWorkerProfile.id)
   await ensureSeedStaffWorkerProfile(bohManager.id, demoVenue.id, fullWorkerProfile.id)
   await ensureSeedStaffWorkerProfile(fohManager.id, demoVenue.id, fullWorkerProfile.id)
-  await ensureSeedStaffWorkerProfile(hsManager.id, demoVenue.id, fullWorkerProfile.id)
+  // Restricted H&S manager: no tips (FLOOR ESSENTIALS), never ALL WORKER SCREENS.
+  await ensureSeedStaffWorkerProfile(hsManager.id, demoVenue.id, floorWorkerProfile.id)
   await ensureSeedStaffWorkerProfile(staffBoh1.id, demoVenue.id, floorWorkerProfile.id)
   await ensureSeedStaffWorkerProfile(staffBoh2.id, demoVenue.id, floorWorkerProfile.id)
   await ensureSeedStaffWorkerProfile(staffFoh1.id, demoVenue.id, floorWorkerProfile.id)

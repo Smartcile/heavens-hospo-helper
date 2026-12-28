@@ -24,6 +24,7 @@ vi.mock('@/lib/permissions', () => ({
   guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess, canAccess }))
 
 import { DELETE, GET, PATCH } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const ADMIN = {
   user: { id: 'u1', name: 'Admin User', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] },
@@ -85,6 +86,7 @@ function makeRow(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue(ADMIN)
   guardAccess.mockResolvedValue(null)
   canAccess.mockResolvedValue(true)
@@ -101,6 +103,27 @@ beforeEach(() => {
 })
 
 describe('GET /api/admin/feedback/[id]', () => {
+  it('refuses an item at a venue where the caller lacks feedback.inbox.view', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', name: 'Admin', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.feedbackItem.findFirst.mockResolvedValue(makeRow({ venueId: 'v2' }))
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await GET(getReq(), params)
+    expect(res.status).toBe(403)
+  })
+
+  it('refuses a PATCH at a venue where the caller lacks feedback.inbox.triage', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', name: 'Admin', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.feedbackItem.findFirst.mockResolvedValue(makeRow({ venueId: 'v2' }))
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await PATCH(patchReq({ note: 'follow up' }), params)
+    expect(res.status).toBe(403)
+    expect(prisma.feedbackItem.update).not.toHaveBeenCalled()
+  })
+
   it('requires a session and view grant', async () => {
     getServerSession.mockResolvedValue(null)
     expect((await GET(getReq(), params)).status).toBe(401)

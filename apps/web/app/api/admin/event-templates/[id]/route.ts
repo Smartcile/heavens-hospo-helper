@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { validateBlockPayload, type EventBlockInput } from '@/lib/events.server'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
@@ -24,6 +24,9 @@ export async function GET(req: NextRequest, { params }: Params) {
     where: { id: params.id, deletedAt: null, ...scope(session) },
   })
   if (!template) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (template.venueId && !(await staffHasPermission(session.user.id, template.venueId, 'events.templates.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   return NextResponse.json(template)
 }
 
@@ -39,6 +42,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
     select: { id: true, isBuiltIn: true, venueId: true },
   })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (existing.venueId && !(await staffHasPermission(session.user.id, existing.venueId, 'events.templates.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (existing.isBuiltIn) {
     return NextResponse.json({ error: 'Built-in templates are read-only' }, { status: 403 })
   }
@@ -87,9 +93,12 @@ export async function DELETE(req: NextRequest, { params }: Params) {
 
   const existing = await prisma.beoTemplate.findFirst({
     where: { id: params.id, deletedAt: null, ...scope(session) },
-    select: { id: true, isBuiltIn: true },
+    select: { id: true, isBuiltIn: true, venueId: true },
   })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await staffHasPermission(session.user.id, existing.venueId ?? session.user.venueId, 'events.templates.delete'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (existing.isBuiltIn) {
     return NextResponse.json({ error: 'Built-in templates are read-only' }, { status: 403 })
   }

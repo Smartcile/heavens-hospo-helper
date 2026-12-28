@@ -717,7 +717,8 @@ describe('access-role grant escalation guard', () => {
       },
     ])
     vi.mocked(staffHasPermission).mockImplementation(
-      async (_staffId, _venueId, key) => key === 'team.staff.access',
+      async (_staffId, _venueId, key) =>
+        key === 'team.staff.access' || key === 'team.staff.create',
     )
     const res = await POST(post(body))
     expect(res.status).toBe(403)
@@ -735,7 +736,9 @@ describe('access-role grant escalation guard', () => {
     ])
     vi.mocked(staffHasPermission).mockImplementation(
       async (_staffId, _venueId, key) =>
-        key === 'team.staff.access' || key === 'settings.system.manage',
+        key === 'team.staff.access' ||
+        key === 'team.staff.create' ||
+        key === 'settings.system.manage',
     )
     const res = await POST(post(body))
     expect(res.status).toBe(201)

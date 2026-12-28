@@ -93,6 +93,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     },
   })
   if (!role || role.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (role.venueId && !(await staffHasPermission(session.user.id, role.venueId, 'team.staff.access'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!(await roleInScope(session, req, role.venueId))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
@@ -173,6 +176,9 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
     },
   })
   if (!role || role.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (role.venueId && !(await staffHasPermission(session.user.id, role.venueId, 'team.staff.access'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!(await roleInScope(session, req, role.venueId))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }

@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { formatDateKey } from '@/lib/scheduling'
 import { clearAvailability, parseScope, unlockAvailabilityDays } from '@/lib/availability.server'
 import { SERIES_DELETED_NOTE } from '@/lib/availability-history'
@@ -36,7 +36,13 @@ export async function POST(req: NextRequest) {
 
   const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.availability.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   if (!getAccessibleVenueIds(session).includes(venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.availability.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   if (!body?.staffId) return NextResponse.json({ error: 'staffId is required' }, { status: 400 })

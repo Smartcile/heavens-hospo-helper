@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { adminServiceMenus } from '@/lib/service-menus'
 import { serviceMenusAdminInclude } from '@/lib/service-menus.server'
 import { resolveScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
@@ -15,6 +15,16 @@ export async function GET(req: NextRequest) {
 
   const scope = resolveVenueScopeIds(session, new URL(req.url).searchParams.get('venueId'))
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'ops.services.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
   const where = { venueId: venueIdFilter(scope.venueIds) }
 
   const services = await prisma.service.findMany({
@@ -53,6 +63,9 @@ export async function POST(req: NextRequest) {
 
   const scopedVenue = resolveScopedVenueId(session, req, typeof venueId === 'string' ? venueId : null)
   if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'ops.services.create'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const scopedVenueId = scopedVenue.venueId
 
   const service = await prisma.service.create({

@@ -3,7 +3,7 @@ import type { Session } from 'next-auth'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { cleanFeedbackLine, dayKeyToDate, isValidDayKey } from '@/lib/feedback'
@@ -75,6 +75,9 @@ export async function PUT(req: NextRequest) {
   const scoped = resolveVenueId(session, req, body)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   const venueId = scoped.venueId
+  if (!(await staffHasPermission(session.user.id, venueId, 'feedback.inbox.import'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const existing = await prisma.feedbackConnector.findUnique({
     where: { venueId_source: { venueId, source: 'GOOGLE' } },
@@ -143,6 +146,9 @@ export async function DELETE(req: NextRequest) {
   const scoped = resolveVenueId(session, req, body)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   const venueId = scoped.venueId
+  if (!(await staffHasPermission(session.user.id, venueId, 'feedback.inbox.import'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const existing = await prisma.feedbackConnector.findUnique({
     where: { venueId_source: { venueId, source: 'GOOGLE' } },

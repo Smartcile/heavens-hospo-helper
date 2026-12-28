@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { normaliseOrderOptions } from '@/lib/order-options'
 import { mergeDrawdown, type DrawdownChoice } from '@/lib/order-drawdown'
 import { loadChoiceDrawdowns } from '@/lib/order-drawdown.server'
@@ -14,6 +14,9 @@ export async function POST(_req: NextRequest) {
   if (denied) return denied
 
   const venueId = session.user.venueId
+  if (!(await staffHasPermission(session.user.id, venueId, 'ops.inventory.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   // Completed order lines carry the recipe explosion computed at sync time and
   // the customer's option snapshot. The option drawdown is resolved from the

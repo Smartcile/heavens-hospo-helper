@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { listReferenceTargets, resolveReferences } from '@/lib/beo-references.server'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 
@@ -19,6 +19,9 @@ export async function GET(req: NextRequest) {
   const params = new URL(req.url).searchParams
   const scopedVenue = resolveScopedVenueId(session, req, params.get('venueId'))
   if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scopedVenue.venueId, 'events.blocks'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scopedVenue.venueId
   if (!venueId) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
 

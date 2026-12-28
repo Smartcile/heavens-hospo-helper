@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { monthDays, formatDateKey, dateKeysBetween } from '@/lib/calendar'
 import { isTaskDueOnDate } from '@/lib/scheduling'
-import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
+import { canAccessAtVenue, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { bookingIdFromUid, IVVY_BLOCKOUT_UID_PREFIX, IVVY_SESSION_UID_PREFIX } from '@/lib/ivvy'
 import { licenceExpiryLane, type LicenceExpiryEntry } from '@/lib/licences.server'
 import { venueLicenceExpiryLane } from '@/lib/venue-licences.server'
@@ -116,6 +116,16 @@ export async function GET(req: NextRequest) {
 
   const scope = resolveVenueScopeIds(session, venueId)
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'calendar.calendar.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
   const venueFilter = venueIdFilter(scope.venueIds)
   const venueScope = isVenueLocked(session)
     ? session.user.venueId

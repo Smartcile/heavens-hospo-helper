@@ -113,7 +113,7 @@ describe('POST /api/admin/staff/[id]/restore (#485)', () => {
     prisma.staff.findFirst.mockResolvedValue({ ...DELETED_TARGET, venueId: 'v2' })
     const res = await POST(restoreReq(), params)
     expect(res.status).toBe(403)
-    expect((await res.json()).error).toBe('SHARED STAFF CAN ONLY BE RESTORED AT THEIR HOME VENUE OR BY AN ADMIN')
+    expect((await res.json()).error).toBe('SHARED STAFF CAN ONLY BE RESTORED AT THEIR HOME VENUE')
     expect(prisma.staff.update).not.toHaveBeenCalled()
   })
 
@@ -135,7 +135,7 @@ describe('POST /api/admin/staff/[id]/restore (#485)', () => {
     prisma.staff.findFirst.mockResolvedValue({ ...DELETED_TARGET, venueId: 'v2' })
     const res = await POST(restoreReq('admin-active-venue=v1'), params)
     expect(res.status).toBe(403)
-    expect((await res.json()).error).toBe('SHARED STAFF CAN ONLY BE RESTORED AT THEIR HOME VENUE OR BY AN ADMIN')
+    expect((await res.json()).error).toBe('SHARED STAFF CAN ONLY BE RESTORED AT THEIR HOME VENUE')
     expect(prisma.staff.update).not.toHaveBeenCalled()
   })
 

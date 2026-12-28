@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { resolvePurchasingVenue } from '@/lib/purchasing-api'
 import { applyApprovedChangeSet } from '@/lib/automation/apply.server'
 
@@ -30,6 +30,12 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
   const body = (await req.json().catch(() => null)) as ApplyBody | null
   const venueId = resolvePurchasingVenue(session.user, body?.venueId)
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (
+    !(await staffHasPermission(session.user.id, venueId, 'ops.automation.run')) ||
+    !(await staffHasPermission(session.user.id, venueId, 'ops.purchasing.edit'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const outcome = await applyApprovedChangeSet({
     venueId,

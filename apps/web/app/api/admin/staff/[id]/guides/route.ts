@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { resolveStaffGuides } from '@/lib/guides'
 import { guideTrainingState } from '@/lib/guide-warnings'
 import { prisma } from '@hospo-ops/db'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
@@ -20,6 +20,9 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   if (!staff) return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
 
   if (!sessionCanAccessVenue(session, staff.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, staff.venueId, 'training.playbook.view'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

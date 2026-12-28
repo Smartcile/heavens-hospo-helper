@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { generateVenueFollowUps } from '@/lib/followups'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
@@ -21,6 +21,16 @@ export async function GET(req: NextRequest) {
 
   const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'execution.followups.view')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
   const venueFilter = venueIdFilter(scope.venueIds)
 
   if (generate) {
@@ -29,6 +39,9 @@ export async function GET(req: NextRequest) {
     // cross-venue write (#324).
     const scoped = requireScopedVenueId(session, req, searchParams.get('venueId'))
     if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+    if (!(await staffHasPermission(session.user.id, scoped.venueId, 'execution.followups.view'))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
     try { await generateVenueFollowUps(scoped.venueId) } catch { /* best-effort */ }
   }
 

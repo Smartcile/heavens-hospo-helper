@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { buildTipsPeriodPayload } from '@/lib/tips.server'
 import { sortTipsShares, type TipsSort, type TipsSortKey } from '@/lib/tips'
@@ -47,6 +47,9 @@ export async function GET(req: NextRequest, { params }: Params) {
     },
   })
   if (!period) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (period.venueId && !(await staffHasPermission(session.user.id, period.venueId, 'performance.tips.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const includeNotes = req.nextUrl.searchParams.get('notes') === '1'
   // Notes are ONLY loaded when explicitly requested; the default PDF download

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds, getManagerVenueId, resolveScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
 import { AVAILABILITY_COMMENT_MAX_LENGTH, isAvailabilityDateKey } from '@/lib/availability-comments'
 import { mirrorAvailabilityCommentNotes } from '@/lib/availability-comments.server'
@@ -76,6 +76,9 @@ export async function GET(req: NextRequest) {
   const requested = req.nextUrl.searchParams.get('venueId') ?? activeVenueId(session, req)
   const scoped = resolveScopedVenueId(session, req, requested)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.availability.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
   const staffId = req.nextUrl.searchParams.get('staffId')
   const dateKey = parseDate(req.nextUrl.searchParams.get('date'))
@@ -114,6 +117,9 @@ export async function POST(req: NextRequest) {
   const requested = typeof body?.venueId === 'string' ? body.venueId : activeVenueId(session, req)
   const scoped = resolveScopedVenueId(session, req, requested)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.availability.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
   const dateKey = parseDate(body?.date)
   if (!body?.staffId) return NextResponse.json({ error: 'staffId is required' }, { status: 400 })
@@ -163,6 +169,9 @@ export async function DELETE(req: NextRequest) {
   const requested = typeof body?.venueId === 'string' ? body.venueId : activeVenueId(session, req)
   const scoped = resolveScopedVenueId(session, req, requested)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.availability.edit'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const venueId = scoped.venueId
   const comment = await prisma.availabilityComment.findFirst({
     where: { id: body.id, venueId, deletedAt: null },

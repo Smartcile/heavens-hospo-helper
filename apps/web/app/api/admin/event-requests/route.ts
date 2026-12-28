@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { BEO_REQUEST_STATUS_VALUES } from '@/lib/events.server'
 import { resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
@@ -16,6 +16,16 @@ export async function GET(req: NextRequest) {
   const params = new URL(req.url).searchParams
   const scope = resolveVenueScopeIds(session, params.get('venueId'))
   if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const allowedScopeVenueIds: string[] = []
+  for (const scopeVenueId of scope.venueIds) {
+    if (await staffHasPermission(session.user.id, scopeVenueId, 'events.events.requests')) {
+      allowedScopeVenueIds.push(scopeVenueId)
+    }
+  }
+  if (allowedScopeVenueIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  scope.venueIds = allowedScopeVenueIds
   const venueId = venueIdFilter(scope.venueIds)
   const status = params.get('status')
 

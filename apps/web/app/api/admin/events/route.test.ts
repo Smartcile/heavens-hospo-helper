@@ -27,6 +27,7 @@ vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
 vi.mock('@/lib/floorplan-scope.server', () => ({ findSetupForVenue }))
 
 import { POST } from '@/app/api/admin/events/route'
+import { staffHasPermission } from '@/lib/permissions'
 
 function request(body: unknown): NextRequest {
   return new NextRequest('http://localhost/api/admin/events', {
@@ -45,6 +46,7 @@ const BLOCK = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue({
     user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'], name: 'ADMIN ONE' },
   })
@@ -249,5 +251,17 @@ describe('POST /api/admin/events - room occupancy (#305)', () => {
       }),
       include: expect.anything(),
     })
+  })
+})
+
+describe('per-venue target permission (#631)', () => {
+  it('refuses event POST at a venue where the caller lacks the key', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'], name: 'ADMIN' },
+    })
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await POST(request({ venueId: 'v2', name: 'WEDDING', eventDate: '2026-12-12', status: 'DRAFT' }))
+    expect(res.status).toBe(403)
+    expect(prisma.event.create).not.toHaveBeenCalled()
   })
 })

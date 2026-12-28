@@ -786,6 +786,8 @@ export function StaffClient({
   }
 
   function renderStaffRow(s: StaffMember) {
+    const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+    const canManageRow = Boolean(activeVenueId) && !s.shared && s.venueId === activeVenueId
     return (
       <tr
         key={s.id}
@@ -895,12 +897,12 @@ export function StaffClient({
                 LICENCES
               </button>
             )}
-            {(isAdmin || !s.shared) && (
+            {canManageRow && (
               <button onClick={() => toggleActive(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
                 {s.isActive ? 'DEACTIVATE' : 'ACTIVATE'}
               </button>
             )}
-            {(isAdmin || !s.shared) && (
+            {canManageRow && (
               <>
                 <button onClick={() => openEdit(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
                   EDIT
@@ -910,12 +912,16 @@ export function StaffClient({
                 </button>
               </>
             )}
-            {!isAdmin && s.shared && (
+            {!canManageRow && (
               <span
-                title={`SHARED FROM ${s.venue.name} - EDIT AT THE HOME VENUE`}
+                title={
+                  s.shared
+                    ? `SHARED FROM ${s.venue.name} - EDIT AT THE HOME VENUE`
+                    : 'SELECT A VENUE IN THE LEFT PANEL'
+                }
                 className="font-mono text-xs uppercase text-grey-light"
               >
-                EDIT AT HOME VENUE
+                {s.shared ? 'EDIT AT HOME VENUE' : 'SELECT A VENUE'}
               </span>
             )}
           </div>
@@ -1084,6 +1090,9 @@ export function StaffClient({
             <div className="divide-y divide-grey-mid">
               {deletedStaff.map((s) => {
                 const venueName = s.venue?.name ?? venues.find((v) => v.id === s.venueId)?.name ?? s.venueId
+                const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+                const canManageRow =
+                  Boolean(activeVenueId) && !s.shared && s.venueId === activeVenueId
                 return (
                   <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1107,7 +1116,7 @@ export function StaffClient({
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      {(isAdmin || !s.shared) ? (
+                      {canManageRow ? (
                         <button
                           onClick={() => void restoreStaff(s)}
                           disabled={deletedBusyId === s.id}
@@ -1117,10 +1126,14 @@ export function StaffClient({
                         </button>
                       ) : (
                         <span
-                          title={`SHARED FROM ${s.venue.name} - RESTORE AT THE HOME VENUE`}
+                          title={
+                            s.shared
+                              ? `SHARED FROM ${s.venue.name} - RESTORE AT THE HOME VENUE`
+                              : 'SELECT A VENUE IN THE LEFT PANEL'
+                          }
                           className="font-mono text-xs uppercase text-grey-light"
                         >
-                          RESTORE AT HOME VENUE
+                          {s.shared ? 'RESTORE AT HOME VENUE' : 'SELECT A VENUE'}
                         </span>
                       )}
                       {isAdmin && (

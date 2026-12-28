@@ -4,7 +4,7 @@ import type { Session } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import type { Prisma } from '@hospo-ops/db'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
 import {
   allowedTransitions,
   canTransition,
@@ -79,13 +79,22 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const loaded = await loadItem(session, req, params.id, { includeDeleted: true })
   if (!loaded.ok) return loaded.error
   const { item } = loaded
+  if (!(await staffHasPermission(session.user.id, item.venueId, 'feedback.inbox.view'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
-  const [suggestions, assignees, canTriage, canRespond, canManageRequests] = await Promise.all([
+  const [suggestions, assignees, canTriageAny, canRespondAny, canManageRequests] = await Promise.all([
     loadFeedbackLinkSuggestions(item, item.venueId),
     loadFeedbackAssignees(item.venueId),
     canAccess(session, req, 'feedback.inbox.triage'),
     canAccess(session, req, 'feedback.inbox.respond'),
     canAccess(session, req, 'feedback.requests.manage'),
+  ])
+  const [canTriage, canRespond] = await Promise.all([
+    canTriageAny &&
+      staffHasPermission(session.user.id, item.venueId, 'feedback.inbox.triage'),
+    canRespondAny &&
+      staffHasPermission(session.user.id, item.venueId, 'feedback.inbox.respond'),
   ])
 
   return NextResponse.json({
@@ -143,6 +152,11 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     const loadedForRestore = await loadItem(session, req, params.id, { includeDeleted: true })
     if (!loadedForRestore.ok) return loadedForRestore.error
     const deletedItem = loadedForRestore.item
+    if (
+      !(await staffHasPermission(session.user.id, deletedItem.venueId, 'feedback.inbox.triage'))
+    ) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
     if (!deletedItem.deletedAt) {
       return NextResponse.json({ item: serialiseFeedbackItem(deletedItem) })
     }
@@ -196,6 +210,18 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   const loaded = await loadItem(session, req, params.id)
   if (!loaded.ok) return loaded.error
   const { item } = loaded
+  if (
+    needsTriage &&
+    !(await staffHasPermission(session.user.id, item.venueId, 'feedback.inbox.triage'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (
+    needsRespond &&
+    !(await staffHasPermission(session.user.id, item.venueId, 'feedback.inbox.respond'))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const actor = feedbackActor(session)
   const data: Prisma.FeedbackItemUncheckedUpdateInput = {}
@@ -415,6 +441,9 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   const loaded = await loadItem(session, req, params.id)
   if (!loaded.ok) return loaded.error
   const { item } = loaded
+  if (!(await staffHasPermission(session.user.id, item.venueId, 'feedback.inbox.triage'))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const actor = feedbackActor(session)
   const history = [

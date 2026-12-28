@@ -247,13 +247,10 @@ describe('POST /api/admin/deliveries (capture completion)', () => {
     expect(prisma.deliveryCapture.updateMany).not.toHaveBeenCalled()
   })
 
-  it('binds a manager to their own venue', async () => {
+  it('refuses a manager posting to another venue', async () => {
     getServerSession.mockResolvedValue({ user: { ...SESSION.user, role: 'MANAGER' } })
     const res = await POST(post({ venueId: 'v2', items: [line()] }))
-    // A MANAGER is forced onto their own venue, never the posted one.
-    expect(res.status).toBe(201)
-    expect(prisma.delivery.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ venueId: 'v1' }),
-    })
+    expect(res.status).toBe(403)
+    expect(prisma.delivery.create).not.toHaveBeenCalled()
   })
 })

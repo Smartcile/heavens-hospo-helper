@@ -30,12 +30,14 @@ vi.mock('@/lib/guides.server', () => ({
 }))
 
 import { POST } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 const req = (body: unknown) => ({ json: async () => body } as unknown as NextRequest)
 
 describe('POST /api/admin/guides reference-only supplier guides', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(staffHasPermission).mockResolvedValue(true)
     getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
     guardAccess.mockResolvedValue(null)
     prisma.guide.create.mockResolvedValue({ id: 'g1' })
@@ -63,5 +65,24 @@ describe('POST /api/admin/guides reference-only supplier guides', () => {
         }),
       }),
     )
+  })
+})
+
+describe('POST /api/admin/guides per-venue target permission (#631)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    guardAccess.mockResolvedValue(null)
+    vi.mocked(staffHasPermission).mockResolvedValue(true)
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.guide.create.mockResolvedValue({ id: 'g1' })
+  })
+
+  it('refuses a guide at a venue where the caller lacks training.playbook.create', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId) => venueId === 'v1')
+    const res = await POST(req({ title: 'MENU', venueId: 'v2' }))
+    expect(res.status).toBe(403)
+    expect(prisma.guide.create).not.toHaveBeenCalled()
   })
 })

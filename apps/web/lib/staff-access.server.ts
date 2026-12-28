@@ -9,6 +9,7 @@ import {
 
 export interface AssignedRoleGrant {
   venueId: string
+  roleId: string
   permissionKeys: string[]
 }
 
@@ -69,7 +70,9 @@ export async function validateStaffAccessAssignments(input: {
         return { ok: false, status: 422, error: 'ROLE DOES NOT BELONG TO THIS VENUE' }
       }
       const keys = roleKeys.get(entry.roleId) ?? []
-      if (keys.length > 0) roleGrants.push({ venueId: entry.venueId, permissionKeys: keys })
+      if (keys.length > 0) {
+        roleGrants.push({ venueId: entry.venueId, roleId: entry.roleId, permissionKeys: keys })
+      }
     }
   }
 

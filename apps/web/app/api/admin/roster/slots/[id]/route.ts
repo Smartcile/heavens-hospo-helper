@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { validateRosterSlot } from '@/lib/roster-slot'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { guardAccess } from '@/lib/permissions'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
 
 interface Params {
   params: { id: string }
@@ -21,6 +21,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   const scoped = resolveScopedVenueId(session, req, existing.venueId)
   if ('error' in scoped || scoped.venueId !== existing.venueId) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.roster.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -79,6 +82,9 @@ export async function DELETE(req: NextRequest, { params }: Params) {
 
   const scoped = resolveScopedVenueId(session, req, existing.venueId)
   if ('error' in scoped || scoped.venueId !== existing.venueId) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (!(await staffHasPermission(session.user.id, scoped.venueId, 'team.roster.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
