@@ -32,6 +32,12 @@ export const SWIFTPOS_MEMBERS_CACHE_TTL_MS = 60_000
 export const SWIFTPOS_MEMBER_LOOKUPS_CACHE_TTL_MS = 5 * 60_000
 /** SwiftPOS media/product/type lookups for the gift-card mapping editor (#568); rare master changes. */
 export const SWIFTPOS_GIFT_CARD_LOOKUPS_CACHE_TTL_MS = 5 * 60_000
+/**
+ * SwiftPOS product catalogue for docket print-group resolution (#630) — a
+ * short shared cache so the 5 s docket poll never multiplies vendor product
+ * calls; a failed read is cached briefly too (fail-soft, empty rows).
+ */
+export const SWIFTPOS_PRODUCT_CATALOGUE_CACHE_TTL_MS = 60_000
 
 export const swiftPosSalesCache = createTtlCache()
 export const swiftPosCoversCache = createTtlCache()
@@ -43,6 +49,7 @@ export const swiftPosMasterGroupsCache = createTtlCache()
 export const swiftPosMembersCache = createTtlCache()
 export const swiftPosMemberLookupsCache = createTtlCache()
 export const swiftPosGiftCardLookupsCache = createTtlCache()
+export const swiftPosProductCatalogueCache = createTtlCache()
 
 /** Test helper — module-level caches must not leak between route tests. */
 export function resetSwiftPosRouteCaches(): void {
@@ -56,4 +63,5 @@ export function resetSwiftPosRouteCaches(): void {
   swiftPosMembersCache.clear()
   swiftPosMemberLookupsCache.clear()
   swiftPosGiftCardLookupsCache.clear()
+  swiftPosProductCatalogueCache.clear()
 }

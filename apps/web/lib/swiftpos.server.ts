@@ -48,6 +48,12 @@ import {
   type GiftCardActivityPage,
 } from '@/lib/gift-card-pos-activity'
 import {
+  parsePrintGroupsResponse,
+  parseProductFilters,
+  type SwiftPosPrintGroupDetails,
+  type SwiftPosProductFilterLists,
+} from '@/lib/swiftpos-print-groups'
+import {
   SWIFTPOS_AUTH_FAILED_MESSAGE,
   asSwiftPosConnection,
   parseSwiftPosAuthError,
@@ -540,6 +546,30 @@ export async function fetchMembers(
   value: SwiftPosConnection | string,
 ): Promise<SwiftPosMember[]> {
   return (await fetchMembersPayload(value)).members
+}
+
+/**
+ * SwiftPOS print-group details (#630, contract §5.12, SwiftDOSnet #103):
+ * `GET /api/print-groups`. Read-only; tolerant parser. Throws
+ * `SwiftPosHttpError` so a 404 on an older build can fall back to
+ * lookups/products and auth failures stay distinguishable.
+ */
+export async function fetchPrintGroupDetails(
+  value: SwiftPosConnection | string,
+): Promise<SwiftPosPrintGroupDetails> {
+  const raw = await getJson(value, '/api/print-groups')
+  return parsePrintGroupsResponse(raw)
+}
+
+/**
+ * Product filter lists (#630 fallback): `GET /api/product-filters`. GUI
+ * endpoint — may be missing on older builds; caller treats failures soft.
+ */
+export async function fetchProductFilters(
+  value: SwiftPosConnection | string,
+): Promise<SwiftPosProductFilterLists> {
+  const raw = await getJson(value, '/api/product-filters')
+  return parseProductFilters(raw)
 }
 
 /**

@@ -50,8 +50,17 @@ import {
   SWIFTPOS_DOCKETS_HEALTH_CACHE_TTL_MS,
   swiftPosDocketsCache,
   swiftPosDocketsHealthCache,
+  swiftPosProductCatalogueCache,
 } from '@/lib/swiftpos-route-cache.server'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
+import {
+  loadDocketPrintGroupResolution,
+  type DocketPrintGroupResolution,
+} from '@/lib/swiftpos-print-groups.server'
+import {
+  resolveDocketTicketPrintGroupIds,
+  type DocketPrintGroupOption,
+} from '@/lib/docket-print-groups'
 import {
   fetchKitchenDockets,
   fetchPaidDockets,
@@ -111,6 +120,8 @@ export interface KitchenDocketsResult {
   dietary: DocketDietaryMap
   /** Normalised code / PLU text -> local composition role (#467 PR4, additive). */
   composition: KvsCompositionMap
+  /** HOSPO print groups for the scoped screens (#630, additive). */
+  printGroups: DocketPrintGroupOption[]
   from: string | null
   to: string
   /** The original vendor fetch time (ms since epoch) — preserved across hits. */
@@ -292,21 +303,48 @@ export async function loadKitchenDockets(
       docketTransactionKey(docket),
     ),
   }
+  // Post-cache HOSPO print-group resolution (#630): best-effort, so a DB or
+  // product-catalogue failure leaves every line UNMAPPED instead of blanking
+  // the live pass. Runs beside the line-state/hold joins.
+  const printGroupPromise = loadDocketPrintGroupResolution({
+    venueId: input.venueId,
+    connection: input.connection,
+    fingerprint: input.fingerprint,
+    force: input.force === true,
+  }).catch(
+    (): DocketPrintGroupResolution => ({
+      printGroups: [],
+      context: { groups: [], categories: [], products: [] },
+    }),
+  )
   const [statesResult, holdsResult] = await Promise.allSettled([
     loadDocketLineStates(input.venueId, stateQuery),
     loadDocketTicketHolds(input.venueId, stateQuery),
   ])
+  const printGroupResolution = await printGroupPromise
   const states =
     statesResult.status === 'fulfilled' ? statesResult.value : new Map<string, DocketLineStateView>()
   const ticketHolds =
     holdsResult.status === 'fulfilled' ? holdsResult.value : new Map<string, DocketTicketHoldView>()
 
-  const dockets = value.openDockets.map((docket) =>
-    decorateDocket(docket, 'OPEN_TABLE', states, ticketHolds),
-  )
-  const straightDockets = scopedStraightBase.map((docket) =>
-    decorateDocket(docket, 'STRAIGHT', states, ticketHolds),
-  )
+  const applyPrintGroups = (docket: KitchenDocket): KitchenDocket => {
+    const lines = docket.lines ?? []
+    const ids = resolveDocketTicketPrintGroupIds(lines, printGroupResolution.context)
+    return {
+      ...docket,
+      lines: lines.map((line, index) => ({
+        ...line,
+        printGroupId: ids[index] ?? null,
+      })),
+    }
+  }
+
+  const dockets = value.openDockets
+    .map((docket) => decorateDocket(docket, 'OPEN_TABLE', states, ticketHolds))
+    .map(applyPrintGroups)
+  const straightDockets = scopedStraightBase
+    .map((docket) => decorateDocket(docket, 'STRAIGHT', states, ticketHolds))
+    .map(applyPrintGroups)
 
   // Dietary + composition are both post-cache, best-effort local joins — a
   // local DB hiccup must not blank the live pass.
@@ -343,6 +381,7 @@ export async function loadKitchenDockets(
     },
     dietary,
     composition,
+    printGroups: printGroupResolution.printGroups,
     from: value.from,
     to: value.to,
     fetchedAt: value.fetchedAt,
@@ -355,4 +394,5 @@ export async function loadKitchenDockets(
 export function resetSwiftPosDocketCache(): void {
   swiftPosDocketsCache.clear()
   swiftPosDocketsHealthCache.clear()
+  swiftPosProductCatalogueCache.clear()
 }

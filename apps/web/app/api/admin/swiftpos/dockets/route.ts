@@ -6,7 +6,11 @@ import { canAccessAtVenue, guardAccess, staffHasPermission } from '@/lib/permiss
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
-import { clampDocketRefreshSeconds, normaliseDocketMinutes } from '@/lib/swiftpos-dockets'
+import {
+  OPEN_DOCKETS_NOT_LOCATION_FILTERED_NOTE,
+  clampDocketRefreshSeconds,
+  normaliseDocketMinutes,
+} from '@/lib/swiftpos-dockets'
 import {
   SWIFTPOS_CONSUMER_SELECT,
   resolveSwiftPosVenue,
@@ -30,6 +34,9 @@ import { parseLocationFilterParams } from '@/lib/swiftpos-location-filter'
 // (lib/swiftpos-dockets.server.ts) plus the additive `freshness` marker
 // (vendor /api/health `tabletracking` source) make a 5 s client poll safe;
 // line states are merged AFTER the cache. `?refresh=1` bypasses the cache.
+// #630 adds the HOSPO `printGroups` list and a resolved `printGroupId` on every
+// line (category move > raw printGroupNumber > label; instructions follow their
+// dish; null = UNMAPPED), resolved post-cache and best-effort.
 // See MENUS.md §8 and SOP-SWIFTPOS.md §6.
 
 export async function GET(req: NextRequest) {
@@ -122,15 +129,17 @@ export async function GET(req: NextRequest) {
       cached: loaded.cached,
       canUpdate,
       appliedLocations,
-      // Open-table dockets carry no location yet (SwiftDOSnet#82) — the UI
-      // shows a visible note when a location filter is active.
+      // Open-table dockets now carry a location (shown on cards, #630) but the
+      // dashboard location filter still narrows straight receipts only — keep
+      // the visible note, with wording that no longer says "no location".
       openDocketsNote:
-        appliedLocations.length > 0 ? 'OPEN DOCKETS NOT LOCATION-SCOPED' : null,
+        appliedLocations.length > 0 ? OPEN_DOCKETS_NOT_LOCATION_FILTERED_NOTE : null,
       dockets: loaded.dockets,
       straightDockets: loaded.straightDockets,
       straight: loaded.straight,
       dietary: loaded.dietary,
       composition: loaded.composition,
+      printGroups: loaded.printGroups,
     },
     { headers: { 'Cache-Control': 'no-store' } },
   )
