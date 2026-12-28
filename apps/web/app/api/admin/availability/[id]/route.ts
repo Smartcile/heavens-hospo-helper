@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { getManagerVenueId } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { leaveProcessedCommentBody, normaliseLeaveNote } from '@/lib/availability-leave'
 import { recordAvailabilityLockEvents } from '@/lib/availability.server'
@@ -36,8 +36,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   const row = await prisma.staffAvailability.findUnique({ where: { id: params.id } })
   if (!row || row.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  const managerVenueId = getManagerVenueId(session, req)
-  if (managerVenueId && row.venueId !== managerVenueId) {
+  if (!sessionCanAccessVenue(session, row.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

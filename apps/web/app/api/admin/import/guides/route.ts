@@ -15,7 +15,7 @@ import {
   type GuideStepInput,
 } from '@/lib/guides.server'
 import type { ImportRowAction, ImportSummary } from '@/lib/import/types'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 const MAX_ROWS = 400
 const DRAFT_NOTE = 'IMPORTED GUIDES ARE DRAFT - PUBLISH THEM WHEN THEY ARE READY FOR THE FLOOR'
@@ -136,6 +136,7 @@ export async function GET(req: NextRequest) {
     ? session.user.venueId
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!sessionCanAccessVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const refs = await loadRefs(prisma as Tx, venueId)
   const flat = (map: Map<string, RefRow[]>) => [...map.values()].flat()
@@ -161,6 +162,7 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null) as { venueId?: string; rows?: RawRow[] } | null
   const venueId = isVenueLocked(session) ? session.user.venueId : body?.venueId || session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!sessionCanAccessVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   if (!Array.isArray(body?.rows) || body.rows.length === 0) {
     return NextResponse.json({ error: 'NO ROWS TO IMPORT' }, { status: 400 })
   }

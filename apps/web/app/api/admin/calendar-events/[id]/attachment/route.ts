@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { mkdir, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { storageRoot } from '@/lib/storage'
@@ -17,10 +17,6 @@ type SessionLike = {
 async function loadManualEvent(session: SessionLike, req: NextRequest, id: string) {
   const event = await prisma.calendarEvent.findFirst({ where: { id, deletedAt: null } })
   if (!event) return { error: NextResponse.json({ error: 'NOT FOUND' }, { status: 404 }) }
-  const managerVenue = getManagerVenueId(session, req)
-  if (managerVenue && event.venueId !== managerVenue) {
-    return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
-  }
   if (!getAccessibleVenueIds(session).includes(event.venueId)) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }

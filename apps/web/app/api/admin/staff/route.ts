@@ -3,8 +3,17 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import bcrypt from 'bcryptjs'
-import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
-import { guardAccess, sessionHasPermissionAnywhere } from '@/lib/permissions'
+import {
+  getAccessibleVenueIds,
+  getManagerVenueId,
+  isVenueLocked,
+  resolveScopedVenueId,
+} from '@/lib/venue-scope'
+import {
+  guardAccess,
+  sessionHasPermissionAnywhere,
+  staffHasPermission,
+} from '@/lib/permissions'
 import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
 import { encryptSecret } from '@/lib/secret-encryption.server'
@@ -156,12 +165,16 @@ export async function GET(req: NextRequest) {
   // person; `homeVenueId` / `shared` let the UI label borrowed records.
   // #485: `?deleted=1` shows only soft-deleted staff in the same venue scope.
   const where: Record<string, unknown> = { deletedAt: deletedOnly ? { not: null } : null }
-  if (isVenueLocked(session)) {
-    Object.assign(where, staffVenueAccessWhere(accessibleVenueIds, sourceVenueIds))
-  } else if (venueId) {
+  if (venueId && !accessibleVenueIds.includes(venueId)) {
+    return NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
+  }
+  if (venueId) {
     Object.assign(where, staffVenueAccessWhere([venueId], sourceVenueIds))
-  } else {
+  } else if (!isVenueLocked(session)) {
+    Object.assign(where, staffVenueAccessWhere(accessibleVenueIds, sourceVenueIds))
     where.venue = { NOT: { isDemo: true, isActive: false } }
+  } else {
+    Object.assign(where, staffVenueAccessWhere(accessibleVenueIds, sourceVenueIds))
   }
 
   const staff = await prisma.staff.findMany({
@@ -176,9 +189,8 @@ export async function GET(req: NextRequest) {
   })
 
   const scopeVenueId = venueId ?? (isVenueLocked(session) ? session.user.venueId : null)
-  const viewerVenueId = isVenueLocked(session)
-    ? getManagerVenueId(session, req) ?? session.user.venueId
-    : venueId ?? session.user.venueId
+  const scopedVenue = resolveScopedVenueId(session, req, venueId ?? null)
+  const viewerVenueId = 'error' in scopedVenue ? session.user.venueId : scopedVenue.venueId
   const canSeeHiddenPay = await canViewHiddenPay(session, viewerVenueId)
 
   // Never return the PIN hash; the UI only needs to know whether one is set
@@ -206,6 +218,19 @@ export async function GET(req: NextRequest) {
 
 async function syncStaffVenues(staffId: string, venueIds: string[]) {
   return syncStaffVenueAssignments(staffId, venueIds)
+}
+
+async function actorCanGrantKeys(
+  session: { user: { id: string } },
+  venueId: string,
+  permissionKeys: readonly string[],
+): Promise<boolean> {
+  if (permissionKeys.length === 0) return true
+  if (await staffHasPermission(session.user.id, venueId, 'settings.system.manage')) return true
+  for (const key of permissionKeys) {
+    if (!(await staffHasPermission(session.user.id, venueId, key))) return false
+  }
+  return true
 }
 
 export async function POST(req: NextRequest) {
@@ -326,6 +351,14 @@ export async function POST(req: NextRequest) {
   }
   const roleEntries = assignmentCheck.roleEntries
   const profileEntries = assignmentCheck.profileEntries
+  for (const grant of assignmentCheck.roleGrants) {
+    if (!(await actorCanGrantKeys(session, grant.venueId, grant.permissionKeys))) {
+      return NextResponse.json(
+        { error: 'CANNOT GRANT PERMISSIONS YOU DO NOT HOLD' },
+        { status: 403 },
+      )
+    }
+  }
   const hasAccessRole = roleEntries.some((entry) => entry.roleId !== null)
 
   // #631: an Access Role needs email + password for admin-panel login; a

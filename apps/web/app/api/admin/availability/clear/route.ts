@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { getManagerVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { formatDateKey } from '@/lib/scheduling'
 import { clearAvailability, parseScope } from '@/lib/availability.server'
@@ -25,8 +25,9 @@ export async function POST(req: NextRequest) {
     seriesId?: string | null
   } | null
 
-  const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
-  if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  const scoped = requireScopedVenueId(session, req, typeof body?.venueId === 'string' ? body.venueId : null)
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 })
+  const venueId = scoped.venueId
   if (!body?.staffId) return NextResponse.json({ error: 'staffId is required' }, { status: 400 })
   if (!body.date || !DATE_KEY.test(body.date)) return NextResponse.json({ error: 'PICK A DAY' }, { status: 400 })
 

@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { cleanNoticeAudiences, noticeAppliesTo, type NoticeAudienceKind } from '@/lib/notice-audience'
 import { operationalStaffWhere } from '@/lib/staff-profile'
@@ -15,11 +15,12 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = new URL(req.url)
-  const venueId = searchParams.get('venueId')
-  const venueScope = isVenueLocked(session) ? session.user.venueId : venueId || undefined
+  const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueFilter = venueIdFilter(scope.venueIds)
 
   const notices = await prisma.notice.findMany({
-    where: { deletedAt: null, staffEventId: null, ...(venueScope ? { venueId: venueScope } : {}) },
+    where: { deletedAt: null, staffEventId: null, venueId: venueFilter },
     include: {
       department: { select: { id: true, name: true } },
       venue: { select: { id: true, name: true } },
@@ -42,7 +43,7 @@ export async function GET(req: NextRequest) {
 
   // How many staff each notice applies to (for "x of y acknowledged").
   const staff = await prisma.staff.findMany({
-    where: { deletedAt: null, isActive: true, ...operationalStaffWhere(), ...(venueScope ? { venueId: venueScope } : {}) },
+    where: { deletedAt: null, isActive: true, ...operationalStaffWhere(), venueId: venueFilter },
     select: {
       id: true,
       venueId: true,

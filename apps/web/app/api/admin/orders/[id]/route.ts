@@ -15,7 +15,7 @@ import {
 import { loadOptionGroupsForItems } from '@/lib/order-options.server'
 import { menuServingViolation } from '@/lib/menu-availability'
 import { dayOfWeekForDate } from '@/lib/service-schedule'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 const VALID_STATUSES: OrderStatus[] = ['PENDING', 'PROCESSING', 'COMPLETED', 'CANCELLED']
 const VALID_OP_STATUSES: OrderOpStatus[] = [
@@ -41,7 +41,7 @@ async function loadScoped(id: string, session: { user: { venueId: string } }) {
     where: { id, deletedAt: null },
   })
   if (!order) return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
-  if (isVenueLocked(session) && order.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, order.venueId)) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { order }

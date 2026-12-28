@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
     select: { venueId: true },
   })
   if (!staff) return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
-  if (isVenueLocked(session) && staff.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, staff.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { canAttachFeedToArea } from '@/lib/room-sharing'
 import { expandRoomFeed } from '@/lib/calendar-feeds'
 
@@ -18,10 +18,6 @@ function managerCanUse(session: SessionLike, venueId: string): boolean {
 async function loadFeed(session: SessionLike, req: NextRequest, id: string) {
   const feed = await prisma.calendarFeed.findFirst({ where: { id, deletedAt: null } })
   if (!feed) return { error: NextResponse.json({ error: 'NOT FOUND' }, { status: 404 }) }
-  const managerVenue = getManagerVenueId(session, req)
-  if (managerVenue && feed.venueId !== managerVenue) {
-    return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
-  }
   if (!managerCanUse(session, feed.venueId)) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }

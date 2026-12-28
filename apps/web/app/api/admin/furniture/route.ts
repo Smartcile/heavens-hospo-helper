@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { getManagerVenueId } from '@/lib/venue-scope'
+import { resolveScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import {
   furnitureInclude,
   toFurnitureView,
@@ -28,8 +28,10 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = new URL(req.url)
-  const managerVenueId = getManagerVenueId(session, req)
-  const venueId = managerVenueId ?? searchParams.get('venueId')
+  const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scope.venueIds[0] ?? session.user.venueId
+  const venueFilter = venueIdFilter(scope.venueIds)
   const type = searchParams.get('type') // e.g. ?type=CHAIR for the chair picker
 
   const rows = await prisma.inventoryItem.findMany({
@@ -37,7 +39,7 @@ export async function GET(req: NextRequest) {
       deletedAt: null,
       isActive: true,
       furnitureType: type && isFurnitureType(type) ? type : { not: null },
-      ...(venueId ? { venueId } : {}),
+      venueId: venueFilter,
     },
     include: furnitureInclude,
     orderBy: [{ furnitureType: 'asc' }, { name: 'asc' }],
@@ -57,9 +59,9 @@ export async function POST(req: NextRequest) {
   const name = typeof body.name === 'string' ? body.name.trim().toUpperCase() : ''
   if (!name) return NextResponse.json({ error: 'name is required' }, { status: 400 })
 
-  const managerVenueId = getManagerVenueId(session, req)
-  const venueId = managerVenueId ?? body.venueId ?? session.user.venueId
-  if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  const scopedVenue = resolveScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scopedVenue.venueId
 
   const categoryId = body.categoryId ?? (await furnitureCategoryId(venueId))
   const vertices = parseVertices(body.vertices)

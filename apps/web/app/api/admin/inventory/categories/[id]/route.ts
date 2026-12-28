@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params { params: { id: string } }
 
@@ -17,7 +17,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     where: { id: params.id, deletedAt: null },
   })
   if (!cat) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (isVenueLocked(session) && cat.venueId && cat.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, cat.venueId && cat.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -48,7 +48,7 @@ export async function DELETE(req: NextRequest, { params }: Params) {
   if (cat.isBuiltIn) {
     return NextResponse.json({ error: 'CANNOT DELETE BUILT-IN CATEGORY' }, { status: 400 })
   }
-  if (isVenueLocked(session) && cat.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, cat.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

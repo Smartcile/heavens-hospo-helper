@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 export async function GET(req: NextRequest) {
@@ -12,12 +12,10 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'ops.stocktake.view')
   if (denied) return denied
 
-  const venueId = isVenueLocked(session)
-    ? session.user.venueId
-    : (new URL(req.url).searchParams.get('venueId') || undefined)
+  const scope = resolveVenueScopeIds(session, new URL(req.url).searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
-  const where: any = { deletedAt: null }
-  if (venueId) where.venueId = venueId
+  const where: any = { deletedAt: null, venueId: venueIdFilter(scope.venueIds) }
 
   const records = await prisma.stocktakeRecord.findMany({
     where,

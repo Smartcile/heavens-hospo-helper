@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { operationalStaffWhere } from '@/lib/staff-profile'
 import { guardAccess } from '@/lib/permissions'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 // End-of-day review summary: for a venue + date, each staff member's completed
 // task work that day plus any manager notes.
@@ -20,15 +20,15 @@ export async function GET(req: NextRequest) {
   if (!dateStr) return NextResponse.json({ error: 'date is required' }, { status: 400 })
   const date = new Date(dateStr)
 
-  const staffVenueFilter =
-    isVenueLocked(session) ? session.user.venueId : venueId || undefined
+  const scope = resolveVenueScopeIds(session, venueId)
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const staff = await prisma.staff.findMany({
     where: {
       deletedAt: null,
       isActive: true,
       ...operationalStaffWhere(),
-      ...(staffVenueFilter ? { venueId: staffVenueFilter } : {}),
+      venueId: venueIdFilter(scope.venueIds),
     },
     select: {
       id: true,

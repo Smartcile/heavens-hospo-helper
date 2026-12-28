@@ -8,7 +8,7 @@ import { serviceWindowsForDate } from '@/lib/service-windows'
 import { guardAccess } from '@/lib/permissions'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 import { resolveBookingCustomerId } from '@/lib/customer-link.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 /*
  * Create the table reservation for a dine-in order from the order detail
@@ -26,7 +26,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
   const order = await prisma.wooOrder.findFirst({ where: { id: params.id, deletedAt: null } })
   if (!order) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (isVenueLocked(session) && order.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, order.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

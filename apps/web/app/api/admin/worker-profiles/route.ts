@@ -15,10 +15,10 @@ import {
   WORKER_PROFILE_SELECT,
 } from '@/lib/worker-profiles.server'
 
-// Worker-app access profiles (#450). CRUD guard `team.staff.access` with a
-// venue lock: ADMIN and unrestricted managers pass; a restricted manager needs
-// the grant and is locked to their effective venue. Profiles are venue-owned and
-// only narrow the existing worker baseline.
+// Worker-app access profiles (#450/#631). CRUD guard `team.staff.access`,
+// scoped to the caller's accessible venues (and active venue for a single-venue
+// session). Profiles are venue-owned and grant exactly the worker keys they
+// list.
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)

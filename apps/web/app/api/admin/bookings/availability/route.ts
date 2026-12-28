@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { checkAvailability } from '@/lib/booking-availability'
 import { resolvePlacedFurniture } from '@/lib/furniture-server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, resolveScopedVenueId } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -15,7 +15,13 @@ export async function GET(req: NextRequest) {
   const startTime = searchParams.get('startTime')
   const endTime = searchParams.get('endTime')
   const partySize = parseInt(searchParams.get('partySize') || '0')
-  const venueId = searchParams.get('venueId') ?? (isVenueLocked(session) ? session.user.venueId : undefined)
+  const requestedVenue = searchParams.get('venueId')
+  if (!isVenueLocked(session) && !requestedVenue) {
+    return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  }
+  const scopedVenue = resolveScopedVenueId(session, req, requestedVenue)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scopedVenue.venueId
 
   if (!date || !startTime || !endTime || !partySize || !venueId) {
     return NextResponse.json({ error: 'date, startTime, endTime, partySize, and venueId are required' }, { status: 400 })

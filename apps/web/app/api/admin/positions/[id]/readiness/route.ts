@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { readinessForPosition } from '@/lib/position-requirements.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -21,7 +21,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
     select: { venueId: true, deletedAt: true },
   })
   if (!position || position.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (isVenueLocked(session) && position.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, position.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

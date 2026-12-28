@@ -6,7 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { isGiftCardCategorized } from '@/lib/gift-cards-woo'
 import { optionGroupInclude } from '@/lib/menu-lines.server'
 import { inheritedAllergensFromRecipe } from '@/lib/menu-item-allergens'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, requireScopedVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { effectiveMenuPrice, venueSharesScope } from '@/lib/venue-sharing'
 import { todayKeyForTimezone } from '@/lib/food-safety-report'
@@ -34,6 +34,9 @@ export async function GET(req: NextRequest) {
     ? session.user.venueId
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
 
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   // Local menu items for this venue
   const local = await prisma.menuItem.findMany({
     where: { venueId, deletedAt: null },

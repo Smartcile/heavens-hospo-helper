@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { operationalStaffWhere } from '@/lib/staff-profile'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
 
 // GET /api/admin/structure/graph
 // Returns a flat node + edge list describing how every entity links together
@@ -18,7 +18,9 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'execution.tasks.view')
   if (denied) return denied
 
-  const scope = isVenueLocked(session) ? { id: session.user.venueId } : {}
+  const scope = isVenueLocked(session)
+    ? { id: session.user.venueId }
+    : { id: { in: getAccessibleVenueIds(session) } }
 
   const venues = await prisma.venue.findMany({
     where: { deletedAt: null, ...scope },

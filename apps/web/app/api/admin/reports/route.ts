@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { canAccess } from '@/lib/permissions'
 import { completionReportWheres } from '@/lib/report-filters'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { resolveVenueScopeIds } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -24,13 +24,14 @@ export async function GET(req: NextRequest) {
   const limit = Number(searchParams.get('limit') ?? 50)
   const exportCsv = searchParams.get('export') === 'csv'
 
+  const scope = resolveVenueScopeIds(session, venueId)
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const { all: where, done: doneWhere } = completionReportWheres({
-    venueId,
+    venueIds: scope.venueIds,
     departmentId,
     staffId,
     from,
     to,
-    managerVenueId: isVenueLocked(session) ? session.user.venueId : null,
   })
 
   if (exportCsv) {

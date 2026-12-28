@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { cancelOpenShift } from '@/lib/open-shifts.server'
 
 // Pull a listed shift (open seat). Pending claims are declined with a note.
@@ -19,10 +19,6 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   })
   if (!shift) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })
 
-  const managerVenue = getManagerVenueId(session, req)
-  if (managerVenue && shift.venueId !== managerVenue) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
   if (!getAccessibleVenueIds(session).includes(shift.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }

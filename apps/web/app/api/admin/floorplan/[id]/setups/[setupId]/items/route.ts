@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { jsonOrNull } from '@/lib/furniture-server'
 import { guardAccess } from '@/lib/permissions'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params { params: { id: string; setupId: string } }
 
@@ -33,7 +33,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     include: { floorPlan: { select: { venueId: true } } },
   })
   if (!setup) return NextResponse.json({ error: 'Setup not found' }, { status: 404 })
-  if (isVenueLocked(session) && setup.floorPlan.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, setup.floorPlan.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

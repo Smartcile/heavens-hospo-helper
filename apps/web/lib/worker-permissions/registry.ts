@@ -272,7 +272,6 @@ export const WORKER_PROFILE_PRESETS: WorkerProfilePreset[] = [
       'worker.food-safety.view',
       'worker.food-safety.record',
       'worker.breach-notices.view',
-      'worker.breaches.view',
       'worker.help.view',
     ],
   },

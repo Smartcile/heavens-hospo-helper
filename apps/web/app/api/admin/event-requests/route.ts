@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { BEO_REQUEST_STATUS_VALUES } from '@/lib/events.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 /** GET /api/admin/event-requests — the customer-submitted queue, venue-scoped. */
 export async function GET(req: NextRequest) {
@@ -14,7 +14,9 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const params = new URL(req.url).searchParams
-  const venueId = params.get('venueId')
+  const scope = resolveVenueScopeIds(session, params.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = venueIdFilter(scope.venueIds)
   const status = params.get('status')
 
   const requests = await prisma.beoChangeRequest.findMany({
@@ -25,8 +27,7 @@ export async function GET(req: NextRequest) {
         : {}),
       event: {
         deletedAt: null,
-        ...(venueId ? { venueId } : {}),
-        ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
+        venueId,
       },
     },
     include: {

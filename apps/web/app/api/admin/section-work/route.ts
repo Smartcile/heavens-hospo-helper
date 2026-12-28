@@ -7,7 +7,7 @@ import {
   reconcileVenueSectionWork,
 } from '@/lib/section-work.server'
 import type { SectionWorkStatus } from '@/lib/section-work'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 // Section-work review queue. GET is a read view; confirm/dismiss live on [id].
 export async function GET(req: NextRequest) {
@@ -21,6 +21,9 @@ export async function GET(req: NextRequest) {
       ? session.user.venueId
       : new URL(req.url).searchParams.get('venueId') || session.user.venueId
 
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const rawStatus = new URL(req.url).searchParams.get('status') ?? 'PENDING'
   const status: SectionWorkStatus | undefined =
     rawStatus === 'ALL'

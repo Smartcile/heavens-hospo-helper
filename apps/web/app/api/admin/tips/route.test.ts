@@ -22,8 +22,11 @@ vi.mock('@/lib/permissions', () => ({
   sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
   staffHasPermission: vi.fn(async () => true),
   guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
-vi.mock('@/lib/venue-scope', () => ({
-  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, resolveScopedVenueId, requireScopedVenueId, getManagerVenueId, getAccessibleVenueIds }))
+vi.mock('@/lib/venue-scope', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/venue-scope')>()
+  return { ...actual,
+  isVenueLocked: (s: { user?: { role?: string; venueId?: string; availableVenueIds?: string[] | null } } | null) => { if (s?.user?.role) return s.user.role !== 'ADMIN'; const ids = [...new Set([...(s?.user?.availableVenueIds ?? (s?.user?.venueId ? [s.user.venueId] : []))])]; return ids.length <= 1; }, resolveScopedVenueId, requireScopedVenueId, getManagerVenueId, getAccessibleVenueIds  }
+})
 vi.mock('@/lib/venue-guard.server', () => ({
   venueScopeErrorResponse: (error: string) =>
     ({ status: error === 'VENUE_REQUIRED' ? 400 : 403, json: async () => ({ error }) }) as unknown as Response,
@@ -139,7 +142,9 @@ describe('GET /api/admin/tips', () => {
   })
 
   it('rejects an inaccessible admin venue filter', async () => {
-    getAccessibleVenueIds.mockReturnValue(['v1'])
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
     const res = await GET(jsonReq(undefined, 'http://localhost/api/admin/tips?venueId=v9'))
     expect(res.status).toBe(403)
   })

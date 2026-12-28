@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import {
   applyAreaCombinationSet,
   areaCombinationInclude,
@@ -24,10 +24,6 @@ function managerCanUse(session: SessionLike, venueId: string): boolean {
 async function loadArea(session: SessionLike, req: NextRequest, id: string) {
   const area = await prisma.area.findFirst({ where: { id, deletedAt: null } })
   if (!area) return { error: NextResponse.json({ error: 'NOT FOUND' }, { status: 404 }) }
-  const managerVenue = getManagerVenueId(session, req)
-  if (managerVenue && area.venueId !== managerVenue) {
-    return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
-  }
   if (!managerCanUse(session, area.venueId)) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }

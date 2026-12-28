@@ -5,7 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { hashApiKey } from '@/lib/public-api'
 import { generateShareToken, logEventEvent } from '@/lib/events.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 
 type Params = { params: { id: string } }
 
@@ -26,7 +26,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     where: {
       id: params.id,
       deletedAt: null,
-      ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
+      venueId: { in: getAccessibleVenueIds(session) },
     },
     select: { id: true },
   })
@@ -72,7 +72,7 @@ export async function DELETE(req: NextRequest, { params }: Params) {
     where: {
       id: params.id,
       deletedAt: null,
-      ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
+      venueId: { in: getAccessibleVenueIds(session) },
     },
     select: { id: true },
   })

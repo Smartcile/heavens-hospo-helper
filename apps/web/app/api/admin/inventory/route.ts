@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { cleanStorageLocations } from '@/lib/inventory-locations'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 export async function GET(req: NextRequest) {
@@ -24,10 +24,14 @@ export async function GET(req: NextRequest) {
   if (categoryId) where.categoryId = categoryId
   if (furnitureOnly) where.furnitureType = { not: null }
 
-  if (isVenueLocked(session)) {
-    where.venueId = session.user.venueId
-  } else if (venueId) {
+  const accessibleVenueIds = getAccessibleVenueIds(session)
+  if (venueId) {
+    if (!accessibleVenueIds.includes(venueId)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
     where.venueId = venueId
+  } else {
+    where.venueId = { in: accessibleVenueIds }
   }
 
   const items = await prisma.inventoryItem.findMany({

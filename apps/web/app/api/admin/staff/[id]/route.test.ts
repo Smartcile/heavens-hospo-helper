@@ -71,11 +71,14 @@ vi.mock('@/lib/staff-venues.server', () => ({
 vi.mock('@/lib/staff-usage.server', () => ({ findStaffBlockers }))
 
 import { GET, PUT, DELETE } from '@/app/api/admin/staff/[id]/route'
+import { staffHasPermission } from '@/lib/permissions'
 
-function request(method: string, body?: unknown): NextRequest {
+function request(method: string, body?: unknown, cookie?: string): NextRequest {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (cookie) headers.cookie = cookie
   return new NextRequest('http://localhost/api/admin/staff/s1', {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   })
 }
@@ -121,6 +124,7 @@ function admin(availableVenueIds = ['v1', 'v2']) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   guardAccess.mockImplementation(async (session: { user?: { role?: string } } | null, _req: unknown, key: string) => {
     if (!session) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }
     if (key === 'team.staff.access' || key === 'team.staff.purge') {
@@ -547,7 +551,7 @@ describe('GET /api/admin/staff/[id]', () => {
 })
 
 describe('shared staff write protection (#423)', () => {
-  it('blocks a single-venue manager editing shared staff, allows ADMIN', async () => {
+  it('blocks editing shared staff from a receiving venue, allows it when acting at the home venue', async () => {
     getServerSession.mockResolvedValue(manager(['v1']))
     prisma.staff.findFirst.mockResolvedValue({ ...TARGET, venueId: 'v2' })
 
@@ -556,13 +560,20 @@ describe('shared staff write protection (#423)', () => {
     expect((await blocked.json()).error).toContain('HOME VENUE')
     expect(prisma.staff.update).not.toHaveBeenCalled()
 
+    // Multi-venue sessions also stay protected unless they are acting at the
+    // person's home venue.
     getServerSession.mockResolvedValue(admin(['v1', 'v2']))
-    const allowed = await PUT(request('PUT', { firstName: 'JANE' }), params)
+    const blockedMulti = await PUT(request('PUT', { firstName: 'JANE' }), params)
+    expect(blockedMulti.status).toBe(403)
+    const allowed = await PUT(
+      request('PUT', { firstName: 'JANE' }, 'admin-active-venue=v2'),
+      params,
+    )
     expect(allowed.status).toBe(200)
     expect(prisma.staff.update).toHaveBeenCalled()
   })
 
-  it('blocks a single-venue manager deleting shared staff, allows ADMIN', async () => {
+  it('blocks deleting shared staff from a receiving venue, allows it when acting at the home venue', async () => {
     getServerSession.mockResolvedValue(manager(['v1']))
     prisma.staff.findFirst.mockResolvedValue({ ...TARGET, venueId: 'v2' })
 
@@ -571,8 +582,77 @@ describe('shared staff write protection (#423)', () => {
     expect(prisma.staff.update).not.toHaveBeenCalled()
 
     getServerSession.mockResolvedValue(admin(['v1', 'v2']))
-    const allowed = await DELETE(request('DELETE'), params)
+    const blockedMulti = await DELETE(request('DELETE'), params)
+    expect(blockedMulti.status).toBe(403)
+    const allowed = await DELETE(request('DELETE', undefined, 'admin-active-venue=v2'), params)
     expect(allowed.status).toBe(200)
+  })
+})
+
+describe('access-role escalation guards (#631)', () => {
+  const ownerTarget = {
+    ...TARGET,
+    email: 'owner@example.com',
+    password: 'old-hash',
+    accessRoles: [
+      {
+        venueId: 'v1',
+        roleId: 'r1',
+        deletedAt: null,
+        role: {
+          deletedAt: null,
+          isActive: true,
+          permissions: [{ permissionKey: 'settings.system.manage' }],
+        },
+      },
+    ],
+  }
+
+  it('refuses to assign a role carrying keys the caller does not hold', async () => {
+    getServerSession.mockResolvedValue(admin(['v1']))
+    prisma.accessRole.findMany.mockResolvedValueOnce([
+      {
+        id: 'r1',
+        venueId: 'v1',
+        permissions: [{ permissionKey: 'settings.system.manage' }],
+      },
+    ])
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) => key === 'team.staff.access',
+    )
+    const res = await PUT(
+      request('PUT', { accessRoleByVenue: [{ venueId: 'v1', roleId: 'r1' }] }),
+      params,
+    )
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('CANNOT GRANT PERMISSIONS YOU DO NOT HOLD')
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('refuses to reset the password of an account holding system permissions the caller lacks', async () => {
+    getServerSession.mockResolvedValue(admin(['v1']))
+    prisma.staff.findFirst.mockResolvedValue(ownerTarget)
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) => key === 'team.staff.access',
+    )
+    const res = await PUT(request('PUT', { password: 'attacker-password' }), params)
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe(
+      'CANNOT CHANGE CREDENTIALS FOR AN ACCOUNT WITH PERMISSIONS YOU DO NOT HOLD',
+    )
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('allows credential changes when the caller holds settings.system.manage', async () => {
+    getServerSession.mockResolvedValue(admin(['v1']))
+    prisma.staff.findFirst.mockResolvedValue(ownerTarget)
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) =>
+        key === 'team.staff.access' || key === 'settings.system.manage',
+    )
+    const res = await PUT(request('PUT', { password: 'new-password-123' }), params)
+    expect(res.status).toBe(200)
+    expect(prisma.staff.update).toHaveBeenCalled()
   })
 })
 

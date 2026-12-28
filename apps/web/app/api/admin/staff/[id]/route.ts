@@ -3,8 +3,13 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import bcrypt from 'bcryptjs'
-import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { guardAccess, staffHasPermission } from '@/lib/permissions'
+import {
+  getAccessibleVenueIds,
+  getManagerVenueId,
+  isVenueLocked,
+  resolveActiveVenueId,
+} from '@/lib/venue-scope'
 import { dismissPendingSectionWorkForGrant } from '@/lib/section-work.server'
 import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
@@ -35,11 +40,28 @@ function isPrismaForeignKeyViolation(error: unknown): boolean {
 }
 
 function isLiveRoleAssignment(assignment: {
-  role?: { deletedAt: Date | null; isActive: boolean } | null
+  role?: {
+    deletedAt: Date | null
+    isActive: boolean
+    permissions?: { permissionKey: string }[]
+  } | null
 }): boolean {
   return Boolean(
     assignment.role && assignment.role.deletedAt === null && assignment.role.isActive !== false,
   )
+}
+
+async function actorCanGrantKeys(
+  session: { user: { id: string } },
+  venueId: string,
+  permissionKeys: readonly string[],
+): Promise<boolean> {
+  if (permissionKeys.length === 0) return true
+  if (await staffHasPermission(session.user.id, venueId, 'settings.system.manage')) return true
+  for (const key of permissionKeys) {
+    if (!(await staffHasPermission(session.user.id, venueId, key))) return false
+  }
+  return true
 }
 
 export async function GET(_req: NextRequest, { params }: Params) {
@@ -144,7 +166,13 @@ export async function PUT(req: NextRequest, { params }: Params) {
         select: {
           venueId: true,
           roleId: true,
-          role: { select: { deletedAt: true, isActive: true } },
+          role: {
+            select: {
+              deletedAt: true,
+              isActive: true,
+              permissions: { select: { permissionKey: true } },
+            },
+          },
         },
       },
       workerProfileAssignments: {
@@ -159,22 +187,17 @@ export async function PUT(req: NextRequest, { params }: Params) {
   })
   if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  const actingVenueId = isVenueLocked(session)
-    ? getManagerVenueId(session, req) ?? session.user.venueId
-    : null
-  // #423: receiving-venue edits to shared staff are read-only — only the home
-  // venue (or a multi-venue session) may change the profile.
-  if (actingVenueId && target.venueId !== actingVenueId) {
+  const actingVenueId = resolveActiveVenueId(session, req) ?? session.user.venueId
+  // #423: receiving-venue edits to shared staff are read-only — the active
+  // venue must be the person's home venue.
+  if (target.venueId !== actingVenueId) {
     return NextResponse.json(
       { error: 'SHARED STAFF CAN ONLY BE EDITED AT THEIR HOME VENUE OR BY AN ADMIN' },
       { status: 403 },
     )
   }
   // #453: hidden-pay access is graded at the venue being acted on.
-  const canSeeHiddenPay = await canViewHiddenPay(
-    session,
-    actingVenueId ?? target.venueId,
-  )
+  const canSeeHiddenPay = await canViewHiddenPay(session, actingVenueId)
   const targetPayHidden = target.payHidden === true
   const body = await req.json()
   const {
@@ -440,6 +463,14 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
   const roleEntries = assignmentCheck.roleEntries
   const profileEntries = assignmentCheck.profileEntries
+  for (const grant of assignmentCheck.roleGrants) {
+    if (!(await actorCanGrantKeys(session, grant.venueId, grant.permissionKeys))) {
+      return NextResponse.json(
+        { error: 'CANNOT GRANT PERMISSIONS YOU DO NOT HOLD' },
+        { status: 403 },
+      )
+    }
+  }
 
   // Effective access/profile state after this save (used for credential rules).
   let finalHasAccessRole = targetHasAccessRole
@@ -472,6 +503,42 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
   if (finalHasWorkerProfile && !finalHasAccessRole && !target.pin && !pin) {
     return NextResponse.json({ error: 'A PIN is required for a worker profile' }, { status: 400 })
+  }
+
+  // Credential changes must not let an actor take over an account whose live
+  // access role(s) carry permission keys the actor does not hold, unless the
+  // actor holds settings.system.manage at that venue.
+  const credentialsChanging =
+    Boolean(password) ||
+    (normalisedEmail !== undefined && normalisedEmail !== target.email) ||
+    Boolean(pin)
+  if (credentialsChanging) {
+    const finalRoleKeys = new Map<string, Set<string>>()
+    for (const assignment of existingLiveRoles) {
+      const keys = finalRoleKeys.get(assignment.venueId) ?? new Set<string>()
+      for (const permission of assignment.role?.permissions ?? []) keys.add(permission.permissionKey)
+      finalRoleKeys.set(assignment.venueId, keys)
+    }
+    if (accessRoleByVenue !== undefined) {
+      const newKeysByVenue = new Map(
+        assignmentCheck.roleGrants.map((grant) => [grant.venueId, grant.permissionKeys]),
+      )
+      for (const entry of roleEntries) {
+        if (entry.roleId) {
+          finalRoleKeys.set(entry.venueId, new Set(newKeysByVenue.get(entry.venueId) ?? []))
+        } else {
+          finalRoleKeys.delete(entry.venueId)
+        }
+      }
+    }
+    for (const [venueId, keys] of finalRoleKeys) {
+      if (!(await actorCanGrantKeys(session, venueId, [...keys]))) {
+        return NextResponse.json(
+          { error: 'CANNOT CHANGE CREDENTIALS FOR AN ACCOUNT WITH PERMISSIONS YOU DO NOT HOLD' },
+          { status: 403 },
+        )
+      }
+    }
   }
 
   let staff
@@ -645,19 +712,18 @@ export async function DELETE(req: NextRequest, { params }: Params) {
     },
   })
   if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (isVenueLocked(session)) {
-    const targetHasAccessRole = (target.accessRoles ?? []).some(isLiveRoleAssignment)
-    if (targetHasAccessRole) {
-      const accessDenied = await guardAccess(session, req, 'team.staff.access')
-      if (accessDenied) {
-        return NextResponse.json({ error: 'ONLY AN ACCESS MANAGER CAN DELETE AN ACCESS ACCOUNT' }, { status: 403 })
-      }
-    }
-    if (target.venueId !== getManagerVenueId(session, req)) {
-      return NextResponse.json(
-        { error: 'SHARED STAFF CAN ONLY BE DELETED AT THEIR HOME VENUE OR BY AN ADMIN' },
-        { status: 403 },
-      )
+  const actingVenueId = resolveActiveVenueId(session, req) ?? session.user.venueId
+  if (target.venueId !== actingVenueId) {
+    return NextResponse.json(
+      { error: 'SHARED STAFF CAN ONLY BE DELETED AT THEIR HOME VENUE OR BY AN ADMIN' },
+      { status: 403 },
+    )
+  }
+  const targetHasAccessRole = (target.accessRoles ?? []).some(isLiveRoleAssignment)
+  if (targetHasAccessRole) {
+    const accessDenied = await guardAccess(session, req, 'team.staff.access')
+    if (accessDenied) {
+      return NextResponse.json({ error: 'ONLY AN ACCESS MANAGER CAN DELETE AN ACCESS ACCOUNT' }, { status: 403 })
     }
   }
 

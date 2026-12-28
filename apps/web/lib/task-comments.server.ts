@@ -1,7 +1,7 @@
 import type { Session } from 'next-auth'
 import type { WorkerSession } from '@hospo-ops/types'
 import { prisma } from '@hospo-ops/db'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 /**
  * Task threads (#145 Wave B). One DB layer shared by the admin and worker
@@ -124,7 +124,7 @@ export async function loadAdminThreadTask(
     select: THREAD_TASK_SELECT,
   })
   if (!task) return null
-  if (isVenueLocked(session) && task.venueId !== session.user.venueId) return null
+  if (!sessionCanAccessVenue(session, task.venueId)) return null
   return task
 }
 

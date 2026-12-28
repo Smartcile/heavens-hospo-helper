@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params { params: { id: string } }
 
@@ -57,7 +57,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     select: { id: true, venueId: true },
   })
   if (!plan) return NextResponse.json({ error: 'Floor plan not found' }, { status: 404 })
-  if (isVenueLocked(session) && plan.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, plan.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

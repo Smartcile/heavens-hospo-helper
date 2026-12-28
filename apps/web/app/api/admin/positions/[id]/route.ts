@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
@@ -10,13 +10,13 @@ interface Params {
 }
 
 /** Shared guard: the position must exist, be live, and be in the caller's venue. */
-async function loadScoped(id: string, locked: boolean, sessionVenueId: string) {
+async function loadScoped(id: string, accessibleVenueIds: readonly string[]) {
   const position = await prisma.position.findUnique({
     where: { id },
     select: { id: true, venueId: true, deletedAt: true },
   })
   if (!position || position.deletedAt) return { error: 'Not found', status: 404 as const }
-  if (locked && position.venueId !== sessionVenueId) {
+  if (!accessibleVenueIds.includes(position.venueId)) {
     return { error: 'Forbidden', status: 403 as const }
   }
   return { position }
@@ -28,7 +28,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'training.playbook.edit')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, isVenueLocked(session), session.user.venueId)
+  const scoped = await loadScoped(params.id, getAccessibleVenueIds(session))
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
 
   const body = await req.json()
@@ -60,7 +60,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, _req, 'training.playbook.edit')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, isVenueLocked(session), session.user.venueId)
+  const scoped = await loadScoped(params.id, getAccessibleVenueIds(session))
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
 
   // Soft delete, and drop the staff links so nobody keeps inheriting guides from

@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, resolveVenueScopeIds, sessionCanAccessVenue, venueIdFilter } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -11,22 +11,13 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'training.playbook.view')
   if (denied) return denied
 
-  const requestedVenueId = new URL(req.url).searchParams.get('venueId')
-  // A shared MANAGER's validated active-venue cookie is honoured (#422).
-  const managerVenueId = getManagerVenueId(session, req)
-  if (
-    !isVenueLocked(session) &&
-    requestedVenueId &&
-    !getAccessibleVenueIds(session).includes(requestedVenueId)
-  ) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
-  const venueId = managerVenueId ?? requestedVenueId
+  const scope = resolveVenueScopeIds(session, new URL(req.url).searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const positions = await prisma.position.findMany({
     where: {
       deletedAt: null,
-      ...(venueId ? { venueId } : {}),
+      venueId: venueIdFilter(scope.venueIds),
     },
     include: {
       department: { select: { id: true, name: true } },
@@ -64,6 +55,9 @@ export async function POST(req: NextRequest) {
   const scopedVenueId = isVenueLocked(session) ? session.user.venueId : venueId
   if (!scopedVenueId) {
     return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
+  }
+  if (!sessionCanAccessVenue(session, scopedVenueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   const deptIds = Array.isArray(departmentIds)

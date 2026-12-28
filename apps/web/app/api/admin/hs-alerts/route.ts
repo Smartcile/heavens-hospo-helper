@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { resolveScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 // List alerts (venue-scoped, filters) / manually raise an alert (e.g. a pest
 // sighting or a delivery problem spotted after the fact).
@@ -14,7 +14,9 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = new URL(req.url)
-  const venueId = searchParams.get('venueId') ?? (isVenueLocked(session) ? session.user.venueId : undefined)
+  const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = venueIdFilter(scope.venueIds)
   const status = searchParams.get('status') ?? 'OPEN'
   const severity = searchParams.get('severity')
   const kind = searchParams.get('kind')
@@ -48,7 +50,9 @@ export async function POST(req: NextRequest) {
   if (denied) return denied
 
   const body = await req.json()
-  const venueId = isVenueLocked(session) ? session.user.venueId : body.venueId
+  const scopedVenue = resolveScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scopedVenue.venueId
   if (!venueId || !body.message) {
     return NextResponse.json({ error: 'venueId and message are required' }, { status: 400 })
   }

@@ -144,10 +144,11 @@ export async function validateProductShareTargets(args: {
 
 /**
  * Alert the receiving venue's admins when another venue shares something with
- * them (#455). Recipient-only Notice rows (no audiences/department) so it
- * reaches only that venue's active ADMIN accounts and unrestricted MANAGERs,
- * excluding the acting staff member — a receiver-side integration link must
- * not notify the person who saved it. Skips when nobody is eligible.
+ * them (#455/#631). Recipient-only Notice rows (no audiences/department) so it
+ * reaches only active staff holding a live Access Role at the target venue that
+ * grants `settings.sharing.manage`, excluding the acting staff member — a
+ * receiver-side integration link must not notify the person who saved it.
+ * Skips when nobody is eligible.
  */
 export async function notifyVenueShareGrant(args: {
   sourceVenueId: string
@@ -168,19 +169,17 @@ export async function notifyVenueShareGrant(args: {
         venueId: args.targetVenueId,
         deletedAt: null,
         isActive: true,
-        OR: [
-          { role: 'ADMIN' },
-          {
-            role: 'MANAGER',
-            restricted: false,
-            accessRoles: {
-              none: {
-                deletedAt: null,
-                role: { deletedAt: null, isActive: true },
-              },
+        accessRoles: {
+          some: {
+            deletedAt: null,
+            venueId: args.targetVenueId,
+            role: {
+              deletedAt: null,
+              isActive: true,
+              permissions: { some: { permissionKey: 'settings.sharing.manage' } },
             },
           },
-        ],
+        },
       },
       select: { id: true },
     }),

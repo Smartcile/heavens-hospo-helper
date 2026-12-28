@@ -136,7 +136,7 @@ echo "Unifying access roles and worker profiles (#631, post-sync)..."
 # Maps legacy Staff.role / restricted / manual StaffPermission / profiles onto
 # Access Roles + Worker Profiles before the seed. Never re-adds removed OWNER
 # keys or overwrites later access edits. Idempotent.
-npm run db:migrate-access-unification || echo "Access unification backfill failed (see error above) - continuing to start the app."
+npm run db:migrate-access-unification
 echo ""
 echo "▸ Seeding database (safe to re-run)..."
 cd /app/packages/db

@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { cleanSizes } from '@/lib/menu-lines'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 /**
  * Save a product's size/price options. Sizes live on the product
@@ -23,7 +23,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     select: { id: true, venueId: true, variations: true },
   })
   if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (isVenueLocked(session) && item.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, item.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

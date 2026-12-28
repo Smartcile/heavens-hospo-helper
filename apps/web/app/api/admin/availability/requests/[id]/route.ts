@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { getManagerVenueId } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { applyEditRequest, discardEditRequest, markEditRequestApplied } from '@/lib/availability.server'
 import { isOperationalWorkProfile } from '@/lib/staff-profile'
@@ -29,8 +29,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const request = await prisma.availabilityEditRequest.findUnique({ where: { id: params.id } })
   if (!request || request.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  const managerVenueId = getManagerVenueId(session, req)
-  if (managerVenueId && request.venueId !== managerVenueId) {
+  if (!sessionCanAccessVenue(session, request.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { generateVenueFollowUps } from '@/lib/followups'
 import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 // GET /api/admin/followups?generate=1
@@ -19,8 +19,9 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const generate = searchParams.get('generate') === '1'
 
-  const venueScope =
-    isVenueLocked(session) ? session.user.venueId : searchParams.get('venueId') || undefined
+  const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueFilter = venueIdFilter(scope.venueIds)
 
   if (generate) {
     // A scan writes follow-ups: it needs a concrete venue. ALL VENUES is a
@@ -32,7 +33,7 @@ export async function GET(req: NextRequest) {
   }
 
   const followUps = await prisma.followUp.findMany({
-    where: { status: 'OPEN', ...(venueScope ? { venueId: venueScope } : {}) },
+    where: { status: 'OPEN', venueId: venueFilter },
     include: {
       staff: { select: { firstName: true, lastName: true } },
       task: { select: { title: true } },

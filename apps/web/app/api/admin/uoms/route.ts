@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, requireScopedVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { ensureBuiltInUoms } from '@/lib/uom-builtins.server'
 
@@ -20,7 +20,10 @@ export async function GET(req: NextRequest) {
   const venueId = isVenueLocked(session)
     ? session.user.venueId
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
-  where.OR = [{ venueId: null, isBuiltIn: true }, { venueId }]
+
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }  where.OR = [{ venueId: null, isBuiltIn: true }, { venueId }]
 
   const uoms = await prisma.unitOfMeasure.findMany({
     where,

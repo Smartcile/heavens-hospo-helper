@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { floorPlanSetupWhereForVenue } from '@/lib/floorplan-scope.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 /**
  * Venue-scoped floor plan setups, for pickers (Services → TABLE PLAN).
@@ -21,6 +21,9 @@ export async function GET(req: NextRequest) {
     isVenueLocked(session) ? session.user.venueId : searchParams.get('venueId')
 
   if (!venueId) return NextResponse.json({ error: 'venueId required' }, { status: 400 })
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const setups = await prisma.floorPlanSetup.findMany({
     // Plans owned by this venue, plus setups for a room shared into it (#318).

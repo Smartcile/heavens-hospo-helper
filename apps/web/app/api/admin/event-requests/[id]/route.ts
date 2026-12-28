@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { BEO_REQUEST_STATUS_VALUES, logEventEvent } from '@/lib/events.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 
 type Params = { params: { id: string } }
 
@@ -27,7 +27,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       deletedAt: null,
       event: {
         deletedAt: null,
-        ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
+        venueId: { in: getAccessibleVenueIds(session) },
       },
     },
     select: { id: true, eventId: true, kind: true, status: true, requestedByName: true },

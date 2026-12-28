@@ -594,7 +594,6 @@ describe('WorkerDashboardClient worker profile tiles (#450)', () => {
       '/api/worker/giftcards/access',
       '/api/worker/parking/access',
       '/api/worker/breach-notices/access',
-      '/api/worker/breaches/access',
       '/api/worker/food-safety/access',
       '/api/worker/tips?status=1',
     ]) {

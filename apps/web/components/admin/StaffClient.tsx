@@ -187,7 +187,7 @@ export function StaffClient({
   canViewLicences?: boolean
   canEditLicences?: boolean
   canManageWorkerProfiles?: boolean
-  /** ADMIN or a manager explicitly granted team.payroll.viewhidden (#453). */
+  /** A viewer granted team.payroll.viewhidden (#453/#631). */
   canViewHiddenPay?: boolean
 }) {
   const [staff, setStaff] = useState<StaffMember[]>([])

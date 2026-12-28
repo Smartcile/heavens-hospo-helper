@@ -8,7 +8,7 @@ import { logEventEvent } from '@/lib/events.server'
 import { findSetupForVenue } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { staffHasPermission } from '@/lib/permissions'
 
 type Params = { params: { id: string } }
@@ -29,13 +29,13 @@ export async function POST(req: NextRequest, { params }: Params) {
     ? (requested as (typeof BEO_STATUS_VALUES)[number])
     : 'TENTATIVE'
 
-  const venueId = isVenueLocked(session) ? session.user.venueId : null
+  const accessibleVenueIds = getAccessibleVenueIds(session)
   const enquiry = await prisma.event.findFirst({
     where: {
       id: params.id,
       status: 'ENQUIRY',
       deletedAt: null,
-      ...(venueId ? { venueId } : {}),
+      venueId: { in: accessibleVenueIds },
     },
     select: {
       id: true,
@@ -79,7 +79,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     }
   }
 
-  const event = await convertEnquiry(params.id, venueId, status, occupancyStamps ?? undefined)
+  const event = await convertEnquiry(params.id, enquiry.venueId, status, occupancyStamps ?? undefined)
   if (!event) {
     return NextResponse.json({ error: 'Not an enquiry in this venue' }, { status: 404 })
   }

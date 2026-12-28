@@ -4,9 +4,12 @@ import {
   getAccessibleVenueIds,
   getManagerVenueId,
   requireScopedVenueId,
+  resolveActiveVenueId,
   resolveEffectiveVenueId,
   resolveScopedVenueId,
+  resolveVenueScopeIds,
   sessionCanAccessVenue,
+  venueIdFilter,
 } from './venue-scope'
 import { ALL_VENUES } from './active-venue'
 
@@ -136,5 +139,43 @@ describe('requireScopedVenueId', () => {
   it('keeps the home-venue fallback when no cookie is present', () => {
     const s = session('home', ['home', 'other'])
     expect(requireScopedVenueId(s, request())).toEqual({ venueId: 'home' })
+  })
+})
+
+describe('resolveVenueScopeIds / venueIdFilter', () => {
+  it('scopes a single-venue session to its own accessible venue', () => {
+    expect(resolveVenueScopeIds(session('home', ['home']), 'other')).toEqual({ venueIds: ['home'] })
+    expect(venueIdFilter(['home'])).toBe('home')
+  })
+
+  it('returns every accessible venue for a multi-venue session with no request', () => {
+    expect(resolveVenueScopeIds(session('home', ['home', 'other']), null)).toEqual({
+      venueIds: ['home', 'other'],
+    })
+    expect(resolveVenueScopeIds(session('home', ['home', 'other']), ALL_VENUES)).toEqual({
+      venueIds: ['home', 'other'],
+    })
+    expect(venueIdFilter(['home', 'other'])).toEqual({ in: ['home', 'other'] })
+  })
+
+  it('accepts one accessible request and refuses inaccessible ones', () => {
+    const s = session('home', ['home', 'other'])
+    expect(resolveVenueScopeIds(s, 'other')).toEqual({ venueIds: ['other'] })
+    expect(resolveVenueScopeIds(s, 'elsewhere')).toEqual({ error: 'FORBIDDEN' })
+  })
+
+  it('fails closed without accessible venues or a session', () => {
+    expect(resolveVenueScopeIds(session('home', []), null)).toEqual({ error: 'FORBIDDEN' })
+    expect(resolveVenueScopeIds(null, null)).toEqual({ error: 'FORBIDDEN' })
+  })
+})
+
+describe('resolveActiveVenueId', () => {
+  it('honours an accessible cookie and falls back to the home venue', () => {
+    const s = session('home', ['home', 'other'])
+    expect(resolveActiveVenueId(s, request('other'))).toBe('other')
+    expect(resolveActiveVenueId(s, request('elsewhere'))).toBe('home')
+    expect(resolveActiveVenueId(s, request())).toBe('home')
+    expect(resolveActiveVenueId(null, request('other'))).toBeNull()
   })
 })

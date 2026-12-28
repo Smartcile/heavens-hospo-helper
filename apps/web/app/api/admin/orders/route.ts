@@ -19,7 +19,7 @@ import {
   type OrderLineOption,
 } from '@/lib/order-options'
 import { loadOptionGroupsForItems } from '@/lib/order-options.server'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, requireScopedVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { effectiveMenuPrice } from '@/lib/venue-sharing'
 import { priceOverridesForVenue } from '@/lib/venue-sharing.server'
@@ -43,6 +43,9 @@ export async function GET(req: NextRequest) {
       ? session.user.venueId
       : req.nextUrl.searchParams.get('venueId') || session.user.venueId
 
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   // ── scope=all — every synced order, newest first (debug view) ──
   // The date-driven views below cannot show orders with no service date, so
   // this scope exists for operators to see everything that came through —

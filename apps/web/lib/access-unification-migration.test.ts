@@ -214,6 +214,9 @@ describe('access unification migration (#631)', () => {
     expect(NEW_SYSTEM_ONLY_PERMISSION_KEYS).toContain('settings.backups.manage')
     expect(NEW_SYSTEM_ONLY_PERMISSION_KEYS).toContain('bookings.bookings.override')
     expect(NEW_SYSTEM_ONLY_PERMISSION_KEYS).toContain('team.staff.purge')
+    expect(NEW_SYSTEM_ONLY_PERMISSION_KEYS).toContain('team.payroll.viewhidden')
+    expect(FULL_MANAGER).not.toContain('team.payroll.viewhidden')
+    expect(ALL).toContain('team.payroll.viewhidden')
   })
 
   it('maps ADMIN to OWNER at every live venue and skips soft-deleted staff', async () => {
@@ -425,28 +428,26 @@ describe('access unification migration (#631)', () => {
     expect(keys).not.toContain('worker.giftcards.issue')
   })
 
-  it('preserves an existing equivalent live worker profile and migrates a non-equivalent one exactly', async () => {
+  it('preserves any existing live worker profile assignment (never re-derives once assigned)', async () => {
     const equivalentProfile = profileRow({
       id: 'p-eq',
       name: 'FLOOR EXACT',
       permissionKeys: ['worker.tasks.view', 'worker.calendar.view', 'worker.help.view'],
     })
-    const nonEquivalent = profileRow({
+    const editedProfile = profileRow({
       id: 'p-broad',
-      name: 'BROAD',
-      // contains manager-only + action keys that must not silently widen
+      name: 'EDITED LATER',
+      // A later owner edit (manager-only + action keys) must survive re-runs.
       permissionKeys: [
         'worker.tasks.view',
         'worker.tasks.author',
-        'worker.tips.view',
-        'worker.team.view',
+        'worker.breaches.view',
         'worker.calendar.view',
-        'worker.help.view',
       ],
     })
     const fake = makeStore({
       venues: [venue('v1')],
-      profiles: [equivalentProfile, nonEquivalent],
+      profiles: [equivalentProfile, editedProfile],
       staff: [
         staffRow({
           id: 'keep',
@@ -468,9 +469,9 @@ describe('access unification migration (#631)', () => {
           ],
         }),
         staffRow({
-          id: 'narrow',
-          role: 'STAFF',
-          firstName: 'NARROW',
+          id: 'edited',
+          role: 'MANAGER',
+          firstName: 'EDITED',
           lastName: 'ME',
           workerProfileAssignments: [
             {
@@ -481,7 +482,7 @@ describe('access unification migration (#631)', () => {
                 id: 'p-broad',
                 isActive: true,
                 deletedAt: null,
-                permissionKeys: nonEquivalent.permissionKeys,
+                permissionKeys: editedProfile.permissionKeys,
               },
             },
           ],
@@ -489,17 +490,53 @@ describe('access unification migration (#631)', () => {
       ],
     })
 
-    await runAccessUnificationMigration(fake.store)
+    const result = await runAccessUnificationMigration(fake.store)
     const keep = fake.staff.find((row) => row.id === 'keep')!
     expect(keep.workerProfileAssignments[0].profileId).toBe('p-eq')
-    const narrow = fake.staff.find((row) => row.id === 'narrow')!
-    expect(narrow.workerProfileAssignments[0].profileId).not.toBe('p-broad')
-    const narrowedProfile = fake.profiles.find(
-      (row) => row.id === narrow.workerProfileAssignments[0].profileId,
-    )!
-    expect(new Set(narrowedProfile.permissionKeys)).toEqual(
-      new Set(['worker.tasks.view', 'worker.calendar.view', 'worker.help.view']),
+    const edited = fake.staff.find((row) => row.id === 'edited')!
+    expect(edited.workerProfileAssignments[0].profileId).toBe('p-broad')
+    expect(fake.profiles.find((row) => row.id === 'p-broad')!.permissionKeys).toEqual(
+      editedProfile.permissionKeys,
     )
+    expect(result.workerProfileAssignmentsSet).toBe(0)
+    expect(result.workerProfileAssignmentsPreserved).toBe(2)
+  })
+
+  it('does not re-grant a removed worker profile or overwrite owner-edited keys on a re-run', async () => {
+    const fake = makeStore({
+      venues: [venue('v1')],
+      staff: [staffRow({ id: 'admin1', role: 'ADMIN', venueId: 'v1' })],
+    })
+
+    await runAccessUnificationMigration(fake.store)
+    const member = fake.staff.find((row) => row.id === 'admin1')!
+    const assignment = member.workerProfileAssignments[0]
+    const profile = fake.profiles.find((row) => row.id === assignment.profileId)!
+    const editedKeys = [
+      'worker.tasks.view',
+      'worker.tasks.author',
+      'worker.guides.author',
+      'worker.events.manage',
+      'worker.notices.manage',
+      'worker.giftcards.issue',
+      'worker.breaches.create',
+      'worker.breaches.resolve',
+      'worker.floorplan.manage',
+    ]
+    profile.permissionKeys = [...editedKeys]
+
+    const afterEdit = await runAccessUnificationMigration(fake.store)
+    expect(afterEdit.workerProfileAssignmentsSet).toBe(0)
+    expect(member.workerProfileAssignments[0].profileId).toBe(profile.id)
+    expect(profile.permissionKeys).toEqual(editedKeys)
+
+    // A later owner removes the assignment (soft-deleted row stays in the table).
+    assignment.deletedAt = new Date()
+    const afterRemove = await runAccessUnificationMigration(fake.store)
+    expect(afterRemove.workerProfileAssignmentsSet).toBe(0)
+    expect(afterRemove.workerProfilesCreated).toBe(0)
+    expect(member.workerProfileAssignments).toHaveLength(1)
+    expect(member.workerProfileAssignments[0].deletedAt).toBeTruthy()
   })
 
   it('does not grant ADMIN_ONLY a worker profile by default', async () => {

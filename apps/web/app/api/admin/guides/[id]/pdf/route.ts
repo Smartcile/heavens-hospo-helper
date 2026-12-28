@@ -20,7 +20,7 @@ import {
   type GuidePdfLink,
 } from '@/lib/guide-pdf'
 import { mergePdfBuffers } from '@/lib/gift-card-template'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -37,7 +37,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
     },
   })
   if (!guide || guide.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (isVenueLocked(session) && guide.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, guide.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

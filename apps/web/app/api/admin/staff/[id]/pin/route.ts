@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
-import { guardAccess } from '@/lib/permissions'
+import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { staffHasPermission } from '@/lib/permissions'
 import { decryptSecret } from '@/lib/secret-encryption.server'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
 
@@ -17,18 +17,21 @@ const NO_STORE = { 'Cache-Control': 'no-store' } as const
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const denied = await guardAccess(session, req, 'team.staff.access')
-  if (denied) {
+  const scoped = resolveScopedVenueId(session, req)
+  if ('error' in scoped) {
+    return NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403 })
+  }
+  const venueId = scoped.venueId
+  if (!(await staffHasPermission(session.user.id, venueId, 'team.staff.access'))) {
     return NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403 })
   }
 
-  const accessible = getAccessibleVenueIds(session)
   const sourceVenueIds = await staffShareSourceVenueIds()
   const staff = await prisma.staff.findFirst({
     where: {
       id: params.id,
       deletedAt: null,
-      ...staffVenueAccessWhere(accessible, sourceVenueIds),
+      ...staffVenueAccessWhere([venueId], sourceVenueIds),
     },
     select: { pin: true, pinEncrypted: true },
   })

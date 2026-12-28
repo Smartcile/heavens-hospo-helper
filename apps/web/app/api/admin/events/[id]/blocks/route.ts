@@ -10,7 +10,7 @@ import {
   validateBlockPayload,
 } from '@/lib/events.server'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 
 type Params = { params: { id: string } }
 
@@ -22,7 +22,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (denied) return denied
 
   const scoped =
-    isVenueLocked(session) ? { venueId: session.user.venueId } : {}
+    { venueId: { in: getAccessibleVenueIds(session) } }
   const event = await prisma.event.findFirst({
     where: { id: params.id, deletedAt: null, ...scoped },
     select: { id: true, venueId: true },

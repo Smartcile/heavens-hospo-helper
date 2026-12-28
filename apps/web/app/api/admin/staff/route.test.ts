@@ -38,6 +38,7 @@ vi.mock('@/lib/pay-visibility.server', () => ({ canViewHiddenPay }))
 vi.mock('@/lib/staff-venues.server', () => ({ validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere }))
 
 import { GET, POST } from './route'
+import { staffHasPermission } from '@/lib/permissions'
 
 function post(body: Record<string, unknown>, cookie?: string) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -59,6 +60,7 @@ const MANAGER = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(staffHasPermission).mockResolvedValue(true)
   getServerSession.mockResolvedValue(ADMIN)
   guardAccess.mockImplementation(async (session: { user?: { role?: string } } | null, _req: unknown, key: string) => {
     if (!session) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }
@@ -592,6 +594,17 @@ describe('GET /api/admin/staff', () => {
       }),
     )
   })
+
+  it('rejects a venueId the session cannot access (#423)', async () => {
+    const res = await GET(new NextRequest('http://localhost/api/admin/staff?venueId=v3'))
+    expect(res.status).toBe(403)
+    expect(prisma.staff.findMany).not.toHaveBeenCalled()
+
+    getServerSession.mockResolvedValue(MANAGER)
+    const managerRes = await GET(new NextRequest('http://localhost/api/admin/staff?venueId=v2'))
+    expect(managerRes.status).toBe(403)
+    expect(prisma.staff.findMany).not.toHaveBeenCalled()
+  })
 })
 
 describe('hidden pay on the staff list (#453)', () => {
@@ -682,5 +695,50 @@ describe('hidden pay on the staff list (#453)', () => {
     expect(prisma.staff.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ payHidden: true }) }),
     )
+  })
+})
+
+describe('access-role grant escalation guard', () => {
+  const body = {
+    firstName: 'Owner',
+    lastName: 'Two',
+    venueId: 'v1',
+    email: 'owner2@example.com',
+    password: 'supersecret',
+    accessRoleByVenue: [{ venueId: 'v1', roleId: 'r1' }],
+  }
+
+  it('refuses to assign a role carrying keys the caller does not hold', async () => {
+    prisma.accessRole.findMany.mockResolvedValueOnce([
+      {
+        id: 'r1',
+        venueId: 'v1',
+        permissions: [{ permissionKey: 'settings.system.manage' }],
+      },
+    ])
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) => key === 'team.staff.access',
+    )
+    const res = await POST(post(body))
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('CANNOT GRANT PERMISSIONS YOU DO NOT HOLD')
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+  })
+
+  it('allows assigning system keys when the caller holds settings.system.manage', async () => {
+    prisma.accessRole.findMany.mockResolvedValueOnce([
+      {
+        id: 'r1',
+        venueId: 'v1',
+        permissions: [{ permissionKey: 'settings.system.manage' }],
+      },
+    ])
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) =>
+        key === 'team.staff.access' || key === 'settings.system.manage',
+    )
+    const res = await POST(post(body))
+    expect(res.status).toBe(201)
+    expect(prisma.staff.create).toHaveBeenCalled()
   })
 })

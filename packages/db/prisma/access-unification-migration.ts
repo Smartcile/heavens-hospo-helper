@@ -62,7 +62,8 @@ export const NEW_SYSTEM_ONLY_PERMISSION_KEYS: string[] = allPermissionKeys().fil
   (key) =>
     key.startsWith('settings.') ||
     key === 'bookings.bookings.override' ||
-    key === 'team.staff.purge',
+    key === 'team.staff.purge' ||
+    key === 'team.payroll.viewhidden',
 )
 
 /** All keys except the new system-only ones (legacy full manager). */
@@ -762,49 +763,31 @@ export async function runAccessUnificationMigration(
         : accessibleVenues.filter((venueId) => liveVenueIds.has(venueId))
 
     for (const venueId of workerVenues) {
-      const desired = legacyEffectiveWorkerKeys(staff, venueId)
-      const liveAssignment =
-        staff.workerProfileAssignments.find(
-          (assignment) => assignment.venueId === venueId && !assignment.deletedAt,
-        ) ?? null
-
-      if (
-        liveAssignment &&
-        liveAssignment.profile &&
-        !liveAssignment.profile.deletedAt &&
-        liveAssignment.profile.isActive &&
-        sameKeySet(
-          normaliseWorkerPermissionKeys(liveAssignment.profile.permissionKeys),
-          desired,
-        )
-      ) {
+      // One-time backfill per staff/venue: any assignment row (live or
+      // soft-deleted) means this venue was already migrated or edited in the
+      // new model, so never re-derive it from legacy role/profile data.
+      const hasAnyProfileRow = staff.workerProfileAssignments.some(
+        (assignment) => assignment.venueId === venueId,
+      )
+      if (hasAnyProfileRow) {
         report.workerProfileAssignmentsPreserved++
         continue
       }
 
+      const desired = legacyEffectiveWorkerKeys(staff, venueId)
       const profile = await findOrCreateProfileForKeys(venueId, desired, staff)
       await store.setStaffWorkerProfile(staff.id, venueId, profile.id)
-      if (liveAssignment) {
-        liveAssignment.profileId = profile.id
-        liveAssignment.profile = {
+      staff.workerProfileAssignments.push({
+        venueId,
+        profileId: profile.id,
+        deletedAt: null,
+        profile: {
           id: profile.id,
           isActive: true,
           deletedAt: null,
           permissionKeys: profile.permissionKeys,
-        }
-      } else {
-        staff.workerProfileAssignments.push({
-          venueId,
-          profileId: profile.id,
-          deletedAt: null,
-          profile: {
-            id: profile.id,
-            isActive: true,
-            deletedAt: null,
-            permissionKeys: profile.permissionKeys,
-          },
-        })
-      }
+        },
+      })
       report.workerProfileAssignmentsSet++
     }
   }

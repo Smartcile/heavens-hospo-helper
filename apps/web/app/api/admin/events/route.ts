@@ -8,7 +8,7 @@ import { areaVisibleToVenue } from '@/lib/area-scope.server'
 import { findSetupForVenue, type VenueSetup } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { resolveEventCustomerId } from '@/lib/customer-link.server'
 import { staffHasPermission } from '@/lib/permissions'
@@ -21,7 +21,9 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const params = new URL(req.url).searchParams
-  const venueId = params.get('venueId')
+  const scope = resolveVenueScopeIds(session, params.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = venueIdFilter(scope.venueIds)
   const status = params.get('status')
   const from = params.get('from')
   const to = params.get('to')
@@ -30,8 +32,7 @@ export async function GET(req: NextRequest) {
   const events = await prisma.event.findMany({
     where: {
       deletedAt: null,
-      ...(venueId ? { venueId } : {}),
-      ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
+      venueId,
       ...(status && (EVENT_STATUS_VALUES as readonly string[]).includes(status)
         ? { status: status as (typeof EVENT_STATUS_VALUES)[number] }
         : {}),

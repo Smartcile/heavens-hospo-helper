@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { buildCustomDefData, loadCustomDefRows } from '@/lib/beo-block-defs.server'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 /**
@@ -21,10 +21,9 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const params = new URL(req.url).searchParams
-  const venueId =
-    isVenueLocked(session)
-      ? session.user.venueId
-      : params.get('venueId') ?? session.user.venueId
+  const scopedVenue = resolveScopedVenueId(session, req, params.get('venueId'))
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scopedVenue.venueId
 
   if (!venueId) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
 

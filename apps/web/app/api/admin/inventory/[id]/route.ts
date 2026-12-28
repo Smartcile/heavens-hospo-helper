@@ -6,7 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { cleanStorageLocations } from '@/lib/inventory-locations'
 import { findInventoryBlockers } from '@/lib/inventory-usage.server'
 import { INVENTORY_IN_USE_ERROR } from '@/lib/inventory-usage'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 // Single inventory item for the reference popup (photo, unit, cost, storage).
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
@@ -26,7 +26,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     },
   })
   if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (isVenueLocked(session) && item.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, item.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -44,7 +44,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     select: { id: true, venueId: true },
   })
   if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (isVenueLocked(session) && item.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, item.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -155,7 +155,7 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
     select: { id: true, venueId: true },
   })
   if (!item) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (isVenueLocked(session) && item.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, item.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

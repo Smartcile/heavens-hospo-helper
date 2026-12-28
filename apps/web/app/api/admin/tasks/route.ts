@@ -10,7 +10,7 @@ import { syncTaskLists } from '@/lib/task-lists.server'
 import { sanitiseRichText } from '@/lib/rich-text'
 import { linkedItemSelect, linkedItemError } from '@/lib/task-linked-item.server'
 import { parseDueDate } from '@/lib/custom-tasks'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { resolveScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -19,7 +19,9 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = new URL(req.url)
-  const venueId = searchParams.get('venueId')
+  const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = venueIdFilter(scope.venueIds)
   const departmentId = searchParams.get('departmentId')
 
   // Resolve linked department IDs — when filtering by a department, also show
@@ -35,9 +37,8 @@ export async function GET(req: NextRequest) {
 
   const where = {
     deletedAt: null,
-    ...(venueId ? { venueId } : {}),
+    venueId,
     ...(departmentIds ? { departmentId: { in: departmentIds } } : {}),
-    ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
   }
 
   const tasks = await prisma.task.findMany({
@@ -95,7 +96,7 @@ export async function POST(req: NextRequest) {
   const {
     title,
     description,
-    venueId,
+    venueId: rawVenueId,
     departmentId,
     sectionId,
     sectionIds,
@@ -128,9 +129,12 @@ export async function POST(req: NextRequest) {
     isThread,
   } = body
 
-  if (!title?.trim() || !venueId) {
+  if (!title?.trim() || !rawVenueId) {
     return NextResponse.json({ error: 'Title and venueId are required' }, { status: 400 })
   }
+  const scopedVenue = resolveScopedVenueId(session, req, typeof rawVenueId === 'string' ? rawVenueId : null)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scopedVenue.venueId
 
   // Ad-hoc / one-off fields. `dueDate` is a date-only, venue-local calendar day.
   const due = parseDueDate(dueDate)

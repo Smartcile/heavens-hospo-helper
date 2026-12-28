@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, requireScopedVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { normaliseImportKey } from '@/lib/import/similarity'
 import {
@@ -131,6 +131,9 @@ export async function GET(req: NextRequest) {
     ? session.user.venueId
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const refs = await loadRefs(prisma as Tx, venueId)
   return NextResponse.json({

@@ -13,7 +13,7 @@ import {
   syncChecklistEvents,
   validateChecklistEventIds,
 } from '@/lib/checklist-events.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { resolveScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 // A checklist is an ordered set of references to LIVE tasks. Reads return the
 // current task data, so edits to a task show up here automatically.
@@ -24,12 +24,12 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = new URL(req.url)
-  const venueId = searchParams.get('venueId')
+  const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const where = {
     deletedAt: null,
-    ...(venueId ? { venueId } : {}),
-    ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
+    venueId: venueIdFilter(scope.venueIds),
   }
 
   const checklists = await prisma.checklist.findMany({
@@ -120,7 +120,9 @@ export async function POST(req: NextRequest) {
 
   const body = await req.json()
   const { name, description, departmentId, sectionId, appearFromTime, taskIds, taskGroups, audiences, allowedOutcomes, requireOutcomeReason, multiDay, schedules, eventIds, excludeFromProgress, allowPushToTomorrow, pushAlertAfter } = body
-  const venueId = isVenueLocked(session) ? session.user.venueId : body.venueId
+  const scopedVenue = resolveScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scopedVenue.venueId
   const cleanAud = cleanNoticeAudiences(audiences)
   const scheduleCheck = validateSchedules(schedules)
   if (!scheduleCheck.ok) {

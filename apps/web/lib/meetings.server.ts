@@ -200,7 +200,7 @@ async function loadActiveStaff(
       sections: { select: { sectionId: true } },
       positions: { select: { positionId: true } },
       accessRoles: {
-        where: { deletedAt: null },
+        where: { deletedAt: null, venueId },
         select: {
           deletedAt: true,
           role: {
@@ -804,7 +804,7 @@ export async function meetingStaffOptions(
       firstName: true,
       lastName: true,
       accessRoles: {
-        where: { deletedAt: null },
+        where: { deletedAt: null, venueId },
         select: {
           deletedAt: true,
           role: {

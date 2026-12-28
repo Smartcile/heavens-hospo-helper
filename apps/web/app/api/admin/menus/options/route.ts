@@ -7,7 +7,7 @@ import { isGiftCardCategorized } from '@/lib/gift-cards-woo'
 import { optionGroupInclude } from '@/lib/menu-lines.server'
 import { effectiveMenuPrice, venueSharesScope } from '@/lib/venue-sharing'
 import type { SharingVenueRow } from '@/lib/venue-sharing.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 /**
  * Everything the menu builder can add to a menu, in one call: products
@@ -25,6 +25,9 @@ export async function GET(req: NextRequest) {
     ? session.user.venueId
     : req.nextUrl.searchParams.get('venueId') || session.user.venueId
 
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const [local, shared, inventory] = await Promise.all([
     prisma.menuItem.findMany({
       where: { venueId, deletedAt: null },

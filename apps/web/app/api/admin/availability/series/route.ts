@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, resolveScopedVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { formatDateKey } from '@/lib/scheduling'
 import { isOperationalWorkProfile } from '@/lib/staff-profile'
@@ -12,7 +12,8 @@ type SessionLike = {
 }
 
 function resolveVenueId(session: SessionLike, req: NextRequest, requested?: string | null): string | null {
-  return getManagerVenueId(session, req) ?? requested ?? session.user.venueId ?? null
+  const scoped = resolveScopedVenueId(session, req, requested)
+  return 'error' in scoped ? null : scoped.venueId
 }
 
 /** An ADMIN may only act on a venue they can access; a MANAGER is locked by
@@ -38,8 +39,14 @@ export async function GET(req: NextRequest) {
   const url = req.nextUrl
   const staffId = url.searchParams.get('staffId')
   const seriesId = url.searchParams.get('seriesId')
-  const venueId = resolveVenueId(session, req, url.searchParams.get('venueId'))
-  if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  const requestedVenueId = url.searchParams.get('venueId')
+  const venueId = resolveVenueId(session, req, requestedVenueId)
+  if (!venueId) {
+    if (requestedVenueId && forbiddenVenue(session, requestedVenueId)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  }
   if (forbiddenVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   if (!staffId) return NextResponse.json({ error: 'staffId is required' }, { status: 400 })
   if (!seriesId) return NextResponse.json({ error: 'seriesId is required' }, { status: 400 })

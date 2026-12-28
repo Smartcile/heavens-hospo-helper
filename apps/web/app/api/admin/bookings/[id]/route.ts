@@ -9,7 +9,7 @@ import { isBookingOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 import { bookingContactIdentity, hasContactIdentity } from '@/lib/customer-link'
 import { resolveBookingCustomerId } from '@/lib/customer-link.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 import { staffHasPermission } from '@/lib/permissions'
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
@@ -40,7 +40,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     },
   })
   if (!booking) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (isVenueLocked(session) && booking.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, booking.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -187,7 +187,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
     select: { id: true, venueId: true, calendarEventId: true },
   })
   if (!booking) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (isVenueLocked(session) && booking.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, booking.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

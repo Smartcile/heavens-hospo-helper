@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { nextFolderSortOrder } from '@/lib/guide-folders'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { resolveScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -12,13 +12,13 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'training.playbook.view')
   if (denied) return denied
 
-  const venueId = new URL(req.url).searchParams.get('venueId')
+  const scope = resolveVenueScopeIds(session, new URL(req.url).searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const folders = await prisma.guideFolder.findMany({
     where: {
       deletedAt: null,
-      ...(venueId ? { venueId } : {}),
-      ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
+      venueId: venueIdFilter(scope.venueIds),
     },
     orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
   })
@@ -40,7 +40,9 @@ export async function POST(req: NextRequest) {
   }
   if (!name?.trim()) return NextResponse.json({ error: 'Name is required' }, { status: 400 })
 
-  const scopedVenueId = isVenueLocked(session) ? session.user.venueId : venueId
+  const scopedVenue = resolveScopedVenueId(session, req, typeof venueId === 'string' ? venueId : null)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const scopedVenueId = scopedVenue.venueId
   if (!scopedVenueId) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
 
   let order = typeof sortOrder === 'number' ? sortOrder : null

@@ -22,7 +22,7 @@ import {
 import { meetingAccessFor } from '@/lib/meetings-access.server'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { redactSharedRoomEvent } from '@/lib/room-sharing'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 interface DayData {
   shifts: { id: string; staffId: string; staffName: string; departmentName: string | null; startTime: string; endTime: string }[]
@@ -114,7 +114,14 @@ export async function GET(req: NextRequest) {
   const month = Number(searchParams.get('month') ?? now.getUTCMonth() + 1)
   const venueId = searchParams.get('venueId')
 
-  const venueScope = isVenueLocked(session) ? session.user.venueId : venueId || undefined
+  const scope = resolveVenueScopeIds(session, venueId)
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueFilter = venueIdFilter(scope.venueIds)
+  const venueScope = isVenueLocked(session)
+    ? session.user.venueId
+    : venueId && scope.venueIds.length === 1
+      ? scope.venueIds[0]!
+      : undefined
 
   const { first, last, days } = monthDays(year, month)
   const areaScope = venueScope ? await areaScopeWhereForVenue(venueScope) : null
@@ -129,7 +136,7 @@ export async function GET(req: NextRequest) {
           deletedAt: null,
           status: { not: 'CANCELLED' },
           startsAt: { lte: new Date(last.getTime() + 86400000) },
-          ...(venueScope ? { venueId: venueScope } : {}),
+          venueId: venueFilter,
           OR: [{ endsAt: null, startsAt: { gte: first } }, { endsAt: { gte: first } }],
         },
         orderBy: { startsAt: 'asc' },
@@ -186,7 +193,7 @@ export async function GET(req: NextRequest) {
     managerChangeLane,
   ] = await Promise.all([
     prisma.shift.findMany({
-      where: { deletedAt: null, date: { gte: first, lte: last }, ...(venueScope ? { venueId: venueScope } : {}) },
+      where: { deletedAt: null, date: { gte: first, lte: last }, venueId: venueFilter },
       include: {
         staff: { select: { firstName: true, lastName: true } },
         department: { select: { name: true } },
@@ -199,12 +206,12 @@ export async function GET(req: NextRequest) {
         timeOff: true,
         status: { in: ['APPROVED', 'PENDING'] },
         date: { gte: first, lte: last },
-        ...(venueScope ? { venueId: venueScope } : {}),
+        venueId: venueFilter,
       },
       include: { staff: { select: { firstName: true, lastName: true } } },
     }),
     prisma.task.findMany({
-      where: { deletedAt: null, isActive: true, ...(venueScope ? { venueId: venueScope } : {}) },
+      where: { deletedAt: null, isActive: true, venueId: venueFilter },
       select: { scheduleType: true, scheduleDays: true, customCron: true, intervalMonths: true, monthlyOption: true, monthlyDay: true, createdAt: true },
     }),
     prisma.calendarEvent.findMany({
@@ -222,7 +229,7 @@ export async function GET(req: NextRequest) {
                   : []),
               ],
             }
-          : {}),
+          : { venueId: venueFilter }),
       },
       orderBy: { startsAt: 'asc' },
       include: {
@@ -235,7 +242,7 @@ export async function GET(req: NextRequest) {
         deletedAt: null,
         status: 'PUBLISHED',
         startsAt: { lte: new Date(last.getTime() + 86400000) },
-        ...(venueScope ? { venueId: venueScope } : {}),
+        venueId: venueFilter,
         OR: [{ endsAt: null, startsAt: { gte: first } }, { endsAt: { gte: first } }],
       },
       orderBy: { startsAt: 'asc' },
@@ -244,7 +251,7 @@ export async function GET(req: NextRequest) {
       where: {
         deletedAt: null,
         startsAt: { lte: new Date(last.getTime() + 86400000) },
-        ...(venueScope ? { venueId: venueScope } : {}),
+        venueId: venueFilter,
         notice: { deletedAt: null, isActive: true },
         OR: [
           { recurrenceRule: { not: null } },

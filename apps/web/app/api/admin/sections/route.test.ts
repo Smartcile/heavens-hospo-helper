@@ -57,10 +57,10 @@ describe('GET /api/admin/sections', () => {
     )
   })
 
-  it('returns every venue when an admin gives no venueId', async () => {
+  it('returns every accessible venue when an admin gives no venueId', async () => {
     await GET(request())
     const call = prisma.section.findMany.mock.calls[0][0]
-    expect(call.where).toEqual({ deletedAt: null })
+    expect(call.where).toEqual({ deletedAt: null, venueId: { in: ['v1', 'v2'] } })
   })
 
   it('refuses an admin reading a venue they cannot access', async () => {

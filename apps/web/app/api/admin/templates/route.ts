@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, resolveScopedVenueId } from '@/lib/venue-scope'
 
 interface IncomingItem {
   title: string
@@ -21,13 +21,12 @@ export async function GET(req: NextRequest) {
 
   // Built-in templates (venueId null) are visible to everyone. Custom templates
   // are visible to admins (all) or to the manager's own venue.
+  const accessibleVenueIds = getAccessibleVenueIds(session)
   const where = {
     deletedAt: null,
     OR: [
       { isBuiltIn: true },
-      ...(isVenueLocked(session)
-        ? [{ venueId: session.user.venueId }]
-        : [{ isBuiltIn: false }]),
+      { venueId: { in: accessibleVenueIds } },
     ],
   }
 
@@ -66,8 +65,12 @@ export async function POST(req: NextRequest) {
   }
 
   // Managers can only create templates scoped to their own venue.
-  const scopedVenueId =
-    isVenueLocked(session) ? session.user.venueId : venueId ?? null
+  let scopedVenueId: string | null = null
+  if (venueId != null) {
+    const scopedVenue = resolveScopedVenueId(session, req, typeof venueId === 'string' ? venueId : null)
+    if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    scopedVenueId = scopedVenue.venueId
+  }
 
   const template = await prisma.taskTemplate.create({
     data: {

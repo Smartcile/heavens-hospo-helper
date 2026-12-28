@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { resolveActiveVenueId } from '@/lib/venue-scope'
 import { staffShareSourceVenueIds } from '@/lib/staff-venues.server'
 import { staffScopeWhere } from '@/lib/staff-scope.server'
 
@@ -41,23 +41,21 @@ export async function POST(req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'STAFF MEMBER IS NOT DELETED' }, { status: 409 })
   }
 
-  if (isVenueLocked(session)) {
-    const targetHasAccessRole = (target.accessRoles ?? []).some(
-      (assignment) =>
-        assignment.role && assignment.role.deletedAt === null && assignment.role.isActive !== false,
+  if (target.venueId !== (resolveActiveVenueId(session, req) ?? session.user.venueId)) {
+    return NextResponse.json(
+      { error: 'SHARED STAFF CAN ONLY BE RESTORED AT THEIR HOME VENUE OR BY AN ADMIN' },
+      { status: 403 },
     )
-    if (targetHasAccessRole) {
-      const accessDenied = await guardAccess(session, req, 'team.staff.access')
-      if (accessDenied) {
-        return NextResponse.json(
-          { error: 'ONLY AN ACCESS MANAGER CAN RESTORE AN ACCESS ACCOUNT' },
-          { status: 403 },
-        )
-      }
-    }
-    if (target.venueId !== getManagerVenueId(session, req)) {
+  }
+  const targetHasAccessRole = (target.accessRoles ?? []).some(
+    (assignment) =>
+      assignment.role && assignment.role.deletedAt === null && assignment.role.isActive !== false,
+  )
+  if (targetHasAccessRole) {
+    const accessDenied = await guardAccess(session, req, 'team.staff.access')
+    if (accessDenied) {
       return NextResponse.json(
-        { error: 'SHARED STAFF CAN ONLY BE RESTORED AT THEIR HOME VENUE OR BY AN ADMIN' },
+        { error: 'ONLY AN ACCESS MANAGER CAN RESTORE AN ACCESS ACCOUNT' },
         { status: 403 },
       )
     }

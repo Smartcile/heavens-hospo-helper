@@ -9,7 +9,7 @@ import {
   summariseNoticeResponses,
 } from '@/lib/notice-responses'
 import { operationalStaffWhere } from '@/lib/staff-profile'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params {
   params: { id: string }
@@ -33,7 +33,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
     },
   })
   if (!notice || notice.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (isVenueLocked(session) && notice.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, notice.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

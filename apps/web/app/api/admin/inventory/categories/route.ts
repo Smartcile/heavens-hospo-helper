@@ -7,7 +7,7 @@ import {
   BUILT_IN_INVENTORY_CATEGORY_NAMES,
   ensureBuiltInInventoryCategories,
 } from '@/lib/inventory-category-defaults.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -22,7 +22,10 @@ export async function GET(req: NextRequest) {
   const venueId = isVenueLocked(session)
     ? session.user.venueId
     : (req.nextUrl.searchParams.get('venueId') || session.user.venueId)
-  where.OR = [{ venueId: null, isBuiltIn: true }, { venueId }]
+
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }  where.OR = [{ venueId: null, isBuiltIn: true }, { venueId }]
 
   const categories = await prisma.inventoryCategory.findMany({
     where,
@@ -42,6 +45,9 @@ export async function POST(req: NextRequest) {
 
   const venueId = isVenueLocked(session) ? session.user.venueId : (bodyVenueId || session.user.venueId)
 
+  if (!sessionCanAccessVenue(session, venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const upper = name.toUpperCase().trim()
   if (BUILT_IN_INVENTORY_CATEGORY_NAMES.includes(upper)) {
     return NextResponse.json({ error: 'BUILT-IN CATEGORIES ARE SEEDED AUTOMATICALLY' }, { status: 400 })

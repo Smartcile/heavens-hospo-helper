@@ -19,7 +19,7 @@ import {
   type VenueSetup,
 } from '@/lib/floorplan-scope.server'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { resolveBookingCustomerId } from '@/lib/customer-link.server'
 import { staffHasPermission } from '@/lib/permissions'
@@ -36,14 +36,14 @@ export async function GET(req: NextRequest) {
   const date = searchParams.get('date')
   const search = searchParams.get('search')
   const deletedOnly = searchParams.get('deleted') === '1'
-  const venueId = searchParams.get('venueId') ?? (isVenueLocked(session) ? session.user.venueId : undefined)
+  const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   // `deleted=1` lists soft-deleted bookings for the recover flow — venue-wide
   // (any date), newest deletion first.
   const where: any = deletedOnly ? { deletedAt: { not: null } } : { deletedAt: null }
   if (date) where.date = new Date(date)
-  if (venueId) where.venueId = venueId
-  if (isVenueLocked(session)) where.venueId = session.user.venueId
+  where.venueId = venueIdFilter(scope.venueIds)
   if (search) {
     where.OR = [
       { contactName: { contains: search, mode: 'insensitive' } },

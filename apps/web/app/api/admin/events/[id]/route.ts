@@ -9,13 +9,13 @@ import { findSetupForVenue } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 import { resolveChangedEventCustomer } from '@/lib/customer-link.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { staffHasPermission } from '@/lib/permissions'
 
 type Params = { params: { id: string } }
 
-function scope(session: { user: { venueId: string } }) {
-  return isVenueLocked(session) ? { venueId: session.user.venueId } : {}
+function scope(session: { user: { venueId: string; availableVenueIds?: string[] } }) {
+  return { venueId: { in: getAccessibleVenueIds(session) } }
 }
 
 /** GET /api/admin/events/[id] — one event with blocks and change requests. */

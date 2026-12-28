@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { getAccessibleVenueIds, getManagerVenueId, requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { guardAccess } from '@/lib/permissions'
 import { operationalStaffWhere } from '@/lib/staff-profile'
@@ -34,18 +34,11 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const requested = new URL(req.url).searchParams.get('venueId')
-  let venueId: string | null = null
-  if (isVenueLocked(session)) {
-    venueId = getManagerVenueId(session, req) ?? session.user.venueId
-  } else if (requested) {
-    if (!getAccessibleVenueIds(session).includes(requested)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    }
-    venueId = requested
-  }
+  const scope = resolveVenueScopeIds(session, requested)
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const periods = await prisma.tipsPeriod.findMany({
-    where: { deletedAt: null, ...(venueId ? { venueId } : {}) },
+    where: { deletedAt: null, venueId: venueIdFilter(scope.venueIds) },
     orderBy: [{ fromDate: 'desc' }, { createdAt: 'desc' }],
     include: SHARES_INCLUDE,
   })

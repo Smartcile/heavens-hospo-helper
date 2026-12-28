@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { guardAccess } from '@/lib/permissions'
 import { trainingStatusForVenue } from '@/lib/training-status.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { resolveScopedVenueId } from '@/lib/venue-scope'
 
 // Staff training status for the STATUS tab: on-shift staff first, traffic-light
 // level per person. Computation lives in lib/training-status.server.ts (also
@@ -14,10 +14,13 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'training.playbook.view')
   if (denied) return denied
 
-  const venueId =
-    isVenueLocked(session)
-      ? session.user.venueId
-      : new URL(req.url).searchParams.get('venueId') || session.user.venueId
+  const scopedVenue = resolveScopedVenueId(
+    session,
+    req,
+    new URL(req.url).searchParams.get('venueId'),
+  )
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scopedVenue.venueId
 
   // Section reviews are fetched from /api/admin/section-work (the queue owns
   // the lazy reconcile) — keep this endpoint to training-status only.

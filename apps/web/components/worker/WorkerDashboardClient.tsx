@@ -77,7 +77,13 @@ interface WorkerAccessPayload {
   firstName?: string
 }
 
-export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
+export function WorkerDashboardClient({
+  role = 'STAFF',
+  hasAdminAccess = false,
+}: {
+  role?: string
+  hasAdminAccess?: boolean
+}) {
   void role
   const router = useRouter()
   const [data, setData] = useState<DashData | null>(null)
@@ -223,9 +229,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
       keyAllowed('worker.breach-notices.view')
         ? fetch('/api/worker/breach-notices/access').catch(() => ({ ok: false } as Response))
         : Promise.resolve(null),
-      keyAllowed('worker.breaches.view')
-        ? fetch('/api/worker/breaches/access').catch(() => ({ ok: false } as Response))
-        : Promise.resolve(null),
+      fetch('/api/worker/breaches/access').catch(() => ({ ok: false } as Response)),
       keyAllowed('worker.food-safety.view')
         ? fetch('/api/worker/food-safety/access').catch(() => ({ ok: false } as Response))
         : Promise.resolve(null),
@@ -755,7 +759,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
     },
     {
       id: 'breaches',
-      visible: keyAllowed('worker.breaches.view') && !!data?.staffBreachesAllowed,
+      visible: !!data?.staffBreachesAllowed,
       title: 'STAFF BREACHES',
       shortLabel: 'STAFF BREACH',
       subtitle: data?.staffBreachesViewAll ? 'CONDUCT REGISTER' : 'BREACHES RECORDED AGAINST YOU',
@@ -841,7 +845,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
               {layout === 'compact' ? '▤ CARDS' : '▦ SQUARES'}
             </button>
             <ThemeToggle />
-            {(
+            {hasAdminAccess && (
               <a
                 href="/admin"
                 className="font-mono text-xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white transition-colors"

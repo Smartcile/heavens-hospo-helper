@@ -461,7 +461,7 @@ export function StaffEditModal({
           )}
 
           {/* Shared/extra venues — available venues other than home venue.
-              Venue access is ADMIN-only (#317). */}
+              Venue access needs the access-control grant (#317). */}
           {isAdmin && venues.length > 1 && (
             <div className="flex flex-col gap-1">
               <label className="font-mono text-xs uppercase text-grey-light tracking-wider">SHARED VENUES (OPTIONAL)</label>

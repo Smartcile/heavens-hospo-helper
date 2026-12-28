@@ -5,7 +5,7 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { validateBlockPayload, type EventBlockInput } from '@/lib/events.server'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 /** GET /api/admin/event-templates — venue templates plus built-ins (venueId null). */
@@ -15,13 +15,13 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'events.templates.view')
   if (denied) return denied
 
-  const venueId = new URL(req.url).searchParams.get('venueId')
-  const visibleVenue = isVenueLocked(session) ? session.user.venueId : venueId
+  const scope = resolveVenueScopeIds(session, new URL(req.url).searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const templates = await prisma.beoTemplate.findMany({
     where: {
       deletedAt: null,
-      ...(visibleVenue ? { OR: [{ venueId: visibleVenue }, { venueId: null }] } : {}),
+      OR: [{ venueId: venueIdFilter(scope.venueIds) }, { venueId: null }],
     },
     orderBy: [{ isBuiltIn: 'desc' }, { sortOrder: 'asc' }, { name: 'asc' }],
   })

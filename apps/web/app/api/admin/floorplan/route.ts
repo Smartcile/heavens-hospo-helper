@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   try {
@@ -15,13 +15,11 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url)
     const venueId = searchParams.get('venueId')
 
+    const scope = resolveVenueScopeIds(session, venueId)
+    if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     const where: Record<string, unknown> = {
       deletedAt: null,
-    }
-    if (isVenueLocked(session) && session.user.venueId) {
-      where.venueId = session.user.venueId
-    } else if (venueId) {
-      where.venueId = venueId
+      venueId: venueIdFilter(scope.venueIds),
     }
 
     const plans = await prisma.floorPlan.findMany({

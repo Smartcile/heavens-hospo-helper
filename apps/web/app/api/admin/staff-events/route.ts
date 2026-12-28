@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { cleanNoticeAudiences } from '@/lib/notice-audience'
 import { operationalStaffWhere } from '@/lib/staff-profile'
@@ -37,11 +37,11 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = req.nextUrl
-  const venueId = searchParams.get('venueId')
-  const venueScope = isVenueLocked(session) ? session.user.venueId : venueId || undefined
+  const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const events = await prisma.staffEvent.findMany({
-    where: { deletedAt: null, ...(venueScope ? { venueId: venueScope } : {}) },
+    where: { deletedAt: null, venueId: venueIdFilter(scope.venueIds) },
     include: {
       audiences: { select: { kind: true, targetId: true } },
       invites: { where: { deletedAt: null }, select: { response: true } },

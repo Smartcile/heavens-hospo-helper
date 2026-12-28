@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { publicSwiftPosVenue } from '@/lib/swiftpos-auth.server'
 import { SWIFTPOS_SOURCE_FIELDS } from '@/lib/swiftpos-source.server'
 import { LOCATION_SOURCE_NESTED_SELECT } from '@/lib/location-source.server'
@@ -16,9 +16,7 @@ export async function GET() {
   const where = {
     deletedAt: null,
     NOT: { isDemo: true, isActive: false },
-    ...(isVenueLocked(session)
-      ? { id: { in: getAccessibleVenueIds(session) } }
-      : {}),
+    id: { in: getAccessibleVenueIds(session) },
   }
 
   const venues = await prisma.venue.findMany({

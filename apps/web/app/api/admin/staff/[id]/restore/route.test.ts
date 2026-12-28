@@ -130,10 +130,19 @@ describe('POST /api/admin/staff/[id]/restore (#485)', () => {
     expect(data).not.toHaveProperty('isActive')
   })
 
-  it('lets an ADMIN restore any role or venue', async () => {
+  it('blocks a multi-venue session restoring shared staff from the receiving venue', async () => {
+    getServerSession.mockResolvedValue(ADMIN)
+    prisma.staff.findFirst.mockResolvedValue({ ...DELETED_TARGET, venueId: 'v2' })
+    const res = await POST(restoreReq('admin-active-venue=v1'), params)
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('SHARED STAFF CAN ONLY BE RESTORED AT THEIR HOME VENUE OR BY AN ADMIN')
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('lets an ADMIN restore another venue when acting at that home venue', async () => {
     getServerSession.mockResolvedValue(ADMIN)
     prisma.staff.findFirst.mockResolvedValue({ ...DELETED_TARGET, role: 'ADMIN', venueId: 'v2' })
-    const res = await POST(restoreReq(), params)
+    const res = await POST(restoreReq('admin-active-venue=v2'), params)
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
     expect(prisma.staff.update).toHaveBeenCalledWith({

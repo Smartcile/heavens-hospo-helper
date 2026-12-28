@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params { params: { id: string } }
 
@@ -18,7 +18,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     select: { id: true, venueId: true, deletedAt: true },
   })
   if (!key || key.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (isVenueLocked(session) && key.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, key.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

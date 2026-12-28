@@ -10,12 +10,14 @@ export interface CompletionReportInput {
   to?: string | null
   /** A MANAGER is pinned to their own venue regardless of the query string. */
   managerVenueId?: string | null
+  /** Accessible venue scope (one or several); a single venue keeps the scalar shape. */
+  venueIds?: readonly string[]
 }
 
 export interface CompletionReportWhere {
   outcome?: 'DONE'
   deletedAt?: null
-  task?: { venueId?: string; departmentId?: string }
+  task?: { venueId?: string | { in: string[] }; departmentId?: string }
   staffId?: string
   scheduledDate?: { gte?: Date; lte?: Date }
 }
@@ -24,9 +26,12 @@ export function completionReportWheres(input: CompletionReportInput): {
   all: CompletionReportWhere
   done: CompletionReportWhere
 } {
-  const task: { venueId?: string; departmentId?: string } = {}
+  const task: { venueId?: string | { in: string[] }; departmentId?: string } = {}
   const venueId = input.managerVenueId ?? input.venueId
   if (venueId) task.venueId = venueId
+  else if (input.venueIds && input.venueIds.length > 0) {
+    task.venueId = input.venueIds.length === 1 ? input.venueIds[0]! : { in: [...input.venueIds] }
+  }
   if (input.departmentId) task.departmentId = input.departmentId
 
   const where: CompletionReportWhere = { deletedAt: null }

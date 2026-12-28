@@ -7,11 +7,18 @@ import {
   type WorkerProfileByVenueEntry,
 } from '@/lib/worker-profiles'
 
+export interface AssignedRoleGrant {
+  venueId: string
+  permissionKeys: string[]
+}
+
 export type StaffAccessValidation =
   | {
       ok: true
       roleEntries: RoleByVenueEntry[]
       profileEntries: WorkerProfileByVenueEntry[]
+      /** Permission keys carried by the roles being assigned, grouped by venue. */
+      roleGrants: AssignedRoleGrant[]
     }
   | { ok: false; status: number; error: string }
 
@@ -26,6 +33,7 @@ export async function validateStaffAccessAssignments(input: {
   allowedVenues: ReadonlySet<string>
 }): Promise<StaffAccessValidation> {
   let roleEntries: RoleByVenueEntry[] = []
+  const roleGrants: AssignedRoleGrant[] = []
   if (input.accessRoleByVenue !== undefined) {
     const parsed = parseRoleByVenue(input.accessRoleByVenue)
     if (parsed.error) return { ok: false, status: 422, error: parsed.error }
@@ -39,10 +47,20 @@ export async function validateStaffAccessAssignments(input: {
     const roleRows = roleIds.length
       ? await prisma.accessRole.findMany({
           where: { id: { in: roleIds }, deletedAt: null, isActive: true },
-          select: { id: true, venueId: true },
+          select: {
+            id: true,
+            venueId: true,
+            permissions: { select: { permissionKey: true } },
+          },
         })
       : []
     const roleVenues = new Map(roleRows.map((role) => [role.id, role.venueId]))
+    const roleKeys = new Map(
+      roleRows.map((role) => [
+        role.id,
+        (role.permissions ?? []).map((permission) => permission.permissionKey),
+      ]),
+    )
     for (const entry of roleEntries) {
       if (!entry.roleId) continue
       const roleVenueId = roleVenues.get(entry.roleId)
@@ -50,6 +68,8 @@ export async function validateStaffAccessAssignments(input: {
       if (roleVenueId !== entry.venueId) {
         return { ok: false, status: 422, error: 'ROLE DOES NOT BELONG TO THIS VENUE' }
       }
+      const keys = roleKeys.get(entry.roleId) ?? []
+      if (keys.length > 0) roleGrants.push({ venueId: entry.venueId, permissionKeys: keys })
     }
   }
 
@@ -87,7 +107,7 @@ export async function validateStaffAccessAssignments(input: {
     }
   }
 
-  return { ok: true, roleEntries, profileEntries }
+  return { ok: true, roleEntries, profileEntries, roleGrants }
 }
 
 /** Apply validated per-venue assignments in one transaction. */

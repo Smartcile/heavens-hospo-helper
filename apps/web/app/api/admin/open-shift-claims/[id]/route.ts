@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { reviewOpenShiftClaim } from '@/lib/open-shifts.server'
 
 // Approve (creates the DRAFT roster shift + fills the seat) or decline a
@@ -28,10 +28,6 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   })
   if (!claim) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })
 
-  const managerVenue = getManagerVenueId(session, req)
-  if (managerVenue && claim.venueId !== managerVenue) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
   if (!getAccessibleVenueIds(session).includes(claim.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }

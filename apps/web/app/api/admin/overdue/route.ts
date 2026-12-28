@@ -5,7 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { getTodayDate, clamp } from '@/lib/utils'
 import { computeMissedTasks } from '@/lib/missed-tasks'
 import { guardAccess } from '@/lib/permissions'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
 
 // Missed tasks: for each active task and each day in the window (yesterday back
 // N days, in the task's venue timezone), if the task was due that day but has no
@@ -26,7 +26,10 @@ export async function GET(req: NextRequest) {
     isActive: true,
     ...(isVenueLocked(session)
       ? { venueId: session.user.venueId }
-      : { venue: { NOT: { isDemo: true, isActive: false } } }),
+      : {
+          venueId: { in: getAccessibleVenueIds(session) },
+          venue: { NOT: { isDemo: true, isActive: false } },
+        }),
   }
 
   const tasks = await prisma.task.findMany({

@@ -16,7 +16,7 @@ export async function loadNotificationStaff(venueId: string): Promise<Notificati
       sections: { select: { sectionId: true } },
       positions: { select: { positionId: true } },
       accessRoles: {
-        where: { deletedAt: null },
+        where: { deletedAt: null, venueId },
         select: {
           deletedAt: true,
           role: {

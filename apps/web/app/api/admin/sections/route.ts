@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds, getManagerVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { resolveVenueScopeIds, sessionCanAccessVenue, venueIdFilter } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -14,20 +14,12 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const requestedVenueId = searchParams.get('venueId')
   const departmentId = searchParams.get('departmentId')
-  // A shared MANAGER's validated active-venue cookie is honoured (#422).
-  const managerVenueId = getManagerVenueId(session, req)
-  if (
-    !isVenueLocked(session) &&
-    requestedVenueId &&
-    !getAccessibleVenueIds(session).includes(requestedVenueId)
-  ) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
-  const venueId = managerVenueId ?? requestedVenueId
+  const scope = resolveVenueScopeIds(session, requestedVenueId)
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const where = {
     deletedAt: null,
-    ...(venueId ? { venueId } : {}),
+    venueId: venueIdFilter(scope.venueIds),
     ...(departmentId ? { departmentId } : {}),
   }
 
@@ -57,7 +49,7 @@ export async function POST(req: NextRequest) {
     select: { venueId: true },
   })
   if (!dept) return NextResponse.json({ error: 'Department not found' }, { status: 404 })
-  if (isVenueLocked(session) && dept.venueId !== session.user.venueId) {
+  if (!sessionCanAccessVenue(session, dept.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

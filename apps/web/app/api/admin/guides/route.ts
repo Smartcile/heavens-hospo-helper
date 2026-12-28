@@ -22,7 +22,7 @@ import {
   type GuideTaskLinkInput,
   type GuideAudienceInput,
 } from '@/lib/guides.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, resolveScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -31,12 +31,12 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = new URL(req.url)
-  const venueId = searchParams.get('venueId')
+  const scope = resolveVenueScopeIds(session, searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const where = {
     deletedAt: null,
-    ...(venueId ? { venueId } : {}),
-    ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
+    venueId: venueIdFilter(scope.venueIds),
   }
 
   const guides = await prisma.guide.findMany({
@@ -122,10 +122,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Title is required' }, { status: 400 })
   }
 
-  const scopedVenueId = isVenueLocked(session) ? session.user.venueId : venueId
-  if (!scopedVenueId) {
+  if (!isVenueLocked(session) && !venueId) {
     return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
   }
+  const scopedVenue = resolveScopedVenueId(session, req, venueId ?? null)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const scopedVenueId = scopedVenue.venueId
 
   const cleanSteps = cleanGuideSteps(steps)
   const tgs = cleanTaskGuides(taskGuides)

@@ -15,7 +15,7 @@ import { swiftPosDataHealthForVenue } from '@/lib/data-health.server'
 import { getVenueWeather } from '@/lib/weather.server'
 import { localDateKey } from '@/lib/weather'
 import { backupStaleness } from '@/lib/backup-schedule'
-import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, resolveScopedVenueId } from '@/lib/venue-scope'
 import { listRoomClashes } from '@/lib/room-clashes.server'
 import { venueSwiftPosLocations } from '@/lib/swiftpos-location-filter.server'
 import { mergeSwiftPosLocationOptions } from '@/lib/swiftpos-location-filter'
@@ -34,10 +34,9 @@ export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const venueId =
-    isVenueLocked(session)
-      ? session.user.venueId
-      : new URL(req.url).searchParams.get('venueId') || session.user.venueId
+  const scoped = resolveScopedVenueId(session, req, new URL(req.url).searchParams.get('venueId'))
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scoped.venueId
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },

@@ -5,7 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { assignParentIndexes, monthYearForName } from '@/lib/budget-lines-import'
 import type { PnlImportRow } from '@/lib/budget-lines-import'
 import { guardAccess } from '@/lib/permissions'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
 
 const LINE_KINDS = ['GROUP', 'LINE', 'TOTAL'] as const
 
@@ -35,6 +35,9 @@ export async function POST(req: NextRequest) {
   const venueScope = isVenueLocked(session) ? session.user.venueId : venueId
   if (!venueScope || !year || !Array.isArray(months) || months.length === 0 || !Array.isArray(rows)) {
     return NextResponse.json({ error: 'venueId, year, months and rows are required' }, { status: 400 })
+  }
+  if (!sessionCanAccessVenue(session, venueScope)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   const included = rows

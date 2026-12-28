@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
@@ -15,13 +15,13 @@ import {
 interface Params { params: { id: string } }
 
 /** Shared guard: the service must exist, be live, and be in the caller's venue. */
-async function loadScoped(id: string, locked: boolean, sessionVenueId: string) {
+async function loadScoped(id: string, accessibleVenueIds: readonly string[]) {
   const service = await prisma.service.findUnique({
     where: { id },
     select: { id: true, venueId: true, deletedAt: true },
   })
   if (!service || service.deletedAt) return { error: 'Not found', status: 404 as const }
-  if (locked && service.venueId !== sessionVenueId) {
+  if (!accessibleVenueIds.includes(service.venueId)) {
     return { error: 'Forbidden', status: 403 as const }
   }
   return { service }
@@ -33,7 +33,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, _req, 'ops.services.view')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, isVenueLocked(session), session.user.venueId)
+  const scoped = await loadScoped(params.id, getAccessibleVenueIds(session))
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
 
   const service = await prisma.service.findUnique({
@@ -87,7 +87,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'ops.services.edit')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, isVenueLocked(session), session.user.venueId)
+  const scoped = await loadScoped(params.id, getAccessibleVenueIds(session))
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
 
   const body = await req.json()
@@ -201,7 +201,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, _req, 'ops.services.delete')
   if (denied) return denied
 
-  const scoped = await loadScoped(params.id, isVenueLocked(session), session.user.venueId)
+  const scoped = await loadScoped(params.id, getAccessibleVenueIds(session))
   if ('error' in scoped) return NextResponse.json({ error: scoped.error }, { status: scoped.status })
 
   await prisma.$transaction([

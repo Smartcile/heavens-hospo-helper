@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { resolveScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -11,13 +11,13 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'training.pathways.view')
   if (denied) return denied
 
-  const venueId = new URL(req.url).searchParams.get('venueId')
+  const scope = resolveVenueScopeIds(session, new URL(req.url).searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const pathways = await prisma.pathway.findMany({
     where: {
       deletedAt: null,
-      ...(venueId ? { venueId } : {}),
-      ...(isVenueLocked(session) ? { venueId: session.user.venueId } : {}),
+      venueId: venueIdFilter(scope.venueIds),
     },
     include: {
       department: { select: { id: true, name: true } },
@@ -51,7 +51,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Name is required' }, { status: 400 })
   }
 
-  const scopedVenueId = isVenueLocked(session) ? session.user.venueId : venueId
+  const scopedVenue = resolveScopedVenueId(session, req, typeof venueId === 'string' ? venueId : null)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const scopedVenueId = scopedVenue.venueId
   if (!scopedVenueId) {
     return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
   }

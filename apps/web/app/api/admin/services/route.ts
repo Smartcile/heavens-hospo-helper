@@ -5,7 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { adminServiceMenus } from '@/lib/service-menus'
 import { serviceMenusAdminInclude } from '@/lib/service-menus.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { resolveScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -13,15 +13,9 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'ops.services.view')
   if (denied) return denied
 
-  const venueId = new URL(req.url).searchParams.get('venueId')
-  // MANAGER is always locked to their own venue. ADMIN with no venueId gets
-  // every venue's services (the sidebar "ALL VENUES" selection).
-  const where =
-    isVenueLocked(session)
-      ? { venueId: session.user.venueId }
-      : venueId
-        ? { venueId }
-        : {}
+  const scope = resolveVenueScopeIds(session, new URL(req.url).searchParams.get('venueId'))
+  if ('error' in scope) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const where = { venueId: venueIdFilter(scope.venueIds) }
 
   const services = await prisma.service.findMany({
     where: { deletedAt: null, ...where },
@@ -57,10 +51,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Service name is required' }, { status: 400 })
   }
 
-  const scopedVenueId = isVenueLocked(session) ? session.user.venueId : venueId || session.user.venueId
-  if (!scopedVenueId) {
-    return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
-  }
+  const scopedVenue = resolveScopedVenueId(session, req, typeof venueId === 'string' ? venueId : null)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const scopedVenueId = scopedVenue.venueId
 
   const service = await prisma.service.create({
     data: { name: name.toUpperCase().trim(), venueId: scopedVenueId },

@@ -65,10 +65,46 @@ export function getManagerVenueId(session: SessionLike, req: NextRequest): strin
   return resolveEffectiveVenueId(session, activeVenueCookie(req))
 }
 
+/**
+ * The venue the session is currently acting in: the active-venue cookie when
+ * it names an accessible venue, otherwise the home/first accessible venue.
+ */
+export function resolveActiveVenueId(
+  session: SessionLike,
+  req: NextRequest | null | undefined,
+): string | null {
+  if (!session) return null
+  return resolveEffectiveVenueId(session, activeVenueCookie(req))
+}
+
 /** True when the session may read or write the given venue. */
 export function sessionCanAccessVenue(session: SessionLike, venueId: string | null | undefined): boolean {
   if (!session || !venueId) return false
   return getAccessibleVenueIds(session).includes(venueId)
+}
+
+/**
+ * Optional list-filter venue scope: a requested venue must be accessible for a
+ * multi-venue session; single-venue sessions stay on their own venue. With no
+ * request, every accessible venue is returned. Fails closed on empty access.
+ */
+export function resolveVenueScopeIds(
+  session: SessionLike | null,
+  requested?: string | null,
+): { venueIds: string[] } | { error: 'FORBIDDEN' } {
+  if (!session) return { error: 'FORBIDDEN' }
+  const accessible = getAccessibleVenueIds(session)
+  if (accessible.length === 0) return { error: 'FORBIDDEN' }
+  if (isVenueLocked(session)) return { venueIds: accessible }
+  const raw = typeof requested === 'string' ? requested.trim() : ''
+  if (!raw || raw === ALL_VENUES) return { venueIds: accessible }
+  if (!accessible.includes(raw)) return { error: 'FORBIDDEN' }
+  return { venueIds: [raw] }
+}
+
+/** Keep the scalar venueId shape for one venue, `in` for several. */
+export function venueIdFilter(venueIds: readonly string[]): string | { in: string[] } {
+  return venueIds.length === 1 ? venueIds[0]! : { in: [...venueIds] }
 }
 
 /**

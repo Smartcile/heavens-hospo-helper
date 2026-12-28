@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { generateApiKey, hashApiKey } from '@/lib/public-api'
 import { guardAccess } from '@/lib/permissions'
-import { requireScopedVenueId, isVenueLocked } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 export async function GET(req: NextRequest) {
@@ -14,7 +14,9 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const venueId = new URL(req.url).searchParams.get('venueId')
-  const scopedVenueId = isVenueLocked(session) ? session.user.venueId : venueId || session.user.venueId
+  const scopedVenue = resolveScopedVenueId(session, req, venueId)
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const scopedVenueId = scopedVenue.venueId
 
   const keys = await prisma.apiKey.findMany({
     where: { deletedAt: null, venueId: scopedVenueId },

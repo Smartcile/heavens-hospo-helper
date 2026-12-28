@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { guardAccess } from '@/lib/permissions'
 import { createTemplateFromEvent } from '@/lib/events.server'
-import { isVenueLocked } from '@/lib/venue-scope'
+import { resolveScopedVenueId } from '@/lib/venue-scope'
 
 /**
  * POST /api/admin/event-templates/from-event — save an event AS a template.
@@ -22,10 +22,13 @@ export async function POST(req: NextRequest) {
   const name = String(body.name ?? '').trim()
   if (!name) return NextResponse.json({ error: 'Name is required' }, { status: 400 })
 
-  const venueId =
-    isVenueLocked(session)
-      ? session.user.venueId
-      : (typeof body.venueId === 'string' ? body.venueId : session.user.venueId)
+  const scopedVenue = resolveScopedVenueId(
+    session,
+    req,
+    typeof body.venueId === 'string' ? body.venueId : null,
+  )
+  if ('error' in scopedVenue) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scopedVenue.venueId
 
   const template = await createTemplateFromEvent(eventId, venueId, {
     name,
