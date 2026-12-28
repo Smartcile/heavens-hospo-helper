@@ -287,7 +287,7 @@ export function FloorPlanPixiCanvas({
   function resolveDrop(
     x: number, y: number, width: number, depth: number, rotation: number,
     targets: Placement[], enabled: boolean,
-    threshold: number = snapThresholdForView(viewRef.current),
+    threshold: number = 15,
   ): { x: number; y: number; target: number | null } {
     if (!enabled) return { x, y, target: null }
     const gu = dimsRef.current.gridUnit
@@ -341,7 +341,9 @@ export function FloorPlanPixiCanvas({
     guide.drawPolygon(rotatedRectPoints(preview))
     guide.endFill()
     if (opts?.target) {
-      guide.lineStyle(2.5 / px, 0xFFD700, 0.95)
+      // Target outline stays neutral for a snap-only hover; gold only means
+      // Shift is held and the drop will actually join.
+      guide.lineStyle(2.5 / px, opts.join ? 0xFFD700 : 0x66AAFF, 0.95)
       guide.drawPolygon(rotatedRectPoints(opts.target))
     }
   }
@@ -1604,13 +1606,18 @@ export function FloorPlanPixiCanvas({
       let latest = 0
 
       const preview = (delta: number) => {
-        for (const p of initial) {
-          const rotated = rotatePlacementAbout(p, pivot, delta)
+        const rotated = initial.map((p) => rotatePlacementAbout(p, pivot, delta))
+        const shift = clampDragDelta(
+          rotated, 0, 0, dimsRef.current.roomWidth, dimsRef.current.roomDepth,
+        )
+        for (let i = 0; i < rotated.length; i++) {
+          const p = initial[i]
+          const r = rotated[i]
           const n = nodeByIdRef.current.get(p.id)
           if (n) {
-            n.x = rotated.x + p.width / 2
-            n.y = rotated.y + p.depth / 2
-            n.rotation = (rotated.rotation * Math.PI) / 180
+            n.x = r.x + shift.x + p.width / 2
+            n.y = r.y + shift.y + p.depth / 2
+            n.rotation = (r.rotation * Math.PI) / 180
           }
         }
         const rad = (delta * Math.PI) / 180
@@ -1619,9 +1626,10 @@ export function FloorPlanPixiCanvas({
         for (const gid of groupIds) {
           const g = groupGraphicsRef.current.get(gid)
           if (!g) continue
-          // Rotate the merged outline / chairs around the same selected pivot.
-          const ox = pivot.x - (cos * pivot.x - sin * pivot.y)
-          const oy = pivot.y - (sin * pivot.x + cos * pivot.y)
+          // Rotate the merged outline / chairs around the same selected pivot,
+          // then apply the same room clamp shift as the member placements.
+          const ox = pivot.x - (cos * pivot.x - sin * pivot.y) + shift.x
+          const oy = pivot.y - (sin * pivot.x + cos * pivot.y) + shift.y
           for (const graphic of [g.outline, g.chairs]) {
             graphic.rotation = rad
             graphic.position.set(ox, oy)

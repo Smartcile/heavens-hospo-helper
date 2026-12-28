@@ -192,7 +192,9 @@ function mockSetupEditor(opts: {
 async function loadDefaultSetup(count: number) {
   const view = render(<FloorPlanEditor plan={mockPlan} sections={mockSections} onBack={vi.fn()} />)
   await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/admin/floorplan/plan-1/setups'))
-  await act(async () => { await Promise.resolve() })
+  // Flush the mount fetch chain into React state before clicking TABLE LAYOUT,
+  // so the setup dropdown always has its default layout available.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
   fireEvent.click(view.getByText('TABLE LAYOUT'))
   await waitFor(() => expect(canvas.props?.setupItems?.length).toBe(count))
   return view
@@ -660,6 +662,29 @@ describe('FloorPlanEditor', () => {
     expect(canvas.props.setupItems[0].y).toBe(0)
   })
 
+  it('GROUP merges every member of all groups represented by the selection', async () => {
+    canvas.props = null
+    mockSetupEditor({
+      items: [
+        setupItem('a', 0, 0, 'f-round', 'g1'),
+        setupItem('b', 80, 0, 'f-round', 'g1'),
+        setupItem('c', 300, 0, 'f-round', 'g2'),
+        setupItem('d', 380, 0, 'f-round', 'g2'),
+      ],
+      groups: [{ id: 'g1', name: null }, { id: 'g2', name: null }],
+    })
+    const { getByText } = await loadDefaultSetup(4)
+
+    act(() => canvas.props.onSetupItemClick('a', false))
+    act(() => canvas.props.onSetupItemClick('c', true))
+    fireEvent.click(getByText('GROUP'))
+
+    await waitFor(() => expect(canvas.props.setupItems[1].tableGroupId).toBe('g1'))
+    for (const item of canvas.props.setupItems) {
+      expect(item.tableGroupId).toBe('g1')
+    }
+  })
+
   it('rejects grouping mixed furniture without changing membership', async () => {
     canvas.props = null
     mockSetupEditor({
@@ -708,11 +733,15 @@ describe('FloorPlanEditor', () => {
 
     await waitFor(() => expect(canvas.props.setupItems[0].rotation).toBe(90))
     const [a, b] = canvas.props.setupItems
+    // Rotated about centroid (80,40), then the block is clamped into the room
+    // (its top edge would have been 40cm above y=0).
     expect(Math.round(a.x)).toBe(40)
-    expect(Math.round(a.y)).toBe(-40)
+    expect(Math.round(a.y)).toBe(0)
     expect(Math.round(b.x)).toBe(40)
-    expect(Math.round(b.y)).toBe(40)
+    expect(Math.round(b.y)).toBe(80)
     expect(b.rotation).toBe(90)
+    expect(a.y).toBeGreaterThanOrEqual(0)
+    expect(b.y + b.depth).toBeLessThanOrEqual(mockPlan.roomDepth)
 
     fireEvent.keyDown(canvasRoot(container), { key: 'z', ctrlKey: true })
     await waitFor(() => expect(canvas.props.setupItems[0].rotation).toBe(0))

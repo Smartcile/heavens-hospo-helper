@@ -602,13 +602,29 @@ describe('computeGroupRender — parity fallbacks', () => {
     expect(res.chairs).toHaveLength(6)
   })
 
-  it('distributeChairsByCount spreads exactly N chairs on curved outlines', () => {
+  it('distributeChairsByCount spreads chairs evenly on a polygonised circle', () => {
     const circle = unionTablePolygons([
       { x: 0, y: 0, width: 80, depth: 80, rotation: 0, shape: 'CIRCLE' },
     ])[0]
     const chairs = distributeChairsByCount(circle, 5)
     expect(chairs).toHaveLength(5)
     for (const c of chairs) expect(Number.isFinite(c.rotation)).toBe(true)
+
+    // Consecutive chairs around the circle must be evenly spaced — not just the
+    // right count. The old per-segment allocator clustered chairs onto adjacent
+    // 5 cm segments and left gaps elsewhere.
+    const gaps = chairs.map((c, i) => {
+      const next = chairs[(i + 1) % chairs.length]
+      return Math.hypot(next.x - c.x, next.y - c.y)
+    })
+    const min = Math.min(...gaps)
+    const max = Math.max(...gaps)
+    const avg = gaps.reduce((a, b) => a + b, 0) / gaps.length
+    expect(min).toBeGreaterThan(0)
+    expect(max / min).toBeLessThan(1.15)
+    for (const gap of gaps) {
+      expect(Math.abs(gap - avg) / avg).toBeLessThan(0.15)
+    }
   })
 })
 

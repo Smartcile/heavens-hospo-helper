@@ -1,6 +1,7 @@
 import polygonClipping from 'polygon-clipping'
 import {
   outlineOf,
+  pointAtPerimeter,
   toWorld,
   setupItemFurnitureKey,
   type FurnitureGeometry,
@@ -294,6 +295,11 @@ export function distributeChairsAlongPerimeter(
 /**
  * Spread exactly `count` chairs evenly around a ring, for tables whose
  * furniture has no seating density and therefore seats a fixed chair count.
+ *
+ * Chairs sit at uniform arc-length positions around the whole perimeter — NOT
+ * allocated per raw segment. A polygonised circle has dozens of ~5 cm edges, so
+ * per-segment allocation collapses into float-noise clustering; walking the
+ * cumulative perimeter keeps the spacing even on circles and polygons alike.
  */
 export function distributeChairsByCount(
   ring: Pair[],
@@ -304,36 +310,23 @@ export function distributeChairsByCount(
   ring = simplifyRing(ring)
   let verts = ring
   if (polygonSignedArea(ring) > 0) verts = [...ring].reverse()
-  const edges = ringEdges(verts)
-  if (edges.length === 0) return []
-  const total = edges.reduce((sum, e) => sum + e.len, 0)
-  if (total <= 0) return []
-
-  // Largest-remainder allocation keeps the total exact while weighting by edge.
-  const raw = edges.map((e) => (e.len / total) * count)
-  const counts = raw.map((v) => Math.floor(v))
-  let remaining = count - counts.reduce((a, b) => a + b, 0)
-  const order = raw
-    .map((v, i) => ({ i, frac: v - Math.floor(v) }))
-    .sort((a, b) => b.frac - a.frac || a.i - b.i)
-  for (let k = 0; k < order.length && remaining > 0; k++) {
-    counts[order[k].i] += 1
-    remaining -= 1
-  }
-
+  if (verts.length < 4) return []
+  const first = verts[0]
+  const last = verts[verts.length - 1]
+  const closed = Math.abs(first[0] - last[0]) < 1e-9 && Math.abs(first[1] - last[1]) < 1e-9
+    ? verts
+    : [...verts, first]
+  // `pointAtPerimeter` uses the same ring convention (closed, negative shoelace
+  // area so the outward normal is (-uy, ux)).
+  const furnitureRing = closed.map(([x, y]) => ({ x, y }))
   const placements: ChairPlacement[] = []
-  for (let i = 0; i < edges.length; i++) {
-    const k = counts[i]
-    if (k <= 0) continue
-    const e = edges[i]
-    const spacing = e.len / k
-    for (let j = 0; j < k; j++) {
-      const t = (j + 0.5) * spacing
-      const cx = e.x1 + e.ux * t + e.nx * edgeOffset
-      const cy = e.y1 + e.uy * t + e.ny * edgeOffset
-      const rot = Math.atan2(e.ny, e.nx) * (180 / Math.PI)
-      placements.push({ x: cx, y: cy, rotation: rot })
-    }
+  for (let i = 0; i < count; i++) {
+    const point = pointAtPerimeter(furnitureRing, (i + 0.5) / count)
+    placements.push({
+      x: point.x + point.nx * edgeOffset,
+      y: point.y + point.ny * edgeOffset,
+      rotation: point.rotation,
+    })
   }
   return placements
 }

@@ -548,7 +548,10 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
    */
   function handleGroup() {
     if (!activeSetupId) return
-    const selected = setupItems.filter(i => setupSelectedIds.includes(i.id))
+    // Expand selection through every represented group, so merging a selection
+    // that touches two existing groups moves ALL their members into one group.
+    const memberIds = new Set(expandSelectionWithGroups(setupSelectedIds))
+    const selected = setupItems.filter(i => memberIds.has(i.id))
     if (selected.length < 2) return
     const keys = new Set(selected.map(i => i.furnitureItemId ?? i.tableProfileId ?? null))
     if (keys.has(null)) {
@@ -562,14 +565,8 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
 
     const existingGroup = selected.find(i => i.tableGroupId)?.tableGroupId ?? null
     const groupId = existingGroup ?? `new_group_${nextIdCounter.current++}`
-    const selectedIds = new Set(selected.map(i => i.id))
-    const memberIds = new Set(selectedIds)
-    for (const item of setupItems) {
-      if (item.tableGroupId === groupId) memberIds.add(item.id)
-    }
-    const members = setupItems.filter(i => memberIds.has(i.id))
     const arranged = arrangeTablesNeatly(
-      members.map(i => ({
+      selected.map(i => ({
         id: i.id, x: i.x, y: i.y, width: i.width, depth: i.depth,
         rotation: i.rotation ?? 0, shape: i.shape, vertices: i.vertices,
       })),
@@ -581,7 +578,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     setSetupItems(prev => prev.map(i => {
       const next: SetupItemInput = {
         ...i,
-        tableGroupId: selectedIds.has(i.id) ? groupId : (i.tableGroupId ?? null),
+        tableGroupId: memberIds.has(i.id) ? groupId : (i.tableGroupId ?? null),
       }
       const pos = moved.get(i.id)
       if (!pos) return next
@@ -618,6 +615,15 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     setSetupSelectedIds([])
   }
 
+  /** Keep a rotated selection/group inside the room as one translated block. */
+  function clampRotatedPlacements<
+    T extends { x: number; y: number; width: number; depth: number; rotation: number },
+  >(items: T[]): T[] {
+    const shift = clampDragDelta(items, 0, 0, planDims.roomWidth, planDims.roomDepth)
+    if (shift.x === 0 && shift.y === 0) return items
+    return items.map(item => ({ ...item, x: item.x + shift.x, y: item.y + shift.y }))
+  }
+
   /**
    * Rotation presets: a single solo table gets the exact angle; a multi-select
    * or group rotates as one unit around its centroid so the anchor lands on the
@@ -632,7 +638,17 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
 
     if (targets.length === 1) {
       pushHistory('ROTATED')
-      setSetupItems(prev => prev.map(i => idSet.has(i.id) ? { ...i, rotation } : i))
+      setSetupItems(prev => {
+        const moving = prev.filter(i => idSet.has(i.id)).map(i => ({
+          id: i.id, x: i.x, y: i.y, width: i.width, depth: i.depth, rotation,
+        }))
+        const clamped = clampRotatedPlacements(moving)
+        const byId = new Map(clamped.map(r => [r.id, r]))
+        return prev.map(i => {
+          const r = byId.get(i.id)
+          return r ? { ...i, x: r.x, y: r.y, rotation: r.rotation } : i
+        })
+      })
       return
     }
 
@@ -644,7 +660,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
       const moving = prev.filter(i => idSet.has(i.id)).map(i => ({
         id: i.id, x: i.x, y: i.y, width: i.width, depth: i.depth, rotation: i.rotation ?? 0,
       }))
-      const rotated = rotatePlacements(moving, delta)
+      const rotated = clampRotatedPlacements(rotatePlacements(moving, delta))
       const byId = new Map(rotated.map(r => [r.id, r]))
       return prev.map(i => {
         const r = byId.get(i.id)
@@ -665,7 +681,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
       const moving = prev.filter(i => idSet.has(i.id)).map(i => ({
         id: i.id, x: i.x, y: i.y, width: i.width, depth: i.depth, rotation: i.rotation ?? 0,
       }))
-      const rotated = rotatePlacements(moving, deltaDeg)
+      const rotated = clampRotatedPlacements(rotatePlacements(moving, deltaDeg))
       const byId = new Map(rotated.map(r => [r.id, r]))
       return prev.map(i => {
         const r = byId.get(i.id)
@@ -1014,6 +1030,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     }
     // Save setup items (always when a setup is active, so deletions persist)
     let failed = false
+    let groupFailed = false
     if (activeSetupId) {
       try {
         // Collect temp groups (client-side joins not yet materialised as TableGroup rows)
@@ -1046,6 +1063,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
           const clientToReal = new Map<string, string>((res.saved ?? []).map((s: any) => [s._clientId, s.id]))
           // Materialise real TableGroups for temp groups now that items have real ids
           const tempToRealGroup = new Map<string, string>()
+          const failedTempGroups = new Set<string>()
           for (const [tempId, memberClientIds] of tempGroups) {
             const realIds = memberClientIds.map(cid => clientToReal.get(cid)).filter((v): v is string => !!v)
             if (realIds.length >= 2) {
@@ -1054,14 +1072,22 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ name: null, itemIds: realIds }),
               })
-              if (gr.ok) { const g = await gr.json(); tempToRealGroup.set(tempId, g.id) }
+              if (gr.ok) {
+                const g = await gr.json()
+                tempToRealGroup.set(tempId, g.id)
+              } else {
+                // Keep the temp id in local state so the next SAVE retries
+                // instead of silently dropping the membership.
+                failedTempGroups.add(tempId)
+              }
             }
           }
+          if (failedTempGroups.size > 0) groupFailed = true
 
           const resolveGroupId = (raw: string | null | undefined): string | null => {
             if (!raw) return null
             if (tempToRealGroup.has(raw)) return tempToRealGroup.get(raw)!
-            if (raw.startsWith('new_group_')) return null
+            if (raw.startsWith('new_group_')) return failedTempGroups.has(raw) ? raw : null
             return raw
           }
 
@@ -1070,7 +1096,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
           const liveGroupIds = new Set<string>()
           for (const i of setupItems) {
             const gid = resolveGroupId(i.tableGroupId)
-            if (gid) liveGroupIds.add(gid)
+            if (gid && !gid.startsWith('new_group_')) liveGroupIds.add(gid)
           }
           for (const gid of existingGroupIdsRef.current) {
             if (liveGroupIds.has(gid)) continue
@@ -1123,6 +1149,10 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     }
     if (failed) {
       pushToast('COULD NOT SAVE THE LAYOUT ITEMS — TRY AGAIN.', 'error')
+      return
+    }
+    if (groupFailed) {
+      pushToast('SOME GROUPS COULD NOT BE JOINED — SAVE AGAIN TO RETRY.', 'error')
       return
     }
     // SAVE is a commit point: drop the stack so an undo cannot bring a
