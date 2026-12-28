@@ -1443,3 +1443,180 @@ describe('KitchenDocketsClient cook totals (#467 PR4)', () => {
     expect(within(panel).getByText('NO SAUCE ×2')).toBeTruthy()
   })
 })
+
+describe('KitchenDocketsClient print-group scope + location stopgap (#630)', () => {
+  const printGroups = [
+    { id: 'g-grill', name: 'Grill', swiftPosPrintGroupNumber: 1, sortOrder: 1 },
+    { id: 'g-bar', name: 'Bar', swiftPosPrintGroupNumber: 4, sortOrder: 2 },
+  ]
+  const ticket9301 = kvsOpenTicket({
+    transactionId: 9301,
+    transactionKey: '9301',
+    tableNumber: 11,
+    booking: 'GRILL GUEST',
+    locationNumber: 1,
+    locationName: 'Akarana Eatery',
+    lines: [
+      kvsLine({
+        detailId: 1,
+        lineKey: '1',
+        description: 'STEAK',
+        inventoryCode: 'STEAK',
+        printGroup: 'Grill',
+        printGroupNumber: 1,
+        printGroupId: 'g-grill',
+      }),
+      kvsLine({
+        detailId: 2,
+        lineKey: '2',
+        description: 'NO SAUCE',
+        inventoryCode: '',
+        quantity: 0,
+        printGroup: 'Global Instructions',
+        printGroupNumber: 20,
+        printGroupId: 'g-grill',
+        instruction: true,
+      }),
+      kvsLine({
+        detailId: 3,
+        lineKey: '3',
+        description: 'LAGER',
+        inventoryCode: 'LAGER',
+        printGroup: 'Bar',
+        printGroupNumber: 4,
+        printGroupId: 'g-bar',
+      }),
+    ],
+  })
+  const ticket9302 = kvsOpenTicket({
+    transactionId: 9302,
+    transactionKey: '9302',
+    tableNumber: 12,
+    booking: 'BAR GUEST',
+    locationNumber: 2,
+    locationName: null,
+    lines: [
+      kvsLine({
+        detailId: 1,
+        lineKey: '1',
+        description: 'PIZZA',
+        inventoryCode: 'PIZZA',
+        printGroup: 'Bar',
+        printGroupNumber: 4,
+        printGroupId: 'g-bar',
+      }),
+    ],
+  })
+  const ticket9303 = kvsOpenTicket({
+    transactionId: 9303,
+    transactionKey: '9303',
+    tableNumber: 13,
+    booking: 'UNMAPPED GUEST',
+    locationNumber: null,
+    locationName: null,
+    lines: [
+      kvsLine({
+        detailId: 1,
+        lineKey: '1',
+        description: 'MYSTERY',
+        inventoryCode: 'MYSTERY',
+        printGroup: 'Unknown',
+        printGroupNumber: 999,
+        printGroupId: null,
+      }),
+    ],
+  })
+
+  function scopedPayload() {
+    return straightPayload({
+      venueId: 'v1',
+      printGroups,
+      straightDockets: [],
+      dockets: [ticket9301, ticket9302, ticket9303],
+    })
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    vi.mocked(getActiveVenueId).mockReturnValue('v1')
+    globalThis.fetch = mockFetch(scopedPayload())
+  })
+
+  it('scopes tickets/lines to the selected print group, includes UNMAPPED and remembers the choice', async () => {
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('GRILL GUEST')).toBeTruthy())
+    expect(screen.getByText('BAR GUEST')).toBeTruthy()
+    expect(screen.getByText('UNMAPPED GUEST')).toBeTruthy()
+
+    const select = screen.getByLabelText('PRINT GROUP') as HTMLSelectElement
+    expect(Array.from(select.options).map((o) => o.label)).toEqual([
+      'ALL / PASS',
+      'GRILL',
+      'BAR',
+      'UNMAPPED',
+    ])
+
+    fireEvent.change(select, { target: { value: 'g-grill' } })
+    expect(screen.getByText('GRILL GUEST')).toBeTruthy()
+    expect(screen.getByText('STEAK')).toBeTruthy()
+    expect(screen.getByText('NO SAUCE')).toBeTruthy()
+    // Other groups' lines and tickets with no matching line are hidden.
+    expect(screen.queryByText('LAGER')).toBeNull()
+    expect(screen.queryByText('BAR GUEST')).toBeNull()
+    expect(screen.queryByText('UNMAPPED GUEST')).toBeNull()
+    expect(window.localStorage.getItem('hospo:dockets:printGroup:v1')).toBe('g-grill')
+
+    fireEvent.change(select, { target: { value: '__UNMAPPED__' } })
+    expect(screen.getByText('UNMAPPED GUEST')).toBeTruthy()
+    expect(screen.getByText('MYSTERY')).toBeTruthy()
+    expect(screen.queryByText('GRILL GUEST')).toBeNull()
+
+    fireEvent.change(select, { target: { value: '__ALL__' } })
+    expect(screen.getByText('GRILL GUEST')).toBeTruthy()
+    expect(screen.getByText('BAR GUEST')).toBeTruthy()
+  })
+
+  it('restores the remembered group on mount and falls back to ALL when it was removed', async () => {
+    window.localStorage.setItem('hospo:dockets:printGroup:v1', 'g-bar')
+    const { unmount } = render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('BAR GUEST')).toBeTruthy())
+    expect((screen.getByLabelText('PRINT GROUP') as HTMLSelectElement).value).toBe('g-bar')
+    // GRILL GUEST still shows because it has a Bar line (LAGER), but only that line.
+    expect(screen.getByText('LAGER')).toBeTruthy()
+    expect(screen.queryByText('STEAK')).toBeNull()
+    expect(screen.queryByText('UNMAPPED GUEST')).toBeNull()
+    unmount()
+
+    window.localStorage.setItem('hospo:dockets:printGroup:v1', 'g-removed')
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('STEAK')).toBeTruthy())
+    expect((screen.getByLabelText('PRINT GROUP') as HTMLSelectElement).value).toBe('__ALL__')
+  })
+
+  it('shows location names on cards and filters by location while keeping/flagging untagged tickets', async () => {
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('GRILL GUEST')).toBeTruthy())
+
+    expect(screen.getAllByText(/Akarana Eatery/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/LOCATION 2/).length).toBeGreaterThan(0)
+
+    const locationSelect = screen.getByLabelText('LOCATION') as HTMLSelectElement
+    expect(Array.from(locationSelect.options).map((o) => o.label)).toEqual([
+      'ALL LOCATIONS',
+      'AKARANA EATERY',
+      'LOCATION 2',
+    ])
+
+    fireEvent.change(locationSelect, { target: { value: '1' } })
+    expect(screen.getByText('GRILL GUEST')).toBeTruthy()
+    expect(screen.queryByText('BAR GUEST')).toBeNull()
+    // Untagged tickets are kept and flagged rather than silently dropped.
+    expect(screen.getByText('UNMAPPED GUEST')).toBeTruthy()
+    expect(screen.getByText('NO LOCATION')).toBeTruthy()
+    expect(screen.getByText('1 UNTAGGED KEPT')).toBeTruthy()
+
+    fireEvent.change(locationSelect, { target: { value: '__ALL__' } })
+    expect(screen.getByText('BAR GUEST')).toBeTruthy()
+    expect(screen.queryByText('NO LOCATION')).toBeNull()
+  })
+})

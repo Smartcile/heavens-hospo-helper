@@ -45,12 +45,15 @@ import {
   type KitchenStatusValue,
 } from '@/lib/kitchen-status'
 import {
+  DOCKET_ALL_LOCATIONS,
   DOCKET_ALL_STATIONS,
   annotateDocketInstructionLines,
   clampDocketRefreshSeconds,
   docketCourseSections,
   docketDishInstructionAllergens,
   docketLineKey,
+  docketLocationLabel,
+  docketLocationOptions,
   docketMatchesStation,
   docketSourceOf,
   docketSplitHints,
@@ -60,6 +63,7 @@ import {
   docketTicketKey,
   docketTicketLabel,
   docketTransactionKey,
+  filterDocketsByBoardLocation,
   formatDocketAge,
   isDocketDishLine,
   isDocketLineWaitingTooLong,
@@ -74,7 +78,25 @@ import {
   type DocketTicketFilter,
   type KitchenDocket,
 } from '@/lib/swiftpos-dockets'
+import {
+  DOCKET_ALL_PRINT_GROUPS,
+  docketPrintGroupFilterOptions,
+  filterDocketsByPrintGroup,
+  readDocketPrintGroupSelection,
+  resolveDocketPrintGroupSelection,
+  writeDocketPrintGroupSelection,
+  type DocketPrintGroupOption,
+  type DocketPrintGroupStorage,
+} from '@/lib/docket-print-groups'
 import { useLiveRefresh } from '@/lib/use-live-refresh'
+
+function docketStorage(): DocketPrintGroupStorage | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null
+  } catch {
+    return null
+  }
+}
 
 interface StraightInfo {
   available: boolean
@@ -86,6 +108,7 @@ interface StraightInfo {
 }
 
 interface Payload {
+  venueId?: string
   venueName: string
   minutes: number
   from: string | null
@@ -101,6 +124,8 @@ interface Payload {
   dietary?: DocketDietaryMap
   composition?: KvsCompositionMap
   canUpdate?: boolean
+  /** Additive HOSPO print groups (#630). */
+  printGroups?: DocketPrintGroupOption[]
 }
 
 interface LineState {
@@ -217,6 +242,10 @@ export function KitchenDocketsClient({
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [ticketFilter, setTicketFilter] = useState<DocketTicketFilter>('ALL')
   const [station, setStation] = useState<string>(DOCKET_ALL_STATIONS)
+  // #630 — print-group scope remembered per device/browser (keyed per venue)
+  // plus the board-only location stopgap filter.
+  const [printGroupScope, setPrintGroupScope] = useState<string>(DOCKET_ALL_PRINT_GROUPS)
+  const [boardLocation, setBoardLocation] = useState<string>(DOCKET_ALL_LOCATIONS)
   const [lineStates, setLineStates] = useState<Record<string, LineState>>({})
   // Confirmed subset of `lineStates` (saved PATCH responses only): used to
   // decide whether a straight ticket is complete so an optimistic SERVED never
@@ -354,6 +383,16 @@ export function KitchenDocketsClient({
   useEffect(() => {
     void load(false)
   }, [load])
+
+  // Restore this device's remembered print-group scope when the venue changes.
+  useEffect(() => {
+    setPrintGroupScope(readDocketPrintGroupSelection(docketStorage(), venueId))
+  }, [venueId])
+
+  const changePrintGroupScope = (value: string) => {
+    setPrintGroupScope(value)
+    writeDocketPrintGroupSelection(docketStorage(), venueId, value)
+  }
 
   // 5 s default poll (venue-tunable 5–60 s), paused while the tab is hidden
   // and refreshed immediately on visibility/focus. No SSE hub.
@@ -561,6 +600,39 @@ export function KitchenDocketsClient({
   const dietary = data?.dietary ?? {}
   const openDockets = data?.dockets ?? []
   const straightDockets = data?.straightDockets ?? []
+  const allTickets = [...openDockets, ...straightDockets]
+  const printGroups = data?.printGroups ?? []
+  const effectivePrintGroupScope = resolveDocketPrintGroupSelection(
+    printGroupScope,
+    printGroups,
+  )
+  const printGroupOptions = docketPrintGroupFilterOptions(printGroups)
+  const locationOptions = docketLocationOptions(allTickets)
+  const effectiveBoardLocation =
+    boardLocation === DOCKET_ALL_LOCATIONS ||
+    locationOptions.some((option) => option.value === boardLocation)
+      ? boardLocation
+      : DOCKET_ALL_LOCATIONS
+  const selectedLocationNumber =
+    effectiveBoardLocation === DOCKET_ALL_LOCATIONS
+      ? null
+      : Number(effectiveBoardLocation)
+  const locationScopedOpen = filterDocketsByBoardLocation(
+    openDockets,
+    selectedLocationNumber,
+  )
+  const locationScopedStraight = filterDocketsByBoardLocation(
+    straightDockets,
+    selectedLocationNumber,
+  )
+  const scopedOpenDockets = filterDocketsByPrintGroup(
+    locationScopedOpen,
+    effectivePrintGroupScope,
+  )
+  const scopedStraightDockets = filterDocketsByPrintGroup(
+    locationScopedStraight,
+    effectivePrintGroupScope,
+  )
 
   const applyStates = (
     docket: KitchenDocket,
@@ -626,7 +698,7 @@ export function KitchenDocketsClient({
   // confirmed states, so an in-flight optimistic SERVED never hides a ticket
   // before its PATCH succeeds; a held straight ticket is never hidden.
   const visibleTickets = sortDocketsOldestFirst(
-    [...openDockets, ...straightDockets]
+    [...scopedOpenDockets, ...scopedStraightDockets]
       .map((docket) => {
         const source = docketSourceOf(docket)
         const straightComplete =
@@ -650,7 +722,7 @@ export function KitchenDocketsClient({
       docketMatchesStation(docket, station)
     )
   })
-  const splitHints = docketSplitHints([...openDockets, ...straightDockets])
+  const splitHints = docketSplitHints([...scopedOpenDockets, ...scopedStraightDockets])
   const straightCount = visibleTickets.filter(
     (docket) => docketSourceOf(docket) === 'STRAIGHT',
   ).length
@@ -658,11 +730,17 @@ export function KitchenDocketsClient({
     (sum, docket) => sum + (docket.lines?.length ?? 0),
     0,
   )
+  const boardLocationFilterActive = selectedLocationNumber !== null
+  const untaggedTicketCount = boardLocationFilterActive
+    ? [...locationScopedOpen, ...locationScopedStraight].filter(
+        (docket) => docket.locationNumber === null || docket.locationNumber === undefined,
+      ).length
+    : 0
   // Cook totals are read-only and derived client-side from the same 5 s poll:
   // open-table + in-window straight tickets, SERVED lines excluded, the
-  // STATION filter respected. Heuristic modifier attribution (#467 PR4).
+  // print-group + STATION filters respected. Heuristic modifier attribution (#467 PR4).
   const cookTotals = buildKvsCookTotals(
-    [...openDockets, ...straightDockets].map(withLocalStates),
+    [...scopedOpenDockets, ...scopedStraightDockets].map(withLocalStates),
     data?.composition ?? {},
     { station },
   )
@@ -735,6 +813,42 @@ export function KitchenDocketsClient({
               ))}
             </select>
           </label>
+          <label className="font-mono text-2xs uppercase text-grey-light flex items-center gap-1">
+            PRINT GROUP
+            <select
+              aria-label="PRINT GROUP"
+              value={effectivePrintGroupScope}
+              onChange={(e) => changePrintGroupScope(e.target.value)}
+              className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
+            >
+              {printGroupOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="font-mono text-2xs uppercase text-grey-light flex items-center gap-1">
+            LOCATION
+            <select
+              aria-label="LOCATION"
+              value={effectiveBoardLocation}
+              onChange={(e) => setBoardLocation(e.target.value)}
+              className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
+            >
+              <option value={DOCKET_ALL_LOCATIONS}>ALL LOCATIONS</option>
+              {locationOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label.toUpperCase()}
+                </option>
+              ))}
+            </select>
+          </label>
+          {boardLocationFilterActive && untaggedTicketCount > 0 && (
+            <span className="font-mono text-2xs uppercase text-warning">
+              {untaggedTicketCount} UNTAGGED KEPT
+            </span>
+          )}
         </div>
       )}
 
@@ -781,7 +895,7 @@ export function KitchenDocketsClient({
       {data && (
         <>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 border border-grey-mid p-3">
-            <Stat label="OPEN DOCKETS" value={String(openDockets.length)} />
+            <Stat label="OPEN DOCKETS" value={String(scopedOpenDockets.length)} />
             <Stat label="STRAIGHT TICKETS" value={String(straightCount)} />
             <Stat label="LINES" value={String(lineCount)} />
             <Stat label="WINDOW" value={data.from ? `${data.from.slice(11)} → ${data.to.slice(11)}` : 'ALL LINES'} />
@@ -811,6 +925,7 @@ export function KitchenDocketsClient({
                     dietary={dietary}
                     canUpdate={canUpdate}
                     station={station}
+                    locationFilterActive={boardLocationFilterActive}
                     splitHint={splitHints[docketTicketKey(source, transactionKey)] ?? null}
                     onSetStatus={(line, current, next, lineKey) => {
                       void setLineStatus(source, transactionKey, lineKey, current, next)
@@ -839,6 +954,7 @@ function DocketCard({
   dietary,
   canUpdate,
   station,
+  locationFilterActive,
   splitHint,
   onSetStatus,
   onSetHold,
@@ -850,6 +966,7 @@ function DocketCard({
   dietary: DocketDietaryMap
   canUpdate: boolean
   station: string
+  locationFilterActive: boolean
   splitHint: DocketSplitHint | null
   onSetStatus: (
     line: DocketLine,
@@ -868,7 +985,10 @@ function DocketCard({
   // Course headers use the raw print-group label and are hidden when a ticket
   // has only one print group.
   const showHeaders = sections.length > 1
-  const metaParts = [docket.clerk, docket.terminal, docket.opened]
+  const location = docketLocationLabel(docket)
+  const untaggedLocation =
+    locationFilterActive && (docket.locationNumber === null || docket.locationNumber === undefined)
+  const metaParts = [location, docket.clerk, docket.terminal, docket.opened]
   if (source === 'STRAIGHT' && docket.saleCompleted) {
     metaParts.push(`DONE ${docket.saleCompleted.slice(11, 16)}`)
   }
@@ -896,8 +1016,13 @@ function DocketCard({
             {docket.hiddenReversals} REVERSAL{docket.hiddenReversals === 1 ? '' : 'S'} HIDDEN
           </div>
         )}
-        {(ticketHeld || splitHint || canUpdate) && (
+        {(ticketHeld || splitHint || canUpdate || untaggedLocation) && (
           <div className="flex flex-wrap items-center gap-2 mt-1">
+            {untaggedLocation && (
+              <span className="font-mono text-2xs uppercase text-warning border border-warning px-1">
+                NO LOCATION
+              </span>
+            )}
             {ticketHeld && (
               <span className="font-mono text-2xs uppercase text-warning border border-warning px-1">
                 ON HOLD

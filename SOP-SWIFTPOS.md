@@ -956,6 +956,39 @@ the same 5 s poll — no printing, no new route:
   Attribution is an HHH-local heuristic — SwiftPOS reports no vendor
   parent-line id.
 
+### Print-group scoped live dockets + local print groups (#630)
+
+- **Schema (additive, `prisma db push` only, no backfill):** consumer-venue-
+  scoped `SwiftPosPrintGroup` (name, optional SwiftPOS number, sortOrder, soft
+  delete), `SwiftPosPrintGroupCategory` (`categoryKey` = `#<categoryNumber>`,
+  fallback normalised name; label + category number), `SwiftPosPrinter` and
+  `SwiftPosPrinterPrintGroup` (printer ↔ print group for future device routing).
+- **SwiftDOSnet source:** `GET /api/print-groups` (§5.12, SwiftDOSnet #103)
+  returns print groups (0/20 included) with `categories` and
+  `printerMapping { available: false, note }`; an older build 404 falls back to
+  `/api/lookups` printGroups + `/api/product-filters` + `/api/products`
+  (tolerant; a failing lookups call is tolerated while products/filters work).
+  Printer assignment is local only.
+- **Admin:** Settings → SWIFT POS → PRINT GROUPS (`SwiftPosPrintGroups`) +
+  `/api/admin/swiftpos/print-groups` (GET local list + fail-soft SwiftPOS
+  preview, POST create; `/[id]` PUT/DELETE; `/[id]/categories` POST assign/move
+  with label; `/[id]/categories/[categoryId]` DELETE; `/import` POST copy) and
+  `/api/admin/swiftpos/printers` (GET/POST, `/[id]` PUT/DELETE replace-set
+  group links). Guards `ops.menus.view` / `ops.menus.edit`; consumer-venue
+  scoped. Import is idempotent, matches by SwiftPOS number (then name), and
+  never moves an existing category mapping.
+- **Resolution/scoping:** raw `printGroupNumber` is stored on open + paid lines;
+  resolution order is manual category (inventoryCode → short-cached product
+  catalogue → category mapping) → `printGroupNumber` → `printGroup` label →
+  UNMAPPED; instructions follow their dish. The dockets loader resolves
+  post-cache, best-effort, returning additive `printGroups` +
+  `line.printGroupId`. Board and dashboard widget add a per-device PRINT GROUP
+  selector (ALL / PASS, group, UNMAPPED; localStorage keyed per venue, removed
+  group falls back to ALL) that scopes lines/tickets and widget summary/cook
+  totals. The board adds a client-side LOCATION filter (untagged kept + flagged)
+  and cards show the location name; the dashboard location filter behaviour is
+  unchanged (new wording `OPEN DOCKETS SHOW ALL LOCATIONS`).
+
 ### Staff clocks in the Clocks tab (#397)
 
 `GET /api/admin/swiftpos/timeclock?venueId=&from=&to=` (guard `team.clocks.view`,
@@ -1496,8 +1529,8 @@ refresh.
   dropped) while local HOSPO clocks, roster and cost stay venue-wide (the
   SPLH/labour % caption states the mix); `LIVE DOCKETS` filters
   paid/straight dockets by `Receipt.LocationNumber` while open-table dockets
-  stay unfiltered with an `OPEN DOCKETS NOT LOCATION-SCOPED` note
-  (SwiftDOSnet#82 adds vendor location to `kitchen-dockets`); `DATA HEALTH` is
+  stay unfiltered with an `OPEN DOCKETS SHOW ALL LOCATIONS` note (open-table
+  dockets now carry a vendor location, shown on cards, #630); `DATA HEALTH` is
   connection/warehouse-wide with a `CONNECTION HEALTH — VENUE-WIDE` caption
   when a filter is active. With no location selected and no configured location
   list the rendering is unchanged; with a configured list the `SALES TODAY — BY

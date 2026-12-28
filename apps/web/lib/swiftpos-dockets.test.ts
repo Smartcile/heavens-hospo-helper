@@ -20,6 +20,8 @@ import {
   docketFreshness,
   docketLineKey,
   docketLineMatchesStation,
+  docketLocationLabel,
+  docketLocationOptions,
   docketMatchesStation,
   docketSourceOf,
   docketSplitHints,
@@ -30,6 +32,7 @@ import {
   docketTicketLabel,
   docketTransactionKey,
   docketWindow,
+  filterDocketsByBoardLocation,
   formatDocketAge,
   isDocketLineHeld,
   isDocketLineWaitingTooLong,
@@ -1462,5 +1465,141 @@ describe('KVS course sections, station filter, instructions, splits and holds (#
         lines: [line({ status: 'SERVED', held: true })],
       }),
     ).toBe(false)
+  })
+})
+
+describe('raw SwiftPOS printGroupNumber on docket lines (#630)', () => {
+  it('keeps printGroupNumber on open-table dish + instruction lines and preserves a resolved id', () => {
+    const dockets = parseKitchenDockets([
+      {
+        transactionId: 9001,
+        tableNumber: 12,
+        locationNumber: 1,
+        locationName: 'Akarana Eatery',
+        lines: [
+          {
+            detailId: 1,
+            description: 'STEAK',
+            quantity: 1,
+            printGroup: 'Beer',
+            printGroupNumber: 18,
+            instruction: false,
+            printGroupId: 'g-beer',
+          },
+          {
+            detailId: 2,
+            description: 'NO SAUCE',
+            quantity: 0,
+            printGroup: 'Global Instructions',
+            printGroupNumber: 20,
+            instruction: true,
+            printGroupId: 'g-beer',
+          },
+          { detailId: 3, description: 'OLD LINE', quantity: 1, printGroup: 'Bar' },
+        ],
+      },
+    ])
+    expect(dockets[0].lines[0]).toMatchObject({
+      printGroup: 'Beer',
+      printGroupNumber: 18,
+      printGroupId: 'g-beer',
+    })
+    expect(dockets[0].lines[1]).toMatchObject({
+      printGroupNumber: 20,
+      instruction: true,
+      printGroupId: 'g-beer',
+    })
+    // Legacy row without a number stays null (and no printGroupId key is invented).
+    expect(dockets[0].lines[2].printGroupNumber).toBeNull()
+    expect(dockets[0].lines[2].printGroupId).toBeUndefined()
+  })
+
+  it('keeps printGroupNumber on paid/straight dish and modifier lines (0/20 included)', () => {
+    const receipt = parsePaidReceipt({
+      transactionNumber: 501,
+      locationNumber: 2,
+      locationName: 'Upstairs',
+      lines: [
+        {
+          lineCounter: 1,
+          inventoryCode: 'PIZZA-MARG',
+          description: 'Margherita',
+          quantity: 1,
+          salesInc: 22,
+          printGroupNumber: 4,
+          printGroupDescription: 'Pizzas',
+        },
+        {
+          lineCounter: 2,
+          inventoryCode: 'EXTRA',
+          description: 'Extra cheese',
+          quantity: 1,
+          salesInc: 0,
+          printGroupNumber: 0,
+          printGroupDescription: 'Unassigned',
+        },
+        {
+          lineCounter: 3,
+          inventoryCode: 'NOTE',
+          description: 'No onion',
+          quantity: 1,
+          salesInc: 0,
+          printGroupNumber: 20,
+          printGroupDescription: 'Global Instructions',
+        },
+      ],
+    })
+    expect(receipt?.locationName).toBe('Upstairs')
+    expect(receipt?.lines[0]).toMatchObject({
+      description: 'Margherita',
+      printGroupNumber: 4,
+      instruction: false,
+    })
+    expect(receipt?.lines[1]).toMatchObject({
+      description: 'Extra cheese',
+      printGroupNumber: 0,
+      instruction: true,
+    })
+    expect(receipt?.lines[2]).toMatchObject({
+      description: 'No onion',
+      printGroupNumber: 20,
+      instruction: true,
+    })
+  })
+})
+
+describe('DOCKETS board location helpers (#630)', () => {
+  it('labels locations from locationName with a LOCATION <n> fallback', () => {
+    expect(docketLocationLabel({ locationNumber: 1, locationName: 'Akarana Eatery' })).toBe(
+      'Akarana Eatery',
+    )
+    expect(docketLocationLabel({ locationNumber: 2, locationName: null })).toBe('LOCATION 2')
+    expect(docketLocationLabel({ locationNumber: null, locationName: null })).toBe('')
+  })
+
+  it('builds distinct sorted location options using the first known name', () => {
+    expect(
+      docketLocationOptions([
+        { locationNumber: 2, locationName: null },
+        { locationNumber: 1, locationName: null },
+        { locationNumber: 1, locationName: 'Akarana Eatery' },
+        { locationNumber: null, locationName: null },
+      ]),
+    ).toEqual([
+      { value: '1', number: 1, label: 'Akarana Eatery' },
+      { value: '2', number: 2, label: 'LOCATION 2' },
+    ])
+  })
+
+  it('keeps untagged tickets when a location filter is selected', () => {
+    const tickets = [
+      { transactionId: 1, locationNumber: 1 },
+      { transactionId: 2, locationNumber: 2 },
+      { transactionId: 3, locationNumber: null },
+    ]
+    expect(filterDocketsByBoardLocation(tickets, null).map((t) => t.transactionId)).toEqual([
+      1, 2, 3,
+    ])
+    expect(filterDocketsByBoardLocation(tickets, 1).map((t) => t.transactionId)).toEqual([1, 3])
   })
 })

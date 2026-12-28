@@ -114,13 +114,13 @@ describe('parseDocketsResponse', () => {
     const withFilter = parseDocketsResponse(200, {
       generatedAt: '2026-12-15T05:10:00.000Z',
       appliedLocations: ['2', 1],
-      openDocketsNote: 'OPEN DOCKETS NOT LOCATION-SCOPED',
+      openDocketsNote: 'OPEN DOCKETS SHOW ALL LOCATIONS',
       dockets: [],
     })
     expect(withFilter.status).toBe('OK')
     if (withFilter.status !== 'OK') return
     expect(withFilter.feed.appliedLocations).toEqual([1, 2])
-    expect(withFilter.feed.openDocketsNote).toBe('OPEN DOCKETS NOT LOCATION-SCOPED')
+    expect(withFilter.feed.openDocketsNote).toBe('OPEN DOCKETS SHOW ALL LOCATIONS')
 
     const withoutFilter = parseDocketsResponse(200, {
       generatedAt: '2026-12-15T05:10:00.000Z',
@@ -132,5 +132,54 @@ describe('parseDocketsResponse', () => {
     if (withoutFilter.status !== 'OK') return
     expect(withoutFilter.feed.appliedLocations).toBeUndefined()
     expect(withoutFilter.feed.openDocketsNote).toBeNull()
+  })
+
+  it('parses additive venueId, printGroups and per-line printGroupId (#630)', () => {
+    const result = parseDocketsResponse(200, {
+      venueId: 'v1',
+      generatedAt: '2026-12-15T05:10:00.000Z',
+      printGroups: [
+        { id: 'g-grill', name: 'Grill', swiftPosPrintGroupNumber: 1, sortOrder: 1 },
+        { id: 'g-beer', name: 'Beer', swiftPosPrintGroupNumber: 18, sortOrder: 2 },
+      ],
+      dockets: [
+        {
+          transactionId: 42,
+          lines: [
+            {
+              detailId: 1,
+              description: 'STEAK',
+              quantity: 1,
+              printGroup: 'Grill',
+              printGroupNumber: 1,
+              printGroupId: 'g-grill',
+            },
+            {
+              detailId: 2,
+              description: 'MYSTERY',
+              quantity: 1,
+              printGroup: 'Unknown',
+              printGroupNumber: 999,
+              printGroupId: null,
+            },
+          ],
+        },
+      ],
+    })
+    expect(result.status).toBe('OK')
+    if (result.status !== 'OK') return
+    expect(result.feed.venueId).toBe('v1')
+    expect(result.feed.printGroups).toEqual([
+      { id: 'g-grill', name: 'Grill', swiftPosPrintGroupNumber: 1, sortOrder: 1 },
+      { id: 'g-beer', name: 'Beer', swiftPosPrintGroupNumber: 18, sortOrder: 2 },
+    ])
+    expect(result.feed.dockets[0].lines[0]).toMatchObject({
+      printGroupNumber: 1,
+      printGroupId: 'g-grill',
+    })
+    expect(result.feed.dockets[0].lines[1]).toMatchObject({
+      printGroupNumber: 999,
+      printGroupId: null,
+    })
   })
 })

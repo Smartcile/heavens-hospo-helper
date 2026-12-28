@@ -10,6 +10,10 @@ export interface SwiftPosProduct {
   inventoryCode: string
   description: string
   category: string
+  /** Raw `StockCategory` number (#630) when the build supplies it. */
+  categoryNumber?: number | null
+  /** Raw `PrintGroup` number (#630) when the build supplies it. */
+  printGroupNumber?: number | null
   printGroupName: string
   /** Numeric `MasterGroup` id as text (empty when absent) — map key (#482). */
   masterGroup?: string
@@ -85,6 +89,12 @@ function bool(v: unknown): boolean {
   return s === 'true' || s === '1'
 }
 
+function intOrNull(v: unknown): number | null {
+  if (v === null || v === undefined || v === '') return null
+  const n = typeof v === 'number' ? v : Number(String(v).trim())
+  return Number.isFinite(n) && Number.isInteger(n) ? n : null
+}
+
 /** Normalised comparison key for a SwiftPOS Inventory_Code (case-insensitive). */
 export function codeKey(code: string): string {
   return code.trim().toUpperCase()
@@ -99,6 +109,12 @@ function one(raw: unknown): SwiftPosProduct | null {
     inventoryCode,
     description: str(pick(r, 'description', 'Description', 'label', 'Label')),
     category: str(pick(r, 'category', 'Category')),
+    categoryNumber: intOrNull(
+      pick(r, 'categoryNumber', 'CategoryNumber', 'stockCategory', 'StockCategory'),
+    ),
+    printGroupNumber: intOrNull(
+      pick(r, 'printGroupNumber', 'PrintGroupNumber', 'printGroup', 'PrintGroup'),
+    ),
     printGroupName: str(pick(r, 'printGroupName', 'PrintGroupName')),
     masterGroup: str(pick(r, 'masterGroup', 'MasterGroup')),
     masterGroupName: str(pick(r, 'masterGroupName', 'MasterGroupName')),

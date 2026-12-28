@@ -4,8 +4,14 @@
 
 import { parseKitchenDockets, type KitchenDocket } from './swiftpos-dockets'
 import { normaliseAppliedLocationIds } from './swiftpos-location-filter'
+import {
+  normaliseDocketPrintGroupOptions,
+  type DocketPrintGroupOption,
+} from './docket-print-groups'
 
 export interface DocketsFeed {
+  /** Consumer venue id (#630) — keys the per-device print-group selection. */
+  venueId?: string
   venueName: string
   minutes: number
   from: string | null
@@ -18,9 +24,11 @@ export interface DocketsFeed {
   /** True when the route answered from its short vendor cache. */
   cached?: boolean
   dockets: KitchenDocket[]
+  /** Additive HOSPO print groups for the dashboard widget scope (#630). */
+  printGroups: DocketPrintGroupOption[]
   /** Sorted SwiftPOS Location_Number ids applied by the server (#443); empty = all. */
   appliedLocations?: number[]
-  /** Visible note when open dockets cannot be location-scoped (#443). */
+  /** Visible note when open dockets are not filtered by the location selection (#443). */
   openDocketsNote?: string | null
   /** Sanitised #312 freshness marker (`DocketFreshness`), when present. */
   freshness?: unknown
@@ -89,7 +97,9 @@ export function parseDocketsResponse(status: number, body: unknown): DocketsFeed
         ? o.fetchedAt
         : generatedAt || null
     const appliedLocations = normaliseAppliedLocationIds(o.appliedLocations)
+    const venueId = text(o.venueId)
     const feed: DocketsFeed = {
+      ...(venueId ? { venueId } : {}),
       venueName: text(o.venueName),
       minutes,
       from: typeof o.from === 'string' && o.from.trim() ? o.from : null,
@@ -102,6 +112,7 @@ export function parseDocketsResponse(status: number, body: unknown): DocketsFeed
           : null,
       cached: o.cached === true,
       dockets: parseKitchenDockets(o.dockets),
+      printGroups: normaliseDocketPrintGroupOptions(o.printGroups),
       ...(appliedLocations.length > 0 ? { appliedLocations } : {}),
       ...(typeof o.openDocketsNote === 'string' && o.openDocketsNote.trim()
         ? { openDocketsNote: o.openDocketsNote.trim() }

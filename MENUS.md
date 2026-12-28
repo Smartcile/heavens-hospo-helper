@@ -944,8 +944,9 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   labour % caption states the mix; untagged SwiftPOS clocks stay visible with a
   note and are never silently dropped); `LIVE_DOCKETS` filters paid/straight
   dockets by `Receipt.LocationNumber` while open-table dockets stay unfiltered
-  with an `OPEN DOCKETS NOT LOCATION-SCOPED` note (SwiftDOSnet#82 adds vendor
-  location); `DATA_HEALTH` is connection/warehouse-wide with a `CONNECTION
+  with an `OPEN DOCKETS SHOW ALL LOCATIONS` note (open-table dockets now carry
+  a vendor location, shown on cards, #630); `DATA_HEALTH` is
+  connection/warehouse-wide with a `CONNECTION
   HEALTH — VENUE-WIDE` caption when filtered. Empty selection keeps the exact
   legacy rendering. Tests: `swiftpos-location-filter`, `live-staff`,
   `live-staff` route, `swiftpos-dockets` + route, `covers-vs-bookings` + route,
@@ -1388,6 +1389,46 @@ yet**:
 - **Shared builder.** `buildSalesReportPayload()` in `lib/swiftpos-sales.server.ts`
   shapes the manual route and scheduled pull from the same code; nothing is
   written to SwiftDOSnet or stock. Deploy: additive `db push` only, no backfill.
+
+### Built (print-group scoped live dockets + local print groups, 2026-12 - #630)
+
+- **Local print groups + printers (HOSPO-owned).** Additive models
+  `SwiftPosPrintGroup`, `SwiftPosPrintGroupCategory`, `SwiftPosPrinter` and
+  `SwiftPosPrinterPrintGroup` (consumer-venue-scoped, `prisma db push` only, no
+  backfill). Settings → SWIFT POS → **PRINT GROUPS** (`SwiftPosPrintGroups`)
+  creates/renames/deletes groups (optional SwiftPOS print-group number),
+  assigns/moves SwiftPOS product categories (category key `#<categoryNumber>`,
+  fallback normalised name; optional label; one group per category), and shows
+  what SwiftDOSnet has (`GET /api/print-groups`, §5.12; old builds fall back to
+  `/api/lookups` + `/api/product-filters` + `/api/products`). **IMPORT / COPY
+  FROM SWIFTPOS** copies missing groups/categories idempotently and never moves
+  an existing mapping (a manual move wins). `printerMapping.available` is false
+  in v1, so printers (name + attached print groups) are managed locally for
+  future device/screen routing — no print driver yet. Routes under
+  `/api/admin/swiftpos/print-groups` (+ `/[id]`, `/[id]/categories`,
+  `/[id]/categories/[categoryId]`, `/import`) and
+  `/api/admin/swiftpos/printers` (+ `/[id]`), guarded `ops.menus.view` /
+  `ops.menus.edit`. Deploy: additive `db push` only.
+- **Docket print-group resolution + scoping.** Raw `printGroupNumber` is kept on
+  every line (open-table + paid; 0/20 included) and `parseProducts` reads
+  `printGroup` + `stockCategory`. `lib/docket-print-groups.ts` resolves a line to
+  a HOSPO group: **manual category mapping** (via a short-cached SwiftPOS
+  product catalogue, fetched only when a venue has category mappings) → line
+  `printGroupNumber` → line `printGroup` label → `null` (UNMAPPED); instructions
+  follow their dish. `GET /api/admin/swiftpos/dockets` resolves post-cache,
+  best-effort (DB/catalogue failure degrades to UNMAPPED) and adds `printGroups`
+  + per-line `printGroupId`. The DOCKETS board and dashboard **LIVE KITCHEN
+  DOCKETS** widget each get a PRINT GROUP selector (`ALL / PASS`, each HOSPO
+  group, `UNMAPPED`) remembered per device/browser in localStorage keyed per
+  venue (a missing/removed group falls back to ALL / PASS); a scoped screen
+  shows only that group's lines, hides tickets with none, and the widget
+  summary/cook totals respect the scope. Unmapped lines stay visible under
+  `UNMAPPED`.
+- **Location stopgap.** Docket cards show the location name (`locationName`,
+  fallback `LOCATION <n>`). The DOCKETS board adds a client-side **LOCATION**
+  filter that keeps untagged tickets (`NO LOCATION` badge + `UNTAGGED KEPT`
+  note) rather than dropping them; the dashboard location filter is unchanged
+  (paid receipts only) with updated wording `OPEN DOCKETS SHOW ALL LOCATIONS`.
 
 ### Still to do
 

@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   loadDocketTicketHolds: vi.fn(),
   loadDocketDietaryMap: vi.fn(),
   loadKvsCompositionMap: vi.fn(),
+  loadDocketPrintGroupResolution: vi.fn(),
 }))
 
 vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
@@ -31,6 +32,10 @@ vi.mock('@/lib/docket-dietary.server', () => ({
 
 vi.mock('@/lib/kvs-prep-totals.server', () => ({
   loadKvsCompositionMap: mocks.loadKvsCompositionMap,
+}))
+
+vi.mock('@/lib/swiftpos-print-groups.server', () => ({
+  loadDocketPrintGroupResolution: mocks.loadDocketPrintGroupResolution,
 }))
 
 import { loadKitchenDockets, resetSwiftPosDocketCache } from '@/lib/swiftpos-dockets.server'
@@ -87,6 +92,10 @@ beforeEach(() => {
   mocks.loadDocketTicketHolds.mockResolvedValue(new Map())
   mocks.loadDocketDietaryMap.mockResolvedValue({})
   mocks.loadKvsCompositionMap.mockResolvedValue({})
+  mocks.loadDocketPrintGroupResolution.mockResolvedValue({
+    printGroups: [],
+    context: { groups: [], categories: [], products: [] },
+  })
 })
 
 afterEach(() => {
@@ -648,5 +657,87 @@ describe('loadKitchenDockets dual feed (#396)', () => {
     const degraded = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
     expect(degraded.dockets).toHaveLength(1)
     expect(degraded.composition).toEqual({})
+  })
+
+  it('resolves HOSPO print groups post-cache and returns printGroups + per-line printGroupId (#630)', async () => {
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      {
+        transactionId: 9001,
+        tableNumber: 12,
+        lines: [
+          {
+            detailId: 1,
+            addedAt: '2026-12-15 11:55:00',
+            inventoryCode: 'STEAK',
+            description: 'STEAK',
+            quantity: 1,
+            value: 30,
+            seat: 1,
+            clerk: 1,
+            printGroup: 'Wrong Label',
+            printGroupNumber: 18,
+            instruction: false,
+          },
+          {
+            detailId: 2,
+            addedAt: '2026-12-15 11:55:00',
+            inventoryCode: '',
+            description: 'NO SAUCE',
+            quantity: 0,
+            value: 0,
+            seat: null,
+            clerk: 1,
+            printGroup: 'Global Instructions',
+            printGroupNumber: 20,
+            instruction: true,
+          },
+        ],
+      },
+    ])
+    mocks.loadDocketPrintGroupResolution.mockResolvedValueOnce({
+      printGroups: [
+        { id: 'g-grill', name: 'Grill', swiftPosPrintGroupNumber: 1, sortOrder: 1 },
+      ],
+      context: {
+        groups: [{ id: 'g-grill', name: 'Grill', swiftPosPrintGroupNumber: 1 }],
+        categories: [
+          {
+            categoryKey: '#3',
+            printGroupId: 'g-grill',
+            swiftPosCategoryNumber: 3,
+          },
+        ],
+        products: [{ inventoryCode: 'STEAK', category: 'Mains', categoryNumber: 3 }],
+      },
+    })
+
+    const first = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(first.cached).toBe(false)
+    expect(first.printGroups).toEqual([
+      { id: 'g-grill', name: 'Grill', swiftPosPrintGroupNumber: 1, sortOrder: 1 },
+    ])
+    expect(first.dockets[0].lines[0].printGroupId).toBe('g-grill')
+    expect(first.dockets[0].lines[1].printGroupId).toBe('g-grill')
+    expect(mocks.loadDocketPrintGroupResolution).toHaveBeenCalledTimes(1)
+
+    // Within the ~4 s vendor cache a changed local mapping is resolved again.
+    advance(1_000)
+    mocks.loadDocketPrintGroupResolution.mockResolvedValueOnce({
+      printGroups: [],
+      context: { groups: [], categories: [], products: [] },
+    })
+    const second = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(second.cached).toBe(true)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+    expect(mocks.loadDocketPrintGroupResolution).toHaveBeenCalledTimes(2)
+    expect(second.printGroups).toEqual([])
+    expect(second.dockets[0].lines[0].printGroupId).toBeNull()
+  })
+
+  it('keeps the live pass working when print-group resolution fails (#630 best-effort)', async () => {
+    mocks.loadDocketPrintGroupResolution.mockRejectedValue(new Error('print groups db down'))
+    const result = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(result.dockets).toHaveLength(1)
+    expect(result.printGroups).toEqual([])
   })
 })

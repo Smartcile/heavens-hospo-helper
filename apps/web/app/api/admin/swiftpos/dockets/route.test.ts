@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   fetchKitchenDockets: vi.fn(),
   fetchPaidDockets: vi.fn(),
   fetchSwiftPosProbe: vi.fn(),
+  fetchProducts: vi.fn(),
   resolveSwiftPosIdentity: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn() },
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
     staffPermission: { findUnique: vi.fn() },
     swiftPosDocketLineState: { findMany: vi.fn() },
     swiftPosDocketHold: { findMany: vi.fn() },
+    swiftPosPrintGroup: { findMany: vi.fn() },
     menuItem: { findMany: vi.fn() },
   },
 }))
@@ -32,6 +34,7 @@ vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
     fetchKitchenDockets: mocks.fetchKitchenDockets,
     fetchPaidDockets: mocks.fetchPaidDockets,
     fetchSwiftPosProbe: mocks.fetchSwiftPosProbe,
+    fetchProducts: mocks.fetchProducts,
   }
 })
 vi.mock('@/lib/swiftpos-identity.server', () => ({
@@ -94,7 +97,9 @@ beforeEach(() => {
   mocks.prisma.staff.findMany.mockResolvedValue([])
   mocks.prisma.swiftPosDocketLineState.findMany.mockResolvedValue([])
   mocks.prisma.swiftPosDocketHold.findMany.mockResolvedValue([])
+  mocks.prisma.swiftPosPrintGroup.findMany.mockResolvedValue([])
   mocks.prisma.menuItem.findMany.mockResolvedValue([])
+  mocks.fetchProducts.mockResolvedValue({ rows: [], total: 0, truncated: false })
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
     Promise.resolve(venue(where.id)),
   )
@@ -652,8 +657,8 @@ describe('GET /api/admin/swiftpos/dockets location filter (#443)', () => {
 
     expect(res.status).toBe(200)
     expect(body.appliedLocations).toEqual([1])
-    expect(body.openDocketsNote).toBe('OPEN DOCKETS NOT LOCATION-SCOPED')
-    // Open dockets carry no location yet — unfiltered.
+    expect(body.openDocketsNote).toBe('OPEN DOCKETS SHOW ALL LOCATIONS')
+    // Open dockets are still unfiltered by the location query.
     expect(body.dockets).toHaveLength(1)
     // Straight receipts filtered by Receipt.LocationNumber.
     expect(body.straightDockets.map((docket: { transactionId: number }) => docket.transactionId)).toEqual([501])
@@ -761,5 +766,181 @@ describe('GET /api/admin/swiftpos/dockets composition map (#467 PR4)', () => {
     })
     expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
     expect(mocks.fetchPaidDockets).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('GET /api/admin/swiftpos/dockets print groups (#630)', () => {
+  it('returns additive printGroups and resolves each line printGroupId (category move, number, label, UNMAPPED, instructions follow dish)', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.prisma.swiftPosPrintGroup.findMany.mockResolvedValue([
+      {
+        id: 'g-grill',
+        name: 'Grill',
+        swiftPosPrintGroupNumber: 1,
+        sortOrder: 1,
+        categories: [{ id: 'c1', categoryKey: '#3', label: 'Mains', swiftPosCategoryNumber: 3 }],
+        printers: [],
+      },
+      {
+        id: 'g-beer',
+        name: 'Beer',
+        swiftPosPrintGroupNumber: 18,
+        sortOrder: 2,
+        categories: [],
+        printers: [],
+      },
+    ])
+    mocks.fetchProducts.mockResolvedValue({
+      rows: [
+        {
+          inventoryCode: 'STEAK',
+          description: 'Steak',
+          category: 'Mains',
+          categoryNumber: 3,
+          printGroupNumber: 1,
+          printGroupName: 'Grill',
+          masterGroup: '',
+          masterGroupName: '',
+          active: true,
+          discontinued: false,
+          price: 0,
+        },
+      ],
+      total: 1,
+      truncated: false,
+    })
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      {
+        transactionId: 9001,
+        tableNumber: 12,
+        lines: [
+          {
+            detailId: 1,
+            inventoryCode: 'STEAK',
+            description: 'STEAK',
+            quantity: 1,
+            value: 30,
+            printGroup: 'Wrong Label',
+            printGroupNumber: 18,
+            instruction: false,
+          },
+          {
+            detailId: 2,
+            inventoryCode: 'SIDE',
+            description: 'NO SAUCE',
+            quantity: 0,
+            value: 0,
+            printGroup: 'Global Instructions',
+            printGroupNumber: 20,
+            instruction: true,
+          },
+          {
+            detailId: 3,
+            inventoryCode: 'BEER',
+            description: 'LAGER',
+            quantity: 1,
+            value: 9,
+            printGroup: 'Beer',
+            printGroupNumber: 18,
+            instruction: false,
+          },
+          {
+            detailId: 4,
+            inventoryCode: 'MYSTERY',
+            description: 'MYSTERY',
+            quantity: 1,
+            value: 5,
+            printGroup: 'Unknown',
+            printGroupNumber: 999,
+            instruction: false,
+          },
+        ],
+      },
+    ])
+    mocks.fetchPaidDockets.mockResolvedValue({
+      rows: [
+        {
+          transactionId: 501,
+          transactionKey: '501',
+          source: 'STRAIGHT',
+          tableNumber: 0,
+          tableName: '',
+          booking: '',
+          covers: 0,
+          clerk: 'JANE',
+          terminal: 'REG 1',
+          opened: '2026-12-15 11:55:00',
+          lines: [
+            {
+              detailId: 1,
+              lineKey: '1',
+              addedAt: '2026-12-15 11:55:00',
+              inventoryCode: 'BEER',
+              description: 'LAGER',
+              quantity: 1,
+              value: 9,
+              seat: null,
+              clerk: 3,
+              printGroup: 'Beer',
+              printGroupNumber: 18,
+              pluText: '',
+              system: false,
+              instruction: false,
+            },
+          ],
+        },
+      ],
+      clearedBefore: null,
+      truncated: false,
+      pages: 1,
+      total: 1,
+    })
+
+    const res = await GET(request('/api/admin/swiftpos/dockets?venueId=A&minutes=60'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.printGroups).toEqual([
+      { id: 'g-grill', name: 'Grill', swiftPosPrintGroupNumber: 1, sortOrder: 1 },
+      { id: 'g-beer', name: 'Beer', swiftPosPrintGroupNumber: 18, sortOrder: 2 },
+    ])
+    // Product category override wins over the line's printGroupNumber (Beer -> Grill).
+    expect(body.dockets[0].lines[0].printGroupId).toBe('g-grill')
+    // Instruction follows the dish above even with print group 20.
+    expect(body.dockets[0].lines[1].printGroupId).toBe('g-grill')
+    // Number match for the beer line; unknown stays UNMAPPED (null).
+    expect(body.dockets[0].lines[2].printGroupId).toBe('g-beer')
+    expect(body.dockets[0].lines[3].printGroupId).toBeNull()
+    expect(body.straightDockets[0].lines[0].printGroupId).toBe('g-beer')
+    expect(mocks.fetchProducts).toHaveBeenCalledTimes(1)
+  })
+
+  it('degrades to UNMAPPED lines when the local print-group read fails — dockets still render', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.prisma.swiftPosPrintGroup.findMany.mockRejectedValue(new Error('db down'))
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      {
+        transactionId: 9001,
+        tableNumber: 12,
+        lines: [
+          {
+            detailId: 1,
+            inventoryCode: 'BEER',
+            description: 'LAGER',
+            quantity: 1,
+            value: 9,
+            printGroup: 'Beer',
+            printGroupNumber: 18,
+          },
+        ],
+      },
+    ])
+
+    const res = await GET(request('/api/admin/swiftpos/dockets?venueId=A&minutes=60'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.printGroups).toEqual([])
+    expect(body.dockets[0].lines[0].printGroupId).toBeNull()
   })
 })
