@@ -105,6 +105,46 @@ export function zoomAroundCenter(
   return zoomAroundPoint(vs, newZoom, width / 2, height / 2)
 }
 
+/** Zoom/pan that returns the whole room to the fit view (baseScale, centred). */
+export function fitView(): { zoom: number; panX: number; panY: number } {
+  return { zoom: 1, panX: 0, panY: 0 }
+}
+
+export interface WorldBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * Zoom/pan that centres `bounds` in the viewport and fits it with padding.
+ * `vs.baseScale`, `vs.ox` and `vs.oy` describe the fit-to-room base transform.
+ */
+export function zoomToBounds(
+  vs: ViewTransform,
+  bounds: WorldBounds,
+  viewportWidth: number,
+  viewportHeight: number,
+  paddingPx = 40,
+): { zoom: number; panX: number; panY: number } | null {
+  if (!(bounds.width > 0) || !(bounds.height > 0)) return null
+  if (!(viewportWidth > 0) || !(viewportHeight > 0)) return null
+  const baseScale = vs.baseScale > 0 ? vs.baseScale : 1
+  const pad = Math.max(0, Math.min(paddingPx, Math.min(viewportWidth, viewportHeight) / 2 - 1))
+  const availW = Math.max(1, viewportWidth - pad * 2)
+  const availH = Math.max(1, viewportHeight - pad * 2)
+  const targetScale = Math.min(availW / bounds.width, availH / bounds.height)
+  const zoom = clampZoom(targetScale / baseScale)
+  const cx = bounds.x + bounds.width / 2
+  const cy = bounds.y + bounds.height / 2
+  return {
+    zoom,
+    panX: viewportWidth / 2 - cx * baseScale * zoom - vs.ox,
+    panY: viewportHeight / 2 - cy * baseScale * zoom - vs.oy,
+  }
+}
+
 // ── Snapping and clamping ───────────────────────────────────────────────────
 
 export function gridSnap(value: number, unit: number): number {
@@ -574,6 +614,24 @@ export function rotatePlacements<T extends Placement>(
 ): T[] {
   if (!pivot || placements.length === 0) return placements
   return placements.map((p) => rotatePlacementAbout(p, pivot, deltaDeg))
+}
+
+/** Axis-aligned bounds of one or more (possibly rotated) placements. */
+export function placementsBounds(placements: Placement[]): WorldBounds | null {
+  if (placements.length === 0) return null
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const p of placements) {
+    for (const [x, y] of cornersOf(p)) {
+      if (x < minX) minX = x
+      if (y < minY) minY = y
+      if (x > maxX) maxX = x
+      if (y > maxY) maxY = y
+    }
+  }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
 }
 
 // ── Gesture state machine ───────────────────────────────────────────────────

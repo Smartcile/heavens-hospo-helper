@@ -108,7 +108,11 @@ describe('GET /api/worker/floorplan/setups/[id]', () => {
       imageUrls: [],
       notes: null,
       floorPlan: { name: 'MAIN' },
-      items: [{ id: 'i1', x: 10, y: 20, rotation: 0, chairs: null, furnitureItemId: 'f1', tableProfileId: null, tableGroupId: 'g1', sectionId: null, assignedNumber: '1' }],
+      items: [{
+        id: 'i1', x: 10, y: 20, rotation: 0, chairs: null, furnitureItemId: 'f1', tableProfileId: null,
+        tableGroupId: 'g1', sectionId: null, assignedNumber: '1',
+        furnitureItem: { id: 'f1', chairItem: { elementWidth: 42, elementDepth: 40 } },
+      }],
     })
     vi.mocked(resolvePlacedFurniture).mockReturnValue({
       id: 'f1', name: 'ROUND', width: 80, depth: 80, shape: 'CIRCLE', vertices: null,
@@ -131,7 +135,29 @@ describe('GET /api/worker/floorplan/setups/[id]', () => {
       tableGroupId: 'g1',
       shape: 'CIRCLE',
       chairCount: 8,
+      chairWidth: 42,
+      chairDepth: 40,
     })
+  })
+
+  it('defaults chair dimensions to 45 cm when the furniture has no chair item', async () => {
+    prisma.floorPlanSetup.findFirst.mockResolvedValue({
+      id: 'setup1',
+      name: 'WEDDING',
+      roomName: null,
+      guestCapacity: 40,
+      setupStyle: null,
+      imageUrls: [],
+      notes: null,
+      floorPlan: { name: 'MAIN' },
+      items: [{ id: 'i1', x: 0, y: 0, rotation: 0, chairs: null, furnitureItemId: 'f1', tableProfileId: null, tableGroupId: null, sectionId: null, assignedNumber: null, furnitureItem: { id: 'f1', chairItem: null } }],
+    })
+    const res = await GET(
+      new NextRequest('http://localhost/api/worker/floorplan/setups/setup1'),
+      { params: { id: 'setup1' } },
+    )
+    const body = await res.json()
+    expect(body.items[0]).toMatchObject({ chairWidth: 45, chairDepth: 45 })
   })
 
   it('rejects a worker without worker.floorplan.view', async () => {
