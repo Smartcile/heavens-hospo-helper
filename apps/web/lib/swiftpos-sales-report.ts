@@ -24,6 +24,7 @@ import {
   type SwiftPosLocationScopeSource,
 } from './swiftpos-location-filter'
 import type { MasterGroupAttributionStatus } from './swiftpos-master-groups'
+import type { SalesReportBudgetBlock } from './swiftpos-sales-report-budget'
 
 /** The vendor's `/api/analytics/sales` `groupBy` whitelist (SwiftDOSnet §5.2). */
 export const SWIFTPOS_SALES_REPORT_GROUPS = [
@@ -296,6 +297,8 @@ export interface SalesReportView {
   masterGroupAttribution?: MasterGroupAttributionStatus
   /** Additive day-range clip metadata (#578). */
   outsideRange?: SalesReportOutsideRange
+  /** Additive actual-vs-budget block (#625); present on `groupBy=day` only. */
+  budget?: SalesReportBudgetBlock
   filter?: { locations: number[] }
   rows: SwiftPosGroupedSalesRow[]
   totals: SwiftPosGroupedSalesTotals

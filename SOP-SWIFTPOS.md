@@ -1965,6 +1965,41 @@ reports area beside the dashboard widgets. It is read-only and backed by
   changes, and shows a `SELECTION CHANGED SINCE THIS REPORT … PRESS RUN REPORT
   TO REFRESH` hint when groupBy/locations change without a run. No schema
   change.
+- **Actual vs budget (#625).** Day reports (`groupBy=day`) add an additive
+  `budget` block to the OK payload; non-day groupBys omit it. The route gates it
+  with `canAccessAtVenue(session, venueId, 'performance.budget.view')` and
+  reads the local budget tables **after** the vendor cache (so budget never
+  enters the ~60 s cache entry and edits show immediately; `?refresh=1` is not
+  needed for budget edits). No permission, a permission-check error or a budget
+  DB error degrades to `{ access: false, state: 'NO_ACCESS' }` with no amounts
+  and never breaks sales. `loadSwiftPosBudgetRange` reads live venue
+  `BudgetPeriod` rows (`deletedAt: null`) and live `REVENUE`
+  `BudgetDayAllocation` rows (`category.deletedAt: null`) for `from..to` in one
+  query across every month the range touches (max 366 days). Closed days
+  (`isWorkingDay: false`) count `$0.00`; missing `BudgetDay` / no live period for
+  that month stays `null` (`—`), is counted in additive `missingDayCount` and
+  is excluded from the total, never extrapolated. State mirrors the widget:
+  `NO_ACCESS` / `NO_BUDGET` (no BudgetDay rows in range) / `ZERO_BUDGET` (rows
+  exist, REVENUE total 0) / `OK`; `days` carries the full `from..to` grid
+  (`{ date, amount, closed }`). Pure, Prisma-free helpers live in
+  `lib/swiftpos-sales-report-budget.ts` (normaliser, state builder, per-day
+  variance / achieved % via `computeBudgetAchievement`, full day grid, chart
+  overlay series, state copy). The comparison figure is GST-inclusive counted
+  revenue gross — per-day `row.gross`, range actual `totals.gross` (vendor
+  receipt-time truth, excluding header adjustments, like the widget); keep the
+  `outsideRange` warning because day-row variances may not sum to the range
+  variance. When sales scope is restricted (explicit `location=` filter or
+  configured-locations auto-scope) the page shows `BUDGET IS VENUE-WIDE — NOT
+  SPLIT BY SWIFT POS LOCATION`. `/admin/sales` adds BUDGET / VARIANCE /
+  ACHIEVED % columns to the day table (and RECONCILE → BY DAY) with `$0.00` +
+  note on ZERO_BUDGET, a dashed daily budget line on the day chart (y-axis max
+  includes budget; non-day groupBys show a hint to use the BUDGET view), and a
+  **BUDGET** view mode that forces `groupBy=day` and shows the range summary,
+  full calendar grid (no-sales `$0.00`, missing `—`, closed `$0.00`) and chart,
+  with widget-matching `NO BUDGET ACCESS — NEEDS THE BUDGET VIEW PERMISSION.` /
+  `NO BUDGET SET FOR THIS RANGE.` / `ZERO BUDGET FOR THIS RANGE — NO ACHIEVED %
+  TO COMPARE.` copy. Help article `sales-reports` + explainer item document
+  the basis and caveats. No schema or permission change; no vendor calls added.
 - **Discrepancy audit (20 Dec backups, read-only throwaway restore in #541).**
   SwiftDOSnet `/api/analytics/sales` under-counted money taken: 1–20 Dec
   receipt-header `Sale_Total` **$311,374.00** (5,142 receipts) vs analytics

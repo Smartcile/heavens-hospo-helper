@@ -20,7 +20,11 @@ import {
   type SwiftPosGroupedSalesTotals,
 } from '@/lib/swiftpos-grouped'
 import { endOfMonthKey } from '@/lib/date-nav'
-import { tradingDayKeyToDate } from '@/lib/swiftpos-trading-day'
+import { dateToTradingDayKey, tradingDayKeyToDate } from '@/lib/swiftpos-trading-day'
+import {
+  buildSalesReportBudgetBlock,
+  type SalesReportBudgetBlock,
+} from '@/lib/swiftpos-sales-report-budget'
 import type { SwiftPosConnection } from '@/lib/swiftpos-connection'
 
 export interface SwiftPosLocationSalesSuccess {
@@ -292,4 +296,53 @@ export async function loadSwiftPosBudgetMonthToDate(
     monthAllocated: round2(monthAllocated),
     monthTarget: period ? round2(period.totalBudget) : null,
   }
+}
+
+/**
+ * Daily budgeted REVENUE for one venue over `fromKey..toKey` (#625), read in
+ * one venue-scoped query across every live BudgetPeriod the range touches
+ * (multi-month ranges included). Live REVENUE categories only; closed days
+ * count $0; missing days stay null and are never extrapolated. Same live
+ * period/category scoping as the existing budget loaders — read-only, no
+ * vendor calls.
+ */
+export async function loadSwiftPosBudgetRange(
+  venueId: string,
+  fromKey: string,
+  toKey: string,
+): Promise<SalesReportBudgetBlock> {
+  const days = await prisma.budgetDay.findMany({
+    where: {
+      date: {
+        gte: tradingDayKeyToDate(fromKey),
+        lte: tradingDayKeyToDate(toKey),
+      },
+      period: { venueId, deletedAt: null },
+    },
+    select: {
+      date: true,
+      isWorkingDay: true,
+      allocations: {
+        where: { category: { deletedAt: null } },
+        select: { amount: true, category: { select: { name: true } } },
+      },
+    },
+  })
+  return buildSalesReportBudgetBlock({
+    from: fromKey,
+    to: toKey,
+    days: days.map((day) => {
+      let revenue = 0
+      for (const allocation of day.allocations) {
+        if (allocation.category.name.toUpperCase() === 'REVENUE') {
+          revenue += allocation.amount
+        }
+      }
+      return {
+        date: dateToTradingDayKey(day.date),
+        isWorkingDay: day.isWorkingDay,
+        revenue,
+      }
+    }),
+  })
 }

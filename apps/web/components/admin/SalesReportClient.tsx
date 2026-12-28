@@ -51,6 +51,19 @@ import {
   type SalesReportView,
   type SwiftPosSalesReportGroupBy,
 } from '@/lib/swiftpos-sales-report'
+import {
+  SALES_REPORT_BUDGET_NO_ACCESS_COPY,
+  SALES_REPORT_BUDGET_VENUE_WIDE_CAVEAT,
+  buildSalesReportBudgetGrid,
+  compareSalesReportBudget,
+  formatSalesReportBudgetPercent,
+  normaliseSalesReportBudget,
+  salesReportBudgetDaysByDate,
+  salesReportBudgetMissingCaveat,
+  salesReportBudgetStateNote,
+  salesReportBudgetSummary,
+  salesReportBudgetUsable,
+} from '@/lib/swiftpos-sales-report-budget'
 
 interface ReportDefaults {
   today?: string
@@ -71,6 +84,7 @@ type NonOkReportResult = Exclude<ReportResult, { kind: 'ok' }>
 
 type ReconcileKey = 'day' | 'location' | 'media'
 type ReconcileResults = Record<ReconcileKey, ReportResult | null>
+type ViewMode = 'report' | 'reconcile' | 'budget'
 
 const RECONCILE_GROUPS: ReadonlyArray<{ key: ReconcileKey; label: string }> = [
   { key: 'day', label: 'BY DAY' },
@@ -108,6 +122,7 @@ function normaliseView(raw: Record<string, unknown>): SalesReportView {
   const locationScope = normaliseSalesReportLocationScope(raw.locationScope)
   const masterGroupAttribution = normaliseMasterGroupAttributionStatus(raw.masterGroupAttribution)
   const outsideRange = normaliseSalesReportOutsideRange(raw.outsideRange)
+  const budget = normaliseSalesReportBudget(raw.budget)
   const next: SalesReportView = {
     ...view,
     rows: Array.isArray(view.rows) ? view.rows : [],
@@ -128,6 +143,8 @@ function normaliseView(raw: Record<string, unknown>): SalesReportView {
   else delete next.masterGroupAttribution
   if (outsideRange && outsideRange.count > 0) next.outsideRange = outsideRange
   else delete next.outsideRange
+  if (budget) next.budget = budget
+  else delete next.budget
   return next
 }
 
@@ -298,9 +315,50 @@ function NonOkNotice({ result }: { result: NonOkReportResult }) {
   )
 }
 
+function BudgetNotes({ view }: { view: SalesReportView }) {
+  const block = view.budget
+  if (!block || view.groupBy.trim().toLowerCase() !== 'day') return null
+  const stateNote = salesReportBudgetStateNote(block)
+  const missingNote = salesReportBudgetMissingCaveat(block)
+  const venueWide =
+    block.access &&
+    block.state !== 'NO_ACCESS' &&
+    salesReportScopeLocationIds(view).length > 0
+  if (!stateNote && !missingNote && !venueWide) return null
+  return (
+    <div className="space-y-1 px-3 py-2 border-b border-grey-mid">
+      {stateNote && (
+        <p role="status" className="font-mono text-2xs uppercase text-grey-light">
+          {stateNote}
+        </p>
+      )}
+      {missingNote && (
+        <p role="status" className="font-mono text-2xs uppercase text-warning">
+          {missingNote}
+        </p>
+      )}
+      {venueWide && (
+        <p role="status" className="font-mono text-2xs uppercase text-warning">
+          {SALES_REPORT_BUDGET_VENUE_WIDE_CAVEAT}
+        </p>
+      )}
+    </div>
+  )
+}
+
 function RowsTable({ view }: { view: SalesReportView }) {
   const groupLabel = salesReportGroupLabel(view.groupBy)
   const rows = sortSalesReportRows(view.rows, view.groupBy)
+  const isDay = view.groupBy.trim().toLowerCase() === 'day'
+  const budgetColumns = isDay && salesReportBudgetUsable(view.budget)
+  const budgetDays = budgetColumns ? salesReportBudgetDaysByDate(view.budget) : {}
+  const budgetTotal = budgetColumns && view.budget ? (view.budget.total ?? null) : null
+  const totalComparison = budgetColumns
+    ? compareSalesReportBudget(view.totals.gross, budgetTotal)
+    : null
+  const heads = budgetColumns
+    ? ['LABEL', 'GROSS', 'BUDGET', 'VARIANCE', 'ACHIEVED %', 'SHARE', 'NET', 'GST', 'RECEIPTS', 'AVG', 'QTY']
+    : ['LABEL', 'GROSS', 'SHARE', 'NET', 'GST', 'RECEIPTS', 'AVG', 'QTY']
   return (
     <div className="border border-grey-mid">
       <div className="px-3 py-2 border-b border-grey-mid">
@@ -320,6 +378,7 @@ function RowsTable({ view }: { view: SalesReportView }) {
           (RECEIPT-TIME RANGE).
         </p>
       )}
+      <BudgetNotes view={view} />
       {rows.length === 0 ? (
         <p className="font-mono text-xs uppercase text-grey-light px-3 py-2">
           NO SALES FOR THIS RANGE.
@@ -329,7 +388,7 @@ function RowsTable({ view }: { view: SalesReportView }) {
           <table className="w-full border-collapse font-mono text-xs">
             <thead>
               <tr className="bg-grey-dark/40">
-                {['LABEL', 'GROSS', 'SHARE', 'NET', 'GST', 'RECEIPTS', 'AVG', 'QTY'].map((head) => (
+                {heads.map((head) => (
                   <th
                     key={head}
                     scope="col"
@@ -341,31 +400,62 @@ function RowsTable({ view }: { view: SalesReportView }) {
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => (
-                <tr key={row.key} className="border-b border-grey-mid text-white">
-                  <td className="px-3 py-1.5 align-top">
-                    {salesReportRowLabel(row, view.locationOptions)}
-                  </td>
-                  <td className="px-3 py-1.5 align-top">
-                    {formatSalesReportMoney(row.gross)}
-                  </td>
-                  <td className="px-3 py-1.5 align-top">
-                    {formatSalesReportShare(row.gross, view.totals.gross)}
-                  </td>
-                  <td className="px-3 py-1.5 align-top">{formatSalesReportMoney(row.net)}</td>
-                  <td className="px-3 py-1.5 align-top">{formatSalesReportMoney(row.gst)}</td>
-                  <td className="px-3 py-1.5 align-top">
-                    {formatSalesReportCount(row.receipts)}
-                  </td>
-                  <td className="px-3 py-1.5 align-top">{formatSalesReportMoney(row.avg)}</td>
-                  <td className="px-3 py-1.5 align-top">{formatSalesReportCount(row.qty)}</td>
-                </tr>
-              ))}
+              {rows.map((row) => {
+                const budgetDay = budgetColumns ? budgetDays[row.key] : undefined
+                const rowBudget = budgetDay ? budgetDay.amount : null
+                const comparison = budgetColumns
+                  ? compareSalesReportBudget(row.gross, rowBudget)
+                  : null
+                return (
+                  <tr key={row.key} className="border-b border-grey-mid text-white">
+                    <td className="px-3 py-1.5 align-top">
+                      {salesReportRowLabel(row, view.locationOptions)}
+                    </td>
+                    <td className="px-3 py-1.5 align-top">
+                      {formatSalesReportMoney(row.gross)}
+                    </td>
+                    {budgetColumns && (
+                      <>
+                        <td className="px-3 py-1.5 align-top">
+                          {formatSalesReportMoney(rowBudget)}
+                        </td>
+                        <td className="px-3 py-1.5 align-top">
+                          {formatSalesReportSignedMoney(comparison?.variance)}
+                        </td>
+                        <td className="px-3 py-1.5 align-top">
+                          {formatSalesReportBudgetPercent(comparison?.achievedPercent)}
+                        </td>
+                      </>
+                    )}
+                    <td className="px-3 py-1.5 align-top">
+                      {formatSalesReportShare(row.gross, view.totals.gross)}
+                    </td>
+                    <td className="px-3 py-1.5 align-top">{formatSalesReportMoney(row.net)}</td>
+                    <td className="px-3 py-1.5 align-top">{formatSalesReportMoney(row.gst)}</td>
+                    <td className="px-3 py-1.5 align-top">
+                      {formatSalesReportCount(row.receipts)}
+                    </td>
+                    <td className="px-3 py-1.5 align-top">{formatSalesReportMoney(row.avg)}</td>
+                    <td className="px-3 py-1.5 align-top">{formatSalesReportCount(row.qty)}</td>
+                  </tr>
+                )
+              })}
             </tbody>
             <tfoot>
               <tr className="text-white">
                 <td className="px-3 py-1.5 uppercase">TOTAL</td>
                 <td className="px-3 py-1.5">{formatSalesReportMoney(view.totals.gross)}</td>
+                {budgetColumns && (
+                  <>
+                    <td className="px-3 py-1.5">{formatSalesReportMoney(budgetTotal)}</td>
+                    <td className="px-3 py-1.5">
+                      {formatSalesReportSignedMoney(totalComparison?.variance)}
+                    </td>
+                    <td className="px-3 py-1.5">
+                      {formatSalesReportBudgetPercent(totalComparison?.achievedPercent)}
+                    </td>
+                  </>
+                )}
                 <td className="px-3 py-1.5">
                   {formatSalesReportShare(view.totals.gross, view.totals.gross)}
                 </td>
@@ -579,7 +669,13 @@ function ReportViewPanel({ view }: { view: SalesReportView }) {
             groupBy={view.groupBy}
             venueName={view.venueName || view.venueId}
             sharedFrom={view.sharedFrom}
+            budget={view.groupBy.trim().toLowerCase() === 'day' ? view.budget : null}
           />
+          {view.groupBy.trim().toLowerCase() !== 'day' && (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              BUDGET COMPARISON IS DAY-BY-DAY — USE THE BUDGET VIEW FOR DAILY ACTUAL VS BUDGET.
+            </p>
+          )}
         </div>
       )}
 
@@ -730,6 +826,208 @@ function ReconcilePanel({ results }: { results: ReconcileResults | null }) {
   )
 }
 
+function BudgetPanel({ result }: { result: ReportResult | null }) {
+  if (!result) {
+    return (
+      <div className="border border-grey-mid p-3">
+        <p className="font-mono text-xs uppercase text-grey-light">
+          RUN BUDGET TO LOAD ACTUAL VS BUDGET BY DAY FOR THE SELECTED RANGE.
+        </p>
+      </div>
+    )
+  }
+  if (result.kind !== 'ok') {
+    return (
+      <div className="border border-grey-mid p-3 space-y-2">
+        <h2 className="font-mono text-xs uppercase tracking-wider text-white">
+          BUDGET — ACTUAL VS BUDGET BY DAY
+        </h2>
+        <NonOkNotice result={result} />
+      </div>
+    )
+  }
+  const view = result.view
+  const status = salesReportStatus(view)
+  const block = view.budget
+  const header = (
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div>
+        <h2 className="font-mono text-xs uppercase tracking-wider text-white">
+          BUDGET — ACTUAL VS BUDGET BY DAY
+        </h2>
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          {view.venueName || view.venueId}
+          {view.sharedFrom ? ` · SHARED FROM ${view.sharedFrom}` : ''}
+        </p>
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          RANGE {view.from} → {view.to} · FETCHED{' '}
+          {formatSalesReportFetchedAt(view.fetchedAt, view.timezone)}
+          {view.cached ? ' · CACHED' : ''}
+        </p>
+      </div>
+      <span
+        className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${statusBadgeClass(status)}`}
+      >
+        {status}
+      </span>
+    </div>
+  )
+  if (!block || !block.access || block.state === 'NO_ACCESS') {
+    return (
+      <div className="border border-grey-mid p-3 space-y-2">
+        {header}
+        <p role="status" className="font-mono text-2xs uppercase text-grey-light">
+          {block && !block.access
+            ? SALES_REPORT_BUDGET_NO_ACCESS_COPY
+            : 'BUDGET DATA IS NOT AVAILABLE ON THIS RESPONSE.'}
+        </p>
+      </div>
+    )
+  }
+  const summary = salesReportBudgetSummary(view.totals.gross, block)
+  const grid = buildSalesReportBudgetGrid({
+    from: view.from,
+    to: view.to,
+    rows: view.rows,
+    budget: block,
+  })
+  const rowByDate = new Map(view.rows.map((row) => [row.key, row]))
+  const gridChartRows: SwiftPosGroupedSalesRow[] = grid.map((row) => {
+    const source = rowByDate.get(row.date)
+    return {
+      key: row.date,
+      label: row.date,
+      gross: row.actual,
+      net: source?.net ?? 0,
+      gst: source?.gst ?? 0,
+      receipts: source?.receipts ?? 0,
+      qty: source?.qty ?? 0,
+      avg: source?.avg ?? null,
+    }
+  })
+  const venueWide = salesReportScopeLocationIds(view).length > 0
+  const stateNote = salesReportBudgetStateNote(block)
+  const missingNote = salesReportBudgetMissingCaveat(block)
+  return (
+    <div className="space-y-3">
+      <div className="border border-grey-mid p-3 space-y-3">
+        {header}
+        {stateNote && (
+          <p role="status" className="font-mono text-2xs uppercase text-grey-light">
+            {stateNote}
+          </p>
+        )}
+        {missingNote && (
+          <p role="status" className="font-mono text-2xs uppercase text-warning">
+            {missingNote}
+          </p>
+        )}
+        {venueWide && (
+          <p role="status" className="font-mono text-2xs uppercase text-warning">
+            {SALES_REPORT_BUDGET_VENUE_WIDE_CAVEAT}
+          </p>
+        )}
+        {summary && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <Stat label="BUDGET" value={formatSalesReportMoney(summary.budget)} />
+            <Stat label="ACTUAL (GST INCL)" value={formatSalesReportMoney(summary.actual)} />
+            <Stat label="VARIANCE" value={formatSalesReportSignedMoney(summary.variance)} />
+            <Stat
+              label="ACHIEVED %"
+              value={formatSalesReportBudgetPercent(summary.achievedPercent)}
+            />
+          </div>
+        )}
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          ACTUAL = COUNTED REVENUE GROSS (GST INCL, EXCLUDES HEADER ADJUSTMENTS). RANGE ACTUAL IS
+          THE VENDOR RECEIPT-TIME TOTAL; GRID ACTUALS ARE DAY-ROW GROSS (SOLD TIME).
+        </p>
+        <Warnings view={view} />
+      </div>
+
+      {grid.length > 0 && (
+        <div className="border border-grey-mid">
+          <div className="px-3 py-2 border-b border-grey-mid">
+            <h3 className="font-mono text-xs uppercase tracking-wider text-white">
+              ACTUAL VS BUDGET — DAY BY DAY ({grid.length})
+            </h3>
+            <p className="font-mono text-2xs uppercase text-grey-light mt-0.5">
+              NO-SALES DAYS SHOW $0.00 ACTUAL · MISSING BUDGET DAYS SHOW — AND ARE EXCLUDED FROM
+              THE BUDGET TOTAL · CLOSED DAYS SHOW $0.00 BUDGET.
+            </p>
+            {view.outsideRange && view.outsideRange.count > 0 && (
+              <p className="font-mono text-2xs uppercase text-warning mt-1">
+                OUTSIDE RANGE HIDDEN: {view.outsideRange.count}{' '}
+                {view.outsideRange.count === 1 ? 'DAY ROW' : 'DAY ROWS'} ·{' '}
+                {formatSalesReportMoney(view.outsideRange.gross)} GROSS — RANGE TOTALS INCLUDE
+                THEM; DAY VARIANCES MAY NOT SUM TO THE RANGE VARIANCE.
+              </p>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse font-mono text-xs">
+              <thead>
+                <tr className="bg-grey-dark/40">
+                  {['DATE', 'ACTUAL', 'BUDGET', 'VARIANCE', 'ACHIEVED %'].map((head) => (
+                    <th
+                      key={head}
+                      scope="col"
+                      className="text-left uppercase tracking-wider text-grey-light px-3 py-1.5 border-b border-grey-mid whitespace-nowrap"
+                    >
+                      {head}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {grid.map((row) => (
+                  <tr
+                    key={row.date}
+                    data-date={row.date}
+                    className="border-b border-grey-mid text-white"
+                  >
+                    <td className="px-3 py-1.5 align-top">
+                      {row.date}
+                      {row.closed ? ' · CLOSED' : ''}
+                    </td>
+                    <td className="px-3 py-1.5 align-top">
+                      {formatSalesReportMoney(row.actual)}
+                    </td>
+                    <td className="px-3 py-1.5 align-top">
+                      {formatSalesReportMoney(row.budget)}
+                    </td>
+                    <td className="px-3 py-1.5 align-top">
+                      {formatSalesReportSignedMoney(row.variance)}
+                    </td>
+                    <td className="px-3 py-1.5 align-top">
+                      {formatSalesReportBudgetPercent(row.achievedPercent)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {gridChartRows.length > 0 && (
+        <div className="border border-grey-mid p-3 space-y-2">
+          <h3 className="font-mono text-xs uppercase tracking-wider text-white">
+            ACTUAL VS BUDGET BY DAY — CHART
+          </h3>
+          <SalesReportChart
+            rows={gridChartRows}
+            groupBy="day"
+            venueName={view.venueName || view.venueId}
+            sharedFrom={view.sharedFrom}
+            budget={block}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function SalesReportClient({ venueId }: { venueId: string }) {
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
@@ -738,16 +1036,17 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
   const [locations, setLocations] = useState<string[]>([])
   const [today, setToday] = useState('')
   const [locationOptions, setLocationOptions] = useState<SalesReportLocationOption[]>([])
-  const [viewMode, setViewMode] = useState<'report' | 'reconcile'>('report')
+  const [viewMode, setViewMode] = useState<ViewMode>('report')
   const [result, setResult] = useState<ReportResult | null>(null)
   const [reconcile, setReconcile] = useState<ReconcileResults | null>(null)
+  const [budgetResult, setBudgetResult] = useState<ReportResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [appliedQuery, setAppliedQuery] = useState<{
     from: string
     to: string
     groupBy: string
     locations: string[]
-    viewMode: 'report' | 'reconcile'
+    viewMode: ViewMode
   } | null>(null)
 
   const applyDefaults = useCallback((next: ReportResult) => {
@@ -765,6 +1064,7 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
     let cancelled = false
     setResult(null)
     setReconcile(null)
+    setBudgetResult(null)
     setAppliedQuery(null)
     if (!venueId) {
       setLoading(false)
@@ -808,7 +1108,7 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
     to: string
     groupBy: string
     locations: readonly string[]
-    viewMode: 'report' | 'reconcile'
+    viewMode: ViewMode
   }): string {
     return JSON.stringify({
       from: q.from,
@@ -824,7 +1124,7 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
     to: string
     groupBy: SwiftPosSalesReportGroupBy
     locations: string[]
-    viewMode: 'report' | 'reconcile'
+    viewMode: ViewMode
     force?: boolean
   }) {
     if (!venueId) {
@@ -849,6 +1149,17 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
         )
         setReconcile({ day: results[0], location: results[1], media: results[2] })
         for (const next of results) applyDefaults(next)
+      } else if (selection.viewMode === 'budget') {
+        const next = await requestReport({
+          venueId,
+          from: selection.from,
+          to: selection.to,
+          groupBy: 'day',
+          locations: selection.locations,
+          refresh: force,
+        })
+        applyDefaults(next)
+        setBudgetResult(next)
       } else {
         const next = await requestReport({
           venueId,
@@ -956,6 +1267,18 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
             </button>
             <button
               type="button"
+              aria-pressed={viewMode === 'budget'}
+              onClick={() => setViewMode('budget')}
+              className={`font-mono text-2xs uppercase border px-2 py-1 transition-colors ${
+                viewMode === 'budget'
+                  ? 'border-white text-white'
+                  : 'border-grey-mid text-grey-light hover:border-white hover:text-white'
+              }`}
+            >
+              BUDGET
+            </button>
+            <button
+              type="button"
               aria-pressed={viewMode === 'reconcile'}
               onClick={() => setViewMode('reconcile')}
               className={`font-mono text-2xs uppercase border px-2 py-1 transition-colors ${
@@ -1007,7 +1330,11 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
             loading={loading}
             disabled={!venueId}
           >
-            {viewMode === 'reconcile' ? '↻ RUN RECONCILE' : '↻ RUN REPORT'}
+            {viewMode === 'reconcile'
+              ? '↻ RUN RECONCILE'
+              : viewMode === 'budget'
+                ? '↻ RUN BUDGET'
+                : '↻ RUN REPORT'}
           </Button>
           <Button
             size="sm"
@@ -1077,7 +1404,12 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
         {staleSelection && appliedQuery && (
           <p role="status" className="font-mono text-2xs uppercase text-warning">
             SELECTION CHANGED SINCE THIS REPORT (SHOWING {appliedQuery.from} →{' '}
-            {appliedQuery.to}) — PRESS {viewMode === 'reconcile' ? 'RUN RECONCILE' : 'RUN REPORT'}{' '}
+            {appliedQuery.to}) — PRESS{' '}
+            {viewMode === 'reconcile'
+              ? 'RUN RECONCILE'
+              : viewMode === 'budget'
+                ? 'RUN BUDGET'
+                : 'RUN REPORT'}{' '}
             TO REFRESH.
           </p>
         )}
@@ -1096,6 +1428,8 @@ export function SalesReportClient({ venueId }: { venueId: string }) {
         ) : (
           <NonOkNotice result={result} />
         )
+      ) : viewMode === 'budget' ? (
+        <BudgetPanel result={budgetResult} />
       ) : (
         <ReconcilePanel results={reconcile} />
       )}
