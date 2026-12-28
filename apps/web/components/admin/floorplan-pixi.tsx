@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useEffect } from 'react'
+import { useRef, useEffect, useState } from 'react'
 import * as PIXI from 'pixi.js'
 import { isFixture, type ElementData } from '@/components/admin/floorplan-elements'
 import { pointInPolygon } from '@/lib/floorplan-inventory'
@@ -10,6 +10,16 @@ import {
   projectToPerimeter,
   type FurnitureGeometry,
 } from '@/lib/furniture'
+import {
+  labelFontPx,
+  labelResolution,
+  rotationSnapStep,
+  uniformChairSize,
+  baseTableChairRects,
+  resizePlacement,
+  type ChairFootprint,
+  type ResizeHandle,
+} from '@/lib/floorplan-render'
 import {
   underlayRenderSpec,
   type UnderlayPoint,
@@ -41,7 +51,12 @@ import {
   type Point,
 } from '@/lib/floorplan-pointer'
 
-interface ZoneP { id: string; x: number; y: number; width: number; height: number; sectionId: string; label?: string }
+interface ZoneP {
+  id: string; x: number; y: number; width: number; height: number; sectionId: string
+  label?: string
+  labelScale?: number
+  vertices?: { x: number; y: number }[] | null
+}
 
 export interface ViewState {
   baseScale: number; ox: number; oy: number
@@ -93,6 +108,9 @@ interface PixiCanvasProps {
   sectionColours: Map<string, string>
   sectionNames: Map<string, string>
   sectionBoundaries?: SectionBoundaryP[]
+  snap45Enabled?: boolean
+  /** Left-drag pans the canvas (toolbar PAN toggle). Space also pans. */
+  panMode?: boolean
   zoneDrawing: boolean
   zoneDrawStart: { x: number; y: number } | null
   zoneDrawRect: { x: number; y: number; w: number; h: number } | null
@@ -115,21 +133,36 @@ interface PixiCanvasProps {
   /** Escape / pointercancel during a zone draw — clear the preview. */
   onZoneDrawCancel?: () => void
   onZoneResize?: (id: string, x: number, y: number, width: number, height: number) => void
+  /** Drag a polygon zone vertex to a room-space point (bbox recomputed in editor). */
+  onZoneVertexMove?: (id: string, index: number, x: number, y: number) => void
   textScale?: number
   selRect?: { x: number; y: number; w: number; h: number } | null
   onSelRectStart?: (x: number, y: number) => void
   onSelRectMove?: (x: number, y: number) => void
   onSelRectEnd?: (x: number, y: number) => void
   onViewChange?: (zoom: number) => void
+  /** Bump when the editor changes `viewRef` (toolbar zoom/fit/selection). */
+  viewVersion?: number
   showDimensions?: boolean
   rebuildKey?: number
+  /** Live room-space cursor position (null when the pointer leaves the canvas). */
+  onCursorMove?: (pos: { x: number; y: number } | null) => void
   // Setup layer — one placed piece of furniture
   setupItems?: SetupItemP[]
   setupSelectedIds?: string[]
   onSetupItemClick?: (id: string | null, ctrlKey?: boolean) => void
+  /** Double-click a placed item (inline rename / table number). */
+  onSetupItemDoubleClick?: (id: string) => void
+  /** Right-click on a placed item or base element (editor context menu). */
+  onContextMenu?: (info: { kind: 'setup' | 'element'; id: string; clientX: number; clientY: number }) => void
   /** Commit a dropped single item, selection or group — every move in one step. */
   onSetupItemsDragEnd?: (moves: { id: string; x: number; y: number; sectionId?: string | null }[]) => void
   onSetupChairEdge?: (id: string, edge: 'top' | 'bottom' | 'left' | 'right', delta: number) => void
+  /** Resize handles: start snapshots undo/history, move previews live, end commits the furniture master. */
+  onSetupItemResizeStart?: (id: string) => void
+  onSetupItemResize?: (id: string, x: number, y: number, width: number, depth: number) => void
+  onSetupItemResizeEnd?: (id: string, width: number, depth: number) => void
+  onSetupItemResizeCancel?: (id: string) => void
   /** Rotate the selection/group around its centroid by `deltaDeg`. */
   onSetupSelectionRotate?: (anchorId: string, deltaDeg: number) => void
   onSetupItemsJoin?: (draggedId: string, targetId: string) => void
@@ -149,7 +182,13 @@ interface PixiCanvasProps {
   zonePolyPoints?: { x: number; y: number }[]
   onZonePolyAdd?: (x: number, y: number) => void
   // Precomputed merged-group outlines + redistributed chairs (room coords)
-  setupGroups?: { id: string; outline: [number, number][][]; chairs: { x: number; y: number }[] }[]
+  setupGroups?: {
+    id: string
+    outline: [number, number][][]
+    chairs: { x: number; y: number; rotation?: number }[]
+    chairWidth?: number
+    chairDepth?: number
+  }[]
   // Live per-section totals, keyed by sectionId → shown as a badge on each zone
   zoneTotals?: Record<string, { tables: number; seats: number }>
   // When a setup is active, dim + lock the base plan (walls/fixtures/zones)
@@ -179,13 +218,16 @@ function applyRoomTransform(room: PIXI.Container, vs: ViewState) {
 export function FloorPlanPixiCanvas({
   roomWidth, roomDepth, gridUnit,
   elements, zones, selectedIds, snapEnabled,
-  sectionColours, sectionNames, sectionBoundaries, zoneDrawing, zoneDrawStart, zoneDrawRect, selectedZoneId,
+  sectionColours, sectionNames, sectionBoundaries, snap45Enabled = false, panMode = false,
+  zoneDrawing, zoneDrawStart, zoneDrawRect, selectedZoneId,
   containerRef, viewRef,
   onElementClick, onElementDragEnd, onZoneClick, onZoneDragEnd, onZoneResizeStart,
-  onZoneDrawStart, onZoneDrawMove, onZoneDrawEnd, onZoneDrawCancel, onZoneResize, onViewChange,
+  onZoneDrawStart, onZoneDrawMove, onZoneDrawEnd, onZoneDrawCancel, onZoneResize, onZoneVertexMove, onViewChange, viewVersion,
   textScale = 1, selRect, onSelRectStart, onSelRectMove, onSelRectEnd,
-  rebuildKey, showDimensions = false,
-  setupItems, setupSelectedIds, onSetupItemClick, onSetupItemsDragEnd, onSetupChairEdge, onSetupSelectionRotate, onSetupItemsJoin, setupGroups, zoneTotals, setupActive = false, ghostMode = false,
+  rebuildKey, showDimensions = false, onCursorMove,
+  setupItems, setupSelectedIds, onSetupItemClick, onSetupItemDoubleClick, onContextMenu,
+  onSetupItemsDragEnd, onSetupChairEdge, onSetupSelectionRotate, onSetupItemsJoin, setupGroups, zoneTotals, setupActive = false, ghostMode = false,
+  onSetupItemResizeStart, onSetupItemResize, onSetupItemResizeEnd, onSetupItemResizeCancel,
   onSetupChairMove, onSetupChairAdd, onSetupChairRemove, armedPlacement = false, onCanvasPlace,
   wallDrawing, wallPoints, onWallPoint,
   zonePolyMode, zonePolyPoints, onZonePolyAdd,
@@ -197,24 +239,121 @@ export function FloorPlanPixiCanvas({
   const baseRef = useRef<PIXI.Container | null>(null)
   const setupRef = useRef<PIXI.Container | null>(null)
   const boundaryRef = useRef<PIXI.Container | null>(null)
-  /** One texture per drawing URL — a scene rebuild never refetches the image. */
+  /** One texture per drawing URL - a scene rebuild never refetches the image. */
   const underlayTextureRef = useRef<{ url: string; texture: PIXI.Texture } | null>(null)
   const underlaySizeRef = useRef<string | null>(null)
   /** Snap preview outline, drawn in room space above every layer. */
   const guideRef = useRef<PIXI.Graphics | null>(null)
   /** Current placement container per item id, for live multi/group/rotation previews. */
   const nodeByIdRef = useRef<Map<string, PIXI.Container>>(new Map())
-  /** Merged outline + derived chair graphics per group id, previewed with the group. */
-  const groupGraphicsRef = useRef<Map<string, { outline: PIXI.Graphics; chairs: PIXI.Graphics }>>(new Map())
-  /** The one active pointer gesture — see `beginCanvasGesture`. */
+  /** Merged outline + derived chair container per group id, previewed with the group. */
+  const groupGraphicsRef = useRef<Map<string, { outline: PIXI.Container; chairs: PIXI.Container }>>(new Map())
+  /** The one active pointer gesture - see `beginCanvasGesture`. */
   const gestureRef = useRef<GestureState>(IDLE_GESTURE)
   const gestureHandlersRef = useRef<CanvasGesture | null>(null)
-  const stateRef = useRef({ snap: snapEnabled, gu: gridUnit })
+  const stateRef = useRef({ snap: snapEnabled, gu: gridUnit, snap45: snap45Enabled })
+  /** Space-bar pan modifier; cleared on keyup/blur so it can never stick. */
+  const spaceRef = useRef(false)
+  /** Text nodes from the current scene, rescaled on zoom to stay legible. */
+  const textNodesRef = useRef<PIXI.Text[]>([])
+  /** pxScale the current scene (and its text font sizes) was built for. */
+  const builtPxScaleRef = useRef(1)
+  /** Bumped on wheel zoom so pxScale-baked strokes/handles/labels re-derive. */
+  const [zoomRebuildTick, setZoomRebuildTick] = useState(0)
+  /** Last click on a setup item, for manual double-click detection. */
+  const lastSetupClickRef = useRef<{ id: string; at: number } | null>(null)
   // Keep current room dimensions available to the init-effect handlers (which have [] deps)
   const dimsRef = useRef({ roomWidth, roomDepth, gridUnit })
   dimsRef.current = { roomWidth, roomDepth, gridUnit }
-  const cbRef = useRef({ onElementClick, onElementDragEnd, onZoneClick, onZoneDragEnd, onZoneResizeStart, onZoneDrawStart, onZoneDrawMove, onZoneDrawEnd, onZoneDrawCancel, onZoneResize, onViewChange, zoneDrawing, onSelRectStart, onSelRectMove, onSelRectEnd, showDimensions, onSetupItemClick, onSetupItemsDragEnd, onSetupChairEdge, onSetupSelectionRotate, onSetupItemsJoin, onSetupChairMove, onSetupChairAdd, onSetupChairRemove, onCanvasPlace, armedPlacement, wallDrawing, zonePolyMode, onWallPoint, onZonePolyAdd })
-  cbRef.current = { onElementClick, onElementDragEnd, onZoneClick, onZoneDragEnd, onZoneResizeStart, onZoneDrawStart, onZoneDrawMove, onZoneDrawEnd, onZoneDrawCancel, onZoneResize, onViewChange, zoneDrawing, onSelRectStart, onSelRectMove, onSelRectEnd, showDimensions, onSetupItemClick, onSetupItemsDragEnd, onSetupChairEdge, onSetupSelectionRotate, onSetupItemsJoin, onSetupChairMove, onSetupChairAdd, onSetupChairRemove, onCanvasPlace, armedPlacement, wallDrawing, zonePolyMode, onWallPoint, onZonePolyAdd }
+  const cbRef = useRef({
+    onElementClick, onElementDragEnd, onZoneClick, onZoneDragEnd, onZoneResizeStart, onZoneVertexMove,
+    onZoneDrawStart, onZoneDrawMove, onZoneDrawEnd, onZoneDrawCancel, onZoneResize, onViewChange,
+    zoneDrawing, onSelRectStart, onSelRectMove, onSelRectEnd, showDimensions, onCursorMove,
+    onSetupItemClick, onSetupItemDoubleClick, onContextMenu, onSetupItemsDragEnd, onSetupChairEdge,
+    onSetupSelectionRotate, onSetupItemsJoin, onSetupItemResizeStart, onSetupItemResize,
+    onSetupItemResizeEnd, onSetupItemResizeCancel, onSetupChairMove, onSetupChairAdd,
+    onSetupChairRemove, onCanvasPlace, armedPlacement, wallDrawing, zonePolyMode, onWallPoint,
+    onZonePolyAdd, panMode,
+  })
+  cbRef.current = {
+    onElementClick, onElementDragEnd, onZoneClick, onZoneDragEnd, onZoneResizeStart, onZoneVertexMove,
+    onZoneDrawStart, onZoneDrawMove, onZoneDrawEnd, onZoneDrawCancel, onZoneResize, onViewChange,
+    zoneDrawing, onSelRectStart, onSelRectMove, onSelRectEnd, showDimensions, onCursorMove,
+    onSetupItemClick, onSetupItemDoubleClick, onContextMenu, onSetupItemsDragEnd, onSetupChairEdge,
+    onSetupSelectionRotate, onSetupItemsJoin, onSetupItemResizeStart, onSetupItemResize,
+    onSetupItemResizeEnd, onSetupItemResizeCancel, onSetupChairMove, onSetupChairAdd,
+    onSetupChairRemove, onCanvasPlace, armedPlacement, wallDrawing, zonePolyMode, onWallPoint,
+    onZonePolyAdd, panMode,
+  }
+
+  /** True while the space-pan modifier or PAN mode should capture left-drag. */
+  function panRequested(): boolean {
+    return spaceRef.current || cbRef.current.panMode
+  }
+
+  /** Room-unit label helper: fontSize is clamped screen px / pxScale. */
+  function createLabel(
+    text: string,
+    targetScreenPx: number,
+    pxScale: number,
+    fill: number,
+  ): PIXI.Text {
+    const t = new PIXI.Text(text, {
+      fontSize: labelFontPx(targetScreenPx, pxScale),
+      fill,
+      fontFamily: 'monospace',
+      align: 'center',
+    })
+    // Room-unit font sizes shrink as pxScale grows; raise the raster
+    // resolution to compensate so rebuilt labels stay sharp at high zoom.
+    const rendererRes = appRef.current?.renderer?.resolution
+      ?? (typeof window !== 'undefined' && window.devicePixelRatio ? window.devicePixelRatio : 1)
+    t.resolution = labelResolution(pxScale, rendererRes)
+    t.eventMode = 'none'
+    textNodesRef.current.push(t)
+    return t
+  }
+
+  /** Keep every label at its built screen size when zoom changes. */
+  function rescaleLabels(currentPxScale: number) {
+    const built = builtPxScaleRef.current || 1
+    const current = currentPxScale > 0 ? currentPxScale : 1
+    const scale = built / current
+    for (const t of textNodesRef.current) {
+      if (!t.destroyed) t.scale.set(scale)
+    }
+  }
+
+  /** The single chair renderer: real rounded-rect footprint + back bar. */
+  function drawChairGraphic(
+    pxScale: number,
+    chair: { x: number; y: number; rotation?: number },
+    chairWidth?: number | null,
+    chairDepth?: number | null,
+  ): PIXI.Graphics {
+    const size = uniformChairSize(chairWidth, chairDepth)
+    const g = new PIXI.Graphics()
+    g.beginFill(0x3A3A4A, 0.95).lineStyle(0.75 / pxScale, 0xA0A0A0, 0.9)
+    g.drawRoundedRect(-size.width / 2, -size.depth / 2, size.width, size.depth, Math.min(size.width, size.depth) * 0.2)
+    g.endFill()
+    g.beginFill(0xA0A0A0, 0.8)
+    g.drawRect(-size.width / 2, size.depth / 2 - size.depth * 0.12, size.width, size.depth * 0.12)
+    g.endFill()
+    g.x = chair.x
+    g.y = chair.y
+    g.rotation = (((chair.rotation ?? 0) - 90) * Math.PI) / 180
+    g.eventMode = 'none'
+    return g
+  }
+
+  function chairFootprintNodes(
+    pxScale: number,
+    rects: ChairFootprint[],
+    chairWidth?: number | null,
+    chairDepth?: number | null,
+  ): PIXI.Graphics[] {
+    return rects.map((r) => drawChairGraphic(pxScale, r, r.width ?? chairWidth, r.depth ?? chairDepth))
+  }
 
   // ── Gesture ownership ────────────────────────────────────────────────────
   // Every pointer gesture (pan, drag, draw, select, rotate, resize, chair) is
@@ -391,27 +530,33 @@ export function FloorPlanPixiCanvas({
     // never be claimed twice.
     app.stage.eventMode = 'static'
     app.stage.hitArea = new PIXI.Rectangle(0, 0, w, h)
+
+    const startPan = (e: PIXI.FederatedPointerEvent) => {
+      e.preventDefault()
+      const start = { x: e.globalX, y: e.globalY, panX: viewRef.current.panX, panY: viewRef.current.panY }
+      beginCanvasGesture('panning', e, {
+        move: (ev) => {
+          const view = viewRef.current
+          view.panX = start.panX + ev.globalX - start.x
+          view.panY = start.panY + ev.globalY - start.y
+          room.position.set(view.ox + view.panX, view.oy + view.panY)
+        },
+        finish: () => {},
+        cancel: () => {
+          const view = viewRef.current
+          view.panX = start.panX
+          view.panY = start.panY
+          room.position.set(view.ox + view.panX, view.oy + view.panY)
+        },
+      })
+    }
+
     app.stage.on('pointerdown', (e: PIXI.FederatedPointerEvent) => {
       const cb = cbRef.current
 
-      if (e.button === 1) {
-        e.preventDefault()
-        const start = { x: e.globalX, y: e.globalY, panX: viewRef.current.panX, panY: viewRef.current.panY }
-        beginCanvasGesture('panning', e, {
-          move: (ev) => {
-            const view = viewRef.current
-            view.panX = start.panX + ev.globalX - start.x
-            view.panY = start.panY + ev.globalY - start.y
-            room.position.set(view.ox + view.panX, view.oy + view.panY)
-          },
-          finish: () => {},
-          cancel: () => {
-            const view = viewRef.current
-            view.panX = start.panX
-            view.panY = start.panY
-            room.position.set(view.ox + view.panX, view.oy + view.panY)
-          },
-        })
+      // Middle-click always pans; Space+left-drag or the PAN toggle pans too.
+      if (e.button === 1 || (e.button === 0 && panRequested())) {
+        startPan(e)
         return
       }
       if (e.button !== 0) return
@@ -485,12 +630,18 @@ export function FloorPlanPixiCanvas({
       view.panX = next.panX
       view.panY = next.panY
       applyRoomTransform(room, view)
+      rescaleLabels(view.baseScale * view.zoom || 1)
+      // Re-derive pxScale-baked strokes, hit areas and handle sizes for the new
+      // zoom (otherwise 1/pxScale widths drift with zoom after this rebuild).
+      setZoomRebuildTick((t) => t + 1)
       cbRef.current.onViewChange?.(next.zoom)
     })
 
-    // One move/up path for every gesture (node drags included — node handlers
+    // One move/up path for every gesture (node drags included - node handlers
     // stop the pointerdown, but the pointerup still bubbles here).
     app.stage.on('globalpointermove', (e: PIXI.FederatedPointerEvent) => {
+      const world = screenToWorld(viewRef.current, e.globalX, e.globalY)
+      cbRef.current.onCursorMove?.({ x: world.x, y: world.y })
       const gesture = gestureHandlersRef.current
       if (!gesture) return
       gestureRef.current = moveGesture(gestureRef.current, e.globalX, e.globalY)
@@ -502,12 +653,36 @@ export function FloorPlanPixiCanvas({
     // A pointer released outside the canvas, or a lost pointer, must never
     // leave a gesture running.
     const onWindowUp = () => finishCanvasGesture()
-    const onWindowCancel = () => cancelCanvasGesture()
-    const onKeyDown = (ev: KeyboardEvent) => { if (ev.key === 'Escape') cancelCanvasGesture() }
+    const clearSpace = () => { spaceRef.current = false }
+    const onWindowCancel = () => { clearSpace(); cancelCanvasGesture() }
+    const clearCursor = () => cbRef.current.onCursorMove?.(null)
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') cancelCanvasGesture()
+      if (ev.code === 'Space' || ev.key === ' ') {
+        // Never steal Space from a panel input or focused button, and stop the
+        // page scrolling when it is the pan modifier.
+        const target = ev.target as HTMLElement | null
+        const tag = (target?.tagName ?? '').toUpperCase()
+        const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable === true
+        const interactive = tag === 'BUTTON' || tag === 'A' || Boolean(target?.closest?.('button, a, input, select, textarea, [contenteditable="true"]'))
+        if (!typing && !interactive) {
+          ev.preventDefault()
+          spaceRef.current = true
+        }
+      }
+    }
+    const onKeyUp = (ev: KeyboardEvent) => {
+      if (ev.code === 'Space' || ev.key === ' ') spaceRef.current = false
+    }
     window.addEventListener('pointerup', onWindowUp)
     window.addEventListener('pointercancel', onWindowCancel)
     window.addEventListener('blur', onWindowCancel)
     window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    const viewEl = app.view as unknown as HTMLCanvasElement
+    if (viewEl && typeof viewEl.addEventListener === 'function') {
+      viewEl.addEventListener('mouseleave', clearCursor)
+    }
 
     // ResizeObserver: auto-resize renderer + recompute view
     const ro = new ResizeObserver((entries) => {
@@ -520,6 +695,7 @@ export function FloorPlanPixiCanvas({
         const nv = computeView(width, height, dimsRef.current.roomWidth, dimsRef.current.roomDepth, vs.zoom, vs.panX, vs.panY)
         Object.assign(vs, nv)
         applyRoomTransform(room, vs)
+        rescaleLabels(vs.baseScale * vs.zoom || 1)
       }
     })
     ro.observe(el)
@@ -530,6 +706,11 @@ export function FloorPlanPixiCanvas({
       window.removeEventListener('pointercancel', onWindowCancel)
       window.removeEventListener('blur', onWindowCancel)
       window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      if (viewEl && typeof viewEl.removeEventListener === 'function') {
+        viewEl.removeEventListener('mouseleave', clearCursor)
+      }
+      clearSpace()
       gestureHandlersRef.current = null
       gestureRef.current = IDLE_GESTURE
       guideRef.current = null
@@ -550,7 +731,9 @@ export function FloorPlanPixiCanvas({
     }
   }, [])
 
-  // Rebuild scene
+  // Rebuild scene. Zoom changes (viewVersion from the toolbar/fit/selection,
+  // zoomRebuildTick from the wheel) rebuild pxScale-baked strokes/handles and
+  // rasterise labels at the new scale resolution so nothing drifts with zoom.
   useEffect(() => {
     const app = appRef.current; const room = roomRef.current
     const baseLayer = baseRef.current; const setupLayer = setupRef.current
@@ -562,12 +745,26 @@ export function FloorPlanPixiCanvas({
     const nv = computeView(sw, sh, roomWidth, roomDepth, vs.zoom, vs.panX, vs.panY)
     Object.assign(vs, nv)
     applyRoomTransform(room, vs)
-    stateRef.current = { snap: snapEnabled, gu: gridUnit }
+    stateRef.current = { snap: snapEnabled, gu: gridUnit, snap45: snap45Enabled }
+    // Fresh scene -> fresh text nodes, built for this pxScale. Destroy the old
+    // label textures so zoom rebuilds never leak GPU canvases.
+    const previousTextNodes = textNodesRef.current
+    textNodesRef.current = []
+    builtPxScaleRef.current = vs.baseScale * vs.zoom || 1
 
     room.removeChildren()
     if (baseLayer) { baseLayer.removeChildren(); room.addChild(baseLayer) }
     if (boundaryLayer) { boundaryLayer.removeChildren(); room.addChild(boundaryLayer) }
     if (setupLayer) { setupLayer.removeChildren(); room.addChild(setupLayer) }
+    for (const old of previousTextNodes) {
+      if (!old.destroyed) {
+        try {
+          old.destroy(true)
+        } catch {
+          // Already released by Pixi.
+        }
+      }
+    }
     // The snap guide survives a rebuild and sits above every layer.
     if (guideRef.current) { guideRef.current.clear(); room.addChild(guideRef.current) }
 
@@ -722,8 +919,8 @@ export function FloorPlanPixiCanvas({
       const g = new PIXI.Graphics()
       const isSelected = z.id === selectedZoneId
       g.lineStyle((isSelected ? 2 : 1) / pxScale, isSelected ? 0xFFFFFF : nc, isSelected ? 0.6 : 0.4)
-      if ((z as any).vertices && Array.isArray((z as any).vertices) && (z as any).vertices.length >= 3) {
-        const verts = (z as any).vertices
+      if (z.vertices && Array.isArray(z.vertices) && z.vertices.length >= 3) {
+        const verts = z.vertices
         g.beginFill(nc, 0.06); g.moveTo(verts[0].x, verts[0].y)
         for (let i = 1; i < verts.length; i++) g.lineTo(verts[i].x, verts[i].y)
         g.closePath(); g.endFill()
@@ -735,26 +932,27 @@ export function FloorPlanPixiCanvas({
       const secName = sectionNames.get(z.sectionId)
       if (secName) {
         const isPortrait = z.height > z.width * 1.2
-        const lblScale = (z as any).labelScale ?? 1
-        const rawSize = (isPortrait ? Math.max(z.width, z.height) : Math.min(z.width, z.height)) * 0.25 * textScale * lblScale
-        const fontSize = Math.max(12, Math.min(rawSize, 24 * textScale))
-        const wm = new PIXI.Text(secName, { fontSize, fill: 0xFFFFFF, fontFamily: 'monospace', align: 'center' })
-        wm.anchor.set(0.5); wm.x = z.width / 2; wm.y = z.height / 2; wm.alpha = 0.15; wm.eventMode = 'none'
+        const lblScale = z.labelScale ?? 1
+        const targetPx = (isPortrait ? Math.max(z.width, z.height) : Math.min(z.width, z.height)) * 0.25 * textScale * lblScale
+        const wm = createLabel(secName, targetPx, pxScale, 0xFFFFFF)
+        wm.anchor.set(0.5); wm.x = z.width / 2; wm.y = z.height / 2; wm.alpha = 0.15
         if (isPortrait) wm.rotation = -Math.PI / 2
         c.addChild(wm)
       }
       // Live totals badge
       const zt = zoneTotals?.[z.sectionId]
       if (zt && (zt.tables > 0 || zt.seats > 0)) {
-        const badge = new PIXI.Text(`${zt.tables} TBL · ${zt.seats} PAX`, {
-          fontSize: Math.max(12, Math.min(z.width, z.height) * 0.06) * textScale,
-          fill: 0xFFFFFF, fontFamily: 'monospace',
-        })
-        badge.x = 6; badge.y = 6; badge.alpha = 1; badge.eventMode = 'none'
+        const badge = createLabel(`${zt.tables} TBL · ${zt.seats} PAX`, 12 * textScale, pxScale, 0xFFFFFF)
+        badge.x = 6; badge.y = 6; badge.alpha = 1
         c.addChild(badge)
       }
       if (zoneDrawing) attachZoneDrag(c, z)
       if (zoneDrawing && isSelected) addZoneResizeHandles(c, z, pxScale)
+      // Draggable vertex handles on the selected polygon zone (min 3 vertices)
+      const zoneVerts = z.vertices
+      if (zoneDrawing && isSelected && Array.isArray(zoneVerts) && zoneVerts.length >= 3 && cbRef.current.onZoneVertexMove) {
+        addZoneVertexHandles(c, z, zoneVerts, pxScale)
+      }
       baseLayer?.addChild(c)
     })
 
@@ -783,12 +981,9 @@ export function FloorPlanPixiCanvas({
 
         if (b.sectionName) {
           const bw = b.width ?? 100; const bh = b.height ?? 100
-          const fs = Math.min(bw, bh) * 0.2 * textScale
-          const lbl = new PIXI.Text(b.sectionName, {
-            fontSize: Math.max(8, fs), fill: nc, fontFamily: 'monospace', align: 'center',
-          })
+          const lbl = createLabel(b.sectionName, Math.min(bw, bh) * 0.2 * textScale, pxScale, nc)
           lbl.anchor.set(0.5); lbl.x = b.x + bw / 2; lbl.y = b.y + bh / 2
-          lbl.alpha = 0.18; lbl.eventMode = 'none'
+          lbl.alpha = 0.18
           boundaryLayer.addChild(lbl)
         }
       })
@@ -867,64 +1062,21 @@ export function FloorPlanPixiCanvas({
         const minDim = Math.min(el.width, el.depth); const maxDim = Math.max(el.width, el.depth)
         const base = maxDim / minDim > 2 ? maxDim * 0.15 : minDim * 0.3
         const lblScale = ((el.style as any)?.labelScale ?? 1) as number
-        const fs = Math.max(8, base * pxScale * textScale * lblScale)
-        const t = new PIXI.Text(el.label, { fontSize: fs, fill: 0xCCCCCC, fontFamily: 'monospace', align: 'center' })
-        t.anchor.set(0.5); t.x = el.width / 2; t.y = el.depth / 2; t.eventMode = 'none'; c.addChild(t)
+        const t = createLabel(el.label, base * textScale * lblScale, pxScale, 0xCCCCCC)
+        t.anchor.set(0.5); t.x = el.width / 2; t.y = el.depth / 2; c.addChild(t)
       }
 
-      // Visual chairs around tables
+      // Visual chairs around tables — one shared footprint renderer with setup/group chairs.
       if (el.type === 'TABLE' && (el.chairCount ?? 0) > 0) {
         const cc = el.chairCount ?? 0
-        const chairStyle = ((el.style as any)?.chairStyle) ?? 'bracket'
-        const chairSides: string[] = ((el.style as any)?.chairSides) ?? ['top', 'bottom', 'left', 'right']
-        const sides = chairSides.filter((s) => ['top', 'bottom', 'left', 'right'].includes(s))
-        const countPerSide = sides.length > 0 ? Math.ceil(cc / sides.length) : 0
-        const chairR = 4 / pxScale
-        const chairGap = 2 / pxScale
-        const bracketGap = (5 - 4) / pxScale // 5cm total from table edge to bracket line, minus chairR inset
-        const gap = chairStyle === 'bracket' ? bracketGap : chairGap
-        const edgeDefs: Record<string, { x1: number; y1: number; x2: number; y2: number }> = {
-          top: { x1: chairR, y1: -chairR - gap, x2: el.width - chairR, y2: -chairR - gap },
-          right: { x1: el.width + chairR + gap, y1: chairR, x2: el.width + chairR + gap, y2: el.depth - chairR },
-          bottom: { x1: el.width - chairR, y1: el.depth + chairR + gap, x2: chairR, y2: el.depth + chairR + gap },
-          left: { x1: -chairR - gap, y1: el.depth - chairR, x2: -chairR - gap, y2: chairR },
+        const chairSides = ((el.style as any)?.chairSides) as string[] | undefined
+        const rects = baseTableChairRects(el.width, el.depth, cc, chairSides)
+        for (const chair of chairFootprintNodes(pxScale, rects)) {
+          c.addChild(chair)
         }
-        let placed = 0
-        for (const side of sides) {
-          const sd = edgeDefs[side]
-          if (!sd) continue
-          const len = Math.sqrt((sd.x2 - sd.x1) ** 2 + (sd.y2 - sd.y1) ** 2)
-          if (len < 0.1) continue
-          const ux = (sd.x2 - sd.x1) / len; const uy = (sd.y2 - sd.y1) / len
-          if (chairStyle === 'bracket') {
-            // Bracket [ shape — line along edge + two short arms outward (extra gap)
-            const bk = new PIXI.Graphics(); bk.lineStyle(sw2, 0x3A3A4A, 0.8)
-            const armLen = chairR * 2.5
-            // Use wider gap by offsetting edge positions further from table
-            const perpX = side === 'top' || side === 'bottom' ? 0 : (side === 'left' ? 1 : -1)
-            const perpY = side === 'top' ? 1 : (side === 'bottom' ? -1 : 0)
-            // Main edge line
-            bk.moveTo(sd.x1, sd.y1); bk.lineTo(sd.x2, sd.y2)
-            // Two arms at ends
-            bk.moveTo(sd.x1, sd.y1); bk.lineTo(sd.x1 + perpX * armLen, sd.y1 + perpY * armLen)
-            bk.moveTo(sd.x2, sd.y2); bk.lineTo(sd.x2 + perpX * armLen, sd.y2 + perpY * armLen)
-            bk.eventMode = 'none'; c.addChild(bk)
-            placed += countPerSide
-          } else {
-            const spacing = len / Math.max(countPerSide, 1)
-            for (let i = 0; i < countPerSide && placed < cc; i++) {
-              const pxPos = sd.x1 + ux * (spacing * 0.5 + spacing * i)
-              const pyPos = sd.y1 + uy * (spacing * 0.5 + spacing * i)
-              const chair = new PIXI.Graphics()
-              chair.beginFill(0x3A3A4A).lineStyle(sw2, 0x666666).drawCircle(pxPos, pyPos, chairR).endFill()
-              chair.eventMode = 'none'; c.addChild(chair)
-              placed++
-            }
-          }
-        }
-        if (placed > 0 && el.labelVisible !== false && el.label) {
-          const capText = new PIXI.Text(`×${cc}`, { fontSize: Math.max(6, Math.min(el.width, el.depth) * 0.18 * pxScale * textScale), fill: 0xCCCCCC, fontFamily: 'monospace' })
-          capText.anchor.set(0, 0.5); capText.x = el.width / 2 + 2; capText.y = el.depth / 2; capText.eventMode = 'none'; c.addChild(capText)
+        if (rects.length > 0 && el.labelVisible !== false && el.label) {
+          const capText = createLabel(`×${cc}`, Math.min(el.width, el.depth) * 0.18 * textScale, pxScale, 0xCCCCCC)
+          capText.anchor.set(0, 0.5); capText.x = el.width / 2 + 2; capText.y = el.depth / 2; c.addChild(capText)
         }
       }
 
@@ -959,22 +1111,16 @@ export function FloorPlanPixiCanvas({
         dimLine.eventMode = 'none'
         c.addChild(dimLine)
         // Width label
-        const wLabel = new PIXI.Text(`${el.width}`, {
-          fontSize: Math.max(8, 10 * pxScale * textScale), fill: 0x4488FF, fontFamily: 'monospace',
-        })
+        const wLabel = createLabel(`${el.width}`, 10 * textScale, pxScale, 0x4488FF)
         wLabel.anchor.set(0.5)
         wLabel.x = el.width / 2
         wLabel.y = wMidY
-        wLabel.eventMode = 'none'
         c.addChild(wLabel)
         // Depth label
-        const dLabel = new PIXI.Text(`${el.depth}`, {
-          fontSize: Math.max(8, 10 * pxScale * textScale), fill: 0x4488FF, fontFamily: 'monospace',
-        })
+        const dLabel = createLabel(`${el.depth}`, 10 * textScale, pxScale, 0x4488FF)
         dLabel.anchor.set(0.5)
         dLabel.x = dMidX
         dLabel.y = el.depth / 2
-        dLabel.eventMode = 'none'
         c.addChild(dLabel)
       }
 
@@ -1025,7 +1171,7 @@ export function FloorPlanPixiCanvas({
 
     // Merged group outlines + redistributed chairs (room coords)
     const mergedGroupIds = new Set<string>()
-    const groupGraphics = new Map<string, { outline: PIXI.Graphics; chairs: PIXI.Graphics }>()
+    const groupGraphics = new Map<string, { outline: PIXI.Container; chairs: PIXI.Container }>()
     groupGraphicsRef.current = groupGraphics
     if (setupGroups && setupLayer) {
       setupGroups.forEach((grp) => {
@@ -1039,11 +1185,16 @@ export function FloorPlanPixiCanvas({
           og.closePath()
         })
         og.eventMode = 'none'; setupLayer.addChild(og)
-        const cg = new PIXI.Graphics()
-        cg.beginFill(0x3A3A4A).lineStyle(0.75 / pxScale, 0x888888)
-        grp.chairs.forEach((ch) => cg.drawCircle(ch.x, ch.y, 6))
-        cg.endFill(); cg.eventMode = 'none'; setupLayer.addChild(cg)
-        groupGraphics.set(grp.id, { outline: og, chairs: cg })
+        // Group chairs use the same footprint renderer as every other chair.
+        const chairLayer = new PIXI.Container()
+        chairLayer.eventMode = 'none'
+        const gw = grp.chairWidth
+        const gd = grp.chairDepth
+        grp.chairs.forEach((ch) => {
+          chairLayer.addChild(drawChairGraphic(pxScale, ch, gw, gd))
+        })
+        setupLayer.addChild(chairLayer)
+        groupGraphics.set(grp.id, { outline: og, chairs: chairLayer })
       })
     }
 
@@ -1092,12 +1243,9 @@ export function FloorPlanPixiCanvas({
 
         // Label (assigned number or profile name)
         if (item.label) {
-          const fs = Math.max(8, Math.min(item.width, item.depth) * 0.25 * pxScale * textScale)
-          const lbl = new PIXI.Text(item.label, {
-            fontSize: fs, fill: 0xFFFFFF, fontFamily: 'monospace', align: 'center',
-          })
+          const lbl = createLabel(item.label, Math.min(item.width, item.depth) * 0.25 * textScale, pxScale, 0xFFFFFF)
           lbl.anchor.set(0.5); lbl.x = item.width / 2; lbl.y = item.depth / 2
-          lbl.eventMode = 'none'; c.addChild(lbl)
+          c.addChild(lbl)
         }
 
         // Chairs — positioned around the outline and individually draggable.
@@ -1123,20 +1271,7 @@ export function FloorPlanPixiCanvas({
           )
 
           placements.forEach((p) => {
-            const chairG = new PIXI.Graphics()
-            chairG.beginFill(0x3A3A4A, 0.95).lineStyle(0.75 / pxScale, 0xA0A0A0, 0.9)
-            // Drawn to the real chair's footprint, centred on its seat point.
-            chairG.drawRoundedRect(-chairW / 2, -chairD / 2, chairW, chairD, Math.min(chairW, chairD) * 0.2)
-            chairG.endFill()
-            // A short bar on the table side reads as the chair back.
-            chairG.beginFill(0xA0A0A0, 0.8)
-            chairG.drawRect(-chairW / 2, chairD / 2 - chairD * 0.12, chairW, chairD * 0.12)
-            chairG.endFill()
-
-            chairG.x = p.x
-            chairG.y = p.y
-            chairG.rotation = ((p.rotation - 90) * Math.PI) / 180
-
+            const chairG = drawChairGraphic(pxScale, p, chairW, chairD)
             if (singleSel) {
               chairG.eventMode = 'static'
               chairG.cursor = 'grab'
@@ -1166,12 +1301,9 @@ export function FloorPlanPixiCanvas({
         // Chair total badge
         const cc = chairs.length > 0 ? chairs.length : (item.chairCount ?? 0)
         if (cc > 0 && item.label) {
-          const badge = new PIXI.Text(`×${cc}`, {
-            fontSize: Math.max(7, Math.min(item.width, item.depth) * 0.14 * pxScale * textScale),
-            fill: 0xCCCCCC, fontFamily: 'monospace',
-          })
+          const badge = createLabel(`×${cc}`, Math.min(item.width, item.depth) * 0.14 * textScale, pxScale, 0xCCCCCC)
           badge.anchor.set(0, 0.5); badge.x = item.width / 2 + 3; badge.y = item.depth / 2
-          badge.eventMode = 'none'; c.addChild(badge)
+          c.addChild(badge)
         }
 
         attachSetupItemDrag(c, item)
@@ -1192,10 +1324,15 @@ export function FloorPlanPixiCanvas({
           c.addChild(handle)
         }
 
+        // 8 resize handles on a singly-selected (ungrouped) placement.
+        if (singleSel && interactive && cbRef.current.onSetupItemResize) {
+          addSetupItemResizeHandles(c, item, pxScale)
+        }
+
         setupLayer.addChild(c)
       })
     }
-  }, [elements, zones, selectedIds, selectedZoneId, zoneDrawing, zoneDrawRect, selRect, roomWidth, roomDepth, gridUnit, snapEnabled, rebuildKey, showDimensions, setupItems, setupSelectedIds, setupGroups, zoneTotals, setupActive, textScale, background, backgroundVisible, calibrating, calibrationPoints])
+  }, [elements, zones, selectedIds, selectedZoneId, zoneDrawing, zoneDrawRect, selRect, roomWidth, roomDepth, gridUnit, snapEnabled, snap45Enabled, rebuildKey, showDimensions, setupItems, setupSelectedIds, setupGroups, zoneTotals, setupActive, textScale, background, backgroundVisible, calibrating, calibrationPoints, viewVersion, zoomRebuildTick])
 
   /**
    * The section zone a dropped item's centre lands in, if any.
@@ -1227,8 +1364,20 @@ export function FloorPlanPixiCanvas({
    * resolved once, on release.
    */
   function attachElementDrag(node: PIXI.Container, el: ElementData) {
+    node.on('rightdown', (e: PIXI.FederatedPointerEvent) => {
+      if (!cbRef.current.onContextMenu || !el.id) return
+      e.stopPropagation()
+      const rect = containerRef.current?.getBoundingClientRect()
+      cbRef.current.onContextMenu({
+        kind: 'element',
+        id: el.id,
+        clientX: (rect?.left ?? 0) + e.globalX,
+        clientY: (rect?.top ?? 0) + e.globalY,
+      })
+    })
     node.on('pointerdown', (e: PIXI.FederatedPointerEvent) => {
       if (e.button !== 0) return
+      if (panRequested()) return // let the stage start a pan
       const inSectionsMode = cbRef.current.zoneDrawing
       const isFixtureEl = isFixture(el.type)
       if (inSectionsMode && !isFixtureEl) return
@@ -1322,6 +1471,7 @@ export function FloorPlanPixiCanvas({
 
     node.on('pointerdown', (e: PIXI.FederatedPointerEvent) => {
       if (e.button !== 0) return
+      if (panRequested()) return // let the stage start a pan
       e.stopPropagation()
       const parent = node.parent
       const home = { x: node.x, y: node.y }
@@ -1362,10 +1512,22 @@ export function FloorPlanPixiCanvas({
    * own groupmates from snapping.
    */
   function attachSetupItemDrag(node: PIXI.Container, item: SetupItemP) {
+    node.on('rightdown', (e: PIXI.FederatedPointerEvent) => {
+      if (!cbRef.current.onContextMenu) return
+      e.stopPropagation()
+      const rect = containerRef.current?.getBoundingClientRect()
+      cbRef.current.onContextMenu({
+        kind: 'setup',
+        id: item.id,
+        clientX: (rect?.left ?? 0) + e.globalX,
+        clientY: (rect?.top ?? 0) + e.globalY,
+      })
+    })
     if (!cbRef.current.onSetupItemsDragEnd) {
       // Read-only canvas (the worker floor plan): a click is all there is.
       node.on('pointerdown', (e: PIXI.FederatedPointerEvent) => {
         if (e.button !== 0 || !cbRef.current.onSetupItemClick) return
+        if (panRequested()) return
         e.stopPropagation()
         cbRef.current.onSetupItemClick(item.id, e.ctrlKey || e.shiftKey)
       })
@@ -1374,6 +1536,7 @@ export function FloorPlanPixiCanvas({
 
     node.on('pointerdown', (e: PIXI.FederatedPointerEvent) => {
       if (e.button !== 0) return
+      if (panRequested()) return // let the stage start a pan
       e.stopPropagation()
 
       const allItems = setupItems ?? []
@@ -1521,6 +1684,16 @@ export function FloorPlanPixiCanvas({
             // A click, not a drag: revert the sub-slop preview so the nodes
             // never drift away from their committed positions.
             restore()
+            if (!additive) {
+              const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+              const last = lastSetupClickRef.current
+              if (last && last.id === item.id && now - last.at < 350) {
+                lastSetupClickRef.current = null
+                cbRef.current.onSetupItemDoubleClick?.(item.id)
+                return
+              }
+              lastSetupClickRef.current = { id: item.id, at: now }
+            }
             cbRef.current.onSetupItemClick?.(item.id, additive)
             return
           }
@@ -1578,6 +1751,7 @@ export function FloorPlanPixiCanvas({
   function attachRotationHandle(handle: PIXI.Graphics, item: SetupItemP) {
     handle.on('pointerdown', (e: PIXI.FederatedPointerEvent) => {
       if (e.button !== 0) return
+      if (panRequested()) return
       e.stopPropagation()
 
       const allItems = setupItems ?? []
@@ -1660,7 +1834,10 @@ export function FloorPlanPixiCanvas({
           if (!gestureRef.current.moved) return
           const ang = Math.atan2(ev.globalY - origin.y, ev.globalX - origin.x)
           let delta = (ang - startAng) * (180 / Math.PI)
-          if (stateRef.current.snap) delta = Math.round(delta / 15) * 15
+          if (stateRef.current.snap) {
+            const step = rotationSnapStep(stateRef.current.snap45)
+            delta = Math.round(delta / step) * step
+          }
           latest = delta
           preview(delta)
         },
@@ -1673,6 +1850,146 @@ export function FloorPlanPixiCanvas({
         },
         cancel: () => {
           restore()
+        },
+      })
+    })
+  }
+
+  // ── Setup item resize handles ──────────────────────────────────────────────
+  function addSetupItemResizeHandles(node: PIXI.Container, item: SetupItemP, pxScale: number) {
+    const hs = 7 / pxScale
+    const w = item.width
+    const d = item.depth
+    const defs: { handle: ResizeHandle; x: number; y: number; cursor: string }[] = [
+      { handle: 'nw', x: 0, y: 0, cursor: 'nwse-resize' },
+      { handle: 'n', x: w / 2, y: 0, cursor: 'ns-resize' },
+      { handle: 'ne', x: w, y: 0, cursor: 'nesw-resize' },
+      { handle: 'e', x: w, y: d / 2, cursor: 'ew-resize' },
+      { handle: 'se', x: w, y: d, cursor: 'nwse-resize' },
+      { handle: 's', x: w / 2, y: d, cursor: 'ns-resize' },
+      { handle: 'sw', x: 0, y: d, cursor: 'nesw-resize' },
+      { handle: 'w', x: 0, y: d / 2, cursor: 'ew-resize' },
+    ]
+    for (const def of defs) {
+      const hg = new PIXI.Graphics()
+      hg.beginFill(0x4488FF, 0.95).lineStyle(1 / pxScale, 0xFFFFFF, 0.95)
+      hg.drawRect(def.x - hs / 2, def.y - hs / 2, hs, hs).endFill()
+      hg.eventMode = 'static'
+      hg.cursor = def.cursor
+      attachSetupItemResizeDrag(hg, item, def.handle)
+      node.addChild(hg)
+    }
+  }
+
+  function attachSetupItemResizeDrag(handle: PIXI.Graphics, item: SetupItemP, which: ResizeHandle) {
+    handle.on('pointerdown', (e: PIXI.FederatedPointerEvent) => {
+      if (e.button !== 0) return
+      if (panRequested()) return
+      e.stopPropagation()
+      const origin = { x: e.globalX, y: e.globalY }
+      const start = {
+        x: item.x, y: item.y, width: item.width, depth: item.depth, rotation: item.rotation ?? 0,
+      }
+      let started = false
+      let latest = start
+
+      const apply = (gesture: GestureState) => {
+        if (!gesture.moved) return
+        if (!started) {
+          started = true
+          cbRef.current.onSetupItemResizeStart?.(item.id)
+        }
+        const gu = stateRef.current.gu || 0
+        const d = dragDelta(origin, gesture)
+        const next = resizePlacement(start, which, d.x, d.y, {
+          gridUnit: stateRef.current.snap ? gu : 0,
+          minSize: gu || 10,
+          roomWidth: dimsRef.current.roomWidth,
+          roomDepth: dimsRef.current.roomDepth,
+        })
+        latest = next
+        cbRef.current.onSetupItemResize?.(item.id, next.x, next.y, next.width, next.depth)
+      }
+
+      beginCanvasGesture('dragging', e, {
+        move: () => apply(gestureRef.current),
+        finish: (gesture) => {
+          if (!gesture.moved) return
+          apply(gesture)
+          cbRef.current.onSetupItemResizeEnd?.(item.id, latest.width, latest.depth)
+        },
+        cancel: () => {
+          if (started) cbRef.current.onSetupItemResizeCancel?.(item.id)
+        },
+      })
+    })
+  }
+
+  // ── Polygon zone vertex handles ────────────────────────────────────────────
+  function addZoneVertexHandles(
+    node: PIXI.Container,
+    z: ZoneP,
+    verts: { x: number; y: number }[],
+    pxScale: number,
+  ) {
+    if (verts.length < 3) return
+    const size = 7 / pxScale
+    verts.forEach((v, index) => {
+      const hg = new PIXI.Graphics()
+      hg.beginFill(0xFFD700, 0.95).lineStyle(1 / pxScale, 0x000000, 0.9)
+      hg.drawCircle(v.x, v.y, size / 2).endFill()
+      hg.eventMode = 'static'
+      hg.cursor = 'move'
+      attachZoneVertexDrag(hg, z, index)
+      node.addChild(hg)
+    })
+  }
+
+  function attachZoneVertexDrag(
+    handle: PIXI.Graphics,
+    z: ZoneP,
+    index: number,
+  ) {
+    handle.on('pointerdown', (e: PIXI.FederatedPointerEvent) => {
+      if (e.button !== 0) return
+      if (panRequested()) return
+      e.stopPropagation()
+      const verts = z.vertices
+      const vert = verts?.[index]
+      if (!vert) return
+      const origin = { x: e.globalX, y: e.globalY }
+      let started = false
+
+      const moveTo = (gesture: GestureState) => {
+        if (!gesture.moved) return
+        if (!started) {
+          started = true
+          cbRef.current.onZoneResizeStart?.()
+        }
+        const gu = stateRef.current.snap ? (stateRef.current.gu || 0) : 0
+        const d = dragDelta(origin, gesture)
+        let wx = z.x + vert.x + d.x
+        let wy = z.y + vert.y + d.y
+        if (gu > 0) {
+          wx = gridSnap(wx, gu)
+          wy = gridSnap(wy, gu)
+        }
+        // Keep the vertex inside the room.
+        wx = Math.max(0, Math.min(dimsRef.current.roomWidth, wx))
+        wy = Math.max(0, Math.min(dimsRef.current.roomDepth, wy))
+        cbRef.current.onZoneVertexMove?.(z.id, index, wx, wy)
+      }
+
+      beginCanvasGesture('dragging', e, {
+        move: () => moveTo(gestureRef.current),
+        finish: (gesture) => {
+          if (!gesture.moved) return
+          moveTo(gesture)
+        },
+        cancel: () => {
+          if (started) {
+            cbRef.current.onZoneVertexMove?.(z.id, index, z.x + vert.x, z.y + vert.y)
+          }
         },
       })
     })
@@ -1702,6 +2019,7 @@ export function FloorPlanPixiCanvas({
   function attachResizeHandleDrag(handle: PIXI.Graphics, z: ZoneP, cfg: { dx_x: number; dx_y: number; dw: number; dh: number }, pxScale: number) {
     handle.on('pointerdown', (e: PIXI.FederatedPointerEvent) => {
       if (e.button !== 0) return
+      if (panRequested()) return
       e.stopPropagation()
       const origin = { x: e.globalX, y: e.globalY }
       const start = { x: z.x, y: z.y, width: z.width, height: z.height }
@@ -1745,6 +2063,7 @@ export function FloorPlanPixiCanvas({
   function attachZoneDrag(node: PIXI.Container, z: ZoneP) {
     node.on('pointerdown', (e: PIXI.FederatedPointerEvent) => {
       if (e.button !== 0) return
+      if (panRequested()) return
       e.stopPropagation()
       const start = { x: node.x, y: node.y }
 

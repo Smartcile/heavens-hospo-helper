@@ -6,6 +6,9 @@ import {
   clampZoom,
   zoomAroundPoint,
   zoomAroundCenter,
+  fitView,
+  zoomToBounds,
+  placementsBounds,
   gridSnap,
   edgeSnap,
   snapValue,
@@ -431,5 +434,36 @@ describe('keyboard helpers', () => {
     expect(isTypingTarget({ tagName: 'select' } as unknown as EventTarget)).toBe(true)
     expect(isTypingTarget({ tagName: 'DIV' } as unknown as EventTarget)).toBe(false)
     expect(isTypingTarget(null)).toBe(false)
+  })
+})
+
+describe('fitView / zoomToBounds', () => {
+  it('fitView returns zoom 1 with no pan', () => {
+    expect(fitView()).toEqual({ zoom: 1, panX: 0, panY: 0 })
+  })
+
+  it('centres and fits a world rect with padding, clamped to the zoom range', () => {
+    const v: ViewTransform = { baseScale: 0.5, ox: 100, oy: 50, zoom: 1, panX: 0, panY: 0 }
+    const res = zoomToBounds(v, { x: 100, y: 100, width: 200, height: 100 }, 1000, 800, 40)!
+    // available width 920/200 = 4.6, height 720/100 = 7.2 -> 4.6 scale -> zoom 9.2 clamped to 5.
+    expect(res.zoom).toBe(5)
+    // The bounds centre (200, 150) lands at the viewport centre.
+    const sx = v.ox + res.panX + 200 * v.baseScale * res.zoom
+    const sy = v.oy + res.panY + 150 * v.baseScale * res.zoom
+    expect(sx).toBeCloseTo(500, 6)
+    expect(sy).toBeCloseTo(400, 6)
+  })
+
+  it('returns null for empty bounds or viewport', () => {
+    const v: ViewTransform = { baseScale: 0.5, ox: 0, oy: 0, zoom: 1, panX: 0, panY: 0 }
+    expect(zoomToBounds(v, { x: 0, y: 0, width: 0, height: 10 }, 100, 100)).toBeNull()
+    expect(zoomToBounds(v, { x: 0, y: 0, width: 10, height: 10 }, 0, 100)).toBeNull()
+  })
+
+  it('bounds a rotated placement', () => {
+    const b = placementsBounds([{ x: 0, y: 0, width: 80, depth: 40, rotation: 90 }])!
+    expect(b.width).toBeCloseTo(40, 6)
+    expect(b.height).toBeCloseTo(80, 6)
+    expect(placementsBounds([])).toBeNull()
   })
 })

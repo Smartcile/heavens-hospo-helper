@@ -130,14 +130,16 @@ interface SetupEditorMock {
   itemSaves: { url: string; body: any }[]
   groupPosts: { url: string; body: any }[]
   groupDeletes: string[]
+  furniturePuts: { url: string; body: any }[]
 }
 
 function mockSetupEditor(opts: {
   items: any[]
   groups?: any[]
   furniture?: any[]
+  zones?: any[]
 }): SetupEditorMock {
-  const record: SetupEditorMock = { itemSaves: [], groupPosts: [], groupDeletes: [] }
+  const record: SetupEditorMock = { itemSaves: [], groupPosts: [], groupDeletes: [], furniturePuts: [] }
   const furniture = opts.furniture ?? [roundFurniture]
   vi.spyOn(global, 'fetch').mockImplementation(((url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
@@ -149,6 +151,12 @@ function mockSetupEditor(opts: {
           id: `db-${i._clientId}`, _clientId: i._clientId,
         }))
         return Promise.resolve({ ok: true, json: async () => ({ saved }) } as Response)
+      }
+      if (url.startsWith('/api/admin/furniture/')) {
+        record.furniturePuts.push({ url, body })
+        const fid = url.split('/').pop()
+        const existing = furniture.find((f: any) => f.id === fid) ?? {}
+        return Promise.resolve({ ok: true, json: async () => ({ ...existing, ...body, id: fid }) } as Response)
       }
       return Promise.resolve({ ok: true, json: async () => ({}) } as Response)
     }
@@ -165,7 +173,7 @@ function mockSetupEditor(opts: {
       return Promise.resolve({ ok: true, json: async () => ({ success: true }) } as Response)
     }
     if (url === '/api/admin/floorplan/plan-1') {
-      return Promise.resolve({ ok: true, json: async () => ({ elements: [], zones: [] }) } as Response)
+      return Promise.resolve({ ok: true, json: async () => ({ elements: [], zones: opts.zones ?? [] }) } as Response)
     }
     if (url === '/api/admin/floorplan/plan-1/setups') {
       return Promise.resolve({
@@ -355,27 +363,30 @@ describe('FloorPlanEditor', () => {
     await waitFor(() => expect(getByTestId('save-state').textContent).toBe('UNSAVED · MOVED CHAIR'))
   })
 
-  it('marks undo/redo dirty and clears history after a save', async () => {
+  it('marks undo dirty and keeps undo history across a save', async () => {
     mockPlanWithElement()
     const { container, getByTestId, getByText } = render(
       <FloorPlanEditor plan={mockPlan} sections={mockSections} onBack={vi.fn()} />
     )
     await selectWall(container)
 
-    // Undo itself is an unsaved change.
+    // Nudge, undo/redo and confirm undo marks the plan dirty.
     fireEvent.keyDown(canvasRoot(container), { key: 'ArrowRight' })
+    await waitFor(() => expect(numberInputValues(container)).toContain('173'))
     fireEvent.keyDown(canvasRoot(container), { key: 'z', ctrlKey: true })
     await waitFor(() => expect(getByTestId('save-state').textContent).toBe('UNSAVED · UNDO'))
+    expect(numberInputValues(container)).toContain('123')
+    fireEvent.keyDown(canvasRoot(container), { key: 'z', ctrlKey: true, shiftKey: true })
+    await waitFor(() => expect(numberInputValues(container)).toContain('173'))
 
-    // SAVE is a commit point: history is dropped and the badge goes clean.
+    // SAVE commits without dropping the stack (#635).
     fireEvent.click(getByText('SAVE'))
     await waitFor(() => expect(getByTestId('save-state').textContent).toBe('SAVED'))
 
-    // An undo after SAVE cannot resurrect the pre-save snapshot.
-    const before = numberInputValues(container)
+    // Undo after SAVE restores the pre-nudge position and marks dirty again.
     fireEvent.keyDown(canvasRoot(container), { key: 'z', ctrlKey: true })
-    expect(getByTestId('save-state').textContent).toBe('SAVED')
-    expect(numberInputValues(container)).toEqual(before)
+    await waitFor(() => expect(numberInputValues(container)).toContain('123'))
+    expect(getByTestId('save-state').textContent).toBe('UNSAVED · UNDO')
   })
 
   it('undoes a rotate and a delete', async () => {
@@ -847,5 +858,463 @@ describe('FloorPlanEditor', () => {
     await waitFor(() => expect(canvas.props.setupItems[1].tableGroupId).toBe('g-new-1'))
     expect(canvas.props.setupItems[2].tableGroupId).toBe('g-new-1')
     expect(canvas.props.setupItems[0].tableGroupId).toBeNull()
+  })
+
+  // ── #635 — palette placement, drag, shortcuts, rename, resize, status bar, panels
+
+  it('places furniture from the table-layout palette with chairs and a table number', async () => {
+    canvas.props = null
+    mockSetupEditor({
+      items: [],
+      furniture: [{ ...roundFurniture, tableNumbers: ['1', '2'] }],
+    })
+    const { getByTitle } = await loadDefaultSetup(0)
+    fireEvent.click(getByTitle(/DRAG OR CLICK TO PLACE/))
+    act(() => { canvas.props.onCanvasPlace(200, 150) })
+    await waitFor(() => expect(canvas.props.setupItems?.length).toBe(1))
+    const placed = canvas.props.setupItems[0]
+    expect(placed.id.startsWith('new_setup_')).toBe(true)
+    expect(placed.x).toBe(160) // room centre (200,150) minus half of 80×80
+    expect(placed.y).toBe(110)
+    expect(placed.chairs).toHaveLength(4)
+    expect(placed.label).toBe('1')
+    expect(placed.assignedNumber).toBe('1')
+  })
+
+  it('moves a dragged setup item and undoes it', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0)] })
+    const { container } = await loadDefaultSetup(1)
+    act(() => canvas.props.onSetupItemsDragEnd([{ id: 'a', x: 120, y: 80 }]))
+    await waitFor(() => expect(canvas.props.setupItems[0].x).toBe(120))
+    expect(canvas.props.setupItems[0].y).toBe(80)
+    fireEvent.keyDown(canvasRoot(container), { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupItems[0].x).toBe(0))
+    expect(canvas.props.setupItems[0].y).toBe(0)
+  })
+
+  it('multi-selects with ctrl-click, shows the selection tray and deselects on Escape', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0), setupItem('b', 100)] })
+    const { container, getByTestId } = await loadDefaultSetup(2)
+    act(() => canvas.props.onSetupItemClick('a', false))
+    act(() => canvas.props.onSetupItemClick('b', true))
+    await waitFor(() => expect(canvas.props.setupSelectedIds).toEqual(['a', 'b']))
+    expect(getByTestId('status-bar').textContent).toContain('2 SELECTED')
+    const tray = getByTestId('selection-tray')
+    fireEvent.click(tray.querySelectorAll('button')[0])
+    await waitFor(() => expect(canvas.props.setupSelectedIds).toEqual(['b']))
+    fireEvent.keyDown(canvasRoot(container), { key: 'Escape' })
+    await waitFor(() => expect(canvas.props.setupSelectedIds).toEqual([]))
+  })
+
+  it('supports Ctrl+A, Ctrl+C/V and Ctrl+D with fresh ids, offsets and table numbers', async () => {
+    canvas.props = null
+    mockSetupEditor({
+      items: [{ ...setupItem('a', 0), assignedNumber: '1' }],
+      furniture: [{ ...roundFurniture, tableNumbers: ['1', '2', '3', '4', '5'] }],
+    })
+    const { container } = await loadDefaultSetup(1)
+    fireEvent.keyDown(canvasRoot(container), { key: 'a', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupSelectedIds).toEqual(['a']))
+
+    fireEvent.keyDown(canvasRoot(container), { key: 'c', ctrlKey: true })
+    fireEvent.keyDown(canvasRoot(container), { key: 'v', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupItems).toHaveLength(2))
+    const pasted = canvas.props.setupItems[1]
+    expect(pasted.id.startsWith('new_setup_')).toBe(true)
+    expect(pasted.id).not.toBe('a')
+    expect(pasted.x).toBe(50)
+    expect(pasted.y).toBe(50)
+    expect(pasted.assignedNumber).toBe('2')
+    expect(pasted.label).toBe('2')
+    expect(canvas.props.setupSelectedIds).toEqual([pasted.id])
+
+    fireEvent.keyDown(canvasRoot(container), { key: 'd', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupItems).toHaveLength(3))
+    const dup = canvas.props.setupItems[2]
+    expect(dup.id.startsWith('new_setup_')).toBe(true)
+    expect(dup.id).not.toBe(pasted.id)
+    expect(dup.x).toBe(100)
+    expect(dup.y).toBe(100)
+    expect(dup.assignedNumber).toBe('3')
+  })
+
+  it('groups with Ctrl+G and ungroups with Ctrl+Shift+G', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0), setupItem('b', 200, 100)] })
+    const { container } = await loadDefaultSetup(2)
+    fireEvent.keyDown(canvasRoot(container), { key: 'a', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupSelectedIds).toHaveLength(2))
+    fireEvent.keyDown(canvasRoot(container), { key: 'g', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupItems[0].tableGroupId).toBeTruthy())
+    expect(canvas.props.setupItems[0].tableGroupId).toBe(canvas.props.setupItems[1].tableGroupId)
+    fireEvent.keyDown(canvasRoot(container), { key: 'a', ctrlKey: true })
+    fireEvent.keyDown(canvasRoot(container), { key: 'g', ctrlKey: true, shiftKey: true })
+    await waitFor(() => expect(canvas.props.setupItems[0].tableGroupId).toBeNull())
+  })
+
+  it('renames inline on double-click (Enter commits, Escape cancels)', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0)] })
+    const { container, findByTestId, queryByTestId } = await loadDefaultSetup(1)
+    act(() => canvas.props.onSetupItemDoubleClick('a'))
+    const input = await findByTestId('inline-rename') as HTMLInputElement
+    expect(input.value).toBe('a')
+    fireEvent.change(input, { target: { value: '12' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(canvas.props.setupItems[0].assignedNumber).toBe('12'))
+    expect(canvas.props.setupItems[0].label).toBe('12')
+    expect(queryByTestId('inline-rename')).toBeNull()
+    expect(container.textContent).toContain('UNSAVED · RENAMED')
+
+    act(() => canvas.props.onSetupItemDoubleClick('a'))
+    const input2 = await findByTestId('inline-rename')
+    fireEvent.change(input2, { target: { value: '99' } })
+    fireEvent.keyDown(input2, { key: 'Escape' })
+    await waitFor(() => expect(queryByTestId('inline-rename')).toBeNull())
+    expect(canvas.props.setupItems[0].assignedNumber).toBe('12')
+  })
+
+  it('exposes the table number in the inspector and commits on blur', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0)] })
+    const { container, getByDisplayValue } = await loadDefaultSetup(1)
+    act(() => canvas.props.onSetupItemClick('a', false))
+    await waitFor(() => expect(getByDisplayValue('a')).toBeTruthy())
+    const input = getByDisplayValue('a') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'T7' } })
+    fireEvent.blur(input)
+    await waitFor(() => expect(canvas.props.setupItems[0].assignedNumber).toBe('T7'))
+    expect(canvas.props.setupItems[0].label).toBe('T7')
+    expect(container.textContent).toContain('UNSAVED · RENAMED')
+
+    // Escape cancels a draft edit instead of committing on the blur it triggers.
+    const input2 = container.querySelector('[data-testid="setup-number-input"]') as HTMLInputElement
+      ?? (Array.from(container.querySelectorAll('input')).find((el) => (el as HTMLInputElement).value === 'T7') as HTMLInputElement)
+    fireEvent.change(input2, { target: { value: 'ZZ' } })
+    fireEvent.keyDown(input2, { key: 'Escape' })
+    expect(canvas.props.setupItems[0].assignedNumber).toBe('T7')
+
+    // Enter commits the draft too.
+    fireEvent.change(input2, { target: { value: 'T8' } })
+    fireEvent.keyDown(input2, { key: 'Enter' })
+    await waitFor(() => expect(canvas.props.setupItems[0].assignedNumber).toBe('T8'))
+    expect(canvas.props.setupItems[0].label).toBe('T8')
+  })
+
+  it('resizes via handles, confirms the furniture master and resizes every placement', async () => {
+    canvas.props = null
+    const mock = mockSetupEditor({ items: [setupItem('a', 0), setupItem('b', 200)] })
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    const { container } = await loadDefaultSetup(2)
+    act(() => canvas.props.onSetupItemResizeStart('a'))
+    act(() => canvas.props.onSetupItemResize('a', 0, 0, 120, 80))
+    await waitFor(() => expect(canvas.props.setupItems[0].width).toBe(120))
+    await act(async () => { await canvas.props.onSetupItemResizeEnd('a', 120, 80) })
+    await waitFor(() => expect(mock.furniturePuts).toHaveLength(1))
+    expect(mock.furniturePuts[0].url).toBe('/api/admin/furniture/f-round')
+    expect(mock.furniturePuts[0].body).toMatchObject({ width: 120, depth: 80 })
+    await waitFor(() => expect(canvas.props.setupItems[1].width).toBe(120))
+    expect(canvas.props.setupItems[1].depth).toBe(80)
+    expect(container.textContent).toContain('RESIZED')
+  })
+
+  it('reverts a resize when the user cancels the furniture-master confirmation', async () => {
+    canvas.props = null
+    const mock = mockSetupEditor({ items: [setupItem('a', 0)] })
+    vi.stubGlobal('confirm', vi.fn(() => false))
+    await loadDefaultSetup(1)
+    act(() => canvas.props.onSetupItemResizeStart('a'))
+    act(() => canvas.props.onSetupItemResize('a', 0, 0, 150, 60))
+    await waitFor(() => expect(canvas.props.setupItems[0].width).toBe(150))
+    await act(async () => { await canvas.props.onSetupItemResizeEnd('a', 150, 60) })
+    await waitFor(() => expect(canvas.props.setupItems[0].width).toBe(80))
+    expect(canvas.props.setupItems[0].depth).toBe(80)
+    expect(mock.furniturePuts).toHaveLength(0)
+  })
+
+  it('moves a polygon zone vertex and recomputes its bounding box', async () => {
+    canvas.props = null
+    mockSetupEditor({
+      items: [],
+      zones: [{
+        id: 'z1', x: 100, y: 100, width: 100, height: 80, sectionId: 'sec1',
+        vertices: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 80 }, { x: 0, y: 80 }],
+      }],
+    })
+    await loadDefaultSetup(0)
+    await waitFor(() => expect(canvas.props.zones).toHaveLength(1))
+    act(() => canvas.props.onZoneResizeStart())
+    act(() => canvas.props.onZoneVertexMove('z1', 0, 80, 90))
+    await waitFor(() => expect(canvas.props.zones[0].x).toBe(80))
+    expect(canvas.props.zones[0].y).toBe(90)
+    expect(canvas.props.zones[0].width).toBe(120)
+    expect(canvas.props.zones[0].height).toBe(90)
+  })
+
+  it('opens a canvas context menu with duplicate and rotate actions', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0)] })
+    const { findByTestId, queryByTestId } = await loadDefaultSetup(1)
+    act(() => canvas.props.onSetupItemClick('a', false))
+    act(() => canvas.props.onContextMenu({ kind: 'setup', id: 'a', clientX: 30, clientY: 40 }))
+    let menu = await findByTestId('canvas-context-menu')
+    expect(menu.textContent).toContain('ROTATE 90°')
+    fireEvent.click(Array.from(menu.querySelectorAll('button')).find((b) => b.textContent === 'DUPLICATE')!)
+    await waitFor(() => expect(canvas.props.setupItems).toHaveLength(2))
+    expect(queryByTestId('canvas-context-menu')).toBeNull()
+
+    act(() => canvas.props.onSetupItemClick('a', false))
+    act(() => canvas.props.onContextMenu({ kind: 'setup', id: 'a', clientX: 30, clientY: 40 }))
+    menu = await findByTestId('canvas-context-menu')
+    fireEvent.click(Array.from(menu.querySelectorAll('button')).find((b) => b.textContent === 'ROTATE 90°')!)
+    await waitFor(() => expect(canvas.props.setupItems[0].rotation).toBe(90))
+  })
+
+  it('shows mode-aware collapsible panels and keeps the underlay mounted in base mode', async () => {
+    canvas.props = null
+    mockPlanWithUnderlay([])
+    const { getByTestId, queryByTestId } = render(
+      <FloorPlanEditor plan={mockPlan} sections={mockSections} onBack={vi.fn()} />
+    )
+    await waitFor(() => expect(canvas.props?.background).toBeTruthy())
+    expect(getByTestId('right-panel').getAttribute('data-mode')).toBe('base-plan')
+    expect(getByTestId('underlay-panel')).toBeTruthy()
+    expect(queryByTestId('palette-section')).toBeNull()
+    const section = getByTestId('underlay-section')
+    const toggle = section.querySelector('button')!
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('shows palette, inventory totals and layers in table layout mode', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [] })
+    const { getByTestId, queryByTestId, getByTitle } = await loadDefaultSetup(0)
+    expect(getByTestId('right-panel').getAttribute('data-mode')).toBe('table-layout')
+    expect(getByTestId('palette-section')).toBeTruthy()
+    expect(getByTestId('inventory-section')).toBeTruthy()
+    expect(getByTestId('layers-section')).toBeTruthy()
+    expect(queryByTestId('underlay-panel')).toBeNull()
+    expect(getByTitle(/DRAG OR CLICK TO PLACE/)).toBeTruthy()
+  })
+
+  it('shows cursor cm, zoom % and updates zoom via FIT / SEL', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0)] })
+    const wSpy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800)
+    const hSpy = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600)
+    try {
+      const { getByTestId, getByText } = await loadDefaultSetup(1)
+      act(() => canvas.props.onCursorMove({ x: 123.4, y: 56.7 }))
+      await waitFor(() => expect(getByTestId('cursor-position').textContent).toContain('123, 57 CM'))
+      act(() => canvas.props.onCursorMove(null))
+      await waitFor(() => expect(getByTestId('cursor-position').textContent).toContain('—'))
+      expect(getByTestId('zoom-level').textContent).toContain('100%')
+
+      act(() => canvas.props.onSetupItemClick('a', false))
+      await waitFor(() => expect((getByText('SEL').closest('button') as HTMLButtonElement).disabled).toBe(false))
+      fireEvent.click(getByText('SEL'))
+      await waitFor(() => expect(getByTestId('zoom-level').textContent).toContain('500%'))
+      fireEvent.click(getByText('FIT'))
+      await waitFor(() => expect(getByTestId('zoom-level').textContent).toContain('100%'))
+    } finally {
+      wSpy.mockRestore()
+      hSpy.mockRestore()
+    }
+  })
+
+  it('wires the 45° rotation snap checkbox to the canvas', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0)] })
+    const { getByLabelText } = await loadDefaultSetup(1)
+    const box = getByLabelText(/45°/) as HTMLInputElement
+    expect(canvas.props.snap45Enabled).toBe(false)
+    fireEvent.click(box)
+    await waitFor(() => expect(canvas.props.snap45Enabled).toBe(true))
+  })
+
+  it('ignores canvas shortcuts while typing in a panel input', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0), setupItem('b', 100)] })
+    const { getByPlaceholderText } = await loadDefaultSetup(2)
+    const search = getByPlaceholderText('SEARCH...')
+    fireEvent.keyDown(search, { key: 'a', ctrlKey: true })
+    fireEvent.keyDown(search, { key: 'Delete' })
+    expect(canvas.props.setupSelectedIds ?? []).toEqual([])
+    expect(canvas.props.setupItems).toHaveLength(2)
+  })
+
+  it('saves setup items with override, chairs, and remaps undo ids across SAVE', async () => {
+    canvas.props = null
+    const mock = mockSetupEditor({ items: [setupItem('a', 0)] })
+    const { container, getByText, getByTestId } = await loadDefaultSetup(1)
+    act(() => canvas.props.onSetupItemClick('a', false))
+    act(() => canvas.props.onSetupItemsDragEnd([{ id: 'a', x: 100, y: 0 }]))
+    await waitFor(() => expect(canvas.props.setupItems[0].x).toBe(100))
+
+    act(() => canvas.props.onSetupItemDoubleClick('a'))
+    const input = container.querySelector('[data-testid="inline-rename"]') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '12' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(canvas.props.setupItems[0].assignedNumber).toBe('12'))
+
+    fireEvent.click(getByText('SAVE'))
+    await waitFor(() => expect(mock.itemSaves).toHaveLength(1))
+    const sent = mock.itemSaves[0].body.items[0]
+    expect(sent).toMatchObject({ _clientId: 'a', assignedNumber: '12', label: '12' })
+    expect(sent.chairs).toHaveLength(4)
+
+    await waitFor(() => expect(canvas.props.setupItems[0].id).toBe('db-a'))
+    await waitFor(() => expect(getByTestId('save-state').textContent).toBe('SAVED'))
+
+    // Undo after SAVE restores with the remapped real id (never temp ids).
+    fireEvent.keyDown(canvasRoot(container), { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupItems[0].assignedNumber).toBeNull())
+    expect(canvas.props.setupItems[0].id).toBe('db-a')
+    fireEvent.keyDown(canvasRoot(container), { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupItems[0].x).toBe(0))
+    expect(canvas.props.setupItems[0].id).toBe('db-a')
+  })
+
+  // ── Review follow-ups: polygon resize, cancel, legacy numbering, menus, zones
+
+  it('resizes polygon furniture once across live preview + confirm (no double-scale)', async () => {
+    canvas.props = null
+    const polyVerts = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }, { x: 0, y: 50 }]
+    const polyFurniture = {
+      ...roundFurniture, id: 'f-poly', name: 'TRI', shape: 'POLYGON',
+      width: 100, depth: 50, vertices: polyVerts,
+    }
+    const makePoly = (id: string, x: number) => {
+      const it = setupItem(id, x, 0, 'f-poly') as any
+      it.furnitureItem = {
+        ...it.furnitureItem,
+        elementWidth: 100, elementDepth: 50, elementShape: 'POLYGON', elementVertices: polyVerts,
+      }
+      return it
+    }
+    const mock = mockSetupEditor({
+      items: [makePoly('a', 0), makePoly('b', 300)],
+      furniture: [polyFurniture],
+    })
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    await loadDefaultSetup(2)
+    expect(canvas.props.setupItems[0].vertices).toEqual(polyVerts)
+
+    act(() => canvas.props.onSetupItemResizeStart('a'))
+    act(() => canvas.props.onSetupItemResize('a', 0, 0, 200, 100))
+    await waitFor(() => expect(canvas.props.setupItems[0].width).toBe(200))
+    // Live preview scales the polygon once to the new bounding box.
+    expect(canvas.props.setupItems[0].vertices).toEqual([
+      { x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 100 }, { x: 0, y: 100 },
+    ])
+
+    await act(async () => { await canvas.props.onSetupItemResizeEnd('a', 200, 100) })
+    await waitFor(() => expect(mock.furniturePuts).toHaveLength(1))
+    expect(mock.furniturePuts[0].body).toMatchObject({ width: 200, depth: 100, shape: 'POLYGON' })
+    expect(mock.furniturePuts[0].body.vertices).toEqual([
+      { x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 100 }, { x: 0, y: 100 },
+    ])
+    await waitFor(() => expect(canvas.props.setupItems[1].width).toBe(200))
+    // Confirm must not scale the already-scaled preview vertices again (400 would be the bug).
+    expect(canvas.props.setupItems[0].vertices).toEqual([
+      { x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 100 }, { x: 0, y: 100 },
+    ])
+    expect(canvas.props.setupItems[1].vertices).toEqual([
+      { x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 100 }, { x: 0, y: 100 },
+    ])
+  })
+
+  it('reverts polygon resize vertices when the resize is cancelled', async () => {
+    canvas.props = null
+    const polyVerts = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }, { x: 0, y: 50 }]
+    const polyFurniture = {
+      ...roundFurniture, id: 'f-poly', name: 'TRI', shape: 'POLYGON',
+      width: 100, depth: 50, vertices: polyVerts,
+    }
+    const it = setupItem('a', 0, 0, 'f-poly') as any
+    it.furnitureItem = {
+      ...it.furnitureItem,
+      elementWidth: 100, elementDepth: 50, elementShape: 'POLYGON', elementVertices: polyVerts,
+    }
+    mockSetupEditor({ items: [it], furniture: [polyFurniture] })
+    await loadDefaultSetup(1)
+    act(() => canvas.props.onSetupItemResizeStart('a'))
+    act(() => canvas.props.onSetupItemResize('a', 0, 0, 150, 75))
+    await waitFor(() => expect(canvas.props.setupItems[0].width).toBe(150))
+    expect(canvas.props.setupItems[0].vertices).toEqual([
+      { x: 0, y: 0 }, { x: 150, y: 0 }, { x: 150, y: 75 }, { x: 0, y: 75 },
+    ])
+    act(() => canvas.props.onSetupItemResizeCancel('a'))
+    await waitFor(() => expect(canvas.props.setupItems[0].width).toBe(100))
+    expect(canvas.props.setupItems[0].depth).toBe(50)
+    expect(canvas.props.setupItems[0].vertices).toEqual(polyVerts)
+  })
+
+  it('allocates fresh table numbers for legacy tableProfileId-only placements', async () => {
+    canvas.props = null
+    const legacy = setupItem('a', 0, 0, 'f-legacy') as any
+    legacy.furnitureItemId = null
+    legacy.tableProfileId = 'f-legacy'
+    legacy.assignedNumber = '1'
+    legacy.label = '1'
+    mockSetupEditor({
+      items: [legacy],
+      furniture: [{ ...roundFurniture, id: 'f-legacy', name: 'LEGACY', tableNumbers: ['1', '2'] }],
+    })
+    const { container } = await loadDefaultSetup(1)
+    fireEvent.keyDown(canvasRoot(container), { key: 'a', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupSelectedIds).toEqual(['a']))
+    fireEvent.keyDown(canvasRoot(container), { key: 'd', ctrlKey: true })
+    await waitFor(() => expect(canvas.props.setupItems).toHaveLength(2))
+    expect(canvas.props.setupItems[1].assignedNumber).toBe('2')
+    expect(canvas.props.setupItems[1].label).toBe('2')
+  })
+
+  it('context menu can group, ungroup and delete a selection', async () => {
+    canvas.props = null
+    mockSetupEditor({ items: [setupItem('a', 0), setupItem('b', 200, 100)] })
+    const { findByTestId, getByTestId } = await loadDefaultSetup(2)
+    act(() => canvas.props.onSetupItemClick('a', false))
+    act(() => canvas.props.onSetupItemClick('b', true))
+    act(() => canvas.props.onContextMenu({ kind: 'setup', id: 'a', clientX: 10, clientY: 10 }))
+    let menu = await findByTestId('canvas-context-menu')
+    fireEvent.click(Array.from(menu.querySelectorAll('button')).find((b) => b.textContent === 'GROUP')!)
+    await waitFor(() => expect(canvas.props.setupItems[0].tableGroupId).toBeTruthy())
+
+    act(() => canvas.props.onSetupItemClick('a', false))
+    act(() => canvas.props.onContextMenu({ kind: 'setup', id: 'a', clientX: 10, clientY: 10 }))
+    menu = await findByTestId('canvas-context-menu')
+    fireEvent.click(Array.from(menu.querySelectorAll('button')).find((b) => b.textContent === 'UNGROUP')!)
+    await waitFor(() => expect(canvas.props.setupItems[0].tableGroupId).toBeNull())
+
+    act(() => canvas.props.onSetupItemClick('a', false))
+    act(() => canvas.props.onContextMenu({ kind: 'setup', id: 'a', clientX: 10, clientY: 10 }))
+    menu = await findByTestId('canvas-context-menu')
+    fireEvent.click(Array.from(menu.querySelectorAll('button')).find((b) => b.textContent === 'DELETE')!)
+    await waitFor(() => expect(canvas.props.setupItems).toHaveLength(1))
+    expect(getByTestId('status-bar')).toBeTruthy()
+  })
+
+  it('selecting a zone from the base-plan zones list enters zone mode so inspector/delete work', async () => {
+    canvas.props = null
+    mockSetupEditor({
+      items: [],
+      zones: [{
+        id: 'z1', x: 100, y: 100, width: 100, height: 80, sectionId: 'sec1',
+        vertices: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 80 }, { x: 0, y: 80 }],
+      }],
+    })
+    const { getByTestId } = render(
+      <FloorPlanEditor plan={mockPlan} sections={mockSections} onBack={vi.fn()} />,
+    )
+    await waitFor(() => expect(canvas.props.zones).toHaveLength(1))
+    const section = getByTestId('zones-section')
+    fireEvent.click(section.querySelector('div.cursor-pointer')!)
+    await waitFor(() => expect(canvas.props.zoneDrawing).toBe(true))
+    expect(canvas.props.selectedZoneId).toBe('z1')
   })
 })

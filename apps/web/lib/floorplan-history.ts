@@ -46,3 +46,51 @@ export function redoHistory<T>(stack: HistoryStack<T>, current: T): T | null {
   stack.past.push(current)
   return next
 }
+
+/** The fields of a history snapshot that can carry client temp ids. */
+export interface HistorySnapshotIds {
+  elements?: { id?: string; _clientId?: string }[]
+  setupItems?: { id: string; tableGroupId?: string | null }[]
+  zones?: { id: string }[]
+}
+
+/**
+ * Rewrite temp client ids (`new_*`, `new_setup_*`, `new_group_*`) to their
+ * newly-saved DB ids across every past/future snapshot.
+ *
+ * SAVE remaps the live state from temp ids to real ids; without remapping the
+ * stack too, undoing after a save would resurrect temp ids that no longer match
+ * anything (and a second save would create duplicates). Mutates the snapshots
+ * in place and returns the stack.
+ */
+export function remapHistoryIds<T extends HistorySnapshotIds>(
+  stack: HistoryStack<T>,
+  idMap: Map<string, string>,
+): HistoryStack<T> {
+  if (idMap.size === 0) return stack
+  const remap = (snapshot: T) => {
+    for (const el of snapshot.elements ?? []) {
+      const key = el._clientId ?? el.id
+      const mapped = (key && idMap.get(key)) || (el.id && idMap.get(el.id))
+      if (mapped) {
+        el.id = mapped
+        delete el._clientId
+      }
+    }
+    for (const item of snapshot.setupItems ?? []) {
+      const mapped = idMap.get(item.id)
+      if (mapped) item.id = mapped
+      if (item.tableGroupId) {
+        const mappedGroup = idMap.get(item.tableGroupId)
+        if (mappedGroup) item.tableGroupId = mappedGroup
+      }
+    }
+    for (const zone of snapshot.zones ?? []) {
+      const mapped = idMap.get(zone.id)
+      if (mapped) zone.id = mapped
+    }
+  }
+  stack.past.forEach(remap)
+  stack.future.forEach(remap)
+  return stack
+}

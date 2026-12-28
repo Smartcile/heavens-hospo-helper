@@ -42,4 +42,55 @@ describe('FloorplanToolbar', () => {
     fireEvent.click(getByText('[ ] DIM'))
     expect(onDim).toHaveBeenCalledWith(true)
   })
+
+  it('zooms to fit and to selection, disabling SEL when nothing is selected', () => {
+    const onFit = vi.fn()
+    const onSel = vi.fn()
+    const { getByText, rerender } = render(
+      <FloorplanToolbar
+        zoom={1}
+        onZoomChange={vi.fn()}
+        showDimensions={false}
+        onShowDimensionsChange={vi.fn()}
+        onZoomToFit={onFit}
+        onZoomToSelection={onSel}
+        canZoomToSelection={false}
+      />,
+    )
+    expect((getByText('SEL').closest('button') as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(getByText('FIT'))
+    expect(onFit).toHaveBeenCalled()
+    fireEvent.click(getByText('SEL'))
+    expect(onSel).not.toHaveBeenCalled()
+
+    rerender(
+      <FloorplanToolbar
+        zoom={1}
+        onZoomChange={vi.fn()}
+        showDimensions={false}
+        onShowDimensionsChange={vi.fn()}
+        onZoomToFit={onFit}
+        onZoomToSelection={onSel}
+        canZoomToSelection
+      />,
+    )
+    fireEvent.click(getByText('SEL'))
+    expect(onSel).toHaveBeenCalled()
+  })
+
+  it('toggles PAN mode', () => {
+    const onPan = vi.fn()
+    const { getByText } = render(
+      <FloorplanToolbar
+        zoom={1}
+        onZoomChange={vi.fn()}
+        showDimensions={false}
+        onShowDimensionsChange={vi.fn()}
+        panMode={false}
+        onPanModeChange={onPan}
+      />,
+    )
+    fireEvent.click(getByText('PAN'))
+    expect(onPan).toHaveBeenCalledWith(true)
+  })
 })

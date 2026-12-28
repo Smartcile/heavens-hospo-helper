@@ -351,8 +351,10 @@ The full model and the build plan are documented in
 
 The floor planner is a full inventory-aware spatial planning engine built on PixiJS v7.
 Go to **Admin → Floor Plan** to create a to-scale venue layout with walls, fixtures, and
-permanent structures (the base plan). Features: zoom/pan, multi-select, zone drawing,
-per-corner rounding, bracket chairs, section assignment, capacities, undo/redo, PDF export.
+permanent structures (the base plan). Features: zoom/pan (wheel, Space-drag and PAN),
+zoom-to-fit/selection, multi-select, zone drawing with polygon vertex handles, per-corner
+rounding, unified chair footprints, section assignment, capacities, drag/resize/rotate
+handles, duplicate/copy-paste, inline rename/table number, context menus, undo/redo.
 
 **Layered Setups:** Once a base plan exists, use the SETUP dropdown to create event-specific
 furniture layouts (e.g. "WEDDING RECEPTION", "CONFERENCE"). Each setup can have its own table

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { emptyHistory, pushHistory, undoHistory, redoHistory, HISTORY_LIMIT } from './floorplan-history'
+import { emptyHistory, pushHistory, undoHistory, redoHistory, remapHistoryIds, HISTORY_LIMIT } from './floorplan-history'
 
 interface Snapshot {
   elements: { id: string; x: number }[]
@@ -70,5 +70,62 @@ describe('floorplan history', () => {
     const h = emptyHistory<Snapshot>()
     for (let i = 0; i < HISTORY_LIMIT + 20; i++) pushHistory(h, base)
     expect(h.past).toHaveLength(HISTORY_LIMIT)
+  })
+})
+
+describe('remapHistoryIds', () => {
+  interface IdSnapshot {
+    elements: { id?: string; _clientId?: string; x: number }[]
+    setupItems: { id: string; tableGroupId?: string | null }[]
+    zones: { id: string }[]
+  }
+
+  it('rewrites temp element, setup item and group ids in past and future snapshots', () => {
+    const before: IdSnapshot = {
+      elements: [{ id: 'new_1', _clientId: 'new_1', x: 0 }],
+      setupItems: [{ id: 'new_setup_1', tableGroupId: 'new_group_1' }],
+      zones: [{ id: 'z1' }],
+    }
+    const after: IdSnapshot = {
+      elements: [{ id: 'new_1', x: 10 }],
+      setupItems: [{ id: 'new_setup_2', tableGroupId: 'g1' }],
+      zones: [{ id: 'z1' }],
+    }
+    const h = emptyHistory<IdSnapshot>()
+    pushHistory(h, before)
+    pushHistory(h, after)
+    // Undo moves the most recent snapshot (after) into the future branch,
+    // leaving `before` in past, so both stacks are exercised.
+    undoHistory(h, { ...after })
+    expect(h.past).toHaveLength(1)
+    expect(h.future).toHaveLength(1)
+
+    remapHistoryIds(h, new Map([
+      ['new_1', 'db-el-1'],
+      ['new_setup_1', 'db-s1'],
+      ['new_setup_2', 'db-s2'],
+      ['new_group_1', 'db-g1'],
+    ]))
+
+    expect(h.past[0].elements[0].id).toBe('db-el-1')
+    expect(h.past[0].elements[0]._clientId).toBeUndefined()
+    expect(h.past[0].setupItems[0]).toEqual({ id: 'db-s1', tableGroupId: 'db-g1' })
+    // Future snapshot remapped too, so redo cannot resurrect a temp id.
+    expect(h.future[0].elements[0].id).toBe('db-el-1')
+    expect(h.future[0].setupItems[0]).toEqual({ id: 'db-s2', tableGroupId: 'g1' })
+  })
+
+  it('leaves real ids untouched and is a no-op for an empty map', () => {
+    const h = emptyHistory<IdSnapshot>()
+    const s: IdSnapshot = {
+      elements: [{ id: 'el-1', x: 0 }],
+      setupItems: [{ id: 'item-1', tableGroupId: 'g-real' }],
+      zones: [],
+    }
+    pushHistory(h, s)
+    remapHistoryIds(h, new Map())
+    expect(h.past[0].setupItems[0].id).toBe('item-1')
+    remapHistoryIds(h, new Map([['other', 'x']]))
+    expect(h.past[0].elements[0]).toEqual({ id: 'el-1', x: 0 })
   })
 })

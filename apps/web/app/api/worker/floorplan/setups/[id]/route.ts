@@ -28,6 +28,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
               id: true, name: true, elementWidth: true, elementDepth: true,
               elementShape: true, elementVertices: true, defaultColour: true,
               defaultChairCount: true, seatingDensity: true, maxHeadChairs: true,
+              chairItem: { select: { elementWidth: true, elementDepth: true } },
             },
           },
           tableProfile: {
@@ -74,6 +75,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
         seatingDensity: f.seatingDensity,
         maxHeadChairs: f.maxHeadChairs,
         chairs: i.chairs ?? null,
+        // Real chair footprint so the worker canvas matches the admin editor.
+        chairWidth: i.furnitureItem?.chairItem?.elementWidth ?? 45,
+        chairDepth: i.furnitureItem?.chairItem?.elementDepth ?? 45,
         furnitureItemId: i.furnitureItemId,
         tableProfileId: i.tableProfileId,
         tableGroupId: i.tableGroupId,

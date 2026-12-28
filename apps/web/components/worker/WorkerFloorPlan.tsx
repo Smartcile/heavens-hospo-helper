@@ -37,6 +37,8 @@ interface WorkerSetupItem {
   tableProfileId?: string | null
   label?: string | null
   sectionId?: string | null
+  chairWidth?: number
+  chairDepth?: number
 }
 
 function setupGeometry(item: WorkerSetupItem): FurnitureGeometry {
@@ -148,8 +150,8 @@ export function WorkerFloorPlan() {
           maxHeadChairs: item.maxHeadChairs ?? 1,
           capacity: item.chairCount || undefined,
         }),
-    chairWidth: 45,
-    chairDepth: 45,
+    chairWidth: item.chairWidth ?? 45,
+    chairDepth: item.chairDepth ?? 45,
   })), [setupItems])
 
   // Same merged group outline + derived chairs the editor draws.
@@ -160,7 +162,13 @@ export function WorkerFloorPlan() {
       if (!groups.has(item.tableGroupId)) groups.set(item.tableGroupId, [])
       groups.get(item.tableGroupId)!.push(item)
     }
-    const out: { id: string; outline: [number, number][][]; chairs: { x: number; y: number }[] }[] = []
+    const out: {
+      id: string
+      outline: [number, number][][]
+      chairs: { x: number; y: number; rotation: number }[]
+      chairWidth: number
+      chairDepth: number
+    }[] = []
     for (const [gid, members] of groups) {
       if (members.length < 2) continue
       const first = members[0]
@@ -175,7 +183,13 @@ export function WorkerFloorPlan() {
         depth: first.depth,
         maxHeadChairs: first.maxHeadChairs ?? 1,
       })
-      out.push({ id: gid, outline: res.outline, chairs: res.chairs.map((c) => ({ x: c.x, y: c.y })) })
+      out.push({
+        id: gid,
+        outline: res.outline,
+        chairs: res.chairs.map((c) => ({ x: c.x, y: c.y, rotation: c.rotation })),
+        chairWidth: first.chairWidth ?? 45,
+        chairDepth: first.chairDepth ?? 45,
+      })
     }
     return out
   }, [setupItems])

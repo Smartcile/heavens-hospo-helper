@@ -18,6 +18,7 @@ const setupItems = [
     id: 'a', x: 0, y: 0, rotation: 0, label: '1', width: 80, depth: 80,
     shape: 'RECTANGLE', vertices: null, colour: '#e6c347', chairCount: 4,
     seatingDensity: 60, maxHeadChairs: 1, chairs: null,
+    chairWidth: 42, chairDepth: 40,
     furnitureItemId: 'f1', tableProfileId: null, tableGroupId: 'g1', sectionId: null,
   },
   {
@@ -92,12 +93,21 @@ describe('WorkerFloorPlan', () => {
     expect(canvas.props.setupItems[0].chairs).toHaveLength(4)
     expect(canvas.props.setupItems[2].chairs).toHaveLength(4)
 
+    // The route's real chair dimensions are forwarded to items + groups.
+    expect(canvas.props.setupItems[0].chairWidth).toBe(42)
+    expect(canvas.props.setupItems[0].chairDepth).toBe(40)
+    // Items without chair dims fall back to 45 cm.
+    expect(canvas.props.setupItems[1].chairWidth).toBe(45)
+    expect(canvas.props.setupItems[1].chairDepth).toBe(45)
+
     // Two-member group gets a merged outline + perimeter chairs; a single-member
     // group renders through normal per-item chairs instead.
     expect(canvas.props.setupGroups).toHaveLength(1)
     expect(canvas.props.setupGroups[0].id).toBe('g1')
     expect(canvas.props.setupGroups[0].outline.length).toBeGreaterThan(0)
     expect(canvas.props.setupGroups[0].chairs.length).toBeGreaterThan(0)
+    expect(canvas.props.setupGroups[0].chairWidth).toBe(42)
+    expect(canvas.props.setupGroups[0].chairDepth).toBe(40)
 
     // Read-only: no drag/rotate/join handlers are wired.
     expect(canvas.props.onSetupItemsDragEnd).toBeUndefined()
