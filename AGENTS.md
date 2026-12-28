@@ -1696,8 +1696,6 @@ to the event layout with banner: "EVENT MODE — [Name] LAYOUT ACTIVE".
 
 **Undo/redo:** Ctrl+Z / Ctrl+Shift+Z pushed on add, delete, drag-end, transform-end.
 
-**Export:** PDF export renders canvas to PDF with date/venue header via jspdf.
-
 **Key architecture:** `FloorPlanPixiCanvas` component contains the PIXI.Application. Room
 transform via `room.scale + room.position` (no manual `* scaleFactor` per element). `viewRef:
 ViewState` shared with parent for coordinate conversion on drops. Canvas clamp prevents elements
@@ -1910,12 +1908,16 @@ pushed BEO `Event.calendarEventId` is not in the live-reference guard yet, and
 historical ghost events from older booking deletes are not backfilled. No schema
 change.
 
-**Magnetic Edge Snapping + auto-join:** When a `SetupItem` is dragged close to another
-same-furniture item, the canvas detects edge proximity (parallelism, distance, facing, overlap)
-and snaps the item flush against the target edge (`snapThreshold`, default 15cm; fires on
-`pointerup`). A flush snap also **auto-joins** the two into a `TableGroup` — new joins use a
-client-side temp group id (`new_group_*`) that `handleSave` materialises into a real
-`TableGroup` row once items have DB ids. Grouped tables then **move as a unit**.
+**Magnetic Edge Snapping + join on demand:** When a `SetupItem` is dragged close to another
+same-furniture item, the canvas snaps the item flush against the target edge using a zoom-aware
+screen-pixel range (`snapThresholdForView`: 22 px converted through the current view, clamped to
+15-90 cm) and draws a clear drop/target highlight (gold when Shift will join). Snapping never
+auto-joins and overlapping placements never join; joining is explicit only — hold **Shift** on
+drop (`pickJoinTarget`/`shouldJoin`) or press **GROUP**. Joins use a client-side temp group id
+(`new_group_*`) that `handleSave` materialises into a real `TableGroup` row once items have DB
+ids. GROUP/UNGROUP are local undoable mutations; GROUP auto-arranges the selection into a neat
+run/block and SAVE soft-deletes setup groups left with zero live members. Grouped tables move
+and rotate as a unit.
 
 **Section detection + live totals:** On drop/drag-end a table auto-tags to the section **zone**
 (the coloured rectangles drawn in SECTIONS mode) its centre lands in — this replaced the
@@ -1975,7 +1977,8 @@ and the loop was closed end-to-end:
   deprecated — chairs now live as `SetupItem.chairs` `ChairSlot[]` from `lib/furniture.ts`; the
   pure `adjustEdgeChairs` / `defaultEdgeChairs` / `maxChairsForEdge` logic in
   `lib/floorplan-chairs.ts` remains for legacy rows.)
-- **Auto-join on proximity** (see Magnetic Edge Snapping above) with grouped-move.
+- **Explicit join only** — Shift-on-drop or the GROUP button (see Magnetic Edge Snapping above);
+  grouped tables move/rotate as a unit and GROUP/UNGROUP are undoable.
 - **Merged-group rendering** — grouped tables draw one union outline (`unionTablePolygons`) with
   chairs redistributed evenly (`computeGroupChairs`) instead of N separate rectangles.
 - **Live per-area totals** and **section auto-tagging via zones** (see Section detection above).
@@ -2012,10 +2015,10 @@ Zones are grouped by department in the sidebar; the group header colour matches 
 badge. Zone colours are stored per-zone and surfaced on the calendar event modal + worker
 floor plan view for consistent visual mapping.
 
-**Section overlap validation:** On zone draw-end and resize-end, the canvas checks the new
-zone's bounding box against all other zones on the plan. If the overlap exceeds 5% of the
-smaller zone's area, the zone snaps back to its previous position and a toast warns
-"SECTIONS CANNOT OVERLAP." Pure geometry check via polygon intersection — no API round-trip.
+**Section overlap validation:** Overlap is validated **only on SAVE** in
+`FloorPlanEditor.handleSave`: any overlap between two zones' bounding boxes aborts the save
+with a `ZONES "<A>" AND "<B>" OVERLAP` toast. There is no draw-end/resize-end overlap check,
+snap-back, or 5% threshold.
 
 **Vitest Coverage:** the floor planner area has ~200 tests across its libs and
 components. `lib/furniture.test.ts` has 66 tests covering the unified
@@ -7888,3 +7891,40 @@ Plugin v0.8.0 adds a per-product **Custom amount gift card** setting (`_hospo_cu
 
 - `/admin/team?tab=staff` (`StaffClient`) now groups by position by default, matching AVAILABILITY: reuses `lib/staff-groups.ts` (`buildStaffGroups` / `groupByPosition` / `reorderSubset` / `insertSubset`) with colour/count group headers, a trailing `NO POSITION` group (unassigned, ADMIN, ADMIN_ONLY), multi-position staff once under their highest-ranked position, and a `GROUP BY POSITION` toggle back to the flat table (profile filter unchanged).
 - Group header drag persists `Position.sortOrder` via `POST /api/admin/positions/reorder` (optimistic revert + error) and is disabled under ALL VENUES (duplicate labels disambiguated by venue name); grouped row drag reorders within the same group only (crossing groups is a no-op), still persisting `Staff.sortOrder` via `/api/admin/staff/reorder`. `team.staff.edit` added to the `REORDER_GRANTS` list in `app/api/admin/positions/reorder/route.ts`. No schema or API payload change.
+
+## 2026-12-28 BATCH 2 - ACCESS UNIFICATION AND TABLE PLAN BUILDER REVAMP (#631, #633, #634, #635)
+
+### Access role and worker profile unification (#631 - PR #645)
+
+- **Access model**: admin-side access comes only from live per-venue `AccessRole`/`StaffAccessRole` permission keys — no `ADMIN` bypass and no `Staff.role`/`restricted`/legacy manual-permission gate. Worker-app access comes only from live per-venue `WorkerProfile`/`StaffWorkerProfile`; no assignment = deny all. `workProfile` is roster visibility only; `payHidden` + `team.payroll.viewhidden` stays the hide-pay control. `#449` removed: admin accounts may hold positions/sections.
+- **Sessions/venue scope**: session `availableVenueIds` is built from live Access Role venues (not role labels). `canUseAllVenues` requires 2+ accessible venues; ALL VENUES is a read-only aggregate and mutations use `requireScopedVenueId` (`VENUE_REQUIRED`). Route permissions are checked at the target record venue with `staffHasPermission`, not only active-venue `guardAccess`.
+- **Key routes/guards**: Staff GET/POST/PUT/DELETE/restore check target home venue + per-venue `team.staff.access` for shared venues/role/profile assignments; worker-profiles GET filters venues by `team.staff.access`; area transfer requires `settings.sharing.manage`/`settings.system.manage` at both source and target; parking, venue-shares, reports, feedback/customer lists, floorplan helpers and other record routes filter/check per target venue; new venue creation writes the Worker Profile migration marker.
+- **Migration/seed**: `npm run db:migrate-access-unification` runs after db push and before seed; per-venue marker rows prevent reruns from rewriting post-migration edits, and venue creation/seed write markers for new venues. Seeded roles: OWNER, FULL MANAGER, H&S OFFICER; default profiles plus FLOOR ESSENTIALS for the H&S demo manager.
+- **Staff UI**: Access Role + Worker Profile are chosen per venue in the Staff edit modal; shared-staff rows are read-only at receiving venues (switch to home venue).
+- **Review hardening** (`70623a56`, `6f83fa98`, `dfef1b64`): venue-scope and access-escalation guards across admin routes, per-venue permission checks, cross-venue transfer guards, and migration-marker gaps closed.
+
+### Snap-only, join on demand and auto-arrange (#633 - PR #646)
+
+- Snapping is flush-only with a zoom-aware screen-pixel range (`snapThresholdForView` in `lib/floorplan-pointer.ts`: 22 px converted through the current view, clamped 15-90 cm) and a clear drop/target highlight on canvas (target outline; gold when Shift will join). Snapping never auto-joins: joining happens only via **Shift on drop** (`pickJoinTarget`/`shouldJoin`) or the **GROUP** button, and overlapping placements never join.
+- GROUP/UNGROUP are local undoable mutations (`pushHistory`, temp `new_group_*` ids); SAVE materialises temp groups via `POST .../groups`, persists membership via the items PUT, and soft-deletes any setup group left with zero live members.
+- GROUP auto-arranges same-furniture tables into a neat run/block (`arrangeTablesNeatly`: deterministic, rotation preserved, clamped to room) with derived merged-perimeter chairs (null `seatingDensity` falls back to `tables.length × chairCount`).
+- Multi-select/grouped drags move every moving placement live in `floorplan-pixi.tsx` (own selection/group excluded from snap/join candidates; one history step); groups rotate as a unit around their centroid (`rotateSetupSelected`).
+- Shared group-render helpers (`lib/floorplan-inventory.ts` `computeGroupRender`) handle rectangle/circle/polygon unions; single-member groups fall back to normal per-item chairs. The worker floor plan renders grouped outlines/chairs and default per-item chairs, and the worker setup GET returns additive `seatingDensity`/`maxHeadChairs`.
+- Admin group POST/PUT routes validate the resolved furniture key (`furnitureItemId ?? tableProfileId`, non-null, all same) instead of the deprecated `tableProfileId` only.
+
+### Table plan builder UI cleanup and canvas fixes (#635 - PR #647)
+
+- Labels use clamped screen-pixel targets (`labelFontPx`, 9-24 px ÷ `pxScale`) with resolution compensation (`labelResolution(pxScale, renderer.resolution)`) so they stay screen-constant and crisp through zoom; `textScale` multiplies the screen-px target.
+- One unified chair-footprint renderer for base/setup/group chairs (real `chairWidth×chairDepth`, default 45 cm); the dead bracket/round style selector is removed.
+- `45°` toggle now switches rotation-handle snap between 45° and 15° (still GRID-gated). Eight resize handles on a singly selected placement persist via existing `PUT /api/admin/furniture/[id]` (furniture master; confirm warns that every placement resizes; no schema change). Polygon zone vertex handles update `zones[].vertices` + bbox (min 3 vertices, zone mode only).
+- Interactions: Space+left-drag pan plus a PAN toggle (middle-mouse kept), FIT/SEL zoom, window-level shortcuts (Ctrl/Cmd+A/D/C/V/G, Ctrl+Shift+G, Escape, Delete; ignored while typing in inputs), double-click label inline rename/table number (`label`/`assignedNumber`), canvas context menu (duplicate/delete/group/ungroup/rotate 90°), status bar (cursor cm, zoom %, selection tray).
+- Right panel split by mode (BASE PLAN vs TABLE LAYOUT) with collapsible sections; the underlay panel test ids/controls stay rendered when collapsed.
+- SAVE keeps the undo history by remapping temp client ids (`new_*`/`new_setup_*`/`new_group_*`) to real DB ids in every past/future snapshot via `remapHistoryIds` (`lib/floorplan-history.ts`).
+- Worker setup GET returns additive `chairWidth`/`chairDepth` (from the furniture's chair item, default 45 cm).
+
+### Table-top place-setting preview and live item totals (#634 - PR #648)
+
+- New pure `lib/table-top.ts`: `layoutTableTop`/`fitTableTopView` auto-arranged place-setting layout (per-chair place settings, centre per-table items; rectangle/circle/polygon) and `computeSetupItemTotals` built on `tallySetupRequirements` extracted from `calculateSetupInventory`. No stored BOM positions and no schema change — `perChair` classifies place settings vs centre items.
+- Additive optional `name`/`unit` on `FurnitureView.bomItems` / `TableProfileBomItem`, populated by `toFurnitureView`; existing clients ignore them and the saved BOM payload is unchanged.
+- Shared `components/TableTopPreview.tsx` used by `FurnitureShapeEditor` and the planner's selected single-table card; chairs use the canvas offset `max(4, chair depth / 2)`.
+- Planner right panel shows live `INVENTORY TOTALS` via `SetupInventoryPanel({ activeSetupId, totals })` (required/available/shortage updated live as tables change); `calculateSetupInventory` signature/output unchanged.
