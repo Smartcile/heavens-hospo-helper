@@ -142,7 +142,6 @@ describe('loadSwiftPosLiveStaffClocks — read-only live staff clocks (#419)', (
         where: {
           venueId: { in: ['v1'] },
           swiftPosClockId: { in: ['guid-closed'] },
-          deletedAt: null,
         },
         select: { swiftPosClockId: true },
       }),
@@ -604,7 +603,6 @@ describe('loadSwiftPosLiveStaffClocks — read-only live staff clocks (#419)', (
           swiftPosClockId: {
             in: ['guid-closed-local', 'guid-closed-keep', 'guid-fin-keep', 'guid-fin-local'],
           },
-          deletedAt: null,
         },
       }),
     )
@@ -650,6 +648,57 @@ describe('loadSwiftPosLiveStaffClocks — read-only live staff clocks (#419)', (
     expect(mocks.prisma.timeClock.create).not.toHaveBeenCalled()
     expect(mocks.prisma.timeClock.update).not.toHaveBeenCalled()
     expect(mocks.resolveClockPosition).not.toHaveBeenCalled()
+  })
+
+  it('suppresses closed vendor rows whose key matches a soft-deleted local TimeClock (#627)', async () => {
+    mocks.prisma.timeClock.findMany.mockResolvedValue([
+      { swiftPosClockId: 'guid-deleted', deletedAt: new Date('2026-12-16T03:00:00.000Z') },
+      { swiftPosClockId: 'guid-fin-deleted', deletedAt: new Date('2026-12-16T03:00:00.000Z') },
+    ])
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: { touch: { state: 'live' } },
+        committed: [
+          {
+            id: 1,
+            clockingGuid: 'GUID-DELETED',
+            clerk: 17,
+            clockOn: '2026-12-16 08:00:00',
+            clockOff: '2026-12-16 12:00:00',
+            breaks: [],
+          },
+        ],
+        finished: [
+          {
+            id: 50,
+            clockingGuid: 'GUID-FIN-DELETED',
+            clerk: 18,
+            clockOn: '2026-12-16 09:00:00',
+            clockOff: '2026-12-16 11:00:00',
+            breaks: [],
+          },
+        ],
+      }),
+    )
+
+    const result = await loadSwiftPosLiveStaffClocks(baseArgs())
+
+    expect(result.clocks).toEqual([])
+    expect(result.timeClock).toMatchObject({
+      status: 'OK',
+      committedClosedCount: 0,
+      finishedCount: 0,
+      matchedCount: 0,
+    })
+    expect(mocks.prisma.timeClock.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          venueId: { in: ['v1'] },
+          swiftPosClockId: { in: ['guid-deleted', 'guid-fin-deleted'] },
+        },
+        select: { swiftPosClockId: true },
+      }),
+    )
   })
 })
 

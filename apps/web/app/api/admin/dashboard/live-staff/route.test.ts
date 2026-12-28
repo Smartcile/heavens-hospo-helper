@@ -1318,9 +1318,9 @@ describe('GET /api/admin/dashboard/live-staff trading day + completed sessions (
       expect.objectContaining({
         venueId: { in: ['A'] },
         swiftPosClockId: { in: ['guid-closed', 'guid-unimported', 'guid-finished'] },
-        deletedAt: null,
       }),
     )
+    expect(localKeyLookup?.[0]?.where).not.toHaveProperty('deletedAt')
   })
 
   it('applies the location filter to completed committed and finished Touch rows', async () => {

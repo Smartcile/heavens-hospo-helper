@@ -220,8 +220,10 @@ export interface SwiftPosLiveStaffClocks {
  * a widget status — never a throw — and never include tokens or base URLs.
  *
  * Closed vendor rows whose key already exists in a local `TimeClock` row
- * (own venue or a shared-family venue, non-deleted) are suppressed so nothing
- * double-counts; finished Touch rows only match on a real ClockingGUID.
+ * (own venue or a shared-family venue, including soft-deleted rows) are
+ * suppressed so nothing double-counts and a manager-deleted import is never
+ * resurrected as a read-only vendor row; finished Touch rows only match on a
+ * real ClockingGUID.
  */
 export async function loadSwiftPosLiveStaffClocks(
   input: LoadSwiftPosLiveStaffClocksInput,
@@ -273,8 +275,10 @@ export async function loadSwiftPosLiveStaffClocks(
 
     // Closed vendor rows (closed committed + finished Touch) are suppressed
     // when their key already exists in a local TimeClock row (own venue or a
-    // shared-family venue, non-deleted) so the widget never double-counts an
-    // imported shift (#627). Read-only lookup — never a write.
+    // shared-family venue, including soft-deleted rows — the Clocks tab's
+    // import planner also treats a soft-deleted key as DELETED and never
+    // re-creates it) so the widget never double-counts an imported shift or
+    // resurrect a manager-deleted one (#627). Read-only lookup — never a write.
     const localKeys = [
       ...new Set([
         ...classification.committed.map((row) => row.swiftPosClockId),
@@ -296,7 +300,6 @@ export async function loadSwiftPosLiveStaffClocks(
             where: {
               venueId: { in: familyVenueIds },
               swiftPosClockId: { in: localKeys },
-              deletedAt: null,
             },
             select: { swiftPosClockId: true },
           })
