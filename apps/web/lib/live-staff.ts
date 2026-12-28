@@ -3,8 +3,11 @@
 // Pure and Prisma-free: `lib/live-staff.server.ts` does the DB/vendor reads and
 // the route shapes the response. Everything here is deterministic with an
 // injected `now` + venue timezone so the widget, route and tests agree on:
-// - clocked-in people (elapsed/paid hours + estimated cost),
-// - today's PUBLISHED roster (LATE / NO_SHOW / OUTSIDE ROSTER flags),
+// - the venue trading-day window (`tradingDayStart`, default 06:00–06:00),
+// - the trading day's sessions — ACTIVE and COMPLETED (elapsed/paid hours +
+//   estimated cost; per-row hours/cost use the full span, totals clip/prorate
+//   to the trading day),
+// - the trading day's PUBLISHED roster (LATE / NO_SHOW / OUTSIDE ROSTER flags),
 // - rostered vs actual hours/cost, variance, labour % of sales,
 // - clerk sales matched to staff by SwiftPOS id (SPLH = attributed sales /
 //   actual paid hours) and the unlinked-clerk count.
@@ -27,7 +30,13 @@ import {
   type AllVenuesErrorRow,
   type AllVenuesRowMetric,
 } from './dashboard-all-venues'
-import { localDateKey, localTimeParts, zonedTimeToUtc } from './weather'
+import { localTimeParts, zonedTimeToUtc } from './weather'
+import {
+  addTradingDays,
+  resolveSwiftPosTradingDayStart,
+  swiftPosTradingDayCaption,
+  tradingDayKey,
+} from './swiftpos-trading-day'
 
 /** A clock-in later than shift start + this grace is flagged LATE. */
 export const LIVE_STAFF_LATE_GRACE_MINUTES = 10
@@ -48,6 +57,17 @@ export type LiveStaffPosStatus =
 export type LiveStaffClockSource = 'HOSPO' | 'SWIFTPOS'
 export type LiveStaffSwiftPosClockSource = 'LIVE' | 'SNAPSHOT' | 'COMMITTED'
 export type LiveStaffBreakState = 'WORKING' | 'ON_BREAK'
+/** A session in the trading-day list: still clocked in or already clocked out (#627). */
+export type LiveStaffSessionStatus = 'ACTIVE' | 'COMPLETED'
+
+export interface LiveStaffTradingDay {
+  /** Venue-local trading-day date key (`YYYY-MM-DD`). */
+  date: string
+  /** Trading-day boundary wall-clock (`HH:mm`). */
+  start: string
+  /** Caption, e.g. `TRADING DAY 2026-12-15 · 06:00–06:00`. */
+  label: string
+}
 
 export type LiveStaffTimeClockStatus =
   | 'OK'
@@ -78,6 +98,10 @@ export interface LiveStaffTimeClockState {
   fetchedAt?: string | null
   liveCount?: number
   committedOpenCount?: number
+  /** Closed committed rows included for the trading day (#627, additive). */
+  committedClosedCount?: number
+  /** Finished Touch rows awaiting commit included read-only (#627, additive). */
+  finishedCount?: number
   matchedCount?: number
   truncatedLive?: boolean
   unmatchedClerks?: LiveStaffTimeClockUnmatchedClerk[]
@@ -120,6 +144,14 @@ export interface LiveStaffClockedRow {
   clockInAt: string
   /** Venue-local clock-in `HH:mm`. */
   clockInLocal: string
+  /** ACTIVE while clocked in, COMPLETED once clocked out (#627, additive). */
+  status?: LiveStaffSessionStatus
+  /** ISO clock-out instant for a completed session (#627, additive). */
+  clockOutAt?: string | null
+  /** Venue-local clock-out `HH:mm` for a completed session (#627, additive). */
+  clockOutLocal?: string | null
+  /** Closed SwiftPOS Touch shift awaiting commit — read-only (#627, additive). */
+  awaitingCommit?: boolean
   elapsedHours: number
   paidHours: number
   /** Which clock system the row came from (#419). */
@@ -185,7 +217,7 @@ export interface LiveStaffSales {
   /** One selected location's clerk-sales call failed (#443). */
   partial?: boolean
   fetchedAt: string | null
-  /** Attributed sales ÷ actual paid hours today (null when hours = 0). */
+  /** Attributed sales ÷ actual paid hours for the trading day (null when hours = 0). */
   splh: number | null
   rows: LiveStaffSalesRow[]
 }
@@ -193,8 +225,10 @@ export interface LiveStaffSales {
 export interface LiveStaffView {
   venueId: string
   venueName: string
-  /** Venue-local YYYY-MM-DD. */
+  /** Venue-local trading-day YYYY-MM-DD. */
   date: string
+  /** Trading-day boundary metadata (#627, additive). */
+  tradingDay?: LiveStaffTradingDay
   timezone: string
   generatedAt: string
   /** Original POS vendor read time (preserved across cache hits). */
@@ -348,13 +382,17 @@ export interface LiveStaffClerkInput {
   groupName?: string | null
 }
 
-/** SwiftPOS live / open-committed clock fed into the live-staff view (#419). */
+/** SwiftPOS live / open-committed / closed clock fed into the live-staff view (#419/#627). */
 export interface LiveStaffSwiftPosClockInput {
   id?: string | null
   key?: string | null
   staffId: string
   source: LiveStaffSwiftPosClockSource
   clockIn: Date | string | number
+  /** Clock-out instant for a closed SwiftPOS clock; omitted/null = still on shift (#627). */
+  clockOut?: Date | string | number | null
+  /** Closed Touch clock awaiting commit — read-only, never imported (#627). */
+  awaitingCommit?: boolean | null
   breaksMinutes?: number | null
   breakState?: LiveStaffBreakState | null
   breakSinceLocal?: string | null
@@ -370,6 +408,8 @@ export interface BuildLiveStaffInput {
   venueName: string
   now: Date | string | number
   timezone?: string | null
+  /** Venue trading-day start `HH:mm` (default `06:00`, #627). */
+  tradingDayStart?: string | null
   clocks?: LiveStaffClockInput[]
   shifts?: LiveStaffShiftInput[]
   staff?: LiveStaffPerson[]
@@ -477,8 +517,8 @@ function roleNameFor(
 /**
  * Paid milliseconds from one session clipped to [windowStart, windowEnd).
  * The session's clocked breaks are allocated proportionally across the clipped
- * part so a session crossing venue-local midnight does not push yesterday's
- * breaks into today.
+ * part so a session crossing the venue trading-day boundary does not push the
+ * previous trading day's breaks into this one.
  */
 function paidMsInWindow(
   startMs: number,
@@ -501,9 +541,15 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
   const timezone = input.timezone?.trim() || 'Pacific/Auckland'
   const nowDate = toDate(input.now) ?? new Date()
   const nowMs = nowDate.getTime()
-  const dayKey = localDateKey(nowMs, timezone)
-  const dayStartMs = zonedTimeToUtc(dayKey, '00:00', timezone).getTime()
-  const dayEndMs = zonedTimeToUtc(nextDateKey(dayKey), '00:00', timezone).getTime()
+  const tradingDayStart = resolveSwiftPosTradingDayStart(input.tradingDayStart)
+  const dayKey = tradingDayKey(nowDate, timezone, tradingDayStart)
+  const dayStartMs = zonedTimeToUtc(dayKey, tradingDayStart, timezone).getTime()
+  const dayEndMs = zonedTimeToUtc(addTradingDays(dayKey, 1), tradingDayStart, timezone).getTime()
+  const tradingDay: LiveStaffTradingDay = {
+    date: dayKey,
+    start: tradingDayStart,
+    label: swiftPosTradingDayCaption(dayKey, tradingDayStart),
+  }
 
   const staffById = new Map<string, LiveStaffPerson>()
   const mergeStaff = (person: LiveStaffPerson | null | undefined) => {
@@ -567,9 +613,11 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     return rateForStaff(staff, null, null)
   }
 
-  // SwiftPOS clocks (#419): a local active HOSPO clock always wins for the
-  // same person; duplicate vendor keys collapse preferring LIVE/SNAPSHOT over
-  // COMMITTED; at most one SwiftPOS row per staff member survives.
+  // SwiftPOS clocks (#419/#627): a local active HOSPO clock always wins over
+  // an ACTIVE SwiftPOS row for the same person; duplicate vendor keys collapse
+  // preferring LIVE/SNAPSHOT over COMMITTED; at most one ACTIVE SwiftPOS row
+  // per staff member survives, while multiple COMPLETED sessions are allowed
+  // (split shifts).
   const localActiveStaffIds = new Set<string>()
   for (const clock of input.clocks ?? []) {
     if (isActiveLocalClock(clock)) localActiveStaffIds.add(clock.staffId)
@@ -580,6 +628,8 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     staffId: string
     source: LiveStaffSwiftPosClockSource
     start: Date
+    clockOut: Date | null
+    awaitingCommit: boolean
     id: string
     key: string
   }
@@ -591,16 +641,23 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     if (priority !== 0) return priority > 0
     const startDelta = candidate.start.getTime() - existing.start.getTime()
     if (startDelta !== 0) return startDelta < 0
+    if (candidate.clockOut && !existing.clockOut) return true
+    if (!candidate.clockOut && existing.clockOut) return false
     return candidate.id < existing.id
   }
   const swiftPosByKey = new Map<string, PreparedSwiftPosClock>()
   for (const row of input.swiftPosClocks ?? []) {
     const staffId = String(row.staffId ?? '').trim()
     if (!staffId) continue
-    if (localActiveStaffIds.has(staffId)) continue
     if (!isSwiftPosSource(row.source)) continue
     const start = toDate(row.clockIn)
     if (!start) continue
+    const hasClockOut = row.clockOut !== undefined && row.clockOut !== null
+    const clockOut = hasClockOut ? toDate(row.clockOut) : null
+    if (hasClockOut && !clockOut) continue
+    // A local active HOSPO clock only beats an ACTIVE SwiftPOS row; a
+    // completed SwiftPOS session earlier in the day is still real work.
+    if (!clockOut && localActiveStaffIds.has(staffId)) continue
     const vendorKey = String(row.key ?? row.id ?? '').trim()
     const key = vendorKey || `${staffId}:${start.toISOString()}`
     const prefix = row.source === 'COMMITTED' ? 'swiftpos:committed' : 'swiftpos:live'
@@ -609,20 +666,27 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
       staffId,
       source: row.source,
       start,
+      clockOut,
+      awaitingCommit: row.awaitingCommit === true,
       id: `${prefix}:${key}`,
       key,
     }
     const existing = swiftPosByKey.get(key)
     if (!existing || preferSwiftPos(candidate, existing)) swiftPosByKey.set(key, candidate)
   }
-  const swiftPosByStaff = new Map<string, PreparedSwiftPosClock>()
+  const activeSwiftPosByStaff = new Map<string, PreparedSwiftPosClock>()
+  const completedSwiftPos: PreparedSwiftPosClock[] = []
   for (const candidate of swiftPosByKey.values()) {
-    const existing = swiftPosByStaff.get(candidate.staffId)
+    if (candidate.clockOut) {
+      completedSwiftPos.push(candidate)
+      continue
+    }
+    const existing = activeSwiftPosByStaff.get(candidate.staffId)
     if (!existing || preferSwiftPos(candidate, existing)) {
-      swiftPosByStaff.set(candidate.staffId, candidate)
+      activeSwiftPosByStaff.set(candidate.staffId, candidate)
     }
   }
-  const swiftPosSurvivors = [...swiftPosByStaff.values()].sort(
+  const swiftPosSurvivors = [...activeSwiftPosByStaff.values(), ...completedSwiftPos].sort(
     (a, b) =>
       a.start.getTime() - b.start.getTime() ||
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
@@ -635,7 +699,9 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     start: Date
     startMs: number
     endMs: number
+    clockOut: Date | null
     active: boolean
+    awaitingCommit: boolean
     breaksMinutes: number
     rate: number | null
     paidMsInDay: number
@@ -647,6 +713,11 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     roleOverride: string | null
   }
 
+  // Only sessions overlapping the exact trading-day window [start, end) are
+  // listed/counted. Totals clip them further via `paidMsInWindow`.
+  const sessionInTradingDay = (startMs: number, endMs: number, active: boolean): boolean =>
+    startMs < dayEndMs && (active || endMs > dayStartMs)
+
   const sessions: SessionInfo[] = []
   const staffActualMs = new Map<string, number>()
   for (const clock of input.clocks ?? []) {
@@ -657,6 +728,7 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
       clockOut === null && (clock.isActive === undefined || clock.isActive === null || clock.isActive === true)
     const endMs = clockOut ? clockOut.getTime() : nowMs
     const startMs = start.getTime()
+    if (!sessionInTradingDay(startMs, endMs, active)) continue
     const breaksMinutes = Math.max(0, safeNumber(clock.breaksMinutes))
     const staff = staffById.get(clock.staffId) ?? clock.staff ?? undefined
     const rate = rateForStaff(staff, clock.positionId, clock.position?.hourlyRate)
@@ -668,7 +740,9 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
       start,
       startMs,
       endMs,
+      clockOut,
       active,
+      awaitingCommit: false,
       breaksMinutes,
       rate,
       paidMsInDay,
@@ -682,25 +756,29 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     staffActualMs.set(clock.staffId, (staffActualMs.get(clock.staffId) ?? 0) + paidMsInDay)
   }
 
-  // SwiftPOS clocks feed the same session pipeline (active, clockOut null,
-  // clipped to today with completed breaks deducted). The HOSPO rate wins;
-  // the vendor payRate is a fallback only when HOSPO resolves null.
+  // SwiftPOS clocks feed the same session pipeline (active rows clipped at
+  // `now`; completed rows use their clock-out), clipped to the trading day
+  // with breaks deducted. The HOSPO rate wins; the vendor payRate is a
+  // fallback only when HOSPO resolves null.
   for (const candidate of swiftPosSurvivors) {
     const row = candidate.row
     const startMs = candidate.start.getTime()
+    const active = candidate.clockOut === null
+    const endMs = candidate.clockOut ? candidate.clockOut.getTime() : nowMs
+    if (!sessionInTradingDay(startMs, endMs, active)) continue
     const breaksMinutes = Math.max(0, safeNumber(row.breaksMinutes))
     const staff = staffById.get(candidate.staffId)
     const hospoRate = hospoRateForSwiftPos(staff, row.role)
     const vendorRate =
       typeof row.payRate === 'number' && Number.isFinite(row.payRate) ? row.payRate : null
     const rate = hospoRate ?? vendorRate
-    const paidMsInDay = paidMsInWindow(startMs, nowMs, breaksMinutes, dayStartMs, dayEndMs)
+    const paidMsInDay = paidMsInWindow(startMs, endMs, breaksMinutes, dayStartMs, dayEndMs)
     const clock: LiveStaffClockInput = {
       id: candidate.id,
       staffId: candidate.staffId,
       clockIn: candidate.start,
-      clockOut: null,
-      isActive: true,
+      clockOut: candidate.clockOut,
+      isActive: active,
       breaksMinutes,
     }
     sessions.push({
@@ -709,15 +787,17 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
       staff,
       start: candidate.start,
       startMs,
-      endMs: nowMs,
-      active: true,
+      endMs,
+      clockOut: candidate.clockOut,
+      active,
+      awaitingCommit: !active && candidate.awaitingCommit,
       breaksMinutes,
       rate,
       paidMsInDay,
       source: 'SWIFTPOS',
       posSource: candidate.source,
-      breakState: row.breakState ?? null,
-      breakSinceLocal: row.breakSinceLocal ?? null,
+      breakState: active ? (row.breakState ?? null) : null,
+      breakSinceLocal: active ? (row.breakSinceLocal ?? null) : null,
       locationName: row.locationName?.trim() || null,
       roleOverride: row.role?.trim() || null,
     })
@@ -808,16 +888,21 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     .sort((a, b) => a.startTime.localeCompare(b.startTime) || a.name.localeCompare(b.name))
 
   const clockedIn: LiveStaffClockedRow[] = sessions
-    .filter((session) => session.active)
-    .sort((a, b) => a.startMs - b.startMs)
+    .slice()
+    .sort(
+      (a, b) =>
+        a.startMs - b.startMs ||
+        (a.clock.id < b.clock.id ? -1 : a.clock.id > b.clock.id ? 1 : 0),
+    )
     .map((session) => {
-      const elapsedMs = Math.max(0, nowMs - session.startMs)
+      const active = session.active
+      const elapsedMs = Math.max(0, session.endMs - session.startMs)
       const breaksMs = session.breaksMinutes * 60_000
       const paidMs = Math.max(0, elapsedMs - breaksMs)
       const staff = session.staff ?? staffById.get(session.staffId)
       const staffShifts = shiftInfos.filter((info) => info.staffId === session.staffId)
       const overlapsAny = staffShifts.some((info) =>
-        overlaps(session.startMs, nowMs, info.startMs, info.endMs),
+        overlaps(session.startMs, session.endMs, info.startMs, info.endMs),
       )
       const flags: LiveStaffClockFlag[] = overlapsAny ? [] : ['OUTSIDE_ROSTER']
       const role =
@@ -831,6 +916,7 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
         role,
         clockInAt: session.start.toISOString(),
         clockInLocal: formatLocalClock(session.startMs, timezone),
+        status: active ? 'ACTIVE' : 'COMPLETED',
         elapsedHours: round2(elapsedMs / HOUR_MS),
         paidHours: round2(paidMs / HOUR_MS),
         source: session.source,
@@ -839,6 +925,16 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
         estimatedCost: session.rate === null ? null : round2((paidMs / HOUR_MS) * session.rate),
         ...(staff?.payHidden === true ? { payHidden: true } : {}),
       }
+      if (!active) {
+        if (session.clockOut) {
+          row.clockOutAt = session.clockOut.toISOString()
+          row.clockOutLocal = formatLocalClock(session.clockOut.getTime(), timezone)
+        } else {
+          row.clockOutAt = null
+          row.clockOutLocal = null
+        }
+      }
+      if (session.awaitingCommit) row.awaitingCommit = true
       if (session.source === 'SWIFTPOS') {
         row.posSource = session.posSource
         row.breakState = session.breakState
@@ -947,6 +1043,7 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     venueId: input.venueId,
     venueName: input.venueName,
     date: dayKey,
+    tradingDay,
     timezone,
     generatedAt: nowDate.toISOString(),
     fetchedAt: input.sales?.fetchedAt ?? null,
@@ -990,6 +1087,10 @@ function copyTimeClockState(state: LiveStaffTimeClockState): LiveStaffTimeClockS
   if (state.fetchedAt !== undefined) out.fetchedAt = state.fetchedAt ?? null
   if (state.liveCount !== undefined) out.liveCount = state.liveCount
   if (state.committedOpenCount !== undefined) out.committedOpenCount = state.committedOpenCount
+  if (state.committedClosedCount !== undefined) {
+    out.committedClosedCount = state.committedClosedCount
+  }
+  if (state.finishedCount !== undefined) out.finishedCount = state.finishedCount
   if (state.matchedCount !== undefined) out.matchedCount = state.matchedCount
   if (state.truncatedLive !== undefined) out.truncatedLive = state.truncatedLive
   if (state.outOfLocationCount !== undefined) out.outOfLocationCount = state.outOfLocationCount
@@ -1039,11 +1140,15 @@ export function stripLiveStaffView(
           role: row.role,
           clockInAt: row.clockInAt,
           clockInLocal: row.clockInLocal,
+          status: row.status === 'COMPLETED' ? 'COMPLETED' : 'ACTIVE',
           elapsedHours: row.elapsedHours,
           paidHours: row.paidHours,
           source: row.source === 'SWIFTPOS' ? 'SWIFTPOS' : 'HOSPO',
           flags: [...row.flags],
         }
+        if ('clockOutAt' in row) base.clockOutAt = row.clockOutAt ?? null
+        if ('clockOutLocal' in row) base.clockOutLocal = row.clockOutLocal ?? null
+        if (row.awaitingCommit === true) base.awaitingCommit = true
         if ('posSource' in row) base.posSource = row.posSource ?? null
         if ('breakState' in row) base.breakState = row.breakState ?? null
         if ('breakSinceLocal' in row) base.breakSinceLocal = row.breakSinceLocal ?? null
@@ -1123,6 +1228,7 @@ export function stripLiveStaffView(
     venueId: view.venueId,
     venueName: view.venueName,
     date: view.date,
+    ...(view.tradingDay ? { tradingDay: { ...view.tradingDay } } : {}),
     timezone: view.timezone,
     generatedAt: view.generatedAt,
     fetchedAt: view.fetchedAt,
@@ -1167,7 +1273,7 @@ export function compactLiveStaffView(view: LiveStaffView): LiveStaffCompactView 
     fetchedAt: view.fetchedAt,
     posStatus: view.posStatus,
     access: { ...view.access },
-    clockedInCount: view.clockedIn.length,
+    clockedInCount: view.clockedIn.filter((row) => row.status !== 'COMPLETED').length,
     rosterCount: view.roster.length,
     totals: { ...view.totals },
     complete: !partial && !truncated,
@@ -1381,6 +1487,8 @@ function normaliseTimeClockState(raw: unknown): LiveStaffTimeClockState | null {
   }
   if ('liveCount' in raw) state.liveCount = num(raw.liveCount)
   if ('committedOpenCount' in raw) state.committedOpenCount = num(raw.committedOpenCount)
+  if ('committedClosedCount' in raw) state.committedClosedCount = num(raw.committedClosedCount)
+  if ('finishedCount' in raw) state.finishedCount = num(raw.finishedCount)
   if ('matchedCount' in raw) state.matchedCount = num(raw.matchedCount)
   if ('truncatedLive' in raw) state.truncatedLive = raw.truncatedLive === true
   if ('outOfLocationCount' in raw) state.outOfLocationCount = num(raw.outOfLocationCount)
@@ -1545,6 +1653,7 @@ function normaliseLiveStaffView(o: Record<string, unknown>): LiveStaffView {
   const clockedIn: LiveStaffClockedRow[] = Array.isArray(o.clockedIn)
     ? o.clockedIn.flatMap((entry, index) => {
         if (!isRecord(entry)) return []
+        const statusRaw = text(entry.status).toUpperCase()
         const row: LiveStaffClockedRow = {
           id: text(entry.id) || `clock-${index}`,
           staffId: text(entry.staffId),
@@ -1552,6 +1661,7 @@ function normaliseLiveStaffView(o: Record<string, unknown>): LiveStaffView {
           role: typeof entry.role === 'string' && entry.role.trim() ? entry.role.trim() : null,
           clockInAt: text(entry.clockInAt),
           clockInLocal: text(entry.clockInLocal),
+          status: statusRaw === 'COMPLETED' ? 'COMPLETED' : 'ACTIVE',
           elapsedHours: num(entry.elapsedHours),
           paidHours: num(entry.paidHours),
           source: text(entry.source).toUpperCase() === 'SWIFTPOS' ? 'SWIFTPOS' : 'HOSPO',
@@ -1559,6 +1669,19 @@ function normaliseLiveStaffView(o: Record<string, unknown>): LiveStaffView {
             ? entry.flags.filter((flag): flag is LiveStaffClockFlag => flag === 'OUTSIDE_ROSTER')
             : [],
         }
+        if ('clockOutAt' in entry) {
+          row.clockOutAt =
+            typeof entry.clockOutAt === 'string' && entry.clockOutAt.trim()
+              ? entry.clockOutAt.trim()
+              : null
+        }
+        if ('clockOutLocal' in entry) {
+          row.clockOutLocal =
+            typeof entry.clockOutLocal === 'string' && entry.clockOutLocal.trim()
+              ? entry.clockOutLocal.trim()
+              : null
+        }
+        if (entry.awaitingCommit === true) row.awaitingCommit = true
         if ('posSource' in entry) {
           const posSource = text(entry.posSource).toUpperCase()
           row.posSource =
@@ -1614,11 +1737,23 @@ function normaliseLiveStaffView(o: Record<string, unknown>): LiveStaffView {
     : []
   const totals = normaliseLiveStaffTotals(o.totals)
   const posStatus = normaliseLiveStaffPosStatus(o.posStatus)
+  const date = text(o.date)
+  const tradingDayRaw = isRecord(o.tradingDay) ? o.tradingDay : {}
+  const tradingDayDate = text(tradingDayRaw.date) || date
+  const tradingDayStart = resolveSwiftPosTradingDayStart(tradingDayRaw.start)
+  const tradingDay: LiveStaffTradingDay = {
+    date: tradingDayDate,
+    start: tradingDayStart,
+    label:
+      text(tradingDayRaw.label) ||
+      (tradingDayDate ? swiftPosTradingDayCaption(tradingDayDate, tradingDayStart) : ''),
+  }
 
   const view: LiveStaffView = {
     venueId: text(o.venueId),
     venueName: text(o.venueName),
-    date: text(o.date),
+    date,
+    tradingDay,
     timezone: text(o.timezone) || 'Pacific/Auckland',
     generatedAt: text(o.generatedAt),
     fetchedAt: typeof o.fetchedAt === 'string' && o.fetchedAt.trim() ? o.fetchedAt : null,

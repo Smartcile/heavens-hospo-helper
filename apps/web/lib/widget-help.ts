@@ -145,37 +145,37 @@ export const WIDGET_HELP = {
   'LIVE_STAFF.SPLH': {
     id: 'LIVE_STAFF.SPLH',
     term: 'SPLH',
-    body: 'Sales per labour hour: attributed clerk sales ÷ actual paid hours today (— when no paid hours are recorded).',
+    body: 'Sales per labour hour: attributed clerk sales for the trading day ÷ actual paid hours for the trading day (— when no paid hours are recorded).',
   },
   'LIVE_STAFF.LABOUR_PCT': {
     id: 'LIVE_STAFF.LABOUR_PCT',
     term: 'LABOUR %',
-    body: 'Estimated actual wage cost ÷ total clerk sales (gross), as a percentage. Shows — when sales are zero or wages are hidden.',
+    body: 'Estimated actual wage cost for the trading day ÷ total clerk sales (gross) for the trading day, as a percentage. Shows — when sales are zero or wages are hidden.',
   },
   'LIVE_STAFF.ATTRIBUTED': {
     id: 'LIVE_STAFF.ATTRIBUTED',
     term: 'ATTRIBUTED',
-    body: 'Clerk sales matched to a staff member by SwiftPOS clerk link; SALES includes every clerk, linked or not.',
+    body: 'Clerk sales for the trading day matched to a staff member by SwiftPOS clerk link; SALES includes every clerk, linked or not.',
   },
   'LIVE_STAFF.ROSTERED': {
     id: 'LIVE_STAFF.ROSTERED',
     term: 'ROSTERED',
-    body: "Today's published roster: planned paid hours and planned wage cost.",
+    body: "The trading day's published roster: planned paid hours and planned wage cost.",
   },
   'LIVE_STAFF.ACTUAL': {
     id: 'LIVE_STAFF.ACTUAL',
     term: 'ACTUAL',
-    body: "Today's paid hours and estimated wage cost from active clocks (local HOSPO and SwiftPOS); wage costs are estimates, not payroll.",
+    body: "The trading day's paid hours and estimated wage cost from active and completed clocks (local HOSPO, SwiftPOS committed rows and finished Touch shifts awaiting commit); wage costs are estimates, not payroll.",
   },
   'LIVE_STAFF.VARIANCE': {
     id: 'LIVE_STAFF.VARIANCE',
     term: 'VARIANCE',
-    body: 'ACTUAL minus ROSTERED, in hours and estimated cost. Positive means more than rostered; negative means less.',
+    body: 'ACTUAL minus ROSTERED for the trading day, in hours and estimated cost. Positive means more than rostered; negative means less.',
   },
   'LIVE_STAFF.SALES': {
     id: 'LIVE_STAFF.SALES',
     term: 'SALES',
-    body: 'Total SwiftPOS clerk sales today in the selected location scope; ATTRIBUTED is the part matched to staff.',
+    body: 'Total SwiftPOS clerk sales for the trading day in the selected location scope; ATTRIBUTED is the part matched to staff.',
   },
 } as const satisfies Record<string, WidgetHelpEntry>
 

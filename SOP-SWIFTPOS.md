@@ -2308,21 +2308,31 @@ no live venue data leaves the site.
   vendor's 05:00 trading window.
 - A multi-location report is capped (16 calls, 4 at a time) and partial-aware.
   The vendor has no rate limiting in v1, so HHH keeps its own discipline.
-- The dashboard **LIVE STAFF** widget (#369) reads clerk sales
-  (`GET /api/analytics/sales?groupBy=clerk&from=<today>&to=<today>`, default ALL
-  locations/terminals) and `/api/lookups` clerks through
-  `GET /api/admin/dashboard/live-staff`. The vendor pull is cached ~60 s in the
-  shared #374 route cache (venue + local day + location selection + non-secret
-  fingerprint, success-only, `?refresh=1` bypass); the token/base URL stay
-  server-side and wage fields are stripped without `team.payroll.view`. Clerks
-  ignored in STAFF SYNC (#444) are filtered from the cached lookups on every
-  request, so an ignore/unignore applies immediately and the **unlinked
-  clerks** count / unmatched-clerk strip never includes them. With a shared
-  dashboard location filter (#443) active, clerk sales are fetched per selected
-  location and merged (partial-aware), SwiftPOS clocks are filtered by location
-  (untagged clocks stay visible with a note), and unlinked/unmatched clerks are
-  filtered by the venue location ↔ clerk group map; local HOSPO clocks, roster
-  and cost stay venue-wide. No vendor writes.
+- The dashboard **LIVE STAFF** widget (#369, trading day #627) follows the
+  venue trading day (`Venue.swiftPosTradingDayStart` / shared source config,
+  default 06:00–06:00): roster, clock window, clerk sales (`from=<tradingDay>&
+  to=<tradingDay>`), SPLH and labour % all cover the whole trading day, so cost
+  and % remain after everyone clocks out. The session list shows ACTIVE and
+  COMPLETED sessions (local HOSPO + SwiftPOS Touch live / open committed /
+  closed committed / finished Touch awaiting commit); closed vendor rows
+  already imported locally (`TimeClock.swiftPosClockId`, own or shared-family
+  venue) are suppressed, a local active clock wins only over an active
+  SwiftPOS row, and sessions are clipped/prorated to the trading-day window.
+  The vendor timeclock read covers D..D+1 and is cached ~15 s; clerk sales
+  (`GET /api/analytics/sales?groupBy=clerk`) and `/api/lookups` clerks go
+  through `GET /api/admin/dashboard/live-staff` and are cached ~60 s in the
+  shared #374 route cache (venue + trading-day key + location selection +
+  non-secret fingerprint, success-only, `?refresh=1` bypass); the token/base
+  URL stay server-side and wage fields are stripped without
+  `team.payroll.view`. Clerks ignored in STAFF SYNC (#444) are filtered from
+  the cached lookups on every request, so an ignore/unignore applies
+  immediately and the **unlinked clerks** count / unmatched-clerk strip never
+  includes them. With a shared dashboard location filter (#443) active, clerk
+  sales are fetched per selected location and merged (partial-aware), SwiftPOS
+  clocks (active + completed) are filtered by location (untagged clocks stay
+  visible with a note), and unlinked/unmatched clerks are filtered by the
+  venue location ↔ clerk group map; local HOSPO clocks, roster and cost stay
+  venue-wide. No vendor writes; finished Touch rows stay read-only.
 - The manager-editable URL is an SSRF surface: validation narrows it (http/
   https only, no SQL ports), but does not stop an internal address. A network
   allowlist is out of scope and should be named in reviews.

@@ -1,13 +1,15 @@
-// Server loader for the live staff-on-floor dashboard widget (#369).
+// Server loader for the live staff-on-floor dashboard widget (#369/#627).
 //
-// Batched DB reads (venue + active/today clocks + today's PUBLISHED roster +
+// Batched DB reads (venue + trading-day clocks + trading-day PUBLISHED roster +
 // staff rates/swiftPosId) and a guarded, short-cached SwiftPOS read:
-//   - clerk sales (`GET /api/analytics/sales?groupBy=clerk&from=day&to=day`)
+//   - clerk sales (`GET /api/analytics/sales?groupBy=clerk&from=tradingDay&to=tradingDay`)
 //   - clerks from `GET /api/lookups` for the unlinked count (team.staff.view)
-// The POS pull is cached ~60 s in the shared #374 route cache keyed by resolved
-// venue + local day + non-secret connection fingerprint (success-only,
-// `refresh=1` bypass, original fetchedAt preserved). Vendor failures become a
-// widget status — never a throw that breaks the dashboard.
+// The window is the venue trading day (`Venue.swiftPosTradingDayStart` /
+// shared source config, default 06:00–06:00). The POS pull is cached ~60 s in
+// the shared #374 route cache keyed by resolved venue + trading-day key +
+// non-secret connection fingerprint (success-only, `refresh=1` bypass,
+// original fetchedAt preserved). Vendor failures become a widget status —
+// never a throw that breaks the dashboard.
 //
 // Permissions are resolved at the RETURNED venue with `canAccessAtVenue` and
 // wage/POS/clock/roster/staff fields are stripped server-side before the
@@ -18,7 +20,13 @@ import type { Session } from 'next-auth'
 import { canAccessAtVenue } from '@/lib/permissions'
 import type { DashboardAccessibleVenueRow } from '@/lib/dashboard-all-venues.server'
 import { canViewHiddenPay } from '@/lib/pay-visibility.server'
-import { localDateKey, zonedTimeToUtc } from '@/lib/weather'
+import { zonedTimeToUtc } from '@/lib/weather'
+import {
+  addTradingDays,
+  resolveSwiftPosTradingDayStart,
+  tradingDayKey,
+  tradingDayKeyToDate,
+} from '@/lib/swiftpos-trading-day'
 import {
   buildLiveStaffView,
   stripLiveStaffView,
@@ -92,11 +100,6 @@ export async function getLiveStaffAccess(
     canAccessAtVenue(session, venueId, 'team.staff.view'),
   ])
   return { clocks, roster, wages, pos, staff }
-}
-
-function nextDateKey(dayKey: string): string {
-  const [year, month, day] = dayKey.split('-').map(Number)
-  return new Date(Date.UTC(year, (month || 1) - 1, (day || 1) + 1)).toISOString().slice(0, 10)
 }
 
 function loadClockRows(venueId: string, dayStart: Date, dayEnd: Date) {
@@ -406,10 +409,15 @@ export async function loadLiveStaffDashboard(
   })
   const timezone = venue.timezone?.trim() || 'Pacific/Auckland'
   const now = input.now ?? new Date()
-  const dayKey = localDateKey(now, timezone)
-  const todayDate = new Date(`${dayKey}T00:00:00.000Z`)
-  const dayStart = zonedTimeToUtc(dayKey, '00:00', timezone)
-  const dayEnd = zonedTimeToUtc(nextDateKey(dayKey), '00:00', timezone)
+  // Trading-day window (#627): shared source config wins when the SwiftPOS
+  // link resolves; otherwise fall back to the venue's own stored setting.
+  const tradingDayStart = resolved.ok
+    ? resolved.context.config.tradingDayStart
+    : resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
+  const dayKey = tradingDayKey(now, timezone, tradingDayStart)
+  const todayDate = tradingDayKeyToDate(dayKey)
+  const dayStart = zonedTimeToUtc(dayKey, tradingDayStart, timezone)
+  const dayEnd = zonedTimeToUtc(addTradingDays(dayKey, 1), tradingDayStart, timezone)
 
   const needClocks = access.clocks || access.wages || access.pos
   const needRoster = access.roster
@@ -584,6 +592,7 @@ export async function loadLiveStaffDashboard(
     venueName: venue.name,
     now,
     timezone,
+    tradingDayStart,
     clocks,
     shifts,
     staff: staffPeople,
