@@ -803,6 +803,10 @@ model Venue {
   swiftPosSalesRuns       SwiftPosSalesRun[]
   swiftPosDocketLineStates SwiftPosDocketLineState[]
   swiftPosDocketHolds     SwiftPosDocketHold[]
+  swiftPosPrintGroups     SwiftPosPrintGroup[]
+  swiftPosPrintGroupCategories SwiftPosPrintGroupCategory[]
+  swiftPosPrinters        SwiftPosPrinter[]
+  swiftPosPrinterPrintGroups SwiftPosPrinterPrintGroup[]
 }
 
 // One read-only iVvy connection per HHH venue (#233). HHH only ever reads
@@ -7775,6 +7779,88 @@ model SwiftPosDocketHold {
   venue Venue @relation(fields: [venueId], references: [id])
 
   @@unique([venueId, source, transactionId])
+}
+
+
+// --- SWIFTPOS PRINT GROUPS (#630) ---
+// HOSPO-local print-group records, consumer-venue-scoped (like docket states,
+// timeclock imports and menu links they stay local when SwiftPOS is shared).
+// `swiftPosPrintGroupNumber` links a row to SwiftPOS's PrintGroupingTable number
+// when copied from SwiftDOSnet (`/api/print-groups`, groups 0/20 included);
+// `name` stays editable locally. Soft-deleted so printer links / history can be
+// cleaned up without losing the row.
+model SwiftPosPrintGroup {
+  id                       String    @id @default(uuid())
+  venueId                  String
+  name                     String
+  swiftPosPrintGroupNumber Int?
+  sortOrder                Int       @default(0)
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+  deletedAt                DateTime?
+
+  venue      Venue                         @relation(fields: [venueId], references: [id])
+  categories SwiftPosPrintGroupCategory[]
+  printers   SwiftPosPrinterPrintGroup[]
+
+  @@index([venueId, sortOrder])
+  @@index([venueId, swiftPosPrintGroupNumber])
+}
+
+// A SwiftPOS product category assigned to a HOSPO print group (#630).
+// `categoryKey` is the normalised category label (the stable key a docket line
+// resolves through inventoryCode -> product category); `label` keeps the
+// display label / manual move label and `swiftPosCategoryNumber` the SwiftPOS
+// `CategoryTable.Category_Number` when known. One category belongs to one
+// print group per venue (moving updates the row in place).
+model SwiftPosPrintGroupCategory {
+  id                     String   @id @default(uuid())
+  venueId                String
+  printGroupId           String
+  categoryKey            String
+  label                  String?
+  swiftPosCategoryNumber Int?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  venue      Venue              @relation(fields: [venueId], references: [id])
+  printGroup SwiftPosPrintGroup @relation(fields: [printGroupId], references: [id], onDelete: Cascade)
+
+  @@unique([venueId, categoryKey])
+  @@index([printGroupId])
+}
+
+// HHH-local kitchen printer (#630). No printing driver yet — captures which
+// print groups a printer serves for future device/screen routing. SwiftPOS
+// exposes no reliable printer mapping (§5.12), so assignments are local.
+model SwiftPosPrinter {
+  id        String    @id @default(uuid())
+  venueId   String
+  name      String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  venue       Venue                       @relation(fields: [venueId], references: [id])
+  printGroups SwiftPosPrinterPrintGroup[]
+
+  @@index([venueId])
+}
+
+// Printer ↔ print-group assignment (#630) — replace-set by printer.
+model SwiftPosPrinterPrintGroup {
+  id           String   @id @default(uuid())
+  venueId      String
+  printerId    String
+  printGroupId String
+  createdAt    DateTime @default(now())
+
+  venue      Venue              @relation(fields: [venueId], references: [id])
+  printer    SwiftPosPrinter    @relation(fields: [printerId], references: [id], onDelete: Cascade)
+  printGroup SwiftPosPrintGroup @relation(fields: [printGroupId], references: [id], onDelete: Cascade)
+
+  @@unique([printerId, printGroupId])
+  @@index([printGroupId])
 }
 
 
