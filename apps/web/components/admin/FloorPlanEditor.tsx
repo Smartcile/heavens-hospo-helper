@@ -34,7 +34,7 @@ import { SetupInventoryPanel } from '@/components/admin/SetupInventoryPanel'
 import { FloorPlanPixiCanvas, type ViewState } from '@/components/admin/floorplan-pixi'
 import { FloorplanToolbar } from '@/components/admin/FloorplanToolbar'
 import { FloorplanInspector } from '@/components/admin/FloorplanInspector'
-import { calculateSetupInventory, unionTablePolygons, computeGroupChairs, computeSetupSectionTotals, type TableProfileWithBom } from '@/lib/floorplan-inventory'
+import { calculateSetupInventory, computeGroupRender, arrangeTablesNeatly, computeSetupSectionTotals, type TableProfileWithBom } from '@/lib/floorplan-inventory'
 import { defaultEdgeChairs, adjustEdgeChairs, emptyEdgeChairs, type TableEdge } from '@/lib/floorplan-chairs'
 import { pushToast, ToastContainer } from '@/components/ui/Toast'
 import {
@@ -44,8 +44,10 @@ import {
 } from '@/lib/floorplan-history'
 import {
   clampToRoom,
+  clampDragDelta,
   zoomAroundCenter,
   screenToWorld,
+  rotatePlacements,
   nudgeDirectionForKey,
   nudgeStep,
   nudgeDelta,
@@ -160,6 +162,8 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
 
   type HistorySnapshot = { elements: ElementData[]; setupItems: SetupItemInput[]; zones: SectionZone[] }
   const historyRef = useRef<{ past: HistorySnapshot[]; future: HistorySnapshot[] }>({ past: [], future: [] })
+  /** Real TableGroup rows loaded for the active setup, so SAVE can clean up emptied ones. */
+  const existingGroupIdsRef = useRef<string[]>([])
   /** Per-action save feedback: what changed, and whether SAVE has run since. */
   const [dirty, setDirty] = useState(false)
   const [lastAction, setLastAction] = useState('')
@@ -356,10 +360,13 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
   async function handleSetupChange(setupId: string | null) {
     setActiveSetupId(setupId)
     setSetupSelectedIds([])
-    if (!setupId) { setSetupItems([]); return }
+    if (!setupId) { setSetupItems([]); existingGroupIdsRef.current = []; return }
     const r = await fetch(`/api/admin/floorplan/${plan.id}/setups/${setupId}`)
     if (!r.ok) return
     const data = await r.json()
+    existingGroupIdsRef.current = Array.isArray(data.groups)
+      ? data.groups.map((g: { id: string }) => g.id)
+      : []
     // Geometry comes off the furniture item; the deprecated profile is still
     // read so a layout saved before the migration still draws at the right size.
     const items: SetupItemInput[] = (data.items || []).map((i: any) => {
@@ -464,37 +471,32 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     handleSetupChange(fallback?.id ?? null)
   }
 
-  function handleSetupItemDragEnd(id: string, x: number, y: number, sectionId?: string | null) {
+  function handleSetupItemsDragEnd(
+    moves: { id: string; x: number; y: number; sectionId?: string | null }[],
+  ) {
+    if (moves.length === 0) return
     pushHistory('MOVED')
-    setSetupItems(prev => {
-      const item = prev.find(i => i.id === id)
-      if (!item) return prev
-      const dx = x - item.x; const dy = y - item.y
-      const place = (it: SetupItemInput, nx: number, ny: number): SetupItemInput => ({
-        ...it,
-        x: nx,
-        y: ny,
-        sectionId: it.id === id && sectionId !== undefined
-          ? sectionId
-          : sectionForPoint(nx + it.width / 2, ny + it.depth / 2),
-      })
-      // Move the whole group as a unit when the dragged table is grouped
-      if (item.tableGroupId) {
-        return prev.map(i =>
-          i.id === id ? place(i, x, y)
-            : i.tableGroupId === item.tableGroupId ? place(i, i.x + dx, i.y + dy)
-              : i)
+    const byId = new Map(moves.map((m) => [m.id, m]))
+    setSetupItems(prev => prev.map(i => {
+      const m = byId.get(i.id)
+      if (!m) return i
+      return {
+        ...i,
+        x: m.x,
+        y: m.y,
+        sectionId: m.sectionId !== undefined
+          ? m.sectionId
+          : sectionForPoint(m.x + i.width / 2, m.y + i.depth / 2),
       }
-      return prev.map(i => i.id === id ? place(i, x, y) : i)
-    })
+    }))
   }
 
-  // Join two same-profile tables. Deliberate only: the canvas requires a long
-  // overlap (or Shift), never a small accidental nudge.
+  // Join two same-profile tables. Deliberate only: the canvas requires Shift
+  // on drop now; a plain snap never joins.
   // Uses a temporary group id; real TableGroup rows are materialised on save.
   //
   // No snapshot here on purpose: the canvas calls this immediately after
-  // `handleSetupItemDragEnd`, which already pushed one. Coalescing the move and
+  // `handleSetupItemsDragEnd`, which already pushed one. Coalescing the move and
   // the join into a single history entry makes undo one meaningful step.
   function handleSetupItemsJoin(draggedId: string, targetId: string) {
     setSetupItems(prev => {
@@ -524,48 +526,83 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     setCheckingInventory(false)
   }
 
-  async function handleGroup() {
+  /** Selection ids plus every member of any table group represented. */
+  function expandSelectionWithGroups(ids: string[]): string[] {
+    const out = new Set(ids)
+    const groupIds = new Set<string>()
+    for (const item of setupItems) {
+      if (out.has(item.id) && item.tableGroupId) groupIds.add(item.tableGroupId)
+    }
+    if (groupIds.size > 0) {
+      for (const item of setupItems) {
+        if (item.tableGroupId && groupIds.has(item.tableGroupId)) out.add(item.id)
+      }
+    }
+    return [...out]
+  }
+
+  /**
+   * GROUP is a local, undoable mutation: assigns membership, auto-arranges the
+   * group into a neat joined run/block and redistributes chairs (group chairs
+   * are derived on render). SAVE reconciles the temp group id / emptied groups.
+   */
+  function handleGroup() {
     if (!activeSetupId) return
-    const selected = setupItems.filter(i => setupSelectedIds.includes(i.id))
-    const kinds = new Set(selected.map(i => i.furnitureItemId ?? i.tableProfileId))
-    if (kinds.size > 1) {
+    // Expand selection through every represented group, so merging a selection
+    // that touches two existing groups moves ALL their members into one group.
+    const memberIds = new Set(expandSelectionWithGroups(setupSelectedIds))
+    const selected = setupItems.filter(i => memberIds.has(i.id))
+    if (selected.length < 2) return
+    const keys = new Set(selected.map(i => i.furnitureItemId ?? i.tableProfileId ?? null))
+    if (keys.has(null)) {
+      pushToast('EACH TABLE NEEDS A FURNITURE ITEM TO GROUP.', 'error')
+      return
+    }
+    if (keys.size > 1) {
       pushToast('JOINED TABLES MUST ALL BE THE SAME FURNITURE.', 'error')
       return
     }
-    const r = await fetch(`/api/admin/floorplan/${plan.id}/setups/${activeSetupId}/groups`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: null, itemIds: setupSelectedIds }),
-    })
-    if (r.ok) {
-      const group = await r.json()
-      // Deliberately not pushed to undo: grouping writes a TableGroup row
-      // server-side immediately, while undo only rewrites local `tableGroupId`
-      // values. Reverting it locally would leave items pointing at a
-      // soft-deleted group (or the group orphaned). The whole stack is dropped
-      // instead, because older snapshots still carry the pre-group ids and
-      // restoring one would re-introduce that desync. Group/ungroup is reverted
-      // with UNGROUP, not Ctrl+Z. The drag-join stays undoable because it uses
-      // a `new_group_*` id that is only materialised on SAVE.
-      historyRef.current = { past: [], future: [] }
-      setSetupItems(prev => prev.map(i =>
-        setupSelectedIds.includes(i.id) ? { ...i, tableGroupId: group.id } : i
-      ))
-      setSetupSelectedIds([])
-    }
+
+    const existingGroup = selected.find(i => i.tableGroupId)?.tableGroupId ?? null
+    const groupId = existingGroup ?? `new_group_${nextIdCounter.current++}`
+    const arranged = arrangeTablesNeatly(
+      selected.map(i => ({
+        id: i.id, x: i.x, y: i.y, width: i.width, depth: i.depth,
+        rotation: i.rotation ?? 0, shape: i.shape, vertices: i.vertices,
+      })),
+      { roomWidth: planDims.roomWidth, roomDepth: planDims.roomDepth },
+    )
+    const moved = new Map(arranged.map(t => [t.id!, { x: t.x, y: t.y }]))
+
+    pushHistory('GROUPED')
+    setSetupItems(prev => prev.map(i => {
+      const next: SetupItemInput = {
+        ...i,
+        tableGroupId: memberIds.has(i.id) ? groupId : (i.tableGroupId ?? null),
+      }
+      const pos = moved.get(i.id)
+      if (!pos) return next
+      return {
+        ...next,
+        x: pos.x,
+        y: pos.y,
+        sectionId: sectionForPoint(pos.x + next.width / 2, pos.y + next.depth / 2),
+      }
+    }))
+    setSetupSelectedIds([])
   }
 
-  async function handleUngroup() {
+  /** UNGROUP clears membership locally and is undoable like any other edit. */
+  function handleUngroup() {
     if (!activeSetupId) return
-    const item = setupItems.find(i => i.id === setupSelectedIds[0])
-    if (!item?.tableGroupId) return
-    await fetch(`/api/admin/floorplan/${plan.id}/setups/${activeSetupId}/groups/${item.tableGroupId}`, { method: 'DELETE' })
-    // Not pushed to undo for the same reason as GROUP (the delete already
-    // happened server-side); the stack is dropped so an older snapshot cannot
-    // restore the now-deleted group id. Re-group with GROUP.
-    historyRef.current = { past: [], future: [] }
+    const selected = setupItems.filter(i => setupSelectedIds.includes(i.id))
+    const groupIds = new Set(
+      selected.map(i => i.tableGroupId).filter((g): g is string => Boolean(g)),
+    )
+    if (groupIds.size === 0) return
+    pushHistory('UNGROUPED')
     setSetupItems(prev => prev.map(i =>
-      i.tableGroupId === item.tableGroupId ? { ...i, tableGroupId: null } : i
+      i.tableGroupId && groupIds.has(i.tableGroupId) ? { ...i, tableGroupId: null } : i
     ))
     setSetupSelectedIds([])
   }
@@ -578,16 +615,79 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     setSetupSelectedIds([])
   }
 
-  function rotateSetupSelected(rotation: number) {
-    if (setupSelectedIds.length === 0) return
-    pushHistory()
-    const idSet = new Set(setupSelectedIds)
-    setSetupItems(prev => prev.map(i => idSet.has(i.id) ? { ...i, rotation } : i))
+  /** Keep a rotated selection/group inside the room as one translated block. */
+  function clampRotatedPlacements<
+    T extends { x: number; y: number; width: number; depth: number; rotation: number },
+  >(items: T[]): T[] {
+    const shift = clampDragDelta(items, 0, 0, planDims.roomWidth, planDims.roomDepth)
+    if (shift.x === 0 && shift.y === 0) return items
+    return items.map(item => ({ ...item, x: item.x + shift.x, y: item.y + shift.y }))
   }
 
-  function handleSetupItemRotate(id: string, rotation: number) {
-    pushHistory()
-    setSetupItems(prev => prev.map(i => i.id === id ? { ...i, rotation } : i))
+  /**
+   * Rotation presets: a single solo table gets the exact angle; a multi-select
+   * or group rotates as one unit around its centroid so the anchor lands on the
+   * requested angle.
+   */
+  function rotateSetupSelected(rotation: number) {
+    if (setupSelectedIds.length === 0) return
+    const ids = expandSelectionWithGroups(setupSelectedIds)
+    const idSet = new Set(ids)
+    const targets = setupItems.filter(i => idSet.has(i.id))
+    if (targets.length === 0) return
+
+    if (targets.length === 1) {
+      pushHistory('ROTATED')
+      setSetupItems(prev => {
+        const moving = prev.filter(i => idSet.has(i.id)).map(i => ({
+          id: i.id, x: i.x, y: i.y, width: i.width, depth: i.depth, rotation,
+        }))
+        const clamped = clampRotatedPlacements(moving)
+        const byId = new Map(clamped.map(r => [r.id, r]))
+        return prev.map(i => {
+          const r = byId.get(i.id)
+          return r ? { ...i, x: r.x, y: r.y, rotation: r.rotation } : i
+        })
+      })
+      return
+    }
+
+    const anchor = targets.find(i => i.id === setupSelectedIds[0]) ?? targets[0]
+    const delta = rotation - (anchor.rotation ?? 0)
+    if (delta === 0) return
+    pushHistory('ROTATED')
+    setSetupItems(prev => {
+      const moving = prev.filter(i => idSet.has(i.id)).map(i => ({
+        id: i.id, x: i.x, y: i.y, width: i.width, depth: i.depth, rotation: i.rotation ?? 0,
+      }))
+      const rotated = clampRotatedPlacements(rotatePlacements(moving, delta))
+      const byId = new Map(rotated.map(r => [r.id, r]))
+      return prev.map(i => {
+        const r = byId.get(i.id)
+        return r ? { ...i, x: r.x, y: r.y, rotation: r.rotation } : i
+      })
+    })
+  }
+
+  /** Live rotation handle drag: rotate the selection/group about its centroid. */
+  function handleSetupSelectionRotate(anchorId: string, deltaDeg: number) {
+    if (!deltaDeg) return
+    const baseIds = setupSelectedIds.includes(anchorId) ? setupSelectedIds : [anchorId]
+    const ids = expandSelectionWithGroups(baseIds)
+    const idSet = new Set(ids)
+    if (idSet.size === 0) return
+    pushHistory('ROTATED')
+    setSetupItems(prev => {
+      const moving = prev.filter(i => idSet.has(i.id)).map(i => ({
+        id: i.id, x: i.x, y: i.y, width: i.width, depth: i.depth, rotation: i.rotation ?? 0,
+      }))
+      const rotated = clampRotatedPlacements(rotatePlacements(moving, deltaDeg))
+      const byId = new Map(rotated.map(r => [r.id, r]))
+      return prev.map(i => {
+        const r = byId.get(i.id)
+        return r ? { ...i, x: r.x, y: r.y, rotation: r.rotation } : i
+      })
+    })
   }
 
   /**
@@ -803,15 +903,17 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
 
     if (setupSelectedIds.length > 0) {
       pushHistory('NUDGED')
-      const ids = new Set(setupSelectedIds)
-      setSetupItems((prev) => prev.map((item) => {
-        if (!ids.has(item.id)) return item
-        return {
-          ...item,
-          x: clampToRoom(item.x + delta.x, item.width, planDims.roomWidth),
-          y: clampToRoom(item.y + delta.y, item.depth, planDims.roomDepth),
-        }
-      }))
+      const ids = new Set(expandSelectionWithGroups(setupSelectedIds))
+      setSetupItems((prev) => {
+        const moving = prev.filter(item => ids.has(item.id)).map(item => ({
+          x: item.x, y: item.y, width: item.width, depth: item.depth, rotation: item.rotation ?? 0,
+        }))
+        const d = clampDragDelta(moving, delta.x, delta.y, planDims.roomWidth, planDims.roomDepth)
+        return prev.map((item) => {
+          if (!ids.has(item.id)) return item
+          return { ...item, x: item.x + d.x, y: item.y + d.y }
+        })
+      })
       return
     }
 
@@ -928,6 +1030,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     }
     // Save setup items (always when a setup is active, so deletions persist)
     let failed = false
+    let groupFailed = false
     if (activeSetupId) {
       try {
         // Collect temp groups (client-side joins not yet materialised as TableGroup rows)
@@ -960,6 +1063,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
           const clientToReal = new Map<string, string>((res.saved ?? []).map((s: any) => [s._clientId, s.id]))
           // Materialise real TableGroups for temp groups now that items have real ids
           const tempToRealGroup = new Map<string, string>()
+          const failedTempGroups = new Set<string>()
           for (const [tempId, memberClientIds] of tempGroups) {
             const realIds = memberClientIds.map(cid => clientToReal.get(cid)).filter((v): v is string => !!v)
             if (realIds.length >= 2) {
@@ -968,15 +1072,43 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ name: null, itemIds: realIds }),
               })
-              if (gr.ok) { const g = await gr.json(); tempToRealGroup.set(tempId, g.id) }
+              if (gr.ok) {
+                const g = await gr.json()
+                tempToRealGroup.set(tempId, g.id)
+              } else {
+                // Keep the temp id in local state so the next SAVE retries
+                // instead of silently dropping the membership.
+                failedTempGroups.add(tempId)
+              }
             }
           }
+          if (failedTempGroups.size > 0) groupFailed = true
+
+          const resolveGroupId = (raw: string | null | undefined): string | null => {
+            if (!raw) return null
+            if (tempToRealGroup.has(raw)) return tempToRealGroup.get(raw)!
+            if (raw.startsWith('new_group_')) return failedTempGroups.has(raw) ? raw : null
+            return raw
+          }
+
+          // Soft-delete any setup group left with zero live members after an
+          // ungroup / delete / merge. Only groups loaded for this setup count.
+          const liveGroupIds = new Set<string>()
+          for (const i of setupItems) {
+            const gid = resolveGroupId(i.tableGroupId)
+            if (gid && !gid.startsWith('new_group_')) liveGroupIds.add(gid)
+          }
+          for (const gid of existingGroupIdsRef.current) {
+            if (liveGroupIds.has(gid)) continue
+            await fetch(`/api/admin/floorplan/${plan.id}/setups/${activeSetupId}/groups/${gid}`, {
+              method: 'DELETE',
+            })
+          }
+          existingGroupIdsRef.current = [...liveGroupIds]
+
           setSetupItems(prev => prev.map(i => {
             const realId = clientToReal.get(i.id) ?? i.id
-            let groupId = i.tableGroupId ?? null
-            if (groupId && tempToRealGroup.has(groupId)) groupId = tempToRealGroup.get(groupId)!
-            else if (groupId?.startsWith('new_group_')) groupId = null
-            return { ...i, id: realId, tableGroupId: groupId }
+            return { ...i, id: realId, tableGroupId: resolveGroupId(i.tableGroupId) }
           }))
         } else {
           failed = true
@@ -1019,6 +1151,10 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
       pushToast('COULD NOT SAVE THE LAYOUT ITEMS — TRY AGAIN.', 'error')
       return
     }
+    if (groupFailed) {
+      pushToast('SOME GROUPS COULD NOT BE JOINED — SAVE AGAIN TO RETRY.', 'error')
+      return
+    }
     // SAVE is a commit point: drop the stack so an undo cannot bring a
     // `new_*` / `new_setup_*` temp id back into a second save.
     historyRef.current = { past: [], future: [] }
@@ -1029,7 +1165,8 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
 
   const summary = showSummary ? computeSectionSummary(elements, sections) : null
 
-  // Merged-group outlines + redistributed chairs (rules-based) for grouped setup tables
+  // Merged-group outlines + redistributed chairs (shared with the worker view).
+  // Single-member groups fall back to normal per-item chairs, so they are skipped.
   const setupGroupRenders = useMemo(() => {
     if (!activeSetupId) return []
     const groups = new Map<string, SetupItemInput[]>()
@@ -1042,20 +1179,24 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     for (const [gid, members] of groups) {
       if (members.length < 2) continue
       const f = furnitureFor(members[0])
-      const tables = members.map(m => ({ x: m.x, y: m.y, width: m.width, depth: m.depth, rotation: m.rotation ?? 0 }))
-      const outline = unionTablePolygons(tables)
-      let chairs: { x: number; y: number }[] = []
-      if (f?.seatingDensity && f.seatingDensity > 0) {
-        const headWidth = Math.min(f.width, f.depth)
-        let headDir: number | undefined
-        if (f.width !== f.depth) {
-          const rb = (members[0].rotation ?? 0) % 180
-          headDir = f.width > f.depth ? ((rb + 90) % 180 + 180) % 180 : ((rb % 180) + 180) % 180
-        }
-        const res = computeGroupChairs(tables, f.seatingDensity, undefined, headWidth, f.maxHeadChairs, headDir)
-        chairs = res.placements.map(p => ({ x: p.x, y: p.y }))
-      }
-      out.push({ id: gid, outline, chairs })
+      const tables = members.map(m => ({
+        x: m.x, y: m.y, width: m.width, depth: m.depth, rotation: m.rotation ?? 0,
+        shape: m.shape ?? f?.shape ?? null,
+        vertices: m.vertices ?? f?.vertices ?? null,
+      }))
+      const res = computeGroupRender(
+        tables,
+        f
+          ? {
+              chairCount: f.defaultChairCount,
+              seatingDensity: f.seatingDensity,
+              width: f.width,
+              depth: f.depth,
+              maxHeadChairs: f.maxHeadChairs,
+            }
+          : null,
+      )
+      out.push({ id: gid, outline: res.outline, chairs: res.chairs.map(p => ({ x: p.x, y: p.y })) })
     }
     return out
   }, [activeSetupId, setupItems, furnitureById])
@@ -1279,7 +1420,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
       {/* ── CONTEXT TOOLBAR ── */}
       <div className="flex items-center gap-2 px-4 py-1.5 border-b border-grey-mid bg-black flex-wrap">
         <label className="flex items-center gap-1 font-mono text-xs text-grey-light cursor-pointer select-none"
-          title="Snap a released item to the grid and to a flush neighbour. Hold Alt while dragging to ignore it.">
+          title="Snap a released item to the grid and flush to a neighbour. Hold Alt while dragging to ignore it. Snap never joins on its own — use GROUP or hold Shift on drop.">
           <input type="checkbox" checked={snapEnabled} onChange={() => setSnapEnabled(!snapEnabled)} className="accent-white" />
           GRID
         </label>
@@ -1291,15 +1432,12 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                 GROUP
               </button>
             )}
-            {setupSelectedIds.length === 1 && (() => {
-              const grouped = setupItems.find(i => i.id === setupSelectedIds[0] && i.tableGroupId)
-              return grouped ? (
-                <button onClick={handleUngroup}
-                  className="font-mono text-xs uppercase px-2 py-1 border border-red-800/50 text-danger hover:border-red-700">
-                  UNGROUP
-                </button>
-              ) : null
-            })()}
+            {setupSelectedIds.some(id => setupItems.find(i => i.id === id)?.tableGroupId) && (
+              <button onClick={handleUngroup}
+                className="font-mono text-xs uppercase px-2 py-1 border border-red-800/50 text-danger hover:border-red-700">
+                UNGROUP
+              </button>
+            )}
             <span className="font-mono text-xs text-grey-light ml-1">BASE PLAN LOCKED</span>
           </>
         ) : (
@@ -1488,11 +1626,11 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                   : prev.length === 1 && prev[0] === id ? prev : [id]
               )
             }}
-            onSetupItemDragEnd={handleSetupItemDragEnd}
+            onSetupItemsDragEnd={handleSetupItemsDragEnd}
             onSetupChairMove={handleChairMove}
             onSetupChairAdd={handleChairAdd}
             onSetupChairRemove={handleChairRemove}
-            onSetupItemRotate={handleSetupItemRotate}
+            onSetupSelectionRotate={handleSetupSelectionRotate}
             onSetupItemsJoin={handleSetupItemsJoin}
             setupGroups={activeSetupId ? setupGroupRenders : undefined}
             zoneTotals={activeSetupId ? zoneTotals : undefined}
@@ -1668,6 +1806,9 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             const profile = first ? furnitureFor(first) : undefined
             const sectionName = first?.sectionId ? sectionMap.get(first.sectionId)?.name : null
             const totalChairs = first ? chairsOf(first).length : 0
+            const groupSize = first?.tableGroupId
+              ? setupItems.filter(i => i.tableGroupId === first.tableGroupId).length
+              : 0
             return (
               <>
                 {/* ── TABLE IDENTITY ── */}
@@ -1698,7 +1839,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                 </Panel>
 
                 {/* ── ROTATION ── */}
-                {sel.length === 1 && (
+                {sel.length >= 1 && (
                   <Panel variant="outline" className="space-y-2">
                     <p className="font-mono text-xs text-grey-light uppercase tracking-wider">ROTATION</p>
                     <div className="flex flex-wrap gap-1">
@@ -1713,7 +1854,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                 )}
 
                 {/* ── CHAIRS ── */}
-                {sel.length === 1 && !first?.tableGroupId && (
+                {sel.length === 1 && groupSize <= 1 && (
                   <Panel variant="outline" className="space-y-2">
                     <p className="font-mono text-xs text-grey-light uppercase tracking-wider">
                       CHAIRS ({totalChairs})
@@ -1740,7 +1881,9 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
 
                 {sel.length >= 2 && (
                   <Panel variant="outline">
-                    <p className="font-mono text-xs text-grey-light">Select GROUP from the toolbar to join these tables.</p>
+                    <p className="font-mono text-xs text-grey-light">
+                      Press GROUP to join and auto-arrange these tables into a neat run or block. Hold Shift while dropping a table to join it on drop.
+                    </p>
                   </Panel>
                 )}
               </>

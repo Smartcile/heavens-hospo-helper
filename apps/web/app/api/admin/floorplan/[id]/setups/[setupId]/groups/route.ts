@@ -60,17 +60,22 @@ export async function POST(req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'At least 2 itemIds are required to form a group' }, { status: 400 })
   }
 
-  // Validate all items are same profile
+  // Validate all items are the same furniture. `tableProfileId` is deprecated
+  // and null on migrated/new placements, so resolve the same furniture key the
+  // planner uses (`furnitureItemId ?? tableProfileId`) and reject gaps.
   const items = await prisma.setupItem.findMany({
     where: { id: { in: itemIds }, setupId: params.setupId, deletedAt: null },
-    select: { id: true, tableProfileId: true },
+    select: { id: true, furnitureItemId: true, tableProfileId: true },
   })
   if (items.length !== itemIds.length) {
     return NextResponse.json({ error: 'One or more itemIds are invalid' }, { status: 400 })
   }
-  const profileIds = new Set(items.map((i) => i.tableProfileId))
-  if (profileIds.size > 1) {
-    return NextResponse.json({ error: 'All items in a group must have the same table profile' }, { status: 400 })
+  const keys = items.map((i) => i.furnitureItemId ?? i.tableProfileId ?? null)
+  if (keys.some((k) => !k)) {
+    return NextResponse.json({ error: 'Each item must reference a furniture item' }, { status: 400 })
+  }
+  if (new Set(keys).size > 1) {
+    return NextResponse.json({ error: 'All items in a group must have the same furniture' }, { status: 400 })
   }
 
   const group = await prisma.$transaction(async (tx) => {

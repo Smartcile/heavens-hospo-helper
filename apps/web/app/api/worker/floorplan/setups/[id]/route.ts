@@ -31,7 +31,10 @@ export async function GET(_req: NextRequest, { params }: Params) {
             },
           },
           tableProfile: {
-            select: { id: true, name: true, width: true, depth: true, colour: true, chairCount: true },
+            select: {
+              id: true, name: true, width: true, depth: true, colour: true, chairCount: true,
+              seatingDensity: true, maxHeadChairs: true,
+            },
           },
         },
         orderBy: { sortOrder: 'asc' },
@@ -68,6 +71,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
         vertices: f.vertices,
         colour: f.colour ?? '#555',
         chairCount: f.chairCount,
+        seatingDensity: f.seatingDensity,
+        maxHeadChairs: f.maxHeadChairs,
         chairs: i.chairs ?? null,
         furnitureItemId: i.furnitureItemId,
         tableProfileId: i.tableProfileId,

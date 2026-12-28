@@ -21,8 +21,13 @@ import {
   zoomAroundPoint,
   clampToRoom,
   snapValue,
+  snapThresholdForView,
   findMagneticSnap,
   pickJoinTarget,
+  excludeOwnCandidates,
+  clampDragDelta,
+  selectionCentroid,
+  rotatePlacementAbout,
   beginGesture,
   moveGesture,
   endGesture,
@@ -85,7 +90,6 @@ interface PixiCanvasProps {
   zones: ZoneP[]
   selectedIds: string[]
   snapEnabled: boolean
-  snapThreshold?: number
   sectionColours: Map<string, string>
   sectionNames: Map<string, string>
   sectionBoundaries?: SectionBoundaryP[]
@@ -123,10 +127,11 @@ interface PixiCanvasProps {
   setupItems?: SetupItemP[]
   setupSelectedIds?: string[]
   onSetupItemClick?: (id: string | null, ctrlKey?: boolean) => void
-  /** Commit a dropped placement; `sectionId` is the zone it landed in, if any. */
-  onSetupItemDragEnd?: (id: string, x: number, y: number, sectionId?: string | null) => void
+  /** Commit a dropped single item, selection or group — every move in one step. */
+  onSetupItemsDragEnd?: (moves: { id: string; x: number; y: number; sectionId?: string | null }[]) => void
   onSetupChairEdge?: (id: string, edge: 'top' | 'bottom' | 'left' | 'right', delta: number) => void
-  onSetupItemRotate?: (id: string, rotation: number) => void
+  /** Rotate the selection/group around its centroid by `deltaDeg`. */
+  onSetupSelectionRotate?: (anchorId: string, deltaDeg: number) => void
   onSetupItemsJoin?: (draggedId: string, targetId: string) => void
   /** Drag a chair around its furniture's outline; `t` is 0..1 around the perimeter. */
   onSetupChairMove?: (itemId: string, chairId: string, t: number) => void
@@ -174,14 +179,13 @@ function applyRoomTransform(room: PIXI.Container, vs: ViewState) {
 export function FloorPlanPixiCanvas({
   roomWidth, roomDepth, gridUnit,
   elements, zones, selectedIds, snapEnabled,
-  snapThreshold = 15,
   sectionColours, sectionNames, sectionBoundaries, zoneDrawing, zoneDrawStart, zoneDrawRect, selectedZoneId,
   containerRef, viewRef,
   onElementClick, onElementDragEnd, onZoneClick, onZoneDragEnd, onZoneResizeStart,
   onZoneDrawStart, onZoneDrawMove, onZoneDrawEnd, onZoneDrawCancel, onZoneResize, onViewChange,
   textScale = 1, selRect, onSelRectStart, onSelRectMove, onSelRectEnd,
   rebuildKey, showDimensions = false,
-  setupItems, setupSelectedIds, onSetupItemClick, onSetupItemDragEnd, onSetupChairEdge, onSetupItemRotate, onSetupItemsJoin, setupGroups, zoneTotals, setupActive = false, ghostMode = false,
+  setupItems, setupSelectedIds, onSetupItemClick, onSetupItemsDragEnd, onSetupChairEdge, onSetupSelectionRotate, onSetupItemsJoin, setupGroups, zoneTotals, setupActive = false, ghostMode = false,
   onSetupChairMove, onSetupChairAdd, onSetupChairRemove, armedPlacement = false, onCanvasPlace,
   wallDrawing, wallPoints, onWallPoint,
   zonePolyMode, zonePolyPoints, onZonePolyAdd,
@@ -198,6 +202,10 @@ export function FloorPlanPixiCanvas({
   const underlaySizeRef = useRef<string | null>(null)
   /** Snap preview outline, drawn in room space above every layer. */
   const guideRef = useRef<PIXI.Graphics | null>(null)
+  /** Current placement container per item id, for live multi/group/rotation previews. */
+  const nodeByIdRef = useRef<Map<string, PIXI.Container>>(new Map())
+  /** Merged outline + derived chair graphics per group id, previewed with the group. */
+  const groupGraphicsRef = useRef<Map<string, { outline: PIXI.Graphics; chairs: PIXI.Graphics }>>(new Map())
   /** The one active pointer gesture — see `beginCanvasGesture`. */
   const gestureRef = useRef<GestureState>(IDLE_GESTURE)
   const gestureHandlersRef = useRef<CanvasGesture | null>(null)
@@ -205,8 +213,8 @@ export function FloorPlanPixiCanvas({
   // Keep current room dimensions available to the init-effect handlers (which have [] deps)
   const dimsRef = useRef({ roomWidth, roomDepth, gridUnit })
   dimsRef.current = { roomWidth, roomDepth, gridUnit }
-  const cbRef = useRef({ onElementClick, onElementDragEnd, onZoneClick, onZoneDragEnd, onZoneResizeStart, onZoneDrawStart, onZoneDrawMove, onZoneDrawEnd, onZoneDrawCancel, onZoneResize, onViewChange, zoneDrawing, onSelRectStart, onSelRectMove, onSelRectEnd, showDimensions, onSetupItemClick, onSetupItemDragEnd, onSetupChairEdge, onSetupItemRotate, onSetupItemsJoin, onSetupChairMove, onSetupChairAdd, onSetupChairRemove, onCanvasPlace, armedPlacement, wallDrawing, zonePolyMode, onWallPoint, onZonePolyAdd })
-  cbRef.current = { onElementClick, onElementDragEnd, onZoneClick, onZoneDragEnd, onZoneResizeStart, onZoneDrawStart, onZoneDrawMove, onZoneDrawEnd, onZoneDrawCancel, onZoneResize, onViewChange, zoneDrawing, onSelRectStart, onSelRectMove, onSelRectEnd, showDimensions, onSetupItemClick, onSetupItemDragEnd, onSetupChairEdge, onSetupItemRotate, onSetupItemsJoin, onSetupChairMove, onSetupChairAdd, onSetupChairRemove, onCanvasPlace, armedPlacement, wallDrawing, zonePolyMode, onWallPoint, onZonePolyAdd }
+  const cbRef = useRef({ onElementClick, onElementDragEnd, onZoneClick, onZoneDragEnd, onZoneResizeStart, onZoneDrawStart, onZoneDrawMove, onZoneDrawEnd, onZoneDrawCancel, onZoneResize, onViewChange, zoneDrawing, onSelRectStart, onSelRectMove, onSelRectEnd, showDimensions, onSetupItemClick, onSetupItemsDragEnd, onSetupChairEdge, onSetupSelectionRotate, onSetupItemsJoin, onSetupChairMove, onSetupChairAdd, onSetupChairRemove, onCanvasPlace, armedPlacement, wallDrawing, zonePolyMode, onWallPoint, onZonePolyAdd })
+  cbRef.current = { onElementClick, onElementDragEnd, onZoneClick, onZoneDragEnd, onZoneResizeStart, onZoneDrawStart, onZoneDrawMove, onZoneDrawEnd, onZoneDrawCancel, onZoneResize, onViewChange, zoneDrawing, onSelRectStart, onSelRectMove, onSelRectEnd, showDimensions, onSetupItemClick, onSetupItemsDragEnd, onSetupChairEdge, onSetupSelectionRotate, onSetupItemsJoin, onSetupChairMove, onSetupChairAdd, onSetupChairRemove, onCanvasPlace, armedPlacement, wallDrawing, zonePolyMode, onWallPoint, onZonePolyAdd }
 
   // ── Gesture ownership ────────────────────────────────────────────────────
   // Every pointer gesture (pan, drag, draw, select, rotate, resize, chair) is
@@ -272,10 +280,14 @@ export function FloorPlanPixiCanvas({
    * Resolve where a dropped item lands: grid/edge snap only when near a line,
    * then a magnetic flush fit against same-type neighbours. Applied on release
    * only — never during the drag, so the item tracks the pointer 1:1.
+   *
+   * `threshold` is the world-space magnetic range (see `snapThresholdForView`)
+   * so the range stays usable on screen at every zoom level.
    */
   function resolveDrop(
     x: number, y: number, width: number, depth: number, rotation: number,
     targets: Placement[], enabled: boolean,
+    threshold: number = 15,
   ): { x: number; y: number; target: number | null } {
     if (!enabled) return { x, y, target: null }
     const gu = dimsRef.current.gridUnit
@@ -285,22 +297,55 @@ export function FloorPlanPixiCanvas({
     const snap = findMagneticSnap(
       { x: snappedX, y: snappedY, width, depth, rotation },
       targets,
-      snapThreshold,
+      threshold,
     )
     if (!snap) return { x: snappedX, y: snappedY, target: null }
     return { x: snap.x, y: snap.y, target: snap.targetIndex }
   }
 
-  /** Outline where the item would land if released now. */
-  function showGuide(rect: { x: number; y: number; w: number; h: number } | null) {
+  function rotatedRectPoints(place: Placement): number[] {
+    const hw = place.width / 2
+    const hd = place.depth / 2
+    const cx = place.x + hw
+    const cy = place.y + hd
+    const rad = ((place.rotation ?? 0) * Math.PI) / 180
+    const cos = Math.cos(rad)
+    const sin = Math.sin(rad)
+    const local: [number, number][] = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]]
+    return local.flatMap(([lx, ly]) => [cx + lx * cos - ly * sin, cy + lx * sin + ly * cos])
+  }
+
+  /**
+   * Outline where the item would land if released now.
+   *
+   * `target` outlines the table it will snap flush to and `join` switches the
+   * highlight to gold when Shift will also join it — making both snap and
+   * join-on-demand predictable while dragging.
+   */
+  function showGuide(
+    rect: { x: number; y: number; w: number; h: number; rotation?: number } | null,
+    opts?: { target?: Placement | null; join?: boolean },
+  ) {
     const guide = guideRef.current
     if (!guide) return
     guide.clear()
     if (!rect) return
     const vs = viewRef.current
     const px = vs.baseScale * vs.zoom || 1
-    guide.lineStyle(1.5 / px, 0x4488FF, 0.9)
-    guide.drawRect(rect.x, rect.y, rect.w, rect.h)
+    const colour = opts?.join ? 0xFFD700 : 0x4488FF
+    const preview: Placement = {
+      x: rect.x, y: rect.y, width: rect.w, depth: rect.h, rotation: rect.rotation ?? 0,
+    }
+    guide.lineStyle(2 / px, colour, 0.95)
+    guide.beginFill(colour, opts?.join ? 0.18 : 0.1)
+    guide.drawPolygon(rotatedRectPoints(preview))
+    guide.endFill()
+    if (opts?.target) {
+      // Target outline stays neutral for a snap-only hover; gold only means
+      // Shift is held and the drop will actually join.
+      guide.lineStyle(2.5 / px, opts.join ? 0xFFD700 : 0x66AAFF, 0.95)
+      guide.drawPolygon(rotatedRectPoints(opts.target))
+    }
   }
 
   // Init app once
@@ -979,10 +1024,14 @@ export function FloorPlanPixiCanvas({
     })
 
     // Merged group outlines + redistributed chairs (room coords)
+    const mergedGroupIds = new Set<string>()
+    const groupGraphics = new Map<string, { outline: PIXI.Graphics; chairs: PIXI.Graphics }>()
+    groupGraphicsRef.current = groupGraphics
     if (setupGroups && setupLayer) {
       setupGroups.forEach((grp) => {
+        mergedGroupIds.add(grp.id)
         const og = new PIXI.Graphics()
-        og.lineStyle(2 / pxScale, 0xFFD700, 0.7)
+        og.lineStyle(2.5 / pxScale, 0xFFD700, 0.85)
         grp.outline.forEach((ring) => {
           if (ring.length < 2) return
           og.moveTo(ring[0][0], ring[0][1])
@@ -994,6 +1043,7 @@ export function FloorPlanPixiCanvas({
         cg.beginFill(0x3A3A4A).lineStyle(0.75 / pxScale, 0x888888)
         grp.chairs.forEach((ch) => cg.drawCircle(ch.x, ch.y, 6))
         cg.endFill(); cg.eventMode = 'none'; setupLayer.addChild(cg)
+        groupGraphics.set(grp.id, { outline: og, chairs: cg })
       })
     }
 
@@ -1001,11 +1051,17 @@ export function FloorPlanPixiCanvas({
     if (setupItems && setupLayer) {
       // Read-only consumers (the worker floor plan) pass no handlers; showing a
       // drag cursor there would promise an interaction that cannot commit.
-      const interactive = Boolean(cbRef.current.onSetupItemDragEnd || cbRef.current.onSetupItemClick)
+      const interactive = Boolean(cbRef.current.onSetupItemsDragEnd || cbRef.current.onSetupItemClick)
+      const nodeMap = new Map<string, PIXI.Container>()
+      nodeByIdRef.current = nodeMap
       setupItems.forEach((item) => {
         const c = new PIXI.Container()
-        c.x = item.x; c.y = item.y
+        // Spin around the furniture's bounding-box centre (matching the room
+        // maths in floorplan-pointer / furniture.toWorld), not its top-left.
+        c.pivot.set(item.width / 2, item.depth / 2)
+        c.position.set(item.x + item.width / 2, item.y + item.depth / 2)
         c.rotation = (item.rotation ?? 0) * (Math.PI / 180)
+        nodeMap.set(item.id, c)
         if (ghostMode || !interactive) { c.alpha = ghostMode ? 0.2 : 1; c.eventMode = 'none'; c.cursor = 'default' }
         else { c.eventMode = 'static'; c.cursor = 'pointer' }
         c.on('pointerover', () => { if (!setupSelectedIds?.includes(item.id)) c.alpha = 0.75 })
@@ -1045,13 +1101,18 @@ export function FloorPlanPixiCanvas({
         }
 
         // Chairs — positioned around the outline and individually draggable.
-        // Grouped tables get one merged chair run drawn elsewhere, so skip them.
+        // Multi-member groups get one merged chair run drawn elsewhere; a
+        // single-member group falls back to its normal per-table chairs.
         const chairs = item.chairs ?? []
-        const singleSel = isSel && (setupSelectedIds?.length ?? 0) === 1 && !item.tableGroupId
+        const hasMergedGroup = Boolean(item.tableGroupId && mergedGroupIds.has(item.tableGroupId))
+        const groupMemberCount = item.tableGroupId
+          ? (setupItems ?? []).filter((s) => s.tableGroupId === item.tableGroupId).length
+          : 0
+        const singleSel = isSel && (setupSelectedIds?.length ?? 0) === 1 && !hasMergedGroup && groupMemberCount <= 1
         const chairW = item.chairWidth ?? 45
         const chairD = item.chairDepth ?? 45
 
-        if (chairs.length > 0 && !item.tableGroupId && !ghostMode) {
+        if (chairs.length > 0 && !hasMergedGroup && !ghostMode) {
           // Chair positions are computed in the item's own local space, so the
           // container's rotation carries them without extra maths here.
           const placements = chairWorldPlacements(
@@ -1115,11 +1176,9 @@ export function FloorPlanPixiCanvas({
 
         attachSetupItemDrag(c, item)
 
-        // Rotation handle when singly selected. The old per-edge +/− chair tabs
-        // are gone: chairs are dragged around the outline directly now, which
-        // works on shapes that have no "top" or "left" edge to label.
-        if (singleSel) {
-          // Rotation handle
+        // Rotation handle for any selected placement (single, multi or grouped).
+        // Dragging it rotates the selection / group as one unit about its centroid.
+        if (isSel && interactive) {
           const rotOff = 34
           const stem = new PIXI.Graphics()
           stem.lineStyle(1 / pxScale, 0x4488FF, 0.8)
@@ -1129,7 +1188,7 @@ export function FloorPlanPixiCanvas({
           handle.beginFill(0x4488FF, 0.9).lineStyle(1 / pxScale, 0xFFFFFF, 0.9)
           handle.drawCircle(item.width / 2, -rotOff, 7).endFill()
           handle.eventMode = 'static'; handle.cursor = 'grab'
-          attachRotationHandle(handle, c, item)
+          attachRotationHandle(handle, item)
           c.addChild(handle)
         }
 
@@ -1294,16 +1353,16 @@ export function FloorPlanPixiCanvas({
   }
 
   /**
-   * Drag a placed table.
+   * Drag a placed table (or the whole selection / group).
    *
-   * Six defects came together here (#194): selection on pointerdown detached the
-   * node, snapping ran every frame, the drop auto-joined, and clamping only
-   * happened at release. Now the placement tracks the pointer 1:1, clamps live,
-   * previews its snap in a guide and only joins on a deliberate overlap or with
-   * Shift held.
+   * Snap-only / join-on-demand (#633): the placement(s) track the pointer 1:1,
+   * clamp as a single block, preview the snap target + gold join highlight, and
+   * only join when Shift is held on drop (or via the toolbar GROUP button).
+   * Multi-selection and group drags move every member live and exclude their
+   * own groupmates from snapping.
    */
   function attachSetupItemDrag(node: PIXI.Container, item: SetupItemP) {
-    if (!cbRef.current.onSetupItemDragEnd) {
+    if (!cbRef.current.onSetupItemsDragEnd) {
       // Read-only canvas (the worker floor plan): a click is all there is.
       node.on('pointerdown', (e: PIXI.FederatedPointerEvent) => {
         if (e.button !== 0 || !cbRef.current.onSetupItemClick) return
@@ -1317,7 +1376,26 @@ export function FloorPlanPixiCanvas({
       if (e.button !== 0) return
       e.stopPropagation()
 
-      const start = { x: node.x, y: node.y }
+      const allItems = setupItems ?? []
+      const selectedIds = setupSelectedIds ?? []
+      const selectedSet = new Set(selectedIds)
+      const movingIds = new Set<string>([item.id])
+      if (selectedSet.has(item.id)) for (const id of selectedSet) movingIds.add(id)
+      const groupIds = new Set<string>()
+      for (const s of allItems) {
+        if (movingIds.has(s.id) && s.tableGroupId) groupIds.add(s.tableGroupId)
+      }
+      for (const s of allItems) {
+        if (s.tableGroupId && groupIds.has(s.tableGroupId)) movingIds.add(s.id)
+      }
+      const movingItems = allItems.filter((s) => movingIds.has(s.id))
+      if (!movingItems.some((s) => s.id === item.id)) movingItems.push(item)
+      const initial = movingItems.map((s) => ({
+        id: s.id, x: s.x, y: s.y,
+        width: s.width, depth: s.depth, rotation: s.rotation ?? 0,
+      }))
+      const anchorInitial = initial.find((p) => p.id === item.id)!
+
       const origin = { x: e.globalX, y: e.globalY }
       const additive = Boolean(e.ctrlKey || e.shiftKey)
       let allowSnap = stateRef.current.snap && !e.altKey
@@ -1326,62 +1404,155 @@ export function FloorPlanPixiCanvas({
       // Match on the resolved key, never on tableProfileId alone: after the
       // furniture migration every placement has tableProfileId === null, so
       // comparing those directly would make every table snap/join to every
-      // other one regardless of what it actually is.
+      // other one regardless of what it actually is. Own selection/group is
+      // excluded too so a drag never snaps against its own old positions.
       const itemKey = item.furnitureItemId ?? item.tableProfileId ?? null
+      const ownGroupIds = [...groupIds]
       const candidates = itemKey
-        ? (setupItems ?? []).filter(
-            (s) => s.id !== item.id && (s.furnitureItemId ?? s.tableProfileId ?? null) === itemKey,
+        ? excludeOwnCandidates(
+            allItems
+              .filter((s) => (s.furnitureItemId ?? s.tableProfileId ?? null) === itemKey)
+              .map((s) => ({
+                id: s.id,
+                groupId: s.tableGroupId ?? null,
+                placement: { x: s.x, y: s.y, width: s.width, depth: s.depth, rotation: s.rotation ?? 0 } as Placement,
+              })),
+            movingIds,
+            ownGroupIds,
           )
         : []
-      const targets: Placement[] = candidates.map((s) => ({
-        x: s.x, y: s.y, width: s.width, depth: s.depth, rotation: s.rotation ?? 0,
+      const targets: Placement[] = candidates.map((c) => c.placement)
+      const joinCandidates: JoinCandidate[] = candidates.map((c) => ({
+        id: c.id, groupId: c.groupId, placement: c.placement,
       }))
-      const joinCandidates: JoinCandidate[] = candidates.map((s, i) => ({
-        id: s.id,
-        groupId: s.tableGroupId ?? null,
-        placement: targets[i],
-      }))
+
+      const applyGroupPreview = (dx: number, dy: number) => {
+        for (const gid of groupIds) {
+          const g = groupGraphicsRef.current.get(gid)
+          if (!g) continue
+          g.outline.position.set(dx, dy)
+          g.chairs.position.set(dx, dy)
+        }
+      }
+      const resetGroupPreview = () => {
+        for (const gid of groupIds) {
+          const g = groupGraphicsRef.current.get(gid)
+          if (!g) continue
+          g.outline.position.set(0, 0)
+          g.outline.rotation = 0
+          g.chairs.position.set(0, 0)
+          g.chairs.rotation = 0
+        }
+      }
+      const applyPreview = (dx: number, dy: number) => {
+        for (const p of initial) {
+          const n = nodeByIdRef.current.get(p.id)
+          if (n) {
+            n.x = p.x + dx + p.width / 2
+            n.y = p.y + dy + p.depth / 2
+          }
+        }
+        applyGroupPreview(dx, dy)
+      }
+      const restore = () => {
+        for (const p of initial) {
+          const n = nodeByIdRef.current.get(p.id)
+          if (n) {
+            n.x = p.x + p.width / 2
+            n.y = p.y + p.depth / 2
+            n.rotation = (p.rotation * Math.PI) / 180
+          }
+        }
+        resetGroupPreview()
+      }
 
       beginCanvasGesture('dragging', e, {
         move: (ev) => {
           allowSnap = stateRef.current.snap && !ev.altKey
           shiftHeld = Boolean(ev.shiftKey)
+          const threshold = snapThresholdForView(viewRef.current)
           const d = dragDelta(origin, gestureRef.current)
-          const nx = clampToRoom(start.x + d.x, item.width, dimsRef.current.roomWidth)
-          const ny = clampToRoom(start.y + d.y, item.depth, dimsRef.current.roomDepth)
-          node.x = nx
-          node.y = ny
-          const drop = resolveDrop(nx, ny, item.width, item.depth, item.rotation ?? 0, targets, allowSnap)
-          showGuide(allowSnap && (drop.x !== nx || drop.y !== ny)
-            ? { x: drop.x, y: drop.y, w: item.width, h: item.depth }
-            : null)
+          const rawDelta = clampDragDelta(
+            initial, d.x, d.y, dimsRef.current.roomWidth, dimsRef.current.roomDepth,
+          )
+          applyPreview(rawDelta.x, rawDelta.y)
+          const ax = anchorInitial.x + rawDelta.x
+          const ay = anchorInitial.y + rawDelta.y
+          const drop = resolveDrop(
+            ax, ay, anchorInitial.width, anchorInitial.depth, anchorInitial.rotation,
+            targets, allowSnap, threshold,
+          )
+          const previewDelta = clampDragDelta(
+            initial,
+            rawDelta.x + (drop.x - ax),
+            rawDelta.y + (drop.y - ay),
+            dimsRef.current.roomWidth,
+            dimsRef.current.roomDepth,
+          )
+          const flush: Placement = {
+            x: anchorInitial.x + previewDelta.x,
+            y: anchorInitial.y + previewDelta.y,
+            width: anchorInitial.width,
+            depth: anchorInitial.depth,
+            rotation: anchorInitial.rotation,
+          }
+          const joinTarget = pickJoinTarget(flush, joinCandidates, {
+            allowSnap,
+            shiftHeld,
+            onlyIndex: drop.target,
+            currentGroupId: item.tableGroupId ?? null,
+          })
+          const snapped = drop.target !== null || drop.x !== ax || drop.y !== ay
+          if (joinTarget || (allowSnap && snapped)) {
+            showGuide(
+              { x: flush.x, y: flush.y, w: flush.width, h: flush.depth, rotation: flush.rotation },
+              {
+                target: drop.target !== null ? targets[drop.target] : null,
+                join: joinTarget !== null,
+              },
+            )
+          } else {
+            showGuide(null)
+          }
         },
         finish: (gesture) => {
           showGuide(null)
           if (!gesture.moved) {
-            // A click, not a drag: revert the sub-slop preview so the node
-            // never drifts away from its committed position.
-            node.x = start.x
-            node.y = start.y
+            // A click, not a drag: revert the sub-slop preview so the nodes
+            // never drift away from their committed positions.
+            restore()
             cbRef.current.onSetupItemClick?.(item.id, additive)
             return
           }
+          const threshold = snapThresholdForView(viewRef.current)
           const d = dragDelta(origin, gesture)
-          const raw = {
-            x: clampToRoom(start.x + d.x, item.width, dimsRef.current.roomWidth),
-            y: clampToRoom(start.y + d.y, item.depth, dimsRef.current.roomDepth),
+          const rawDelta = clampDragDelta(
+            initial, d.x, d.y, dimsRef.current.roomWidth, dimsRef.current.roomDepth,
+          )
+          const ax = anchorInitial.x + rawDelta.x
+          const ay = anchorInitial.y + rawDelta.y
+          const drop = resolveDrop(
+            ax, ay, anchorInitial.width, anchorInitial.depth, anchorInitial.rotation,
+            targets, allowSnap, threshold,
+          )
+          const finalDelta = clampDragDelta(
+            initial,
+            rawDelta.x + (drop.x - ax),
+            rawDelta.y + (drop.y - ay),
+            dimsRef.current.roomWidth,
+            dimsRef.current.roomDepth,
+          )
+          applyPreview(finalDelta.x, finalDelta.y)
+          const moves = initial.map((p) => {
+            const x = p.x + finalDelta.x
+            const y = p.y + finalDelta.y
+            return { id: p.id, x, y, sectionId: sectionForDrop(x, y, p.width, p.depth) }
+          })
+          const anchorMove = moves.find((m) => m.id === item.id)!
+          const flush: Placement = {
+            x: anchorMove.x, y: anchorMove.y,
+            width: anchorInitial.width, depth: anchorInitial.depth, rotation: anchorInitial.rotation,
           }
-          const drop = resolveDrop(raw.x, raw.y, item.width, item.depth, item.rotation ?? 0, targets, allowSnap)
-          const rx = clampToRoom(drop.x, item.width, dimsRef.current.roomWidth)
-          const ry = clampToRoom(drop.y, item.depth, dimsRef.current.roomDepth)
-
-          // Join is explicit: a deliberate long overlap, or Shift held. A small
-          // accidental nudge against another table snaps flush but stays apart.
-          //
-          // Gated on snapping (Alt / GRID-off suppress it) and limited to the
-          // candidate the snap accepted, so a table dropped near — or on top
-          // of — a sibling is never grouped by accident.
-          const flush = { x: rx, y: ry, width: item.width, depth: item.depth, rotation: item.rotation ?? 0 }
           const joinTargetId = pickJoinTarget(flush, joinCandidates, {
             allowSnap,
             shiftHeld,
@@ -1389,49 +1560,119 @@ export function FloorPlanPixiCanvas({
             currentGroupId: item.tableGroupId ?? null,
           })
 
-          if (!(additive && (setupSelectedIds ?? []).includes(item.id))) {
+          const wasSelected = selectedSet.has(item.id)
+          const keepSelection = wasSelected && selectedIds.length > 1
+          if (!keepSelection && !(additive && wasSelected)) {
             cbRef.current.onSetupItemClick?.(item.id, additive)
           }
-          cbRef.current.onSetupItemDragEnd?.(item.id, rx, ry, sectionForDrop(rx, ry, item.width, item.depth))
+          cbRef.current.onSetupItemsDragEnd?.(moves)
           if (joinTargetId) cbRef.current.onSetupItemsJoin?.(item.id, joinTargetId)
         },
         cancel: () => {
-          node.x = start.x
-          node.y = start.y
+          restore()
         },
       })
     })
   }
 
-  function attachRotationHandle(handle: PIXI.Graphics, container: PIXI.Container, item: { id: string; rotation: number }) {
+  function attachRotationHandle(handle: PIXI.Graphics, item: SetupItemP) {
     handle.on('pointerdown', (e: PIXI.FederatedPointerEvent) => {
       if (e.button !== 0) return
       e.stopPropagation()
-      const origin = container.getGlobalPosition()
+
+      const allItems = setupItems ?? []
+      const selectedIds = setupSelectedIds ?? []
+      const selectedSet = new Set(selectedIds)
+      const movingIds = new Set<string>([item.id])
+      if (selectedSet.has(item.id)) for (const id of selectedIds) movingIds.add(id)
+      const groupIds = new Set<string>()
+      for (const s of allItems) {
+        if (movingIds.has(s.id) && s.tableGroupId) groupIds.add(s.tableGroupId)
+      }
+      for (const s of allItems) {
+        if (s.tableGroupId && groupIds.has(s.tableGroupId)) movingIds.add(s.id)
+      }
+      const movingItems = allItems.filter((s) => movingIds.has(s.id))
+      if (!movingItems.some((s) => s.id === item.id)) movingItems.push(item)
+      const initial = movingItems.map((s) => ({
+        id: s.id, x: s.x, y: s.y,
+        width: s.width, depth: s.depth, rotation: s.rotation ?? 0,
+      }))
+      const pivot = selectionCentroid(initial)
+      const room = roomRef.current
+      if (!pivot || !room) return
+      const origin = room.toGlobal(new PIXI.Point(pivot.x, pivot.y))
       const startAng = Math.atan2(e.globalY - origin.y, e.globalX - origin.x)
-      const startRot = item.rotation ?? 0
-      let latest = startRot
+      let latest = 0
+
+      const preview = (delta: number) => {
+        const rotated = initial.map((p) => rotatePlacementAbout(p, pivot, delta))
+        const shift = clampDragDelta(
+          rotated, 0, 0, dimsRef.current.roomWidth, dimsRef.current.roomDepth,
+        )
+        for (let i = 0; i < rotated.length; i++) {
+          const p = initial[i]
+          const r = rotated[i]
+          const n = nodeByIdRef.current.get(p.id)
+          if (n) {
+            n.x = r.x + shift.x + p.width / 2
+            n.y = r.y + shift.y + p.depth / 2
+            n.rotation = (r.rotation * Math.PI) / 180
+          }
+        }
+        const rad = (delta * Math.PI) / 180
+        const cos = Math.cos(rad)
+        const sin = Math.sin(rad)
+        for (const gid of groupIds) {
+          const g = groupGraphicsRef.current.get(gid)
+          if (!g) continue
+          // Rotate the merged outline / chairs around the same selected pivot,
+          // then apply the same room clamp shift as the member placements.
+          const ox = pivot.x - (cos * pivot.x - sin * pivot.y) + shift.x
+          const oy = pivot.y - (sin * pivot.x + cos * pivot.y) + shift.y
+          for (const graphic of [g.outline, g.chairs]) {
+            graphic.rotation = rad
+            graphic.position.set(ox, oy)
+          }
+        }
+      }
+      const restore = () => {
+        for (const p of initial) {
+          const n = nodeByIdRef.current.get(p.id)
+          if (n) {
+            n.x = p.x + p.width / 2
+            n.y = p.y + p.depth / 2
+            n.rotation = (p.rotation * Math.PI) / 180
+          }
+        }
+        for (const gid of groupIds) {
+          const g = groupGraphicsRef.current.get(gid)
+          if (!g) continue
+          g.outline.position.set(0, 0)
+          g.outline.rotation = 0
+          g.chairs.position.set(0, 0)
+          g.chairs.rotation = 0
+        }
+      }
 
       beginCanvasGesture('dragging', e, {
         move: (ev) => {
           if (!gestureRef.current.moved) return
           const ang = Math.atan2(ev.globalY - origin.y, ev.globalX - origin.x)
-          let rotation = startRot + (ang - startAng) * (180 / Math.PI)
-          rotation = ((rotation % 360) + 360) % 360
-          if (stateRef.current.snap) rotation = Math.round(rotation / 15) * 15
-          latest = rotation
-          container.rotation = rotation * (Math.PI / 180) // live preview only
+          let delta = (ang - startAng) * (180 / Math.PI)
+          if (stateRef.current.snap) delta = Math.round(delta / 15) * 15
+          latest = delta
+          preview(delta)
         },
         finish: (gesture) => {
           if (!gesture.moved) {
-            // A click on the rotation handle: restore the live preview.
-            container.rotation = startRot * (Math.PI / 180)
+            restore()
             return
           }
-          cbRef.current.onSetupItemRotate?.(item.id, latest) // commit once
+          cbRef.current.onSetupSelectionRotate?.(item.id, latest)
         },
         cancel: () => {
-          container.rotation = startRot * (Math.PI / 180)
+          restore()
         },
       })
     })

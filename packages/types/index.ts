@@ -359,4 +359,7 @@ export interface RectangleTable {
   width: number
   depth: number
   rotation: number
+  /** Optional furniture outline so unions work for circle / polygon tables too. */
+  shape?: string | null
+  vertices?: { x: number; y: number }[] | null
 }

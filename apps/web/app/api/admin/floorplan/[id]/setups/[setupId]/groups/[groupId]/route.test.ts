@@ -131,6 +131,42 @@ describe('PUT .../groups/[groupId] — venue scope (#318)', () => {
       data: { name: 'BANQUET' },
     })
   })
+
+  it('accepts furnitureItemId matches in a group update', async () => {
+    prisma.setupItem.findMany.mockResolvedValue([
+      { id: 't1', furnitureItemId: 'f1', tableProfileId: null },
+      { id: 't2', furnitureItemId: 'f1', tableProfileId: null },
+    ])
+
+    const res = await PUT(putReq({ itemIds: ['t1', 't2'] }), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.$transaction).toHaveBeenCalled()
+  })
+
+  it('rejects mixed furniture in a group update', async () => {
+    prisma.setupItem.findMany.mockResolvedValue([
+      { id: 't1', furnitureItemId: 'f1', tableProfileId: null },
+      { id: 't2', furnitureItemId: 'f2', tableProfileId: null },
+    ])
+
+    const res = await PUT(putReq({ itemIds: ['t1', 't2'] }), params)
+
+    expect(res.status).toBe(400)
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('rejects items with no furniture key in a group update', async () => {
+    prisma.setupItem.findMany.mockResolvedValue([
+      { id: 't1', furnitureItemId: null, tableProfileId: null },
+      { id: 't2', furnitureItemId: null, tableProfileId: null },
+    ])
+
+    const res = await PUT(putReq({ itemIds: ['t1', 't2'] }), params)
+
+    expect(res.status).toBe(400)
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
 })
 
 describe('DELETE .../groups/[groupId] — venue scope (#318)', () => {
