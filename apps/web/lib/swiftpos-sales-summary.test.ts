@@ -645,6 +645,7 @@ function pending(
 ): PendingSalesSummary {
   return {
     available: true,
+    tradingDay: { date: '2026-12-15', start: '06:00' },
     total: 100,
     tableCount: 1,
     excludedTotal: 0,
@@ -663,7 +664,7 @@ function pending(
         opened: '2026-12-15 18:00:00',
         covers: 2,
         clerk: 'Jane',
-        saleTotal: 100,
+        todayValue: 100,
         excluded: false,
         ticketCount: 1,
       },
@@ -691,6 +692,7 @@ describe('parseSalesSummaryResponse pendingSales (#558)', () => {
       ...VIEW,
       pendingSales: {
         available: true,
+        tradingDay: { date: '2026-12-15', start: '06:00' },
         total: 150.5,
         tableCount: 2,
         excludedTotal: 20,
@@ -709,7 +711,7 @@ describe('parseSalesSummaryResponse pendingSales (#558)', () => {
             opened: '2026-12-15 18:00:00',
             covers: 2,
             clerk: 'Jane',
-            saleTotal: 150.5,
+            todayValue: 150.5,
             excluded: false,
             ticketCount: 1,
           },
@@ -724,6 +726,7 @@ describe('parseSalesSummaryResponse pendingSales (#558)', () => {
             opened: '2026-12-15 09:00:00',
             covers: 0,
             clerk: 'Staff',
+            // Legacy payload field — normalised into todayValue.
             saleTotal: 20,
             excluded: true,
             ticketCount: 1,
@@ -743,6 +746,7 @@ describe('parseSalesSummaryResponse pendingSales (#558)', () => {
     if (withPending.status === 'OK') {
       expect(withPending.view.pendingSales).toMatchObject({
         available: true,
+        tradingDay: { date: '2026-12-15', start: '06:00' },
         total: 150.5,
         tableCount: 2,
         excludedTotal: 20,
@@ -753,10 +757,11 @@ describe('parseSalesSummaryResponse pendingSales (#558)', () => {
         freshness: { level: 'LIVE', message: 'SYNCED 1 MIN AGO' },
       })
       expect(withPending.view.pendingSales?.tables).toHaveLength(2)
+      expect(withPending.view.pendingSales?.tables[0].todayValue).toBe(150.5)
       expect(withPending.view.pendingSales?.tables[1]).toMatchObject({
         tableNumber: 12,
         excluded: true,
-        saleTotal: 20,
+        todayValue: 20,
       })
       // Finalised totals are untouched by pending sales.
       expect(withPending.view.totals).toEqual(VIEW.totals)
@@ -835,6 +840,7 @@ describe('combineAllVenuesPendingSales (#558)', () => {
     expect(combined).not.toBeNull()
     expect(combined).toMatchObject({
       available: true,
+      tradingDay: { date: '2026-12-15', start: '06:00' },
       total: 100,
       tableCount: 1,
       excludedTotal: 20,
@@ -846,6 +852,7 @@ describe('combineAllVenuesPendingSales (#558)', () => {
     expect(combined?.error).toContain('VENUE D')
     expect(combined?.error).toContain('TABLE TRACKING UNAVAILABLE')
     expect(combined?.tables[0]?.label).toBe('VENUE A · TABLE 5 · SMITH')
+    expect(combined?.tables[0]?.todayValue).toBe(100)
   })
 
   it('returns an unavailable combined block when every contributing venue failed', () => {
@@ -865,6 +872,7 @@ describe('combineAllVenuesPendingSales (#558)', () => {
     )
     expect(combined).toMatchObject({
       available: false,
+      tradingDay: { date: '2026-12-15', start: '06:00' },
       error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
       total: 0,
       tableCount: 0,

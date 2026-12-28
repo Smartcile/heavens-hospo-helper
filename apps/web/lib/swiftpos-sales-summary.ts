@@ -414,11 +414,15 @@ export function combineAllVenuesPendingSales(
   const excludedTableNumbers = normaliseSwiftPosExcludedTableNumbers(
     contributing.flatMap((entry) => entry.pending.excludedTableNumbers),
   )
+  const tradingDay =
+    available.find((entry) => entry.pending.tradingDay)?.pending.tradingDay ??
+    contributing.find((entry) => entry.pending.tradingDay)?.pending.tradingDay
   if (available.length === 0) {
     const first = failed[0].pending
     return {
       available: false,
       ...(first.error ? { error: first.error } : {}),
+      ...(tradingDay ? { tradingDay } : {}),
       total: 0,
       tableCount: 0,
       excludedTotal: 0,
@@ -465,6 +469,7 @@ export function combineAllVenuesPendingSales(
   return {
     available: true,
     ...(error ? { error } : {}),
+    ...(tradingDay ? { tradingDay } : {}),
     total: round2(available.reduce((sum, entry) => sum + entry.pending.total, 0)),
     tableCount: available.reduce((sum, entry) => sum + entry.pending.tableCount, 0),
     excludedTotal: round2(available.reduce((sum, entry) => sum + entry.pending.excludedTotal, 0)),

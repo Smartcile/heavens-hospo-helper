@@ -2443,8 +2443,22 @@ describe('GET /api/admin/swiftpos/sales/summary configured scope + master-group 
   })
 })
 
-describe('GET /api/admin/swiftpos/sales/summary pending open-table sales (#558)', () => {
+describe('GET /api/admin/swiftpos/sales/summary pending open-table sales (#558/#628)', () => {
   const url = '/api/admin/swiftpos/sales/summary'
+  const line = (addedAt: string, value: number) => ({
+    detailId: 1,
+    addedAt,
+    inventoryCode: 'ITEM',
+    description: 'Item',
+    quantity: 1,
+    value,
+    seat: null,
+    clerk: null,
+    printGroup: 'BAR',
+    pluText: '',
+    system: false,
+    instruction: false,
+  })
   const OPEN_DOCKETS = [
     {
       transactionId: 9001,
@@ -2457,10 +2471,13 @@ describe('GET /api/admin/swiftpos/sales/summary pending open-table sales (#558)'
       clerk: '7 (Jane)',
       terminal: 'BAR',
       opened: '2026-12-14 22:00:00',
-      saleTotal: 80,
+      saleTotal: 999,
       locationNumber: 1,
       locationName: 'MAIN BAR',
-      lines: [],
+      lines: [
+        line('2026-12-14 22:05:00', 400),
+        line('2026-12-15 12:30:00', 80),
+      ],
     },
     {
       transactionId: 9002,
@@ -2476,7 +2493,7 @@ describe('GET /api/admin/swiftpos/sales/summary pending open-table sales (#558)'
       saleTotal: 125.5,
       locationNumber: 2,
       locationName: 'UPSTAIRS',
-      lines: [],
+      lines: [line('2026-12-15 12:05:00', 125.5)],
     },
   ]
 
@@ -2493,6 +2510,7 @@ describe('GET /api/admin/swiftpos/sales/summary pending open-table sales (#558)'
     expect(body.totals).toEqual(REPORT.totals)
     expect(body.pendingSales).toMatchObject({
       available: true,
+      tradingDay: { date: '2026-12-15', start: '06:00' },
       total: 205.5,
       tableCount: 2,
       excludedTotal: 0,
@@ -2509,7 +2527,7 @@ describe('GET /api/admin/swiftpos/sales/summary pending open-table sales (#558)'
       locationNumber: 1,
       locationName: 'MAIN BAR',
       opened: '2026-12-14 22:00:00',
-      saleTotal: 80,
+      todayValue: 80,
       excluded: false,
     })
     // Pending reads the table-tracking feed with no date window and no
@@ -2545,6 +2563,7 @@ describe('GET /api/admin/swiftpos/sales/summary pending open-table sales (#558)'
         saleTotal: 20,
         locationNumber: null,
         locationName: null,
+        lines: [line('2026-12-15 12:35:00', 20)],
       },
     ])
     mocks.prisma.venue.findUnique.mockResolvedValue(
@@ -2610,12 +2629,12 @@ describe('GET /api/admin/swiftpos/sales/summary pending open-table sales (#558)'
     })
     expect(
       second.pendingSales.tables.find((t: { tableNumber: number }) => t.tableNumber === 12),
-    ).toMatchObject({ excluded: true, saleTotal: 80 })
+    ).toMatchObject({ excluded: true, todayValue: 80 })
     // Exclusions are applied after the vendor cache — no second vendor read.
     expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
   })
 
-  it('soft-fails only pendingSales on table-tracking errors or missing saleTotal', async () => {
+  it('soft-fails only pendingSales on table-tracking errors and keeps the trading day', async () => {
     for (const rejection of [
       new SwiftPosHttpError(404, 'SwiftDOSnet returned 404 Not Found'),
       new SwiftPosHttpError(500, 'SwiftDOSnet returned 500 Internal Server Error'),
@@ -2632,6 +2651,7 @@ describe('GET /api/admin/swiftpos/sales/summary pending open-table sales (#558)'
       expect(body.totals).toEqual(REPORT.totals)
       expect(body.pendingSales).toMatchObject({
         available: false,
+        tradingDay: { date: '2026-12-15', start: '06:00' },
         total: 0,
         tableCount: 0,
         tables: [],
@@ -2640,6 +2660,7 @@ describe('GET /api/admin/swiftpos/sales/summary pending open-table sales (#558)'
       expect(body.pendingSales.error).toBeTruthy()
     }
 
+    // Header saleTotal is no longer needed — today's line values still count.
     resetSwiftPosRouteCaches()
     mocks.fetchKitchenDockets.mockResolvedValue([{ ...OPEN_DOCKETS[0], saleTotal: null }])
     const missing = await GET(request(url))
@@ -2648,9 +2669,59 @@ describe('GET /api/admin/swiftpos/sales/summary pending open-table sales (#558)'
     expect(missingBody.state).toBe('OK')
     expect(missingBody.complete).toBe(true)
     expect(missingBody.totals).toEqual(REPORT.totals)
-    expect(missingBody.pendingSales.available).toBe(false)
-    expect(missingBody.pendingSales.error).toContain('SALE TOTAL')
-    expect(missingBody.pendingSales.total).toBe(0)
+    expect(missingBody.pendingSales).toMatchObject({
+      available: true,
+      total: 80,
+      tableCount: 1,
+      excludedTotal: 0,
+    })
+  })
+
+  it('applies the venue timezone and resolved trading-day start to the pending window', async () => {
+    // 2026-12-16 08:00 NZDT (UTC+13) == 2026-12-15 19:00 UTC.
+    vi.setSystemTime(new Date('2026-12-15T19:00:00Z'))
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      {
+        ...OPEN_DOCKETS[0],
+        lines: [line('2026-12-15 10:00:00', 11), line('2026-12-16 07:00:00', 22)],
+      },
+    ])
+
+    const standard = await (await GET(request(url))).json()
+    expect(standard.pendingSales).toMatchObject({
+      available: true,
+      tradingDay: { date: '2026-12-16', start: '06:00' },
+      total: 22,
+      tableCount: 1,
+    })
+
+    // Saved trading-day start is used for the pending window.
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosLastCheck: LOOKUP_CHECK, swiftPosTradingDayStart: '09:00' }),
+    )
+    const customStart = await (await GET(request(url))).json()
+    expect(customStart.pendingSales).toMatchObject({
+      available: true,
+      tradingDay: { date: '2026-12-15', start: '09:00' },
+      total: 33,
+      tableCount: 1,
+    })
+
+    // Venue timezone is honoured (UTC at 19:00 on 15 Dec = trading day 15 Dec);
+    // the consumer timezone is not part of the vendor cache fingerprint, so
+    // the cached raw dockets are reused.
+    const callsBeforeUtc = mocks.fetchKitchenDockets.mock.calls.length
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosLastCheck: LOOKUP_CHECK, timezone: 'UTC' }),
+    )
+    const utc = await (await GET(request(url))).json()
+    expect(utc.pendingSales).toMatchObject({
+      available: true,
+      tradingDay: { date: '2026-12-15', start: '06:00' },
+      total: 33,
+      tableCount: 1,
+    })
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(callsBeforeUtc)
   })
 
   it('caches pendingSales ~60 s, bypasses with refresh=1 and never caches a failed read', async () => {
@@ -2689,7 +2760,13 @@ describe('GET /api/admin/swiftpos/sales/summary pending open-table sales (#558)'
         return Promise.resolve(OPEN_DOCKETS)
       }
       return Promise.resolve([
-        { ...OPEN_DOCKETS[1], transactionId: 9100, transactionKey: '9100', saleTotal: 45 },
+        {
+          ...OPEN_DOCKETS[1],
+          transactionId: 9100,
+          transactionKey: '9100',
+          saleTotal: 45,
+          lines: [line('2026-12-15 12:05:00', 45)],
+        },
       ])
     })
     mocks.prisma.venue.findMany.mockResolvedValueOnce([

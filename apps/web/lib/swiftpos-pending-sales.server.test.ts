@@ -42,6 +42,24 @@ const FRESH_HEALTH = {
   ],
 }
 
+function docketLine(addedAt: string, value: number) {
+  return {
+    detailId: 1,
+    addedAt,
+    inventoryCode: 'ITEM',
+    description: 'Item',
+    quantity: 1,
+    value,
+    seat: null,
+    clerk: null,
+    printGroup: 'BAR',
+    pluText: '',
+    system: false,
+    instruction: false,
+  }
+}
+
+// 14:00 on 15 Dec in Pacific/Auckland (NZDT) — trading day 2026-12-15, 06:00 start.
 const OPEN_DOCKETS = [
   {
     transactionId: 9001,
@@ -54,10 +72,13 @@ const OPEN_DOCKETS = [
     clerk: '7 (Jane)',
     terminal: 'BAR',
     opened: '2026-12-14 22:15:00',
-    saleTotal: 120.5,
+    saleTotal: 999,
     locationNumber: 1,
     locationName: 'MAIN BAR',
-    lines: [],
+    lines: [
+      docketLine('2026-12-14 22:20:00', 500),
+      docketLine('2026-12-15 12:00:00', 120.5),
+    ],
   },
   {
     transactionId: 9002,
@@ -73,7 +94,7 @@ const OPEN_DOCKETS = [
     saleTotal: 30,
     locationNumber: 2,
     locationName: 'UPSTAIRS',
-    lines: [],
+    lines: [docketLine('2026-12-15 18:05:00', 30)],
   },
 ]
 
@@ -100,8 +121,10 @@ describe('loadPendingSales cache + freshness (#558)', () => {
   it('reads all open sales (no date window), caches ~60 s and reports live freshness', async () => {
     const first = await loadPendingSales({ ...baseInput, now: () => nowMs })
     expect(first.available).toBe(true)
+    expect(first.tradingDay).toEqual({ date: '2026-12-15', start: '06:00' })
     expect(first.total).toBe(150.5)
     expect(first.tableCount).toBe(2)
+    expect(first.tables[0].todayValue).toBe(120.5)
     expect(first.fetchedAt).toBe(new Date(nowMs).toISOString())
     expect(first.freshness.level).toBe('LIVE')
     expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
@@ -162,6 +185,78 @@ describe('loadPendingSales cache + freshness (#558)', () => {
     expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
   })
 
+  it('uses the request timezone and trading-day start for the item window', async () => {
+    // 2026-12-16 08:00 NZDT (UTC+13) == 2026-12-15 19:00 UTC.
+    nowMs = Date.UTC(2026, 11, 15, 19, 0, 0)
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      {
+        ...OPEN_DOCKETS[0],
+        lines: [
+          docketLine('2026-12-15 10:00:00', 11),
+          docketLine('2026-12-16 07:00:00', 22),
+        ],
+      },
+    ])
+
+    const standard = await loadPendingSales({
+      ...baseInput,
+      now: () => nowMs,
+      timezone: 'Pacific/Auckland',
+      tradingDayStart: '06:00',
+    })
+    expect(standard.tradingDay).toEqual({ date: '2026-12-16', start: '06:00' })
+    expect(standard.total).toBe(22)
+
+    // A saved custom start takes effect immediately on the cached payload.
+    const customStart = await loadPendingSales({
+      ...baseInput,
+      now: () => nowMs,
+      timezone: 'Pacific/Auckland',
+      tradingDayStart: '09:00',
+    })
+    expect(customStart.tradingDay).toEqual({ date: '2026-12-15', start: '09:00' })
+    expect(customStart.total).toBe(33)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+
+    const utc = await loadPendingSales({
+      ...baseInput,
+      now: () => nowMs,
+      timezone: 'UTC',
+      tradingDayStart: '06:00',
+    })
+    expect(utc.tradingDay).toEqual({ date: '2026-12-15', start: '06:00' })
+    expect(utc.total).toBe(33)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+  })
+
+  it('resets at the trading-day start post-cache without refetching', async () => {
+    // 05:59:50 NZDT on 16 Dec → still 15 Dec trading day.
+    nowMs = Date.UTC(2026, 11, 15, 16, 59, 50)
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      {
+        ...OPEN_DOCKETS[0],
+        lines: [docketLine('2026-12-15 20:00:00', 40)],
+      },
+    ])
+
+    const before = await loadPendingSales({ ...baseInput, now: () => nowMs })
+    expect(before.tradingDay).toEqual({ date: '2026-12-15', start: '06:00' })
+    expect(before.total).toBe(40)
+    expect(before.fetchedAt).toBe(new Date(nowMs).toISOString())
+
+    // 06:00:05 NZDT on 16 Dec (15 s later, vendor cache still warm): the day
+    // resets to the 16 Dec window without a vendor refetch.
+    advance(15_000)
+    const after = await loadPendingSales({ ...baseInput, now: () => nowMs })
+    expect(after.tradingDay).toEqual({ date: '2026-12-16', start: '06:00' })
+    expect(after.available).toBe(true)
+    expect(after.total).toBe(0)
+    expect(after.tableCount).toBe(0)
+    expect(after.tables).toEqual([])
+    expect(after.fetchedAt).toBe(before.fetchedAt)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+  })
+
   it('flags a stale or unknown table-tracking snapshot without hiding the pending total', async () => {
     mocks.fetchSwiftPosProbe.mockResolvedValue({
       httpStatus: 200,
@@ -215,15 +310,15 @@ describe('loadPendingSales soft-fail (#558)', () => {
     expect(result.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
   })
 
-  it('soft-fails when the payload omits saleTotal (older vendor build)', async () => {
+  it('uses line values even when the header saleTotal is missing (older vendor build)', async () => {
     mocks.fetchKitchenDockets.mockResolvedValue([
       { ...OPEN_DOCKETS[0], saleTotal: null },
     ])
     const result = await loadPendingSales({ ...baseInput, now: () => nowMs })
-    expect(result.available).toBe(false)
-    expect(result.error).toContain('SALE TOTAL')
-    expect(result.total).toBe(0)
-    expect(result.fetchedAt).toBeNull()
+    expect(result.available).toBe(true)
+    expect(result.total).toBe(120.5)
+    expect(result.tableCount).toBe(1)
+    expect(result.tables[0].todayValue).toBe(120.5)
   })
 
   it('does not cache a failed vendor read: the next call retries and succeeds', async () => {

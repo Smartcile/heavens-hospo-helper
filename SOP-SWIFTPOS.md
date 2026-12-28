@@ -1183,59 +1183,80 @@ filter (#443 — see below), persisted per user in
 server-filtered via repeated `location=` params and limited to the venue's
 configured locations.
 
-### Dashboard PENDING SALES — open tables + excluded table numbers (#558)
+### Dashboard PENDING SALES — today's items on open tables + excluded table numbers (#558/#628)
 
 The dashboard **SALES TODAY — BY LOCATION** widget shows a separate **PENDING
-SALES** block below the finalised gross/net/receipts/average figures: the total
-value of items already put through on tables that are still open (not yet
-finalised). It is informational only and is **never added** to the finalised
+SALES** block below the finalised gross/net/receipts/average figures: **today's
+items** already put through on tables that are still open (not yet finalised).
+It is informational only and is **never added** to the finalised
 gross/net/receipts/avg or budget/pace figures; open tables may still receive
 discounts.
 
-- **Source + value.** `GET /api/table-tracking/kitchen-dockets` with no
-  `from`/`to` ("all open" sales; it is in the HHH read-token contract, and no
-  paired SwiftDOSnet change is needed for v1). Each open-sale header's
-  `saleTotal` (GST-inclusive, after posted discounts) is the pending value.
-  `lib/swiftpos-dockets.ts` keeps the additive `saleTotal`, `locationNumber`
-  and `locationName` fields (distinguishing a missing `saleTotal` from a real
-  `0`). Every currently open table is included — including carry-over tables
-  opened earlier — and the breakdown shows each table's `opened` wall-clock
-  time. Split tickets at the same table + POS location are grouped into one
-  row (their totals summed, with a ticket count). A payload without `saleTotal`
-  (older SwiftDOSnet build) fails soft with a readable reason rather than
-  showing `$0`. Kitchen-dockets filters cleared/system/negative lines and
-  omits open sales with no kitchen-visible lines (a known small gap; the
-  optional SwiftDOSnet#96 open-sales summary endpoint would close it later).
+- **Source + value (day-scoped, #628).** `GET /api/table-tracking/kitchen-dockets`
+  with no `from`/`to` ("all open" sales; it is in the HHH read-token contract,
+  and no paired SwiftDOSnet change is needed). For every currently open docket,
+  the pending value is the sum of line `value` (mapped from kitchen-dockets
+  `value`/`Value` — the same field paid receipts populate from `salesInc`,
+  treated as GST-inclusive line total) whose `addedAt` wall-clock stamp is valid
+  and **on or after the venue's current trading-day boundary**. Carry-over tabs
+  opened days/weeks ago contribute only the items added today (their `opened`
+  wall-clock is still shown). The trading day comes from
+  `tradingDayKey(now, timezone, tradingDayStart)` / `resolveSwiftPosTradingDayStart`
+  (`Venue.swiftPosTradingDayStart` shared config, default **06:00**; the
+  consumer venue's timezone) and the boundary is the unzoned wall-clock stamp
+  `<date> <start>:00`; these unzoned stamps are compared numerically without
+  `new Date()`. The figure resets to `$0` / 0 tables at the boundary; only open
+  tables with at least one in-window line appear. Unparseable/missing
+  `addedAt` stamps are skipped. Header `saleTotal` is no longer used for pending.
+  `lib/swiftpos-dockets.ts` additionally retains negative-quantity reversal
+  lines on `KitchenDocket.reversalLines` (additive — `lines`, the kitchen
+  dockets UI and KVS are unchanged) and their magnitude is netted on the day
+  they occurred. Split tickets at the same table + POS location are grouped
+  into one row (today's lines summed, with a ticket count). Kitchen-dockets
+  filters cleared/system/negative lines and omits open sales with no
+  kitchen-visible lines (a known small gap; the optional SwiftDOSnet#96
+  open-sales summary endpoint would close it later). Priced modifier rows
+  (instructions with a value) count; zero-value instruction rows add $0.
+  Tab-level discounts/rounding are not line-attributed, so pending can differ
+  from finalised sales once tabs close (expected variance).
 - **Attribution/scope/fail-soft.** Pending sales are **POS-location scoped
   only**: the same `locationScope` as #552 (`?location=` explicit filter, else
-  configured `swiftPosLocationIds` auto-scope) filters the open headers by
-  their POS `locationNumber`; no master-group `attribute` is sent and pending
-  figures are never master-group attributed (the widget caption says
-  `POS-LOCATION ONLY — NOT MASTER-GROUP ATTRIBUTED`). Tables with no POS
+  configured `swiftPosLocationIds` auto-scope) filters the open tables by their
+  POS `locationNumber`; no master-group `attribute` is sent and pending figures
+  are never master-group attributed (the widget caption says `POS-LOCATION ONLY
+  — NOT MASTER-GROUP ATTRIBUTED`). Tables with today's items and no POS
   `locationNumber` (older Touch catalogs) stay visible when no location scope
   is active; when a location scope is active they are left out of the scoped
-  total and counted in a visible note rather than silently dropped. Pending
-  sales are cached ~60 s in `swiftPosSalesCache` keyed by the resolved venue +
-  non-secret connection fingerprint (`?refresh=1` bypasses); the location scope
-  and exclusion list are applied after the vendor cache so saving either takes
-  effect on the next request. Only this block soft-fails on table-tracking
-  404/500/timeout or missing `saleTotal` — the finalised widget totals/status
-  never flip. The existing best-effort `/api/health` probe + `docketFreshness`
-  (cached ~10 s, UNKNOWN when unavailable) drive a clear stale/warning state
-  (`PENDING SALES MAY BE STALE — …`) when the mirrored snapshot may be stale.
+  total and counted in a visible note rather than silently dropped. The raw
+  open-docket payload is cached ~60 s in `swiftPosSalesCache` keyed by the
+  resolved venue + non-secret connection fingerprint (`?refresh=1` bypasses);
+  the trading-day window (with the request clock), location scope and exclusion
+  list are applied **after** the vendor cache so the 06:00 reset and saving a
+  trading-day start/location/exclusion take effect on the next request with no
+  cache-key churn or vendor refetch. Only this block soft-fails on table-tracking
+  404/500/timeout — the finalised widget totals/status never flip. The existing
+  best-effort `/api/health` probe + `docketFreshness` (cached ~10 s, UNKNOWN when
+  unavailable) drive a clear stale/warning state (`PENDING SALES MAY BE STALE —
+  …`) when the mirrored snapshot may be stale.
 - **API response shape.** Additive `pendingSales` on each OK venue summary view
   — plain, `?pace=1` and each OK `ALL VENUES` row:
-  `{ available, error?, total, tableCount, excludedTotal, excludedTableCount,
-  excludedTableNumbers, noLocationCount, tables: [{ transactionId, tableKey,
-  tableNumber, tableName, label, locationNumber, locationName, opened, covers,
-  clerk, saleTotal, excluded, ticketCount }], fetchedAt, freshness }`. The
-  headline `total` / `tableCount` exclude configured excluded tables; excluded
-  tables stay in `tables` with `excluded: true` and are subtotalled in
-  `excludedTotal` / `excludedTableCount`. Legacy payloads without
-  `pendingSales` render unchanged. `SALES VS BUDGET` (`SalesPaceWidget`) stays
-  finalised/budget-only. Under ADMIN ALL VENUES the widget shows a combined
-  PENDING SALES block computed from OK, non-shared venues (same double-count
-  rule as the existing totals) plus a block in each OK venue card.
+  `{ available, error?, tradingDay?: { date, start }, total, tableCount,
+  excludedTotal, excludedTableCount, excludedTableNumbers, noLocationCount,
+  tables: [{ transactionId, tableKey, tableNumber, tableName, label,
+  locationNumber, locationName, opened, covers, clerk, todayValue, excluded,
+  ticketCount }], fetchedAt, freshness }`. The headline `total` / `tableCount`
+  exclude configured excluded tables; excluded tables stay in `tables` with
+  `excluded: true` and are subtotalled in `excludedTotal` /
+  `excludedTableCount`. The client normaliser falls back to the legacy table
+  `saleTotal` when `todayValue` is absent; legacy payloads without `pendingSales`
+  render unchanged. The widget renders `TODAY'S ITEMS SINCE <start> · TRADING
+  DAY <date>` when `tradingDay` is present, `N TABLES WITH TODAY'S ITEMS`, and
+  `NO OPEN TABLES WITH TODAY'S ITEMS.` when empty. `SALES VS BUDGET`
+  (`SalesPaceWidget`) stays finalised/budget-only. Under ADMIN ALL VENUES the
+  widget shows a combined PENDING SALES block computed from OK, non-shared
+  venues (same double-count rule as the existing totals) plus a block in each
+  OK venue card; `combineAllVenuesPendingSales` passes `tradingDay` and each
+  table's `todayValue` through.
 - **Exclusion settings.** Additive consumer-scoped
   `Venue.swiftPosExcludedTableNumbers String[] @default([])` (deploy: additive
   `prisma db push` only, no backfill) is a venue-wide list of whole positive
@@ -1252,12 +1273,13 @@ discounts.
   subtotal, left out of the headline PENDING SALES figure. Default with no
   exclusions = every open table counts.
 - **Pure/server modules.** `lib/swiftpos-pending-sales.ts` (exclusion
-  validation/normalisation, per-table aggregation, tolerant client normaliser
-  + soft-fail helper) and `lib/swiftpos-pending-sales.server.ts` (cached vendor
-  read + health freshness + post-cache scope/exclusions). `pendingSales` is
-  normalised in `lib/swiftpos-sales-summary.ts`
-  (`combineAllVenuesPendingSales` for ALL VENUES). Read-only: no SwiftPOS
-  writes and no change to finalised sales/budget maths.
+  validation/normalisation, day-scoped per-table aggregation, tolerant client
+  normaliser + soft-fail helper) and `lib/swiftpos-pending-sales.server.ts`
+  (cached vendor read + health freshness + post-cache trading-day window,
+  scope/exclusions). `pendingSales` is normalised in
+  `lib/swiftpos-sales-summary.ts` (`combineAllVenuesPendingSales` for ALL
+  VENUES). Read-only: no SwiftPOS writes, no schema change, and no change to
+  finalised sales/budget maths.
 
 ### Dashboard sales vs budget pace + budget achievement (#370, #442)
 
