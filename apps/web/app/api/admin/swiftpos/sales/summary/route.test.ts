@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn(), findMany: vi.fn() },
     budgetDay: { findFirst: vi.fn(), findMany: vi.fn() },
+    budgetPeriod: { findFirst: vi.fn() },
     service: { findMany: vi.fn() },
   },
 }))
@@ -254,6 +255,23 @@ const MONTH_BUDGET_DAYS = [
     isWorkingDay: true,
     allocations: [{ amount: 300, category: { name: 'revenue' } }],
   },
+  // After today but still inside the budget month (#624): included in the
+  // whole-month allocated total, never in the to-date budget.
+  {
+    id: 'bd-4',
+    date: new Date('2026-12-20T00:00:00.000Z'),
+    isWorkingDay: true,
+    allocations: [
+      { amount: 700, category: { name: 'REVENUE' } },
+      { amount: 150, category: { name: 'BEVERAGE' } },
+    ],
+  },
+  {
+    id: 'bd-5',
+    date: new Date('2026-12-22T00:00:00.000Z'),
+    isWorkingDay: false,
+    allocations: [{ amount: 250, category: { name: 'REVENUE' } }],
+  },
 ]
 
 beforeEach(() => {
@@ -271,6 +289,7 @@ beforeEach(() => {
   mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 200, body: FRESH_HEALTH })
   mocks.prisma.budgetDay.findFirst.mockResolvedValue(null)
   mocks.prisma.budgetDay.findMany.mockResolvedValue([])
+  mocks.prisma.budgetPeriod.findFirst.mockResolvedValue(null)
   mocks.prisma.service.findMany.mockResolvedValue([])
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
     Promise.resolve(venue(where.id, { swiftPosLastCheck: LOOKUP_CHECK })),
@@ -742,7 +761,10 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
       monthToDate: {
         from: '2026-12-01',
         to: '2026-12-15',
+        monthEnd: '2026-12-31',
         budgetAmount: null,
+        monthTarget: null,
+        monthAllocated: null,
         actualGross: null,
         salesOk: false,
       },
@@ -763,7 +785,7 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
       where: {
         date: {
           gte: new Date('2026-12-01T00:00:00.000Z'),
-          lte: new Date('2026-12-15T00:00:00.000Z'),
+          lte: new Date('2026-12-31T00:00:00.000Z'),
         },
         period: { venueId: 'A', deletedAt: null },
       },
@@ -773,6 +795,10 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
           include: { category: { select: { name: true } } },
         },
       },
+    })
+    expect(mocks.prisma.budgetPeriod.findFirst).toHaveBeenCalledWith({
+      where: { venueId: 'A', year: 2026, month: 12, deletedAt: null },
+      select: { totalBudget: true },
     })
     expect(mocks.canAccessAtVenue).toHaveBeenCalledWith(
       expect.anything(),
@@ -810,6 +836,7 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
     expect(body.pace.monthToDate).toBeNull()
     expect(mocks.prisma.budgetDay.findFirst).not.toHaveBeenCalled()
     expect(mocks.prisma.budgetDay.findMany).not.toHaveBeenCalled()
+    expect(mocks.prisma.budgetPeriod.findFirst).not.toHaveBeenCalled()
     expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
   })
 
@@ -823,7 +850,10 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
     expect(body.pace.monthToDate).toEqual({
       from: '2026-12-01',
       to: '2026-12-15',
+      monthEnd: '2026-12-31',
       budgetAmount: null,
+      monthTarget: null,
+      monthAllocated: null,
       actualGross: null,
       salesOk: false,
     })
@@ -1084,6 +1114,7 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
     it('issues one groupBy=day read for the month and sums live REVENUE on open days', async () => {
       mocks.prisma.budgetDay.findFirst.mockResolvedValue(BUDGET_DAY)
       mocks.prisma.budgetDay.findMany.mockResolvedValue(MONTH_BUDGET_DAYS)
+      mocks.prisma.budgetPeriod.findFirst.mockResolvedValue({ totalBudget: 1800 })
 
       const res = await GET(request(`${url}?pace=1`))
       const body = await res.json()
@@ -1095,7 +1126,10 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
       expect(body.pace.monthToDate).toEqual({
         from: '2026-12-01',
         to: '2026-12-15',
+        monthEnd: '2026-12-31',
         budgetAmount: 800,
+        monthTarget: 1800,
+        monthAllocated: 1500,
         actualGross: 18000,
         salesOk: true,
       })
@@ -1108,7 +1142,7 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
         where: {
           date: {
             gte: new Date('2026-12-01T00:00:00.000Z'),
-            lte: new Date('2026-12-15T00:00:00.000Z'),
+            lte: new Date('2026-12-31T00:00:00.000Z'),
           },
           period: { venueId: 'A', deletedAt: null },
         },
@@ -1118,6 +1152,10 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
             include: { category: { select: { name: true } } },
           },
         },
+      })
+      expect(mocks.prisma.budgetPeriod.findFirst).toHaveBeenCalledWith({
+        where: { venueId: 'A', year: 2026, month: 12, deletedAt: null },
+        select: { totalBudget: true },
       })
     })
 
@@ -1139,7 +1177,10 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
       expect(body.pace.monthToDate).toEqual({
         from: '2026-12-01',
         to: '2026-12-15',
+        monthEnd: '2026-12-31',
         budgetAmount: 0,
+        monthTarget: null,
+        monthAllocated: 0,
         actualGross: 18000,
         salesOk: true,
       })
@@ -1169,7 +1210,10 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
       expect(failedBody.pace.monthToDate).toEqual({
         from: '2026-12-01',
         to: '2026-12-15',
+        monthEnd: '2026-12-31',
         budgetAmount: 800,
+        monthTarget: null,
+        monthAllocated: 1500,
         actualGross: null,
         salesOk: false,
       })
@@ -1195,10 +1239,40 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
       expect(driftBody.pace.monthToDate).toMatchObject({
         from: '2026-12-01',
         to: '2026-12-15',
+        monthEnd: '2026-12-31',
         budgetAmount: 800,
+        monthTarget: null,
+        monthAllocated: 1500,
         actualGross: null,
         salesOk: false,
       })
+    })
+
+    it('fails soft when the budget period read errors without failing the route', async () => {
+      mocks.prisma.budgetDay.findFirst.mockResolvedValue(BUDGET_DAY)
+      mocks.prisma.budgetDay.findMany.mockResolvedValue(MONTH_BUDGET_DAYS)
+      mocks.prisma.budgetPeriod.findFirst.mockRejectedValue(new Error('period read failed'))
+
+      const res = await GET(request(`${url}?pace=1`))
+      const body = await res.json()
+
+      expect(res.status).toBe(200)
+      expect(body.state).toBe('OK')
+      expect(body.totals).toEqual(REPORT.totals)
+      expect(body.pace.budgetAccess).toBe(true)
+      expect(body.pace.budget).toBeNull()
+      expect(body.pace.monthToDate).toEqual({
+        from: '2026-12-01',
+        to: '2026-12-15',
+        monthEnd: '2026-12-31',
+        budgetAmount: null,
+        monthTarget: null,
+        monthAllocated: null,
+        actualGross: null,
+        salesOk: false,
+      })
+      // No month budget → no extra groupBy=day vendor call.
+      expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
     })
 
     it('flags month totals partial when the vendor day totals are incomplete', async () => {
@@ -1222,7 +1296,10 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
       expect(body.pace.monthToDate).toEqual({
         from: '2026-12-01',
         to: '2026-12-15',
+        monthEnd: '2026-12-31',
         budgetAmount: 800,
+        monthTarget: null,
+        monthAllocated: 1500,
         actualGross: 18000,
         salesOk: true,
         salesPartial: true,
@@ -1267,7 +1344,7 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
           where: expect.objectContaining({
             date: {
               gte: new Date('2026-12-01T00:00:00.000Z'),
-              lte: new Date('2026-12-16T00:00:00.000Z'),
+              lte: new Date('2026-12-31T00:00:00.000Z'),
             },
           }),
         }),
@@ -1295,7 +1372,9 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
       expect(body.date).toBe('2026-12-31')
       expect(body.pace.monthToDate.from).toBe('2026-12-01')
       expect(body.pace.monthToDate.to).toBe('2026-12-31')
+      expect(body.pace.monthToDate.monthEnd).toBe('2026-12-31')
       expect(body.pace.monthToDate.budgetAmount).toBe(650)
+      expect(body.pace.monthToDate.monthAllocated).toBe(650)
       expect(mocks.prisma.budgetDay.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
@@ -2115,7 +2194,10 @@ describe('GET /api/admin/swiftpos/sales/summary ALL VENUES (#494)', () => {
     expect(body.venues[1].pace.monthToDate).toEqual({
       from: '2026-12-01',
       to: '2026-12-15',
+      monthEnd: '2026-12-31',
       budgetAmount: null,
+      monthTarget: null,
+      monthAllocated: null,
       actualGross: null,
       salesOk: false,
     })
@@ -2129,6 +2211,7 @@ describe('GET /api/admin/swiftpos/sales/summary ALL VENUES (#494)', () => {
     })
     expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(4)
     expect(mocks.prisma.budgetDay.findFirst).toHaveBeenCalledTimes(2)
+    expect(mocks.prisma.budgetPeriod.findFirst).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -2186,7 +2269,10 @@ describe('GET /api/admin/swiftpos/sales/summary configured scope + master-group 
     expect(body.pace.monthToDate).toEqual({
       from: '2026-12-01',
       to: '2026-12-15',
+      monthEnd: '2026-12-31',
       budgetAmount: 800,
+      monthTarget: null,
+      monthAllocated: 1500,
       actualGross: 18000,
       salesOk: true,
     })

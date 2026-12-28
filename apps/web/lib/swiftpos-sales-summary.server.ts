@@ -19,6 +19,7 @@ import {
   type SwiftPosGroupedSalesRow,
   type SwiftPosGroupedSalesTotals,
 } from '@/lib/swiftpos-grouped'
+import { endOfMonthKey } from '@/lib/date-nav'
 import { tradingDayKeyToDate } from '@/lib/swiftpos-trading-day'
 import type { SwiftPosConnection } from '@/lib/swiftpos-connection'
 
@@ -218,15 +219,27 @@ export async function loadSwiftPosBudgetRevenue(
 export interface SwiftPosBudgetMonthToDate {
   from: string
   to: string
+  /** Last calendar day of the budget month (YYYY-MM-DD). */
+  monthEnd: string
+  /** Sum of live REVENUE allocations through `to`; closed days count as $0. */
   amount: number
+  /** Sum of live REVENUE allocations across the whole budget month; closed days count as $0. */
+  monthAllocated: number
+  /** Live BudgetPeriod.totalBudget for the budget month; null when no live period exists. */
+  monthTarget: number | null
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100
 }
 
 /**
- * Month-to-date budgeted REVENUE for one venue (#442): the sum of live REVENUE
- * allocations across every BudgetDay from `fromKey` to `toKey` inclusive, both
- * venue-local trading-day keys. Same venue/live-category scoping as
+ * Month budgeted REVENUE for one venue (#442/#624): reads the whole budget
+ * month (`fromKey` → last calendar day) once and returns the to-date sum
+ * through `toKey` alongside the whole-month allocated total and the live
+ * BudgetPeriod target. Same venue/live-category scoping as
  * `loadSwiftPosBudgetRevenue`; closed (`isWorkingDay: false`) days count as $0.
- * Returns null when the venue has no budget days in the range at all (distinct
+ * Returns null when the venue has no budget days in the month at all (distinct
  * from a real $0 / all-closed month). Missing days are simply not extrapolated.
  */
 export async function loadSwiftPosBudgetMonthToDate(
@@ -234,28 +247,49 @@ export async function loadSwiftPosBudgetMonthToDate(
   fromKey: string,
   toKey: string,
 ): Promise<SwiftPosBudgetMonthToDate | null> {
-  const days = await prisma.budgetDay.findMany({
-    where: {
-      date: {
-        gte: tradingDayKeyToDate(fromKey),
-        lte: tradingDayKeyToDate(toKey),
+  const monthEnd = endOfMonthKey(fromKey)
+  const year = Number(fromKey.slice(0, 4))
+  const month = Number(fromKey.slice(5, 7))
+  const [days, period] = await Promise.all([
+    prisma.budgetDay.findMany({
+      where: {
+        date: {
+          gte: tradingDayKeyToDate(fromKey),
+          lte: tradingDayKeyToDate(monthEnd),
+        },
+        period: { venueId, deletedAt: null },
       },
-      period: { venueId, deletedAt: null },
-    },
-    include: {
-      allocations: {
-        where: { category: { deletedAt: null } },
-        include: { category: { select: { name: true } } },
+      include: {
+        allocations: {
+          where: { category: { deletedAt: null } },
+          include: { category: { select: { name: true } } },
+        },
       },
-    },
-  })
+    }),
+    prisma.budgetPeriod.findFirst({
+      where: { venueId, year, month, deletedAt: null },
+      select: { totalBudget: true },
+    }),
+  ])
   if (days.length === 0) return null
+  const asOf = tradingDayKeyToDate(toKey).getTime()
   let amount = 0
+  let monthAllocated = 0
   for (const day of days) {
     if (!day.isWorkingDay) continue
+    const inToDate = day.date.getTime() <= asOf
     for (const allocation of day.allocations) {
-      if (allocation.category.name.toUpperCase() === 'REVENUE') amount += allocation.amount
+      if (allocation.category.name.toUpperCase() !== 'REVENUE') continue
+      monthAllocated += allocation.amount
+      if (inToDate) amount += allocation.amount
     }
   }
-  return { from: fromKey, to: toKey, amount: Math.round(amount * 100) / 100 }
+  return {
+    from: fromKey,
+    to: toKey,
+    monthEnd,
+    amount: round2(amount),
+    monthAllocated: round2(monthAllocated),
+    monthTarget: period ? round2(period.totalBudget) : null,
+  }
 }

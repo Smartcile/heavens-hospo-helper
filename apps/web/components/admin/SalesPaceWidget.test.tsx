@@ -29,7 +29,10 @@ function pace(overrides: Partial<SalesPacePayload> = {}): SalesPacePayload {
     monthToDate: {
       from: '2026-12-01',
       to: '2026-12-15',
+      monthEnd: '2026-12-31',
       budgetAmount: 20000,
+      monthTarget: 28000,
+      monthAllocated: 28000,
       actualGross: 9500,
       salesOk: true,
     },
@@ -128,6 +131,18 @@ describe('SalesPaceWidget — OK state', () => {
     expect(screen.getByText('47.5%')).toBeTruthy()
     expect(screen.getAllByText('ACTUAL SALES')).toHaveLength(2)
     expect(screen.getAllByText('ACHIEVED')).toHaveLength(2)
+
+    // Whole-month figures inside the MONTH TO DATE block (#624).
+    expect(screen.getByText('WHOLE MONTH')).toBeTruthy()
+    expect(screen.getByText('1 DEC – 31 DEC')).toBeTruthy()
+    expect(screen.getByText('MONTH TARGET')).toBeTruthy()
+    expect(screen.getByText('$28000.00')).toBeTruthy()
+    expect(screen.getByText('% OF MONTH ACHIEVED')).toBeTruthy()
+    expect(screen.getByText('33.9%')).toBeTruthy()
+    expect(screen.getByText('$ REMAINING')).toBeTruthy()
+    expect(screen.getByText('$18500.00')).toBeTruthy()
+    // Allocated matches the target → the allocated row and flag are hidden.
+    expect(screen.queryByText('MONTH ALLOCATED')).toBeNull()
   })
 
   it('colours today and month-to-date variance by achievement sign', () => {
@@ -145,7 +160,10 @@ describe('SalesPaceWidget — OK state', () => {
         monthToDate: {
           from: '2026-12-01',
           to: '2026-12-15',
+          monthEnd: null,
           budgetAmount: 8000,
+          monthTarget: null,
+          monthAllocated: null,
           actualGross: 9500,
           salesOk: true,
         },
@@ -182,7 +200,10 @@ describe('SalesPaceWidget — OK state', () => {
         monthToDate: {
           from: '2026-12-01',
           to: '2026-12-15',
+          monthEnd: null,
           budgetAmount: 0,
+          monthTarget: null,
+          monthAllocated: null,
           actualGross: 9500,
           salesOk: true,
         },
@@ -199,7 +220,10 @@ describe('SalesPaceWidget — OK state', () => {
         monthToDate: {
           from: '2026-12-01',
           to: '2026-12-15',
+          monthEnd: '2026-12-31',
           budgetAmount: null,
+          monthTarget: null,
+          monthAllocated: null,
           actualGross: null,
           salesOk: false,
         },
@@ -227,7 +251,10 @@ describe('SalesPaceWidget — OK state', () => {
         monthToDate: {
           from: '2026-12-01',
           to: '2026-12-15',
+          monthEnd: null,
           budgetAmount: 20000,
+          monthTarget: null,
+          monthAllocated: null,
           actualGross: null,
           salesOk: false,
         },
@@ -246,7 +273,10 @@ describe('SalesPaceWidget — OK state', () => {
         monthToDate: {
           from: '2026-12-01',
           to: '2026-12-15',
+          monthEnd: null,
           budgetAmount: 20000,
+          monthTarget: null,
+          monthAllocated: null,
           actualGross: 9500,
           salesOk: true,
           salesPartial: true,
@@ -258,6 +288,106 @@ describe('SalesPaceWidget — OK state', () => {
         'MONTH-TO-DATE SALES MAY BE INCOMPLETE — THE POS RETURNED ITS ROW LIMIT OR A LOCATION CALL FAILED.',
       ),
     ).toBeTruthy()
+  })
+
+  it('shows the whole-month allocated total and difference flag only when it differs from the target', () => {
+    renderOk({
+      pace: pace({
+        monthToDate: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          monthEnd: '2026-12-31',
+          budgetAmount: 20000,
+          monthTarget: 28000,
+          monthAllocated: 29000,
+          actualGross: 9500,
+          salesOk: true,
+        },
+      }),
+    })
+    expect(screen.getByText('MONTH ALLOCATED')).toBeTruthy()
+    expect(screen.getByText('MONTH ALLOCATED').parentElement?.textContent).toContain('$29000.00')
+    expect(
+      screen.getByText(
+        'MONTH ALLOCATED DIFFERS FROM MONTH TARGET — DAILY BUDGETS ROUND TO THE NEAREST $100 AND PINNED DAYS ARE EXACT.',
+      ),
+    ).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'WHAT IS MONTH ALLOCATED?' })).toBeTruthy()
+    // % achieved and remaining compare month-to-date sales against the target.
+    expect(screen.getByText('% OF MONTH ACHIEVED').parentElement?.textContent).toContain('33.9%')
+    expect(screen.getByText('$ REMAINING').parentElement?.textContent).toContain('$18500.00')
+  })
+
+  it('treats a zero whole-month target as zero budget while still flagging a non-zero allocated total', () => {
+    renderOk({
+      pace: pace({
+        monthToDate: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          monthEnd: '2026-12-31',
+          budgetAmount: 20000,
+          monthTarget: 0,
+          monthAllocated: 5000,
+          actualGross: 9500,
+          salesOk: true,
+        },
+      }),
+    })
+    expect(screen.getByText('MONTH TARGET').parentElement?.textContent).toContain('$0.00')
+    expect(screen.getByText('MONTH ALLOCATED').parentElement?.textContent).toContain('$5000.00')
+    expect(screen.getByText('% OF MONTH ACHIEVED').parentElement?.textContent).toContain('—')
+    expect(screen.getByText('$ REMAINING').parentElement?.textContent).toContain('-$9500.00')
+    expect(
+      screen.getByText(
+        'MONTH ALLOCATED DIFFERS FROM MONTH TARGET — DAILY BUDGETS ROUND TO THE NEAREST $100 AND PINNED DAYS ARE EXACT.',
+      ),
+    ).toBeTruthy()
+  })
+
+  it('shows the whole-month target but no % or remaining when month-to-date sales are unavailable', () => {
+    renderOk({
+      pace: pace({
+        monthToDate: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          monthEnd: '2026-12-31',
+          budgetAmount: 20000,
+          monthTarget: 28000,
+          monthAllocated: 28000,
+          actualGross: null,
+          salesOk: false,
+        },
+      }),
+    })
+    expect(screen.getByText('MONTH TARGET').parentElement?.textContent).toContain('$28000.00')
+    expect(screen.getByText('% OF MONTH ACHIEVED').parentElement?.textContent).toContain('—')
+    expect(screen.getByText('$ REMAINING').parentElement?.textContent).toContain('—')
+    expect(screen.getByText('MONTH-TO-DATE SALES UNAVAILABLE — PRESS REFRESH TO RETRY.')).toBeTruthy()
+    expect(screen.queryByText('MONTH ALLOCATED')).toBeNull()
+  })
+
+  it('renders legacy month-to-date payloads without whole-month fields unchanged', () => {
+    renderOk({
+      pace: pace({
+        monthToDate: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          monthEnd: null,
+          budgetAmount: 20000,
+          monthTarget: null,
+          monthAllocated: null,
+          actualGross: 9500,
+          salesOk: true,
+        },
+      }),
+    })
+    expect(screen.queryByText('WHOLE MONTH')).toBeNull()
+    expect(screen.queryByText('MONTH TARGET')).toBeNull()
+    expect(screen.queryByText('% OF MONTH ACHIEVED')).toBeNull()
+    expect(screen.queryByText('$ REMAINING')).toBeNull()
+    expect(screen.getByText('BUDGET TO DATE')).toBeTruthy()
+    expect(screen.getByText('$20000.00')).toBeTruthy()
+    expect(screen.getByText('47.5%')).toBeTruthy()
   })
 
   it('renders the 24-hour series with the current hour highlighted and future hours zero-height', () => {
@@ -732,6 +862,9 @@ describe('SalesPaceWidget — metric explanations (#497)', () => {
       "WHAT IS TODAY'S BUDGET?",
       'WHAT IS BUDGET TO DATE?',
       'WHAT IS MONTH TO DATE?',
+      'WHAT IS MONTH TARGET?',
+      'WHAT IS % OF MONTH ACHIEVED?',
+      'WHAT IS $ REMAINING?',
     ]) {
       expect(screen.getByRole('button', { name })).toBeTruthy()
     }
@@ -816,7 +949,10 @@ describe('SalesPaceWidget — ALL VENUES (#494)', () => {
               monthToDate: {
                 from: '2026-12-01',
                 to: '2026-12-15',
+                monthEnd: '2026-12-31',
                 budgetAmount: null,
+                monthTarget: null,
+                monthAllocated: null,
                 actualGross: null,
                 salesOk: false,
               },
@@ -898,6 +1034,11 @@ describe('SalesPaceWidget — ALL VENUES (#494)', () => {
     expect(
       screen.getAllByText('1 DEC – 15 DEC · $9500.00 / $20000.00 · 47.5%').length,
     ).toBeGreaterThanOrEqual(2)
+    // Whole-month figures mirrored in the per-venue / combined month-to-date cells.
+    expect(
+      screen.getAllByText('1 DEC – 31 DEC · $9500.00 / $28000.00 · 33.9% · $18500.00 REMAINING')
+        .length,
+    ).toBeGreaterThanOrEqual(2)
     expect(screen.getByText('NO ACCESS — VENUE FIVE')).toBeTruthy()
     expect(screen.getByText('VENUE FOUR')).toBeTruthy()
     expect(screen.getByText('UNAVAILABLE — COULD NOT REACH SWIFTDOSNET')).toBeTruthy()
@@ -945,7 +1086,10 @@ describe('SalesPaceWidget — ALL VENUES (#494)', () => {
                     monthToDate: {
                       from: '2026-12-01',
                       to: '2026-12-15',
+                      monthEnd: '2026-12-31',
                       budgetAmount: null,
+                      monthTarget: null,
+                      monthAllocated: null,
                       actualGross: null,
                       salesOk: false,
                     },
@@ -962,6 +1106,64 @@ describe('SalesPaceWidget — ALL VENUES (#494)', () => {
     expect(screen.getAllByText('—').length).toBeGreaterThan(0)
     expect(screen.queryByText('62.5%')).toBeNull()
     expect(screen.queryByText(/NO BUDGET ACCESS/)).toBeNull()
+  })
+
+  it('mirrors summed whole-month figures and the allocated difference flag in the combined strip', () => {
+    render(
+      <SalesPaceWidget
+        result={{
+          status: 'ALL_VENUES',
+          view: allVenuesView({
+            venues: [
+              {
+                state: 'OK',
+                sharedFrom: null,
+                view: venueView('v1', 'VENUE ONE', {
+                  totals: { gross: 5000, net: 4347.83, gst: 652.17, receipts: 100, qty: 120, avg: 50 },
+                  pace: pace(),
+                }),
+              },
+              {
+                state: 'OK',
+                sharedFrom: null,
+                view: venueView('v2', 'VENUE TWO', {
+                  totals: { gross: 4000, net: 3478.26, gst: 521.74, receipts: 80, qty: 100, avg: 50 },
+                  pace: pace({
+                    monthToDate: {
+                      from: '2026-12-01',
+                      to: '2026-12-15',
+                      monthEnd: '2026-12-31',
+                      budgetAmount: 10000,
+                      monthTarget: 14000,
+                      monthAllocated: 14500,
+                      actualGross: 4000,
+                      salesOk: true,
+                    },
+                  }),
+                }),
+              },
+            ],
+          }),
+        }}
+        lastUpdatedAt={new Date(2026, 11, 15, 1, 10).getTime()}
+      />,
+    )
+    // Combined strip sums sales, targets, allocations and flags the difference.
+    expect(
+      screen.getByText(
+        '1 DEC – 31 DEC · $13500.00 / $42000.00 · 32.1% · $28500.00 REMAINING · $42500.00 ALLOCATED (DIFFERS)',
+      ),
+    ).toBeTruthy()
+    // Venue two differs from its own target (14000 vs 14500).
+    expect(
+      screen.getByText(
+        '1 DEC – 31 DEC · $4000.00 / $14000.00 · 28.6% · $10000.00 REMAINING · $14500.00 ALLOCATED (DIFFERS)',
+      ),
+    ).toBeTruthy()
+    // Venue one matches its target → no allocated clause.
+    expect(
+      screen.getByText('1 DEC – 31 DEC · $9500.00 / $28000.00 · 33.9% · $18500.00 REMAINING'),
+    ).toBeTruthy()
   })
 
   it('renders empty and all-denied breakdowns safely', () => {
