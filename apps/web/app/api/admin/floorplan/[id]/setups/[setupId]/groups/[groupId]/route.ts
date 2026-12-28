@@ -13,6 +13,7 @@ interface GroupWithItems {
   name: string | null
   items: {
     id: string
+    furnitureItemId: string | null
     tableProfileId: string | null
     x: number
     y: number
@@ -53,7 +54,10 @@ async function loadGroupAccess(
     include: {
       items: {
         where: { deletedAt: null, isActive: true },
-        select: { id: true, tableProfileId: true, x: true, y: true, rotation: true, label: true },
+        select: {
+          id: true, furnitureItemId: true, tableProfileId: true,
+          x: true, y: true, rotation: true, label: true,
+        },
       },
     },
   })
@@ -80,14 +84,17 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (Array.isArray(itemIds)) {
     const valid = await prisma.setupItem.findMany({
       where: { id: { in: itemIds }, setupId: params.setupId, deletedAt: null },
-      select: { id: true, tableProfileId: true },
+      select: { id: true, furnitureItemId: true, tableProfileId: true },
     })
     if (valid.length !== itemIds.length) {
       return NextResponse.json({ error: 'One or more itemIds are invalid' }, { status: 400 })
     }
-    const profileIds = new Set(valid.map((i) => i.tableProfileId))
-    if (profileIds.size > 1) {
-      return NextResponse.json({ error: 'All items in a group must have the same table profile' }, { status: 400 })
+    const keys = valid.map((i) => i.furnitureItemId ?? i.tableProfileId ?? null)
+    if (keys.some((k) => !k)) {
+      return NextResponse.json({ error: 'Each item must reference a furniture item' }, { status: 400 })
+    }
+    if (new Set(keys).size > 1) {
+      return NextResponse.json({ error: 'All items in a group must have the same furniture' }, { status: 400 })
     }
   }
 
@@ -114,7 +121,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
     include: {
       items: {
         where: { deletedAt: null, isActive: true },
-        select: { id: true, tableProfileId: true, x: true, y: true, rotation: true, label: true },
+        select: {
+          id: true, furnitureItemId: true, tableProfileId: true,
+          x: true, y: true, rotation: true, label: true,
+        },
       },
     },
   })

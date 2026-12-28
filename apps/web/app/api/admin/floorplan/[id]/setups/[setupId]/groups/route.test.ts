@@ -123,4 +123,40 @@ describe('POST .../setups/[setupId]/groups — venue scope (#318)', () => {
     expect(res.status).toBe(400)
     expect(prisma.$transaction).not.toHaveBeenCalled()
   })
+
+  it('accepts placements identified by furnitureItemId', async () => {
+    prisma.setupItem.findMany.mockResolvedValue([
+      { id: 't1', furnitureItemId: 'f1', tableProfileId: null },
+      { id: 't2', furnitureItemId: 'f1', tableProfileId: null },
+    ])
+
+    const res = await POST(postReq({ name: 'TABLES', itemIds: ['t1', 't2'] }), params)
+
+    expect(res.status).toBe(201)
+  })
+
+  it('rejects mixed furniture even when tableProfileId is null', async () => {
+    prisma.setupItem.findMany.mockResolvedValue([
+      { id: 't1', furnitureItemId: 'f1', tableProfileId: null },
+      { id: 't2', furnitureItemId: 'f2', tableProfileId: null },
+    ])
+
+    const res = await POST(postReq({ name: 'TABLES', itemIds: ['t1', 't2'] }), params)
+
+    expect(res.status).toBe(400)
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+    expect(prisma.tableGroup.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects placements with no furniture key at all', async () => {
+    prisma.setupItem.findMany.mockResolvedValue([
+      { id: 't1', furnitureItemId: null, tableProfileId: null },
+      { id: 't2', furnitureItemId: null, tableProfileId: null },
+    ])
+
+    const res = await POST(postReq({ name: 'TABLES', itemIds: ['t1', 't2'] }), params)
+
+    expect(res.status).toBe(400)
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
 })

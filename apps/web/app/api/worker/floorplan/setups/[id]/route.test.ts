@@ -14,7 +14,8 @@ vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/worker-session', () => ({ getWorkerSession }))
 vi.mock('@/lib/furniture-server', () => ({ resolvePlacedFurniture: vi.fn() }))
 
-import { PUT } from './route'
+import { GET, PUT } from './route'
+import { resolvePlacedFurniture } from '@/lib/furniture-server'
 
 const req = (body: unknown) =>
   ({ json: async () => body }) as unknown as NextRequest
@@ -91,5 +92,56 @@ describe('PUT /api/worker/floorplan/setups/[id]', () => {
 
     expect(res.status).toBe(400)
     expect(prisma.floorPlanSetup.update).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/worker/floorplan/setups/[id]', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'STAFF' })
+    prisma.floorPlanSetup.findFirst.mockResolvedValue({
+      id: 'setup1',
+      name: 'WEDDING',
+      roomName: null,
+      guestCapacity: 40,
+      setupStyle: null,
+      imageUrls: [],
+      notes: null,
+      floorPlan: { name: 'MAIN' },
+      items: [{ id: 'i1', x: 10, y: 20, rotation: 0, chairs: null, furnitureItemId: 'f1', tableProfileId: null, tableGroupId: 'g1', sectionId: null, assignedNumber: '1' }],
+    })
+    vi.mocked(resolvePlacedFurniture).mockReturnValue({
+      id: 'f1', name: 'ROUND', width: 80, depth: 80, shape: 'CIRCLE', vertices: null,
+      colour: '#fff', chairCount: 8, seatingDensity: 60, maxHeadChairs: 1,
+    })
+  })
+
+  it('exposes furniture chair rules and groups for the worker canvas', async () => {
+    const res = await GET(
+      new NextRequest('http://localhost/api/worker/floorplan/setups/setup1'),
+      { params: { id: 'setup1' } },
+    )
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.items[0]).toMatchObject({
+      id: 'i1',
+      seatingDensity: 60,
+      maxHeadChairs: 1,
+      tableGroupId: 'g1',
+      shape: 'CIRCLE',
+      chairCount: 8,
+    })
+  })
+
+  it('rejects a worker without worker.floorplan.view', async () => {
+    vi.mocked(requireWorkerKey).mockResolvedValueOnce(
+      NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 }),
+    )
+    const res = await GET(
+      new NextRequest('http://localhost/api/worker/floorplan/setups/setup1'),
+      { params: { id: 'setup1' } },
+    )
+    expect(res.status).toBe(403)
   })
 })
