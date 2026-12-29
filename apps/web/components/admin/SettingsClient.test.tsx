@@ -584,12 +584,115 @@ describe('SettingsClient — backup download & restore', () => {
     const { container } = render(<SettingsClient {...props} />)
     const input = container.querySelector('input[type="file"][accept=".json"]') as HTMLInputElement
     fireEvent.change(input, { target: { files: [new File(['{}'], 'backup.json')] } })
-    fireEvent.click(screen.getByRole('button', { name: 'CONFIRM RESTORE — ADDS MISSING ROWS' }))
+    fireEvent.click(screen.getByRole('button', { name: 'CONFIRM RESTORE — REPLACE ALL DATA' }))
     fireEvent.click(screen.getByRole('button', { name: 'RESTORE DATABASE' }))
 
     await waitFor(() =>
       expect(screen.getByText('RESTORED 1 TABLES · FAILED: Task · 1 UPLOADS FAILED')).toBeTruthy()
     )
+    expect(screen.getByText('Task: x')).toBeTruthy()
+  })
+
+  it('defaults to replace, renders the destructive warning and sends mode=replace', async () => {
+    const fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/admin/backup/restore') {
+        return response(
+          {
+            error: 'RESTORE FAILED — NO TABLES RESTORED',
+            failed: [
+              { model: 'Task', error: 'null value in column "updatedAt"' },
+              { model: 'Staff', error: 'duplicate key value violates unique constraint' },
+            ],
+          },
+          500,
+        )
+      }
+      if (url.includes('/api/admin/venues')) return response([{ id: 'v1', name: 'TEST VENUE' }])
+      return response([])
+    })
+
+    const { container } = render(<SettingsClient {...props} />)
+    const input = container.querySelector('input[type="file"][accept=".json"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['{}'], 'backup.json')] } })
+    fireEvent.click(screen.getByRole('button', { name: 'CONFIRM RESTORE — REPLACE ALL DATA' }))
+
+    expect(
+      screen.getByText(/THIS ERASES ALL EXISTING DATA FIRST/),
+    ).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'RESTORE DATABASE' }))
+
+    expect(await screen.findByText('RESTORE FAILED — NO TABLES RESTORED')).toBeTruthy()
+    expect(await screen.findByText('Task: null value in column "updatedAt"')).toBeTruthy()
+    expect(screen.getByText('Staff: duplicate key value violates unique constraint')).toBeTruthy()
+    expect(screen.queryByText('LOADING')).toBeNull()
+    expect(screen.getByRole('button', { name: 'RESTORE DATABASE' })).toBeTruthy()
+
+    const restoreCall = fetchSpy.mock.calls.find(([url]) => String(url) === '/api/admin/backup/restore')
+    const body = (restoreCall?.[1] as RequestInit).body as FormData
+    expect(body.get('mode')).toBe('replace')
+    expect(body.get('file')).toBeTruthy()
+  })
+
+  it('clears the loading state on a non-JSON error body', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/admin/backup/restore') {
+        return {
+          ok: false,
+          status: 500,
+          json: async () => {
+            throw new Error('Unexpected token < in JSON')
+          },
+        } as unknown as Response
+      }
+      if (url.includes('/api/admin/venues')) return response([{ id: 'v1', name: 'TEST VENUE' }])
+      return response([])
+    })
+
+    const { container } = render(<SettingsClient {...props} />)
+    const input = container.querySelector('input[type="file"][accept=".json"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['{}'], 'backup.json')] } })
+    fireEvent.click(screen.getByRole('button', { name: 'CONFIRM RESTORE — REPLACE ALL DATA' }))
+    fireEvent.click(screen.getByRole('button', { name: 'RESTORE DATABASE' }))
+
+    expect(await screen.findByText('RESTORE FAILED (HTTP 500)')).toBeTruthy()
+    expect(screen.queryByText('LOADING')).toBeNull()
+    expect(screen.getByRole('button', { name: 'RESTORE DATABASE' })).toBeTruthy()
+  })
+
+  it('sends mode=merge and reports skipped rows when MERGE is selected', async () => {
+    const fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/admin/backup/restore') {
+        return response({
+          success: true,
+          mode: 'merge',
+          models: 2,
+          restored: ['Venue', 'Task'],
+          failed: [],
+          skipped: [{ model: 'Staff', skipped: 2 }],
+        })
+      }
+      if (url.includes('/api/admin/venues')) return response([{ id: 'v1', name: 'TEST VENUE' }])
+      return response([])
+    })
+
+    const { container } = render(<SettingsClient {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: 'MERGE' }))
+    const input = container.querySelector('input[type="file"][accept=".json"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['{}'], 'backup.json')] } })
+    fireEvent.click(screen.getByRole('button', { name: 'CONFIRM RESTORE — ADDS MISSING ROWS' }))
+
+    expect(screen.getByText(/THIS ADDS MISSING ROWS BY ID/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'RESTORE DATABASE' }))
+
+    expect(await screen.findByText(/SKIPPED 2 ROWS/)).toBeTruthy()
+    const restoreCall = fetchSpy.mock.calls.find(([url]) => String(url) === '/api/admin/backup/restore')
+    const body = (restoreCall?.[1] as RequestInit).body as FormData
+    expect(body.get('mode')).toBe('merge')
   })
 })
 
