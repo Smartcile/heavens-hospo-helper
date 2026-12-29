@@ -85,6 +85,23 @@ function numericOrNull(raw: string): number | null {
   return Number.isFinite(n) ? n : null
 }
 
+function parseSkippedRows(value: unknown): { model: string; skipped: number }[] {
+  if (!Array.isArray(value)) return []
+  const rows: { model: string; skipped: number }[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    if (typeof record.model === 'string' && typeof record.skipped === 'number') {
+      rows.push({ model: record.model, skipped: record.skipped })
+    }
+  }
+  return rows
+}
+
+function parseWarnings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+}
+
 export function SettingsClient({
   staffId,
   role,
@@ -222,6 +239,8 @@ export function SettingsClient({
   const [restoreMessage, setRestoreMessage] = useState('')
   const [restoreError, setRestoreError] = useState('')
   const [restoreFailures, setRestoreFailures] = useState<{ model: string; error: string }[]>([])
+  const [restoreSkipped, setRestoreSkipped] = useState<{ model: string; skipped: number }[]>([])
+  const [restoreWarnings, setRestoreWarnings] = useState<string[]>([])
   const [confirmRestore, setConfirmRestore] = useState(false)
 
   useEffect(() => {
@@ -707,8 +726,8 @@ export function SettingsClient({
       } else {
         setBackupMessage('DOWNLOADED')
       }
-    } catch (err: any) {
-      setBackupError(err.message ?? 'BACKUP FAILED')
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'BACKUP FAILED')
     }
     setBackupLoading(false)
   }
@@ -716,34 +735,35 @@ export function SettingsClient({
   async function handleRestore() {
     if (!restoreFile) { setRestoreError('SELECT A FILE'); return }
     setRestoreLoading(true); setRestoreError(''); setRestoreMessage(''); setRestoreFailures([])
+    setRestoreSkipped([]); setRestoreWarnings([])
     try {
       const form = new FormData()
       form.append('file', restoreFile)
       form.append('mode', restoreMode)
       const r = await fetch('/api/admin/backup/restore', { method: 'POST', body: form })
       const d = await r.json().catch(() => null)
+      const skipped = parseSkippedRows(d?.skipped)
+      setRestoreSkipped(skipped)
+      setRestoreWarnings(parseWarnings(d?.warnings))
       if (!r.ok) {
         setRestoreError(d?.error ?? `RESTORE FAILED (HTTP ${r.status})`)
         setRestoreFailures(Array.isArray(d?.failed) ? d.failed : [])
         return
       }
       const failed = Array.isArray(d?.failed) ? d.failed : []
-      const skipped = Array.isArray(d?.skipped) ? d.skipped : []
-      const skippedTotal = skipped.reduce(
-        (sum: number, item: { skipped?: number }) => sum + (Number(item?.skipped) || 0),
-        0,
-      )
+      const resultMode = d?.mode === 'merge' || d?.mode === 'replace' ? d.mode : restoreMode
       const uploadFailures = Array.isArray(d?.uploads?.failed) ? d.uploads.failed.length : 0
       let message = failed.length > 0
         ? `RESTORED ${d?.models ?? 0} TABLES · FAILED: ${failed.map((f: { model: string }) => f.model).join(', ')}`
-        : `RESTORED · ${d?.models ?? 'DATABASE'} · RE-SEEDING RECOMMENDED`
-      if (skippedTotal > 0) message += ` · SKIPPED ${skippedTotal} ROWS`
+        : resultMode === 'replace'
+          ? `RESTORED ${d?.models ?? 0} TABLES`
+          : `RESTORED · ${d?.models ?? 'DATABASE'} · RE-SEEDING RECOMMENDED`
       if (uploadFailures > 0) message += ` · ${uploadFailures} UPLOADS FAILED`
       setRestoreMessage(message)
       setRestoreFailures(failed)
       setConfirmRestore(false); setRestoreFile(null)
-    } catch (err: any) {
-      setRestoreError(err?.message ?? 'RESTORE FAILED')
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : 'RESTORE FAILED')
     } finally {
       setRestoreLoading(false)
     }
@@ -1351,7 +1371,7 @@ export function SettingsClient({
                   <label className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-grey-light hover:border-white hover:text-white transition-colors cursor-pointer">
                     {restoreFile ? restoreFile.name : 'CHOOSE FILE'}
                     <input type="file" accept=".json" className="hidden"
-                      onChange={(e) => { const f = e.target.files?.[0]; if (f) { setRestoreFile(f); setConfirmRestore(false); setRestoreError(''); setRestoreMessage(''); setRestoreFailures([]) } }} />
+                      onChange={(e) => { const f = e.target.files?.[0]; if (f) { setRestoreFile(f); setConfirmRestore(false); setRestoreError(''); setRestoreMessage(''); setRestoreFailures([]); setRestoreSkipped([]); setRestoreWarnings([]) } }} />
                   </label>
                   {restoreFile && (
                     <span className="font-mono text-xs text-grey-light">({(restoreFile.size / 1024 / 1024).toFixed(1)} MB)</span>
@@ -1385,6 +1405,22 @@ export function SettingsClient({
                       <li key={`${failure.model}-${index}`} className="break-words">
                         {failure.model}: {failure.error}
                       </li>
+                    ))}
+                  </ul>
+                )}
+                {restoreSkipped.length > 0 && (
+                  <ul className="font-mono text-xs text-warning space-y-1 border border-grey-mid p-2">
+                    {restoreSkipped.map((item, index) => (
+                      <li key={`${item.model}-${index}`} className="break-words">
+                        {item.model}: SKIPPED {item.skipped} ROWS
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {restoreWarnings.length > 0 && (
+                  <ul className="font-mono text-xs text-warning space-y-1 border border-grey-mid p-2">
+                    {restoreWarnings.map((warning, index) => (
+                      <li key={index} className="break-words">{warning}</li>
                     ))}
                   </ul>
                 )}

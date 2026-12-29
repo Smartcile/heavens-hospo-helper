@@ -173,6 +173,16 @@ function batchByColumns(entries: InsertEntry[]): InsertEntry[][] {
   return batches
 }
 
+function hasDuplicateIds(entries: InsertEntry[]): boolean {
+  if (entries.length < 2) return false
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    if (seen.has(entry.id)) return true
+    seen.add(entry.id)
+  }
+  return false
+}
+
 function buildInsertSql(model: string, entries: InsertEntry[], mode: RestoreMode): string {
   const header = entries[0].selected
   const columnSql =
@@ -285,6 +295,17 @@ async function restoreModel(
     }
   } else {
     for (const batch of batchByColumns(entries)) {
+      // ON CONFLICT (id) DO UPDATE cannot affect the same row twice in one
+      // statement — run duplicate-id Venue upsert batches one row at a time.
+      if (mode === 'merge' && model === 'Venue' && hasDuplicateIds(batch)) {
+        for (const entry of batch) {
+          const affected = await tx.$executeRawUnsafe(buildInsertSql(model, [entry], mode))
+          const changed = normalizeAffected(affected, 1)
+          restored += changed
+          skipped += 1 - changed
+        }
+        continue
+      }
       const affected = await tx.$executeRawUnsafe(buildInsertSql(model, batch, mode))
       const changed = normalizeAffected(affected, batch.length)
       restored += changed
@@ -316,11 +337,11 @@ export async function POST(req: NextRequest) {
   if (!file) return NextResponse.json({ error: 'No file uploaded' }, { status: 400 })
 
   const rawMode = formData.get('mode')
-  const mode: RestoreMode =
-    rawMode === null || rawMode === '' ? DEFAULT_RESTORE_MODE : (rawMode as RestoreMode)
-  if (mode !== 'merge' && mode !== 'replace') {
+  const modeText = rawMode === null ? '' : typeof rawMode === 'string' ? rawMode.trim().toLowerCase() : null
+  const mode: RestoreMode = modeText === '' ? DEFAULT_RESTORE_MODE : (modeText as RestoreMode)
+  if (modeText === null || (mode !== 'merge' && mode !== 'replace')) {
     return NextResponse.json(
-      { error: 'INVALID RESTORE MODE — USE replace OR merge' },
+      { error: 'INVALID RESTORE MODE — USE REPLACE OR MERGE' },
       { status: 400 },
     )
   }
@@ -395,6 +416,10 @@ export async function POST(req: NextRequest) {
       failed.push({ model, error: 'INVALID TABLE NAME IN BACKUP' })
       continue
     }
+    if (!isDumpableTable(model)) {
+      failed.push({ model, error: 'TABLE NOT ALLOWED IN BACKUP' })
+      continue
+    }
     try {
       preparedModels.push({ model, rows: prepareRows(data[model] as unknown[]) })
     } catch (err) {
@@ -405,8 +430,7 @@ export async function POST(req: NextRequest) {
   const now = new Date()
   const uploads = isRecord(parsed.uploads) ? parsed.uploads : null
   if (failed.length > 0 && mode === 'replace') {
-    // Input validation failed: never TRUNCATE / write anything.
-    const validationUploads = uploads ? await restoreUploads(uploads) : null
+    // Input validation failed: never TRUNCATE / write anything (DB or uploads).
     return NextResponse.json(
       {
         error: 'RESTORE FAILED — NO TABLES RESTORED',
@@ -416,7 +440,6 @@ export async function POST(req: NextRequest) {
         skipped,
         rowsRestored,
         warnings,
-        ...(validationUploads ? { uploads: validationUploads } : {}),
       },
       { status: 500 },
     )
@@ -470,11 +493,11 @@ export async function POST(req: NextRequest) {
         model: currentModel ?? 'DATABASE',
         error: errorMessage(err),
       })
-      // The transaction rolled back; nothing was restored.
+      // The transaction rolled back; nothing was restored and uploads stay untouched.
       restored.length = 0
       skipped.length = 0
       rowsRestored = 0
-      const failedUploads = uploads ? await restoreUploads(uploads) : null
+      warnings.length = 0
       return NextResponse.json(
         {
           error: 'RESTORE FAILED — NO TABLES RESTORED',
@@ -484,7 +507,6 @@ export async function POST(req: NextRequest) {
           skipped,
           rowsRestored,
           warnings,
-          ...(failedUploads ? { uploads: failedUploads } : {}),
         },
         { status: 500 },
       )

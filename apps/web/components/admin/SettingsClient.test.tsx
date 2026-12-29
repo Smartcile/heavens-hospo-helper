@@ -673,6 +673,7 @@ describe('SettingsClient — backup download & restore', () => {
           restored: ['Venue', 'Task'],
           failed: [],
           skipped: [{ model: 'Staff', skipped: 2 }],
+          warnings: ['FK METADATA UNAVAILABLE — RESTORED IN BACKUP ORDER'],
         })
       }
       if (url.includes('/api/admin/venues')) return response([{ id: 'v1', name: 'TEST VENUE' }])
@@ -689,10 +690,41 @@ describe('SettingsClient — backup download & restore', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'RESTORE DATABASE' }))
 
-    expect(await screen.findByText(/SKIPPED 2 ROWS/)).toBeTruthy()
+    expect(await screen.findByText('Staff: SKIPPED 2 ROWS')).toBeTruthy()
+    expect(screen.getByText('FK METADATA UNAVAILABLE — RESTORED IN BACKUP ORDER')).toBeTruthy()
     const restoreCall = fetchSpy.mock.calls.find(([url]) => String(url) === '/api/admin/backup/restore')
     const body = (restoreCall?.[1] as RequestInit).body as FormData
     expect(body.get('mode')).toBe('merge')
+  })
+
+  it('reports a successful replace result without the re-seeding recommendation', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/admin/backup/restore') {
+        return response({
+          success: true,
+          mode: 'replace',
+          models: 2,
+          restored: ['Venue', 'Task'],
+          failed: [],
+          skipped: [],
+          rowsRestored: 7,
+          warnings: ['FK CYCLE — APPENDED IN BACKUP ORDER: A'],
+        })
+      }
+      if (url.includes('/api/admin/venues')) return response([{ id: 'v1', name: 'TEST VENUE' }])
+      return response([])
+    })
+
+    const { container } = render(<SettingsClient {...props} />)
+    const input = container.querySelector('input[type="file"][accept=".json"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['{}'], 'backup.json')] } })
+    fireEvent.click(screen.getByRole('button', { name: 'CONFIRM RESTORE — REPLACE ALL DATA' }))
+    fireEvent.click(screen.getByRole('button', { name: 'RESTORE DATABASE' }))
+
+    expect(await screen.findByText('RESTORED 2 TABLES')).toBeTruthy()
+    expect(screen.queryByText(/RE-SEEDING RECOMMENDED/)).toBeNull()
+    expect(screen.getByText('FK CYCLE — APPENDED IN BACKUP ORDER: A')).toBeTruthy()
   })
 })
 

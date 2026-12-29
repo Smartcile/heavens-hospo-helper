@@ -186,10 +186,26 @@ describe('POST /api/admin/backup/restore', () => {
     const body = await res.json()
 
     expect(res.status).toBe(400)
-    expect(body.error).toContain('INVALID RESTORE MODE')
+    expect(body.error).toBe('INVALID RESTORE MODE — USE REPLACE OR MERGE')
     expect(queryRaw).not.toHaveBeenCalled()
     expect(transaction).not.toHaveBeenCalled()
     expect(executeRaw).not.toHaveBeenCalled()
+  })
+
+  it('normalises the mode case and whitespace', async () => {
+    addColumns('Task', [
+      { column_name: 'id', is_nullable: 'NO' },
+      { column_name: 'title', is_nullable: 'NO' },
+    ])
+
+    const res = await POST(
+      upload(backup({ Task: [{ id: 't1', title: 'CLEAN' }] }), 'backup.json', '  RePlAcE  '),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.mode).toBe('replace')
+    expect(executedSql()[0]).toContain('TRUNCATE TABLE')
   })
 
   it('restores JSON tables, preserves timestamps and writes uploads beneath the storage root', async () => {
@@ -663,5 +679,190 @@ describe('POST /api/admin/backup/restore', () => {
       `INSERT INTO "Staff" ("id", "email") VALUES ('s1', 'chef@demo.com'), ('s2', 'boh@demo.com') ON CONFLICT DO NOTHING`,
     )
     expect(sql).not.toContain('ON CONFLICT (id)')
+  })
+
+  it('rejects non-dumpable table keys and writes nothing when replace validation fails', async () => {
+    const res = await POST(
+      upload(
+        backup(
+          {
+            _prisma_migrations: [{ id: 'm1' }],
+            Venue: [{ id: 'v1', 'bad"column': 'x' }],
+          },
+          { uploads: { 'should-not-exist.txt': b64('x') } },
+        ),
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(500)
+    expect(body.failed).toEqual(
+      expect.arrayContaining([
+        { model: '_prisma_migrations', error: 'TABLE NOT ALLOWED IN BACKUP' },
+        { model: 'Venue', error: 'INVALID COLUMN IN BACKUP: bad"column' },
+      ]),
+    )
+    expect(body.uploads).toBeUndefined()
+    expect(existsSync(join(uploadRoot, 'should-not-exist.txt'))).toBe(false)
+    expect(transaction).not.toHaveBeenCalled()
+    expect(executeRaw).not.toHaveBeenCalled()
+  })
+
+  it('rejects non-dumpable table keys in merge mode without aborting valid tables', async () => {
+    const res = await POST(
+      upload(
+        backup({
+          _prisma_migrations: [{ id: 'm1' }],
+          Venue: [{ id: 'v1', name: 'TEST' }],
+        }),
+        'backup.json',
+        'merge',
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.restored).toEqual(['Venue'])
+    expect(body.failed).toEqual([{ model: '_prisma_migrations', error: 'TABLE NOT ALLOWED IN BACKUP' }])
+    expect(executedSql().some((sql) => sql.includes('_prisma_migrations'))).toBe(false)
+  })
+
+  it('does not write uploads and clears partial results and warnings when replace rolls back', async () => {
+    addColumns('Venue', [
+      { column_name: 'id', is_nullable: 'NO' },
+      { column_name: 'name', is_nullable: 'NO' },
+    ])
+    addColumns('Task', [
+      { column_name: 'id', is_nullable: 'NO' },
+      { column_name: 'title', is_nullable: 'NO' },
+    ])
+    fkError = new Error('permission denied for table pg_constraint')
+    executeRaw.mockImplementation(async (sql: string) => {
+      if (String(sql).startsWith('TRUNCATE')) return 1
+      if (String(sql).includes('INSERT INTO "Venue"')) return 1
+      throw new Error('boom on Task')
+    })
+
+    const res = await POST(
+      upload(
+        backup(
+          {
+            Venue: [{ id: 'v1', name: 'TEST' }],
+            Task: [{ id: 't1', title: 'CLEAN' }],
+          },
+          { uploads: { 'rollback.txt': b64('x') } },
+        ),
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(500)
+    expect(body.error).toBe('RESTORE FAILED — NO TABLES RESTORED')
+    expect(body.restored).toEqual([])
+    expect(body.rowsRestored).toBe(0)
+    expect(body.skipped).toEqual([])
+    expect(body.warnings).toEqual([])
+    expect(body.failed).toEqual([{ model: 'Task', error: 'boom on Task' }])
+    expect(body.uploads).toBeUndefined()
+    expect(existsSync(join(uploadRoot, 'rollback.txt'))).toBe(false)
+  })
+
+  it('falls back to per-row Venue upserts for duplicate ids in one merge batch', async () => {
+    const res = await POST(
+      upload(
+        backup({
+          Venue: [
+            { id: 'v1', name: 'FIRST' },
+            { id: 'v1', name: 'SECOND' },
+          ],
+        }),
+        'backup.json',
+        'merge',
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.restored).toEqual(['Venue'])
+    expect(body.rowsRestored).toBe(2)
+    expect(body.failed).toEqual([])
+    const inserts = executedSql().filter((sql) => sql.includes('INSERT INTO "Venue"'))
+    expect(inserts).toHaveLength(2)
+    for (const sql of inserts) {
+      expect(sql).toContain('ON CONFLICT (id) DO UPDATE SET "name" = EXCLUDED."name"')
+      expect(sql).toMatch(/VALUES \('v1', '[^']+'\)/)
+    }
+  })
+
+  it('skips a conflicting child in a phased merge and does not update its self-FK', async () => {
+    addColumns('Task', [
+      { column_name: 'id', is_nullable: 'NO' },
+      { column_name: 'title', is_nullable: 'NO' },
+      { column_name: 'parentTaskId', is_nullable: 'YES' },
+    ])
+    fkRows = [{ source_table: 'Task', target_table: 'Task', source_column: 'parentTaskId' }]
+    executeRaw.mockImplementation(async (sql: string) => {
+      if (String(sql).includes('INSERT INTO "Task"') && String(sql).includes("'c1'")) return 0
+      return 1
+    })
+
+    const res = await POST(
+      upload(
+        backup({
+          Task: [
+            { id: 'p1', title: 'PARENT', parentTaskId: null },
+            { id: 'c1', title: 'CHILD', parentTaskId: 'p1' },
+          ],
+        }),
+        'backup.json',
+        'merge',
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.restored).toEqual(['Task'])
+    expect(body.rowsRestored).toBe(1)
+    expect(body.skipped).toEqual([{ model: 'Task', skipped: 1 }])
+    expect(body.failed).toEqual([])
+    const sqls = executedSql()
+    expect(sqls).toHaveLength(2)
+    expect(sqls.every((sql) => sql.startsWith('INSERT INTO "Task"'))).toBe(true)
+    expect(sqls.some((sql) => sql.startsWith('UPDATE'))).toBe(false)
+    expect(sqls.find((sql) => sql.includes("'c1'"))).toContain("('c1', 'CHILD', NULL)")
+  })
+
+  it('warns and inserts in dependency order when a self-FK column is NOT NULL', async () => {
+    addColumns('Task', [
+      { column_name: 'id', is_nullable: 'NO' },
+      { column_name: 'title', is_nullable: 'NO' },
+      { column_name: 'parentTaskId', is_nullable: 'NO' },
+    ])
+    fkRows = [{ source_table: 'Task', target_table: 'Task', source_column: 'parentTaskId' }]
+    executeRaw.mockResolvedValue(2)
+
+    const res = await POST(
+      upload(
+        backup({
+          Task: [
+            { id: 'c1', title: 'CHILD', parentTaskId: 'p1' },
+            { id: 'p1', title: 'PARENT', parentTaskId: 'p1' },
+          ],
+        }),
+        'backup.json',
+        'merge',
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.rowsRestored).toBe(2)
+    expect(body.warnings).toContain(
+      'Task: SELF-REFERENCE parentTaskId IS NOT NULL — INSERTED IN DEPENDENCY ORDER',
+    )
+    const insert = executedSql().find((sql) => sql.includes('INSERT INTO "Task"'))
+    expect(insert).toContain(
+      `VALUES ('p1', 'PARENT', 'p1'), ('c1', 'CHILD', 'p1')`,
+    )
   })
 })
