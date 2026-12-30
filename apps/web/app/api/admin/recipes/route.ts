@@ -40,6 +40,22 @@ export async function GET(req: NextRequest) {
         select: { id: true, price: true, wooProductId: true, wooCategoryId: true, imageUrl: true, shortDescription: true, isVariable: true, variations: true, dietaryInfo: true, swiftPosId: true, tastingNotes: true, vintage: true, howToServe: true },
         where: { deletedAt: null },
       },
+      // #666 Phase 2a — backing made-stock item ("STOCK THIS RECIPE") and its
+      // on-hand (ledger balance when present, else the physical totalQty).
+      stockItem: {
+        select: {
+          id: true,
+          name: true,
+          unit: true,
+          totalQty: true,
+          costPrice: true,
+          countingUnitId: true,
+          categoryId: true,
+          deletedAt: true,
+          category: { select: { id: true, name: true, tab: true } },
+          stockBalance: { select: { qty: true, unit: true, deletedAt: true } },
+        },
+      },
     },
     orderBy: { name: 'asc' },
   })

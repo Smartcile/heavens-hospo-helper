@@ -17,12 +17,57 @@ import {
   type RecipeImportValues,
 } from '@/lib/import/recipe'
 
+interface StockItemSummary {
+  id: string; name: string; unit: string; totalQty: number; costPrice?: number | null
+  countingUnitId?: string | null; categoryId?: string | null; deletedAt?: string | null
+  category?: { id: string; name: string; tab: string | null } | null
+  stockBalance?: { qty: number; unit: string | null; deletedAt?: string | null } | null
+}
+
 interface Recipe {
   id: string; name: string; yieldQty: number; yieldUnitId: string; instructions: string | null
   prepTime: number | null; version: number; isActive: boolean
+  stockItemId?: string | null
+  stockItem?: StockItemSummary | null
   yieldUnit?: { id: string; name: string; kind?: string | null }
   lineItems?: LineItem[]
   menuItem?: { id: string; price: number; wooProductId: string | null; wooCategoryId: string | null; imageUrl: string | null; shortDescription: string | null; isVariable: boolean; variations: Variation[] | null; dietaryInfo: string | null; swiftPosId?: string | null; tastingNotes?: string | null; vintage?: string | null; howToServe?: string | null } | null
+}
+
+/** On hand for a stocked recipe: the ledger balance when present, else totalQty. */
+function stockOnHand(item: StockItemSummary): { qty: number; unit: string } {
+  const balance = item.stockBalance && !item.stockBalance.deletedAt ? item.stockBalance : null
+  if (balance) return { qty: balance.qty, unit: balance.unit ?? item.unit }
+  return { qty: item.totalQty, unit: item.unit }
+}
+
+function formatStockQty(qty: number): string {
+  return String(Math.round((Number(qty) || 0) * 1000) / 1000)
+}
+
+/** A soft-deleted backing item is not treated as stocked (STOCK revives it). */
+function activeStockItem(recipe: Pick<Recipe, 'stockItem'>): StockItemSummary | null {
+  return recipe.stockItem && !recipe.stockItem.deletedAt ? recipe.stockItem : null
+}
+
+/** Uppercase API error text, appending IN USE blocker labels when present. */
+function apiErrorText(payload: unknown, fallback: string): string {
+  const data = (payload && typeof payload === 'object' ? payload : {}) as {
+    error?: unknown
+    blockers?: { kind?: unknown; count?: unknown; label?: unknown }[]
+  }
+  const base = String(data.error ?? fallback).toUpperCase()
+  const blockers = Array.isArray(data.blockers) ? data.blockers : []
+  if (blockers.length === 0) return base
+  const details = blockers
+    .map((b) =>
+      typeof b.label === 'string' && b.label
+        ? b.label
+        : `${String(b.kind ?? 'IN USE')} ${Number(b.count ?? 0)}`,
+    )
+    .join('; ')
+    .toUpperCase()
+  return `${base} — ${details}`
 }
 
 interface LineItem {
@@ -104,6 +149,14 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   const [formIsVariable, setFormIsVariable] = useState(false)
   const [formVariations, setFormVariations] = useState<Variation[]>([])
 
+  // #666 Phase 2a — STOCK THIS RECIPE modal
+  const [showStockModal, setShowStockModal] = useState(false)
+  const [stockCategoryId, setStockCategoryId] = useState('')
+  const [stockTotalQty, setStockTotalQty] = useState('0')
+  const [stockCostPrice, setStockCostPrice] = useState('')
+  const [stockSaving, setStockSaving] = useState(false)
+  const [stockError, setStockError] = useState('')
+
   const [uoms, setUoms] = useState<Uom[]>([])
   const [inventoryItems, setInventoryItems] = useState<InvItem[]>([])
   const [allRecipes, setAllRecipes] = useState<RecipeBrief[]>([])
@@ -155,7 +208,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
       }
     } else {
       const d = await r.json().catch(() => ({}))
-      setIngredientError(String(d.error ?? 'COULD NOT CREATE INGREDIENT').toUpperCase())
+      setIngredientError(apiErrorText(d, 'COULD NOT CREATE INGREDIENT'))
     }
     setAddingIngredient(false)
   }
@@ -331,14 +384,14 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
       if (r.ok) { const created = await r.json(); setSelectedId(created.id); setIsCreating(false); await load() }
       else {
         const d = await r.json().catch(() => ({}))
-        setSaveError(String(d.error ?? 'SAVE FAILED').toUpperCase())
+        setSaveError(apiErrorText(d, 'SAVE FAILED'))
       }
     } else if (selectedId) {
       const r = await fetch(`/api/admin/recipes/${selectedId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       if (r.ok) await load()
       else {
         const d = await r.json().catch(() => ({}))
-        setSaveError(String(d.error ?? 'SAVE FAILED').toUpperCase())
+        setSaveError(apiErrorText(d, 'SAVE FAILED'))
       }
     }
     setSaving(false)
@@ -347,10 +400,80 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   async function handleDelete() {
     if (!selectedId) return
     if (!confirm('Delete this recipe?')) return
-    await fetch(`/api/admin/recipes/${selectedId}`, { method: 'DELETE' })
+    setSaveError('')
+    const r = await fetch(`/api/admin/recipes/${selectedId}`, { method: 'DELETE' })
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}))
+      setSaveError(apiErrorText(d, 'DELETE FAILED'))
+      return
+    }
     setSelectedId(null); resetForm(); load()
   }
 
+  function openStockModal() {
+    setStockError('')
+    const made = categories.find((c) => c.name.toUpperCase() === 'MADE / PREP')
+    const fallback = categories.find((c) => c.tab === 'FOOD')
+    setStockCategoryId(made?.id ?? fallback?.id ?? '')
+    setStockTotalQty('0')
+    setStockCostPrice('')
+    setShowStockModal(true)
+  }
+
+  async function handleStockRecipe() {
+    if (!selectedId) return
+    setStockError('')
+    // Validate client-side so a blank/NaN input is never silently coerced.
+    const totalQty = stockTotalQty.trim() === '' ? 0 : Number(stockTotalQty)
+    if (!Number.isInteger(totalQty) || totalQty < 0) {
+      setStockError('OPENING QUANTITY MUST BE A WHOLE NUMBER ZERO OR MORE')
+      return
+    }
+    let costPrice: number | undefined
+    if (stockCostPrice.trim() !== '') {
+      costPrice = Number(stockCostPrice)
+      if (!Number.isFinite(costPrice) || costPrice < 0) {
+        setStockError('COST PRICE MUST BE A FINITE NUMBER ZERO OR MORE')
+        return
+      }
+    }
+    setStockSaving(true)
+    const body: Record<string, unknown> = {
+      totalQty,
+      ...(stockCategoryId ? { categoryId: stockCategoryId } : {}),
+      ...(costPrice !== undefined ? { costPrice } : {}),
+      ...(venueId ? { venueId } : {}),
+    }
+    const r = await fetch(`/api/admin/recipes/${selectedId}/stock-item`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (r.ok) {
+      setShowStockModal(false)
+      await load()
+    } else {
+      const d = await r.json().catch(() => ({}))
+      setStockError(apiErrorText(d, 'COULD NOT STOCK RECIPE'))
+    }
+    setStockSaving(false)
+  }
+
+  async function handleUnstockRecipe() {
+    if (!selectedId) return
+    if (!confirm('Unstock this recipe? The backing stock item stays in inventory.')) return
+    setSaveError('')
+    const qs = venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''
+    const r = await fetch(`/api/admin/recipes/${selectedId}/stock-item${qs}`, { method: 'DELETE' })
+    if (r.ok) {
+      await load()
+    } else {
+      const d = await r.json().catch(() => ({}))
+      setSaveError(apiErrorText(d, 'COULD NOT UNSTOCK RECIPE'))
+    }
+  }
+
+  const selectedRecipe = !isCreating && selectedId ? recipes.find((r) => r.id === selectedId) ?? null : null
   const otherRecipes = allRecipes.filter((r) => r.id !== (isCreating ? undefined : selectedId))
 
   const searchGroups = (() => {
@@ -403,6 +526,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1">
                       <span className="block truncate flex-1 font-mono text-xs uppercase text-white">{r.name}</span>
+                      {activeStockItem(r) && <span className="font-mono text-xs text-gold border border-gold px-1 shrink-0">STOCKED</span>}
                     </div>
                     <span className="block text-xs text-grey-light">
                       v{r.version} · {r.yieldQty} {r.yieldUnit?.name ?? ''}
@@ -445,6 +569,47 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                     <Input type="number" value={formPrepTime} onChange={(e) => setFormPrepTime(e.target.value)} />
                   </div>
                 </div>
+
+                {!isCreating && selectedRecipe && (
+                  <div className="border border-grey-mid p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">MADE STOCK</h3>
+                      {activeStockItem(selectedRecipe)
+                        ? <span className="font-mono text-xs text-gold border border-gold px-1">STOCKED</span>
+                        : <span className="font-mono text-xs text-grey-light">NOT STOCKED</span>}
+                    </div>
+                    {activeStockItem(selectedRecipe) ? (() => {
+                      const item = activeStockItem(selectedRecipe)!
+                      const onHand = stockOnHand(item)
+                      return (
+                        <div className="space-y-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <a
+                              href="/admin/ops?tab=inventory&sub=inventory"
+                              className="font-mono text-xs uppercase text-white underline hover:text-gold"
+                            >
+                              {item.name}
+                            </a>
+                            <span className="font-mono text-xs uppercase text-grey-light">
+                              ON HAND: {formatStockQty(onHand.qty)} {onHand.unit}
+                            </span>
+                            {item.category?.name && (
+                              <span className="font-mono text-xs uppercase text-grey-light">· {item.category.name}</span>
+                            )}
+                          </div>
+                          <Button size="sm" variant="ghost" onClick={handleUnstockRecipe} disabled={!venueId}>UNSTOCK</Button>
+                        </div>
+                      )
+                    })() : (
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="font-mono text-xs uppercase text-grey-light flex-1 min-w-0">
+                          STOCK THIS RECIPE TO COUNT AND DRAW IT AS A MADE PRODUCT. ONLY COUNT (EA) YIELD UNITS CAN BE STOCKED IN V1.
+                        </p>
+                        <Button size="sm" onClick={openStockModal} disabled={!venueId}>STOCK THIS RECIPE</Button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div>
                   <label className="font-mono text-xs uppercase text-grey-light block mb-1">INSTRUCTIONS</label>
@@ -596,6 +761,31 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
             </div>
           )
         })()}
+      </Modal>
+
+      <Modal isOpen={showStockModal} onClose={() => setShowStockModal(false)} title="STOCK THIS RECIPE" size="sm">
+        <div className="space-y-4">
+          <p className="font-mono text-xs uppercase text-grey-light">
+            CREATES OR REUSES A BACKING STOCK ITEM FOR {selectedRecipe?.name ?? 'THIS RECIPE'} IN MADE / PREP.
+          </p>
+          <div>
+            <SearchSelect label="CATEGORY" value={stockCategoryId} onChange={setStockCategoryId}
+              options={categories.map((c) => ({ value: c.id, label: c.name }))} placeholder="MADE / PREP" />
+          </div>
+          <div>
+            <Input label="OPENING QTY" placeholder="OPENING QTY" type="number" min="0" step="1" value={stockTotalQty} onChange={(e) => setStockTotalQty(e.target.value)} />
+          </div>
+          <div>
+            <Input label="COST PRICE (OPTIONAL)" placeholder="COST PRICE (OPTIONAL)" type="number" min="0" step="0.01" value={stockCostPrice} onChange={(e) => setStockCostPrice(e.target.value)} />
+          </div>
+          {stockError && <p className="font-mono text-xs uppercase text-danger">{stockError}</p>}
+          <div className="flex gap-2 pt-2">
+            <Button onClick={handleStockRecipe} disabled={stockSaving || !venueId}>
+              {stockSaving ? 'STOCKING...' : 'STOCK'}
+            </Button>
+            <Button variant="ghost" onClick={() => setShowStockModal(false)}>CANCEL</Button>
+          </div>
+        </div>
       </Modal>
 
       <Modal isOpen={showAddIngredient} onClose={() => { setShowAddIngredient(false); setIngredientError(''); setNewIngredientName(''); setNewIngredientUomId(''); setNewIngredientCatId('') }} title="ADD INGREDIENT" size="sm">

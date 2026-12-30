@@ -50,6 +50,12 @@ export async function findInventoryBlockers(
     prisma.recipeLineItem.count({
       where: { inventoryItemId: itemId, ...(live ? { recipe: { deletedAt: null } } : {}) },
     }),
+    // Stocked recipes (#666 Phase 2a): `Recipe.stockItemId @unique` backing
+    // item. A permanent purge counts soft-deleted recipes too — the FK still
+    // exists and a hard delete would throw P2003 (revive-or-unlink first).
+    prisma.recipe.count({
+      where: { stockItemId: itemId, ...(live ? { deletedAt: null } : {}) },
+    }),
     // Task item links (H&S readings and everyday tasks).
     prisma.task.count({
       where: { linkedItemId: itemId, ...(live ? { deletedAt: null } : {}) },
@@ -128,6 +134,7 @@ export async function findInventoryBlockers(
     'FLOOR_PLAN_SETUP',
     'STOCKTAKE',
     'RECIPE',
+    'RECIPE_STOCK',
     'TASK',
     'PRODUCT_LINK',
     'SERVE',

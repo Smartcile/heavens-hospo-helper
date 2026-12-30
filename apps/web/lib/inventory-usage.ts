@@ -10,6 +10,7 @@ export type InventoryBlockerKind =
   | 'FLOOR_PLAN_SETUP'
   | 'STOCKTAKE'
   | 'RECIPE'
+  | 'RECIPE_STOCK'
   | 'TASK'
   | 'PRODUCT_LINK'
   | 'SERVE'
@@ -39,6 +40,7 @@ export const INVENTORY_BLOCKER_HREF: Record<InventoryBlockerKind, string> = {
   FLOOR_PLAN_SETUP: '/admin/events?tab=rooms',
   STOCKTAKE: '/admin/ops?tab=inventory&sub=stocktake',
   RECIPE: '/admin/ops?tab=inventory&sub=recipes',
+  RECIPE_STOCK: '/admin/ops?tab=inventory&sub=recipes',
   TASK: '/admin/execution?tab=tasks',
   PRODUCT_LINK: '/admin/ops?tab=inventory&sub=menu-items',
   SERVE: '/admin/ops?tab=inventory&sub=menu-items',
@@ -68,6 +70,8 @@ export function describeInventoryBlocker(kind: InventoryBlockerKind, count: numb
       return `Counted in ${plural(n, 'a stocktake', `${n} stocktakes`)}`
     case 'RECIPE':
       return `Used in ${plural(n, 'a recipe', `${n} recipes`)}`
+    case 'RECIPE_STOCK':
+      return `Backs ${plural(n, 'a stocked recipe', `${n} stocked recipes`)}`
     case 'TASK':
       return `Linked to ${plural(n, 'a task', `${n} tasks`)}`
     case 'PRODUCT_LINK':
@@ -105,6 +109,7 @@ export const INVENTORY_BLOCKER_ORDER: InventoryBlockerKind[] = [
   'FLOOR_PLAN_SETUP',
   'STOCKTAKE',
   'RECIPE',
+  'RECIPE_STOCK',
   'TASK',
   'PRODUCT_LINK',
   'SERVE',
@@ -119,6 +124,33 @@ export const INVENTORY_BLOCKER_ORDER: InventoryBlockerKind[] = [
   'PRICE_MOVEMENT',
   'COLLECTION_PICKUP',
 ]
+
+/**
+ * Blocker kinds that genuinely prevent UNSTOCKING a recipe's backing item
+ * (#666 Phase 2a). Historical / append-only rows — stocktakes (which
+ * auto-include every live item), purchasing / invoices / deliveries, price
+ * history, supplier aliases, collection pickups and task links — and the
+ * recipe's own `RECIPE_STOCK` link are NOT here: they must never lock a made
+ * stock item out of being unstocked. Only active authoring / structural
+ * references block.
+ */
+export const UNSTOCK_BLOCKING_KINDS: readonly InventoryBlockerKind[] = [
+  'FLOOR_PLAN_ELEMENT',
+  'FLOOR_PLAN_SETUP',
+  'RECIPE',
+  'PRODUCT_LINK',
+  'SERVE',
+  'MENU_OPTION',
+  'MENU_LINE',
+  'SUPPLIER_CODE',
+  'FURNITURE_BOM',
+]
+
+/** Narrow a full blocker list to the ones that still block UNSTOCK. */
+export function unstockBlockers(blockers: readonly InventoryBlocker[]): InventoryBlocker[] {
+  const allowed = new Set<InventoryBlockerKind>(UNSTOCK_BLOCKING_KINDS)
+  return blockers.filter((b) => allowed.has(b.kind))
+}
 
 /** Stable, deterministic ordering for a list of blockers. */
 export function sortInventoryBlockers(blockers: InventoryBlocker[]): InventoryBlocker[] {

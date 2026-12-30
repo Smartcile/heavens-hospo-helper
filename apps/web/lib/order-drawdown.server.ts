@@ -7,7 +7,7 @@
 // Read-only — nothing here mutates stock (posting a deduction belongs to #116).
 
 import { prisma } from '@hospo-ops/db'
-import { explodeRecipe } from './inventory-engine'
+import { explodeRecipeForDrawdown, type RecipeDrawdownExplosion } from './inventory-engine'
 import { canonicalQty, type ItemLike, type UomLike } from './unit-convert'
 import type { DrawdownChoice } from './order-drawdown'
 
@@ -21,17 +21,22 @@ type ServeRow = {
 
 const UOM_SELECT = { id: true, name: true, baseUnit: true, conversionRatio: true, kind: true } as const
 
-/** Explode a recipe for one unit, caching per id; returns null on failure. */
+/** Explode a recipe for one unit (made-stock aware), caching per id; null on failure. */
 function recipeLoader() {
-  const cache = new Map<string, Promise<Map<string, number> | null>>()
-  return (recipeId: string): Promise<Map<string, number> | null> => {
+  const cache = new Map<string, Promise<RecipeDrawdownExplosion | null>>()
+  return (recipeId: string): Promise<RecipeDrawdownExplosion | null> => {
     let hit = cache.get(recipeId)
     if (!hit) {
-      hit = explodeRecipe(recipeId, 1, prisma).catch(() => null)
+      hit = explodeRecipeForDrawdown(recipeId, 1, prisma).catch(() => null)
       cache.set(recipeId, hit)
     }
     return hit
   }
+}
+
+function drawdownWarningText(result: RecipeDrawdownExplosion): string | undefined {
+  if (result.warnings.length === 0) return undefined
+  return result.warnings.map((w) => w.message).join('; ')
 }
 
 function addServe(
@@ -110,11 +115,13 @@ export async function loadChoiceDrawdowns(
       if (!child || child.deletedAt) {
         base.warning = 'THE LINKED COMPONENT PRODUCT NO LONGER EXISTS — NOTHING TO DRAW'
       } else if (child.recipeId) {
-        const resolved = await explode(child.recipeId)
-        if (!resolved) {
+        const result = await explode(child.recipeId)
+        if (!result) {
           base.warning = `${child.name} — RECIPE COULD NOT BE EXPLODED`
         } else {
-          base.resolved = resolved
+          base.resolved = result.quantities
+          const warning = drawdownWarningText(result)
+          if (warning) base.warning = warning
         }
       } else {
         const usable = child.serves.filter((s) => !!s.recipeId || !!s.inventoryItemId)
@@ -125,9 +132,13 @@ export async function loadChoiceDrawdowns(
         } else {
           const serve = usable[0]
           if (serve.recipeId) {
-            const resolved = await explode(serve.recipeId)
-            if (!resolved) base.warning = `${child.name} — RECIPE COULD NOT BE EXPLODED`
-            else base.resolved = resolved
+            const result = await explode(serve.recipeId)
+            if (!result) base.warning = `${child.name} — RECIPE COULD NOT BE EXPLODED`
+            else {
+              base.resolved = result.quantities
+              const warning = drawdownWarningText(result)
+              if (warning) base.warning = warning
+            }
           } else {
             const tally = new Map<string, number>()
             if (addServe(tally, serve)) base.resolved = tally
@@ -136,9 +147,13 @@ export async function loadChoiceDrawdowns(
         }
       }
     } else if (row.recipeId) {
-      const resolved = await explode(row.recipeId)
-      if (!resolved) base.warning = 'THE LINKED MODIFIER RECIPE COULD NOT BE EXPLODED'
-      else base.resolved = resolved
+      const result = await explode(row.recipeId)
+      if (!result) base.warning = 'THE LINKED MODIFIER RECIPE COULD NOT BE EXPLODED'
+      else {
+        base.resolved = result.quantities
+        const warning = drawdownWarningText(result)
+        if (warning) base.warning = warning
+      }
     }
 
     map.set(row.id, base)
