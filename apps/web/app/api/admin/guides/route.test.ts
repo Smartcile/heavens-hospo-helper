@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, loadGuideTemplateContexts } = vi.hoisted(() => ({
   prisma: { guide: { create: vi.fn(), findMany: vi.fn() } },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
+  loadGuideTemplateContexts: vi.fn(async () => new Map()),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -15,6 +16,7 @@ vi.mock('@/lib/permissions', () => ({
   staffHasPermission: vi.fn(async () => true),
   guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 vi.mock('@/lib/reference-table.server', () => ({ loadMenuItemIndex: vi.fn(async () => new Map()) }))
+vi.mock('@/lib/guide-templates.server', () => ({ loadGuideTemplateContexts }))
 vi.mock('@/lib/guides.server', () => ({
   cleanAudiences: vi.fn((a: unknown) => a ?? []),
   cleanBodyHtml: vi.fn((v: unknown) => v),
@@ -107,6 +109,56 @@ describe('GET /api/admin/guides share metadata', () => {
     expect(body[0].shareEnabled).toBe(true)
     expect(body[0].deliveryLocation).toBe('BOAT SHED')
     expect(body[0].shareUrl).toMatch(/\/g\/shared-guide-token-0123456789$/)
+    // No template steps → no context lookup and an explicit null context.
+    expect(loadGuideTemplateContexts).not.toHaveBeenCalled()
+    expect(body[0].templateContext).toBeNull()
+  })
+
+  it('adds template fields + templateContext for guides with template steps', async () => {
+    loadGuideTemplateContexts.mockResolvedValueOnce(
+      new Map([
+        ['g1', {
+          venue: { name: 'HARBOUR', address: '1 QUAY ST', email: 'hi@harbour.example', hours: null },
+          suppliers: [],
+          today: '2026-12-30',
+        }],
+      ]),
+    )
+    prisma.guide.findMany.mockResolvedValue([
+      {
+        id: 'g1',
+        title: 'COLLECTION EMAIL',
+        venueId: 'v1',
+        guideType: 'HOW_TO',
+        status: 'DRAFT',
+        steps: [
+          {
+            id: 's1',
+            order: 0,
+            heading: null,
+            content: 'Collect {{item_qty}}',
+            isTemplate: true,
+            templateSubject: 'AKARANA COLLECTION',
+            links: [],
+          },
+        ],
+        tableRows: [],
+        taskGuides: [],
+        audiences: [],
+        department: null,
+        folder: null,
+      },
+    ])
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/guides?venueId=v1'))
+    const body = await res.json()
+
+    expect(loadGuideTemplateContexts).toHaveBeenCalledWith([{ guideId: 'g1', venueId: 'v1' }])
+    expect(body[0].steps[0]).toMatchObject({
+      isTemplate: true,
+      templateSubject: 'AKARANA COLLECTION',
+    })
+    expect(body[0].templateContext.venue.name).toBe('HARBOUR')
   })
 })
 

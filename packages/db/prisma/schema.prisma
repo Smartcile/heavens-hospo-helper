@@ -3863,6 +3863,11 @@ model GuideStep {
   imageUrls String[] @default([]) // ordered step photos (iFixit-style carousel)
   videoUrl  String? // external link (YouTube/Vimeo)
   videoPath String? // locally uploaded + transcoded phone-sized clip
+  // Copyable template block (#664). content is the template body; the optional
+  // subject is copy metadata only (never printed in the PDF). Existing steps
+  // default to false/null and behave exactly as before.
+  isTemplate      Boolean @default(false)
+  templateSubject String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

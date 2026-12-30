@@ -128,6 +128,33 @@ describe('/api/worker/guides/[id]', () => {
     })
   })
 
+  it('persists worker template fields so saves do not wipe them', async () => {
+    const res = await PUT(
+      jsonRequest({
+        steps: [{
+          id: 's1',
+          content: 'Clean the probe.',
+          isTemplate: true,
+          templateSubject: 'AKARANA COLLECTION',
+          links: [{ kind: 'ITEM', targetId: 'i1' }],
+        }],
+      }),
+      { params: { id: 'g1' } },
+    )
+
+    expect(res.status).toBe(200)
+    const data = db.guide.update.mock.calls[0][0].data as Record<string, unknown>
+    expect(data.steps).toMatchObject({
+      update: [{
+        where: { id: 's1' },
+        data: { isTemplate: true, templateSubject: 'AKARANA COLLECTION' },
+      }],
+    })
+    expect(await res.json()).toMatchObject({
+      retrain: { significant: true, summaryText: 'STEP 1 TEMPLATE SUBJECT CHANGED' },
+    })
+  })
+
   it('leaves audiences untouched when the client omits them', async () => {
     const res = await PUT(jsonRequest({ title: 'NEW TITLE' }), { params: { id: 'g1' } })
 

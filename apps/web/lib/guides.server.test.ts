@@ -29,6 +29,29 @@ describe('guideStepsWrite', () => {
     expect(write.create).toHaveLength(0)
     expect('id' in write.update[0].data).toBe(false)
   })
+
+  it('persists isTemplate and a trimmed templateSubject only on template steps', () => {
+    const write = guideStepsWrite(
+      [
+        { id: 's1', content: 'Email body', isTemplate: true, templateSubject: '  BOOKING REQUEST  ' },
+        { id: 's2', content: 'Plain step', isTemplate: false, templateSubject: 'SHOULD BE CLEARED' },
+        { id: 's3', content: 'Blank subject', isTemplate: true, templateSubject: '   ' },
+      ],
+      ['s1', 's2', 's3'],
+    )
+    expect(write.update[0].data).toMatchObject({
+      isTemplate: true,
+      templateSubject: 'BOOKING REQUEST',
+    })
+    expect(write.update[1].data).toMatchObject({
+      isTemplate: false,
+      templateSubject: null,
+    })
+    expect(write.update[2].data).toMatchObject({
+      isTemplate: true,
+      templateSubject: null,
+    })
+  })
 })
 
 // Regression for the worker guide popup: the read route used to resolve step

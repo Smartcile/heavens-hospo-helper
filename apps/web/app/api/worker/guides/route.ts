@@ -104,6 +104,7 @@ export async function GET(req: NextRequest) {
       retrainRequestId: state.requestId,
       completed: g.completed,
       department: g.department,
+      templateContext: g.templateContext,
       tableColumns: g.tableColumns,
       tableRows: g.tableRows,
       steps: g.steps,

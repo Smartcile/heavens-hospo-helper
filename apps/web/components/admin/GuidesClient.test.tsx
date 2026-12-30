@@ -714,3 +714,109 @@ describe('GuidesClient supplier delivery location and share link', () => {
     })
   })
 })
+
+describe('GuidesClient template blocks', () => {
+  const TEMPLATE_GUIDE = {
+    ...GUIDES[0],
+    steps: [
+      {
+        id: 's1',
+        heading: null,
+        content: 'Collect {{item_qty}} from {{venue.name}}.',
+        imageUrl: null,
+        imageUrls: [],
+        videoUrl: null,
+        videoPath: null,
+        links: [],
+        isTemplate: true,
+        templateSubject: 'AKARANA COLLECTION',
+      },
+    ],
+  }
+
+  function mockTemplateFetch(guides: unknown[] = [TEMPLATE_GUIDE]) {
+    return vi.fn((url: string, init?: RequestInit) => {
+      const json = (data: unknown) => Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve(data),
+      } as Response)
+      const u = String(url)
+      if (u === '/api/admin/guides/g1' && init?.method === 'PUT') {
+        return json({ ...TEMPLATE_GUIDE, retrain: { significant: false, canSchedule: false, summaryText: null } })
+      }
+      if (u.startsWith('/api/admin/guides?') || u === '/api/admin/guides') return json(guides)
+      if (u.startsWith('/api/admin/guides/link-targets')) return json({ ITEM: [], TASK: [], CHECKLIST: [], GUIDE: [], SECTION: [], RECIPE: [] })
+      if (u.startsWith('/api/admin/positions')) return json([])
+      if (u.startsWith('/api/admin/departments')) return json([])
+      if (u.startsWith('/api/admin/tasks')) return json([])
+      if (u.startsWith('/api/admin/venues')) return json([{ id: 'v1', name: 'DEMO VENUE' }])
+      return json(null)
+    }) as unknown as typeof fetch
+  }
+
+  it('marks a step as a template, shows the token hint and warnings, and saves the fields', async () => {
+    globalThis.fetch = mockTemplateFetch()
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+
+    fireEvent.click(screen.getByText('+ NEW GUIDE'))
+    expect(screen.queryByRole('checkbox', { name: 'MARK AS TEMPLATE' })).toBeTruthy()
+    expect(screen.queryByPlaceholderText('EMAIL SUBJECT (OPTIONAL)')).toBeNull()
+
+    fireEvent.change(screen.getByPlaceholderText('HOW TO CLEAN THE COFFEE MACHINE'), {
+      target: { value: 'COLLECTION TEMPLATE' },
+    })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'MARK AS TEMPLATE' }))
+    expect(screen.getByText(/MANUAL FILL-INS: \{\{item_qty\}\}/)).toBeTruthy()
+
+    fireEvent.change(screen.getByPlaceholderText('EMAIL SUBJECT (OPTIONAL)'), {
+      target: { value: '  BOOKING {{venue.name}}  ' },
+    })
+    fireEvent.change(screen.getByPlaceholderText('What to do in this step...'), {
+      target: { value: 'Collect {{item_qty}} at {{venu.name}}' },
+    })
+    expect(screen.getByText('UNKNOWN TOKEN {{venu.name}} — IT WILL STAY AS TYPED WHEN COPIED')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('SAVE GUIDE'))
+
+    await waitFor(() => {
+      const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      const post = calls.find(
+        (c) => String(c[0]) === '/api/admin/guides' && (c[1] as RequestInit | undefined)?.method === 'POST',
+      )
+      expect(post).toBeTruthy()
+      const body = JSON.parse((post![1] as RequestInit).body as string)
+      expect(body.steps[0]).toMatchObject({
+        isTemplate: true,
+        templateSubject: 'BOOKING {{venue.name}}',
+      })
+    })
+  })
+
+  it('loads template fields into the editor and round-trips them on save', async () => {
+    globalThis.fetch = mockTemplateFetch()
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+
+    fireEvent.click([...cardFor('FOOD SAFETY BASICS').querySelectorAll('button')].find((b) => b.textContent === 'EDIT')!)
+    expect(await screen.findByPlaceholderText('EMAIL SUBJECT (OPTIONAL)')).toHaveValue('AKARANA COLLECTION')
+    expect(screen.getByRole('checkbox', { name: 'MARK AS TEMPLATE' })).toBeTruthy()
+
+    fireEvent.click(screen.getByText('SAVE GUIDE'))
+
+    await waitFor(() => {
+      const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      const put = calls.find(
+        (c) => String(c[0]) === '/api/admin/guides/g1' && (c[1] as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      const body = JSON.parse((put![1] as RequestInit).body as string)
+      expect(body.steps[0]).toMatchObject({
+        isTemplate: true,
+        templateSubject: 'AKARANA COLLECTION',
+        content: 'Collect {{item_qty}} from {{venue.name}}.',
+      })
+    })
+  })
+})

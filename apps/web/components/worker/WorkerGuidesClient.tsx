@@ -9,6 +9,7 @@ import { groupGuidesByFolder } from '@/lib/guide-folders'
 import { moveItem } from '@/lib/array'
 import { nearestIndex } from '@/lib/reorder'
 import type { ResolvedStepLink } from '@/lib/guide-links'
+import type { GuideTemplateContext } from '@/lib/guide-templates'
 import type { ImageAnnotationLayer } from '@/lib/image-annotations'
 import { useWorkerImmersive } from '@/components/worker/useWorkerImmersive'
 
@@ -23,6 +24,8 @@ interface Step {
   videoPath?: string | null
   links?: ResolvedStepLink[]
   imageAnnotations?: ImageAnnotationLayer[] | null
+  isTemplate?: boolean | null
+  templateSubject?: string | null
 }
 
 interface PathwayView {
@@ -54,6 +57,7 @@ interface GuideItem {
   reasonText?: string | null
   retrainRequestId?: string | null
   department: { id: string; name: string } | null
+  templateContext?: GuideTemplateContext | null
   steps: Step[]
 }
 

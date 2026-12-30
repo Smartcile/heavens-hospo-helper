@@ -25,7 +25,7 @@ describe('hub-tabs', () => {
   it('the three team hubs have their tab sets', () => {
     expect(TEAM_TABS.map((t) => t.id)).toEqual(['staff', 'licences', 'roster', 'meetings', 'availability', 'clocks', 'breaches', 'staff-breaches', 'payroll'])
     expect(EXECUTION_TABS.map((t) => t.id)).toEqual(['tasks', 'review', 'followups'])
-    expect(TRAINING_TABS.map((t) => t.id)).toEqual(['playbook', 'pathways', 'status'])
+    expect(TRAINING_TABS.map((t) => t.id)).toEqual(['playbook', 'templates', 'pathways', 'status'])
     // Floor plans moved to Events → Rooms & Plans; ROOMS lives in Settings;
     // FILES and UPDATES are admin-only.
     expect(SETTINGS_TABS.map((t) => t.id)).toEqual(['general', 'sharing', 'venue', 'structure', 'rooms', 'weather', 'uoms', 'suppliers', 'qrcodes', 'swiftpos', 'ivvy', 'ftp', 'files', 'updates'])

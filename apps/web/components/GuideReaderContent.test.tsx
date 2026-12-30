@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, fireEvent, screen, waitFor } from '@testing-library/react'
 import { GuideReaderContent, type GuideReaderGuide } from './GuideReaderContent'
 import type { AnnotationData } from '@/lib/image-annotations'
@@ -117,5 +117,115 @@ describe('GuideReaderContent annotations', () => {
     expect(supplier.queryByText('REFERENCE — NOT TRACKED')).toBeNull()
     expect(supplier.queryByText('CHECK FRIDGE')).toBeNull()
     expect(supplier.queryByText('📄 OPEN GUIDE PDF')).toBeNull()
+  })
+})
+
+function mockClipboard(writeText: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue(undefined)) {
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  })
+  return writeText
+}
+
+const TEMPLATE_CONTEXT = {
+  venue: { name: 'HARBOUR KITCHEN', address: '1 QUAY STREET', email: null, hours: null },
+  suppliers: [],
+  today: '2026-12-30',
+}
+
+function templateGuide(): GuideReaderGuide {
+  return {
+    ...guide,
+    templateContext: TEMPLATE_CONTEXT,
+    steps: [
+      {
+        id: 'plain',
+        heading: null,
+        content: 'Check both sides.',
+        imageUrl: null,
+        videoUrl: null,
+      },
+      {
+        id: 'tpl',
+        heading: 'COLLECTION EMAIL',
+        content: 'Collect {{item_qty}} from {{venue.name}}.',
+        imageUrl: null,
+        videoUrl: null,
+        isTemplate: true,
+        templateSubject: 'Collection for {{venue.name}}',
+      },
+    ],
+  }
+}
+
+describe('GuideReaderContent template copy', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('gives a normal step a plain COPY button that copies its content verbatim', async () => {
+    const writeText = mockClipboard()
+    render(<GuideReaderContent guide={guide} variant="admin" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'COPY' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('Check both sides.'))
+    expect(screen.getByRole('button', { name: 'COPIED' })).toBeTruthy()
+  })
+
+  it('renders a TEMPLATE badge, subject block and subject/body copy buttons in the admin reader', () => {
+    mockClipboard()
+    render(<GuideReaderContent guide={templateGuide()} variant="admin" />)
+
+    expect(screen.getByText('TEMPLATE')).toBeTruthy()
+    expect(screen.getByText('Collection for {{venue.name}}')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'COPY SUBJECT' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'COPY BODY' })).toBeTruthy()
+    // Every step gets a plain COPY button (the normal step and the template step).
+    expect(screen.getAllByRole('button', { name: 'COPY' })).toHaveLength(2)
+  })
+
+  it('opens the fill-in popover for manual tokens and substitutes into the copied body', async () => {
+    const writeText = mockClipboard()
+    render(<GuideReaderContent guide={templateGuide()} variant="worker" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'COPY BODY' }))
+    expect(screen.getByText('FILL IN PLACEHOLDERS')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('ITEM QTY'), { target: { value: '3 KEGS' } })
+    fireEvent.click(screen.getByTestId('template-copy-confirm'))
+
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith('Collect 3 KEGS from HARBOUR KITCHEN.'),
+    )
+  })
+
+  it('leaves a missing auto value as a fill-in field and never invents it', async () => {
+    const writeText = mockClipboard()
+    const missingGuide: GuideReaderGuide = {
+      ...templateGuide(),
+      steps: [
+        {
+          id: 'tpl',
+          heading: null,
+          content: 'Email {{venue.email}}',
+          imageUrl: null,
+          videoUrl: null,
+          isTemplate: true,
+        },
+      ],
+    }
+    render(<GuideReaderContent guide={missingGuide} variant="admin" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'COPY BODY' }))
+    expect(screen.getByText('NOT SET IN VENUE RECORD')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('template-copy-confirm'))
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('Email {{venue.email}}'))
+  })
+
+  it('shows the manual-select message when the clipboard rejects', async () => {
+    mockClipboard(vi.fn().mockRejectedValue(new Error('denied')))
+    render(<GuideReaderContent guide={guide} variant="worker" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'COPY' }))
+    expect(await screen.findByText('COULD NOT COPY - SELECT THE TEXT MANUALLY')).toBeTruthy()
   })
 })

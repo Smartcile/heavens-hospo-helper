@@ -110,6 +110,7 @@ export const EXECUTION_TABS: TabDef[] = [
 
 export const TRAINING_TABS: TabDef[] = [
   { id: 'playbook', label: 'PLAYBOOK' },
+  { id: 'templates', label: 'TEMPLATES', title: 'COPYABLE GUIDE TEMPLATES + BUILT-IN TEMPLATES' },
   { id: 'pathways', label: 'PATHWAYS' },
   { id: 'status', label: 'STATUS' },
 ]

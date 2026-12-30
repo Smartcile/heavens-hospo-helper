@@ -21,6 +21,7 @@ import { downloadFile } from '@/lib/download-file'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
 import { mergeStepImages } from '@/lib/guide-media'
+import { TEMPLATE_TOKEN_HINT, templateWarnings } from '@/lib/guide-templates'
 import { guideStepUsageKey } from '@/lib/image-annotations'
 import { groupGuidesByFolder } from '@/lib/guide-folders'
 import { GUIDE_TYPES, GUIDE_TYPE_LABELS, guideTypeLabel } from '@/lib/guide-types'
@@ -83,6 +84,8 @@ interface Step {
   videoUrl: string
   videoPath: string | null
   links: StepLink[]
+  isTemplate: boolean
+  templateSubject: string
 }
 
 interface TaskGuide {
@@ -121,6 +124,8 @@ interface Guide {
     videoUrl: string | null
     videoPath?: string | null
     links?: StepLink[]
+    isTemplate?: boolean | null
+    templateSubject?: string | null
   }[]
   taskGuides?: TaskGuide[]
   audiences?: Audience[]
@@ -144,7 +149,7 @@ interface Position { id: string; name: string; venueId: string }
 function emptyStep(): Step {
   // Client-generated id so the step's photo annotations have a stable usage key
   // before the guide is first saved; the server persists it verbatim.
-  return { id: crypto.randomUUID(), heading: '', content: '', imageUrls: [], videoUrl: '', videoPath: null, links: [] }
+  return { id: crypto.randomUUID(), heading: '', content: '', imageUrls: [], videoUrl: '', videoPath: null, links: [], isTemplate: false, templateSubject: '' }
 }
 
 export function GuidesClient({
@@ -469,6 +474,8 @@ export function GuidesClient({
             videoUrl: s.videoUrl ?? '',
             videoPath: s.videoPath ?? null,
             links: s.links ?? [],
+            isTemplate: !!s.isTemplate,
+            templateSubject: s.templateSubject ?? '',
           }))
         : [emptyStep()]
     )
@@ -542,6 +549,8 @@ export function GuidesClient({
         links: s.links.map((l) => ({
           kind: l.kind, targetId: l.targetId, qty: l.qty, note: l.note,
         })),
+        isTemplate: s.isTemplate,
+        templateSubject: s.isTemplate ? s.templateSubject.trim() || null : null,
       })),
       taskGuides,
       audiences,
@@ -1184,6 +1193,30 @@ export function GuidesClient({
                 </div>
                 <Input value={s.heading} onChange={(e) => updateStep(i, { heading: e.target.value })} placeholder="STEP HEADING (OPTIONAL)" />
                 <Textarea value={s.content} onChange={(e) => updateStep(i, { content: e.target.value })} placeholder="What to do in this step..." />
+                <label className="flex items-center gap-2 font-mono text-xs uppercase text-grey-light">
+                  <input
+                    type="checkbox"
+                    checked={s.isTemplate}
+                    onChange={(e) => updateStep(i, { isTemplate: e.target.checked })}
+                    className="accent-white"
+                  />
+                  MARK AS TEMPLATE
+                </label>
+                {s.isTemplate && (
+                  <div className="border border-grey-mid p-2 space-y-2">
+                    <Input
+                      value={s.templateSubject}
+                      onChange={(e) => updateStep(i, { templateSubject: e.target.value })}
+                      placeholder="EMAIL SUBJECT (OPTIONAL)"
+                    />
+                    <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+                      {TEMPLATE_TOKEN_HINT}
+                    </p>
+                    {templateWarnings(`${s.templateSubject}\n${s.content}`).map((warning) => (
+                      <p key={warning} className="font-mono text-2xs uppercase text-warning">{warning}</p>
+                    ))}
+                  </div>
+                )}
                 <MultiImagePicker
                   label="Photos"
                   value={s.imageUrls}

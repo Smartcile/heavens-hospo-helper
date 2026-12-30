@@ -144,6 +144,16 @@ describe('content pack', () => {
     expect(article?.bodyHtml).not.toContain('Team &amp; pay')
   })
 
+  it('documents copyable guide templates and the TEMPLATES index (#664)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'tasks-guides')
+    expect(article?.bodyHtml).toContain('MARK AS TEMPLATE')
+    expect(article?.bodyHtml).toContain('TEMPLATES')
+    expect(article?.bodyHtml).toContain('{{venue.name}}')
+    expect(article?.bodyHtml).toContain('{{item_qty}}')
+    expect(article?.bodyHtml).toContain('COPY SUBJECT')
+    expect(article?.bodyHtml).toContain('COPY BODY')
+  })
+
   it('documents the sales report actual-vs-budget comparison (#625)', () => {
     const article = HELP_ARTICLES.find((a) => a.slug === 'sales-reports')
     expect(article?.audience).toBe('ADMIN')

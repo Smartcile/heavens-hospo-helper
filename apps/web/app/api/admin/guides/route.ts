@@ -5,6 +5,8 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { isSupplierInfo } from '@/lib/guide-types'
 import { loadMenuItemIndex } from '@/lib/reference-table.server'
+import { hasTemplateSteps } from '@/lib/guide-templates'
+import { loadGuideTemplateContexts } from '@/lib/guide-templates.server'
 import {
   cleanAudiences,
   cleanBodyHtml,
@@ -70,11 +72,20 @@ export async function GET(req: NextRequest) {
   const menuIndex = await loadMenuItemIndex(
     guides.flatMap((g) => g.tableRows.map((r) => r.menuItemId)),
   )
+  // Template context is only fetched for guides that have template steps; the
+  // TEMPLATES index reuses this list endpoint for search + copy (no new route).
+  const templateEntries = guides
+    .filter((g) => hasTemplateSteps(g.steps))
+    .map((g) => ({ guideId: g.id, venueId: g.venueId }))
+  const templateContexts = templateEntries.length
+    ? await loadGuideTemplateContexts(templateEntries)
+    : new Map()
 
   return NextResponse.json(
     guides.map((g) => ({
       ...withoutGuideShareToken(g),
       shareUrl: guideShareLinkForRow(g, req),
+      templateContext: templateContexts.get(g.id) ?? null,
       tableRows: g.tableRows.map((r) => ({
         ...r,
         menuItem: r.menuItemId ? menuIndex.get(r.menuItemId) ?? null : null,
