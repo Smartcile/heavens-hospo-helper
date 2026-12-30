@@ -14,7 +14,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
   const recipe = await prisma.recipe.findFirst({
     where: { id: params.id, deletedAt: null },
-    select: { id: true, venueId: true },
+    select: { id: true, venueId: true, yieldUnitId: true, stockItemId: true },
   })
   if (!recipe) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!sessionCanAccessVenue(session, recipe.venueId)) {
@@ -25,6 +25,26 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   }
 
   const { name, yieldQty, yieldUnitId, instructions, prepTime, lineItems, linkToMenu, price, wooProductId, wooCategoryId, imageUrl, shortDescription, isVariable, variations, dietaryInfo, swiftPosId, tastingNotes, vintage, howToServe } = await req.json()
+
+  // #666 Phase 2a: a stocked recipe's backing item is counted in yield units,
+  // so its yield unit must stay COUNT (EA). Count→count edits are allowed; a
+  // change to MASS/VOLUME (or a blank/unknown unit) is a 400 — same rule and
+  // message as STOCK THIS RECIPE.
+  if (recipe.stockItemId && yieldUnitId !== undefined) {
+    const nextYieldUnitId = typeof yieldUnitId === 'string' ? yieldUnitId.trim() : ''
+    if (!nextYieldUnitId || (nextYieldUnitId !== recipe.yieldUnitId)) {
+      const uom = nextYieldUnitId
+        ? await prisma.unitOfMeasure.findUnique({ where: { id: nextYieldUnitId }, select: { kind: true } })
+        : null
+      if (!uom || uom.kind !== 'COUNT') {
+        return NextResponse.json(
+          { error: 'ONLY COUNT (EA) YIELD UNITS CAN BE STOCKED IN V1' },
+          { status: 400 },
+        )
+      }
+    }
+  }
+
   const data: Record<string, unknown> = {}
   if (name !== undefined) data.name = String(name).toUpperCase().trim()
   if (yieldQty !== undefined) data.yieldQty = parseFloat(String(yieldQty)) || 1

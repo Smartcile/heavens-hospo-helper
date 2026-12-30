@@ -45,6 +45,31 @@ function formatStockQty(qty: number): string {
   return String(Math.round((Number(qty) || 0) * 1000) / 1000)
 }
 
+/** A soft-deleted backing item is not treated as stocked (STOCK revives it). */
+function activeStockItem(recipe: Pick<Recipe, 'stockItem'>): StockItemSummary | null {
+  return recipe.stockItem && !recipe.stockItem.deletedAt ? recipe.stockItem : null
+}
+
+/** Uppercase API error text, appending IN USE blocker labels when present. */
+function apiErrorText(payload: unknown, fallback: string): string {
+  const data = (payload && typeof payload === 'object' ? payload : {}) as {
+    error?: unknown
+    blockers?: { kind?: unknown; count?: unknown; label?: unknown }[]
+  }
+  const base = String(data.error ?? fallback).toUpperCase()
+  const blockers = Array.isArray(data.blockers) ? data.blockers : []
+  if (blockers.length === 0) return base
+  const details = blockers
+    .map((b) =>
+      typeof b.label === 'string' && b.label
+        ? b.label
+        : `${String(b.kind ?? 'IN USE')} ${Number(b.count ?? 0)}`,
+    )
+    .join('; ')
+    .toUpperCase()
+  return `${base} — ${details}`
+}
+
 interface LineItem {
   id?: string; _clientId?: string
   qty: number; uomId: string
@@ -183,7 +208,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
       }
     } else {
       const d = await r.json().catch(() => ({}))
-      setIngredientError(String(d.error ?? 'COULD NOT CREATE INGREDIENT').toUpperCase())
+      setIngredientError(apiErrorText(d, 'COULD NOT CREATE INGREDIENT'))
     }
     setAddingIngredient(false)
   }
@@ -359,14 +384,14 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
       if (r.ok) { const created = await r.json(); setSelectedId(created.id); setIsCreating(false); await load() }
       else {
         const d = await r.json().catch(() => ({}))
-        setSaveError(String(d.error ?? 'SAVE FAILED').toUpperCase())
+        setSaveError(apiErrorText(d, 'SAVE FAILED'))
       }
     } else if (selectedId) {
       const r = await fetch(`/api/admin/recipes/${selectedId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       if (r.ok) await load()
       else {
         const d = await r.json().catch(() => ({}))
-        setSaveError(String(d.error ?? 'SAVE FAILED').toUpperCase())
+        setSaveError(apiErrorText(d, 'SAVE FAILED'))
       }
     }
     setSaving(false)
@@ -379,7 +404,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
     const r = await fetch(`/api/admin/recipes/${selectedId}`, { method: 'DELETE' })
     if (!r.ok) {
       const d = await r.json().catch(() => ({}))
-      setSaveError(String(d.error ?? 'DELETE FAILED').toUpperCase())
+      setSaveError(apiErrorText(d, 'DELETE FAILED'))
       return
     }
     setSelectedId(null); resetForm(); load()
@@ -397,13 +422,26 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
 
   async function handleStockRecipe() {
     if (!selectedId) return
-    setStockSaving(true)
     setStockError('')
+    // Validate client-side so a blank/NaN input is never silently coerced.
     const totalQty = stockTotalQty.trim() === '' ? 0 : Number(stockTotalQty)
+    if (!Number.isInteger(totalQty) || totalQty < 0) {
+      setStockError('OPENING QUANTITY MUST BE A WHOLE NUMBER ZERO OR MORE')
+      return
+    }
+    let costPrice: number | undefined
+    if (stockCostPrice.trim() !== '') {
+      costPrice = Number(stockCostPrice)
+      if (!Number.isFinite(costPrice) || costPrice < 0) {
+        setStockError('COST PRICE MUST BE A FINITE NUMBER ZERO OR MORE')
+        return
+      }
+    }
+    setStockSaving(true)
     const body: Record<string, unknown> = {
       totalQty,
       ...(stockCategoryId ? { categoryId: stockCategoryId } : {}),
-      ...(stockCostPrice.trim() !== '' ? { costPrice: Number(stockCostPrice) } : {}),
+      ...(costPrice !== undefined ? { costPrice } : {}),
       ...(venueId ? { venueId } : {}),
     }
     const r = await fetch(`/api/admin/recipes/${selectedId}/stock-item`, {
@@ -416,7 +454,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
       await load()
     } else {
       const d = await r.json().catch(() => ({}))
-      setStockError(String(d.error ?? 'COULD NOT STOCK RECIPE').toUpperCase())
+      setStockError(apiErrorText(d, 'COULD NOT STOCK RECIPE'))
     }
     setStockSaving(false)
   }
@@ -431,7 +469,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
       await load()
     } else {
       const d = await r.json().catch(() => ({}))
-      setSaveError(String(d.error ?? 'COULD NOT UNSTOCK RECIPE').toUpperCase())
+      setSaveError(apiErrorText(d, 'COULD NOT UNSTOCK RECIPE'))
     }
   }
 
@@ -488,7 +526,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1">
                       <span className="block truncate flex-1 font-mono text-xs uppercase text-white">{r.name}</span>
-                      {r.stockItem && <span className="font-mono text-xs text-gold border border-gold px-1 shrink-0">STOCKED</span>}
+                      {activeStockItem(r) && <span className="font-mono text-xs text-gold border border-gold px-1 shrink-0">STOCKED</span>}
                     </div>
                     <span className="block text-xs text-grey-light">
                       v{r.version} · {r.yieldQty} {r.yieldUnit?.name ?? ''}
@@ -536,12 +574,12 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                   <div className="border border-grey-mid p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">MADE STOCK</h3>
-                      {selectedRecipe.stockItem
+                      {activeStockItem(selectedRecipe)
                         ? <span className="font-mono text-xs text-gold border border-gold px-1">STOCKED</span>
                         : <span className="font-mono text-xs text-grey-light">NOT STOCKED</span>}
                     </div>
-                    {selectedRecipe.stockItem ? (() => {
-                      const item = selectedRecipe.stockItem
+                    {activeStockItem(selectedRecipe) ? (() => {
+                      const item = activeStockItem(selectedRecipe)!
                       const onHand = stockOnHand(item)
                       return (
                         <div className="space-y-2">

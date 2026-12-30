@@ -1,7 +1,7 @@
 import { PrismaClient, Prisma } from '@prisma/client'
 import { toGrams } from '@/lib/unit-convert'
 import { canonicalQty, uomKind, type ItemLike, type UomLike } from '@/lib/unit-convert'
-import { openingBalanceQty, type OpeningItemLike } from '@/lib/stock-ledger'
+import { canonicalUnit, openingBalanceQty, type OpeningItemLike } from '@/lib/stock-ledger'
 
 /**
  * explodeRecipe — recursive BOM explosion.
@@ -239,7 +239,13 @@ function drawStockedRecipe(
       recipeName: recipe.name,
       inventoryItemId: item.id,
       inventoryItemName: item.name || recipe.name,
-      unit: item.unit || yieldUnit.name,
+      unit:
+        canonicalUnit({
+          unit: item.unit,
+          densityGramsPerMl: item.densityGramsPerMl,
+          weightPerUnitGrams: item.weightPerUnitGrams,
+          countingKind: item.countingUnit?.kind ?? null,
+        }) || yieldUnit.name,
       requiredQty: 0,
       onHandQty,
       unknownReason,
@@ -347,7 +353,7 @@ export async function explodeRecipeForDrawdown(
         recipeName: tally.recipeName,
         inventoryItemId: tally.inventoryItemId,
         inventoryItemName: tally.inventoryItemName,
-        message: `${tally.recipeName} — NEEDS ${fmtQty(tally.requiredQty)} ${tally.unit} OF ${tally.inventoryItemName}, ONLY ${fmtQty(tally.onHandQty)} ON HAND (MADE STOCK SHORT — NEVER EXPLODED)`,
+        message: `${tally.recipeName} — NEEDS ${fmtQty(tally.requiredQty)} ${tally.unit} OF ${tally.inventoryItemName}, ONLY ${fmtQty(tally.onHandQty)} ${tally.unit} ON HAND (MADE STOCK SHORT — NEVER EXPLODED)`,
       })
     }
   }

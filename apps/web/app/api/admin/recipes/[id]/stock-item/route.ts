@@ -18,7 +18,9 @@
 //   - a soft-deleted same-name item is revived with the submitted stock fields
 //   - inventory delete/purge is blocked by `findInventoryBlockers` (RECIPE_STOCK)
 //     while any recipe still points at the item; recipe delete is blocked while
-//     it is stocked — unstock first.
+//     it is stocked — unstock first
+//   - UNSTOCK only blocks on live authoring/structural references
+//     (`unstockBlockers`): historical rows such as stocktake lines never block.
 
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
@@ -27,7 +29,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { ensureMadePrepCategory } from '@/lib/inventory-category-defaults.server'
 import { findInventoryBlockers } from '@/lib/inventory-usage.server'
-import { INVENTORY_IN_USE_ERROR } from '@/lib/inventory-usage'
+import { INVENTORY_IN_USE_ERROR, unstockBlockers } from '@/lib/inventory-usage'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
@@ -71,6 +73,20 @@ function parseOptionalCost(value: unknown): { ok: true; value: number | null } |
 
 function bodyFrom(raw: unknown): StockBody {
   return raw && typeof raw === 'object' ? (raw as StockBody) : {}
+}
+
+/**
+ * Same-name reuse is only safe when the existing item is COUNT/EA-compatible:
+ * a KG/L item has no sensible meaning as a make-stock backing product in v1.
+ */
+function isCountCompatible(item: {
+  countingUnitId: string | null
+  countingUnit: { kind: string } | null
+  unit: string | null
+}): boolean {
+  if (item.countingUnitId) return item.countingUnit?.kind === 'COUNT'
+  const unit = (item.unit || '').trim().toUpperCase()
+  return unit === '' || ['EA', 'EACH', 'SET', 'PAIR', 'UNIT'].includes(unit)
 }
 
 function requestedVenueId(req: NextRequest, body: StockBody): string | null {
@@ -202,6 +218,7 @@ export async function POST(req: NextRequest, { params }: Params) {
       select: {
         id: true,
         name: true,
+        unit: true,
         deletedAt: true,
         countingUnitId: true,
         countingUnit: { select: { kind: true } },
@@ -216,7 +233,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     const dead = reusable.find((c) => c.deletedAt)
 
     if (live) {
-      if (live.countingUnitId && live.countingUnit && live.countingUnit.kind !== 'COUNT') {
+      if (!isCountCompatible(live)) {
         return {
           ok: false,
           status: 409,
@@ -299,12 +316,12 @@ export async function DELETE(req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'THIS RECIPE IS NOT STOCKED' }, { status: 409 })
   }
 
-  // Unlinking is blocked while the backing item is still referenced elsewhere
-  // (serves, recipe lines, stocktakes, ...). The recipe's own RECIPE_STOCK link
-  // is the only blocker unstocking is expected to clear.
-  const blockers = (await findInventoryBlockers(recipe.stockItemId)).filter(
-    (b) => b.kind !== 'RECIPE_STOCK',
-  )
+  // Unlinking is blocked only by live authoring/structural references
+  // (serves, recipe lines, option choices, menu links, ...). Historical /
+  // append-only rows (stocktakes, purchases, invoices, deliveries, price
+  // history, ...) and the recipe's own RECIPE_STOCK link never block — every
+  // stocktake auto-includes the item, so those must not lock it out forever.
+  const blockers = unstockBlockers(await findInventoryBlockers(recipe.stockItemId))
   if (blockers.length > 0) {
     return NextResponse.json({ error: INVENTORY_IN_USE_ERROR, blockers }, { status: 409 })
   }

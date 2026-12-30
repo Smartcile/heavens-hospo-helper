@@ -202,6 +202,7 @@ describe('POST /api/admin/recipes/[id]/stock-item', () => {
       {
         id: 'i-existing',
         name: 'AIOLI',
+        unit: 'EA',
         deletedAt: null,
         countingUnitId: 'u-each',
         countingUnit: { kind: 'COUNT' },
@@ -224,6 +225,7 @@ describe('POST /api/admin/recipes/[id]/stock-item', () => {
       {
         id: 'i-existing',
         name: 'AIOLI',
+        unit: 'EACH',
         deletedAt: null,
         countingUnitId: null,
         countingUnit: null,
@@ -249,6 +251,7 @@ describe('POST /api/admin/recipes/[id]/stock-item', () => {
       {
         id: 'i-dead',
         name: 'AIOLI',
+        unit: 'EA',
         deletedAt: new Date('2026-11-01T00:00:00Z'),
         countingUnitId: null,
         countingUnit: null,
@@ -286,6 +289,7 @@ describe('POST /api/admin/recipes/[id]/stock-item', () => {
       {
         id: 'i-weird',
         name: 'AIOLI',
+        unit: 'KILOGRAM',
         deletedAt: null,
         countingUnitId: 'u-kg',
         countingUnit: { kind: 'MASS' },
@@ -300,11 +304,33 @@ describe('POST /api/admin/recipes/[id]/stock-item', () => {
     expect(tx.recipe.update).not.toHaveBeenCalled()
   })
 
+  it('refuses to reuse a legacy non-COUNT same-name item (no counting UOM, unit KILOGRAM)', async () => {
+    tx.inventoryItem.findMany.mockResolvedValue([
+      {
+        id: 'i-kg',
+        name: 'AIOLI',
+        unit: 'KILOGRAM',
+        deletedAt: null,
+        countingUnitId: null,
+        countingUnit: null,
+        recipeStock: null,
+      },
+    ])
+
+    const res = await POST(postReq({ totalQty: 1 }), params)
+
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('IS NOT COUNTED IN EACH')
+    expect(tx.inventoryItem.create).not.toHaveBeenCalled()
+    expect(tx.recipe.update).not.toHaveBeenCalled()
+  })
+
   it('skips a same-name item still backing another LIVE recipe and creates a new one', async () => {
     tx.inventoryItem.findMany.mockResolvedValue([
       {
         id: 'i-other',
         name: 'AIOLI',
+        unit: 'EA',
         deletedAt: null,
         countingUnitId: null,
         countingUnit: null,
@@ -423,6 +449,51 @@ describe('DELETE /api/admin/recipes/[id]/stock-item', () => {
     expect(body.error).toBe('IN USE')
     expect(body.blockers).toEqual([
       { kind: 'SERVE', count: 1, label: 'Used as a serve on a menu product', href: '/admin/ops?tab=inventory&sub=menu-items' },
+    ])
+    expect(prisma.recipe.update).not.toHaveBeenCalled()
+  })
+
+  it('unlinks after a stocktake / history rows exist (historical blockers never block unstock)', async () => {
+    prisma.recipe.findFirst.mockResolvedValue(
+      recipeRow({ stockItemId: 'i-live', stockItem: { id: 'i-live', deletedAt: null } }),
+    )
+    findInventoryBlockers.mockResolvedValue([
+      { kind: 'STOCKTAKE', count: 3, label: 'Counted in 3 stocktakes', href: '/admin/ops?tab=inventory&sub=stocktake' },
+      { kind: 'PURCHASE_ORDER', count: 1, label: 'On a purchase order', href: '/admin/ops?tab=inventory&sub=purchasing' },
+      { kind: 'INVOICE', count: 1, label: 'On a supplier invoice', href: '/admin/ops?tab=inventory&sub=invoices' },
+      { kind: 'DELIVERY', count: 1, label: 'On a delivery record', href: '/admin/compliance?tab=deliveries' },
+      { kind: 'PRICE_MOVEMENT', count: 2, label: 'Has 2 price history entries', href: '/admin/ops?tab=inventory&sub=invoices' },
+      { kind: 'SUPPLIER_ALIAS', count: 1, label: 'Remembered as a supplier item name', href: '/admin/settings?tab=suppliers' },
+      { kind: 'COLLECTION_PICKUP', count: 1, label: 'On a collection pickup', href: '/admin/ops?tab=inventory' },
+      { kind: 'TASK', count: 1, label: 'Linked to a task', href: '/admin/execution?tab=tasks' },
+      { kind: 'RECIPE_STOCK', count: 1, label: 'Backs a stocked recipe', href: '/admin/ops?tab=inventory&sub=recipes' },
+    ])
+
+    const res = await DELETE(deleteReq(), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.recipe.update).toHaveBeenCalledWith({
+      where: { id: 'r1' },
+      data: { stockItemId: null },
+    })
+  })
+
+  it('blocks unstock on a live ingredient reference (RECIPE / MENU_OPTION)', async () => {
+    prisma.recipe.findFirst.mockResolvedValue(
+      recipeRow({ stockItemId: 'i-live', stockItem: { id: 'i-live', deletedAt: null } }),
+    )
+    findInventoryBlockers.mockResolvedValue([
+      { kind: 'RECIPE', count: 2, label: 'Used in 2 recipes', href: '/admin/ops?tab=inventory&sub=recipes' },
+      { kind: 'STOCKTAKE', count: 1, label: 'Counted in a stocktake', href: '/admin/ops?tab=inventory&sub=stocktake' },
+    ])
+
+    const res = await DELETE(deleteReq(), params)
+
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body.error).toBe('IN USE')
+    expect(body.blockers).toEqual([
+      { kind: 'RECIPE', count: 2, label: 'Used in 2 recipes', href: '/admin/ops?tab=inventory&sub=recipes' },
     ])
     expect(prisma.recipe.update).not.toHaveBeenCalled()
   })

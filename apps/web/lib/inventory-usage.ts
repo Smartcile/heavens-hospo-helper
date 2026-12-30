@@ -125,6 +125,33 @@ export const INVENTORY_BLOCKER_ORDER: InventoryBlockerKind[] = [
   'COLLECTION_PICKUP',
 ]
 
+/**
+ * Blocker kinds that genuinely prevent UNSTOCKING a recipe's backing item
+ * (#666 Phase 2a). Historical / append-only rows — stocktakes (which
+ * auto-include every live item), purchasing / invoices / deliveries, price
+ * history, supplier aliases, collection pickups and task links — and the
+ * recipe's own `RECIPE_STOCK` link are NOT here: they must never lock a made
+ * stock item out of being unstocked. Only active authoring / structural
+ * references block.
+ */
+export const UNSTOCK_BLOCKING_KINDS: readonly InventoryBlockerKind[] = [
+  'FLOOR_PLAN_ELEMENT',
+  'FLOOR_PLAN_SETUP',
+  'RECIPE',
+  'PRODUCT_LINK',
+  'SERVE',
+  'MENU_OPTION',
+  'MENU_LINE',
+  'SUPPLIER_CODE',
+  'FURNITURE_BOM',
+]
+
+/** Narrow a full blocker list to the ones that still block UNSTOCK. */
+export function unstockBlockers(blockers: readonly InventoryBlocker[]): InventoryBlocker[] {
+  const allowed = new Set<InventoryBlockerKind>(UNSTOCK_BLOCKING_KINDS)
+  return blockers.filter((b) => allowed.has(b.kind))
+}
+
 /** Stable, deterministic ordering for a list of blockers. */
 export function sortInventoryBlockers(blockers: InventoryBlocker[]): InventoryBlocker[] {
   const rank = new Map(INVENTORY_BLOCKER_ORDER.map((kind, i) => [kind, i]))

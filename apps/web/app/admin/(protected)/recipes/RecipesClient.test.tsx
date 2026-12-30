@@ -233,6 +233,7 @@ const CATEGORIES = [
 function mockStockFetch(opts: {
   recipes?: unknown[]
   onPost?: () => Response
+  onDelete?: () => Response
 } = {}) {
   const calls: { url: string; init?: RequestInit }[] = []
   vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -242,7 +243,7 @@ function mockStockFetch(opts: {
       return opts.onPost ? opts.onPost() : ({ ok: true, status: 201, json: async () => ({ recipeId: 'r1', created: true }) } as Response)
     }
     if (url.startsWith('/api/admin/recipes/r1/stock-item') && init?.method === 'DELETE') {
-      return { ok: true, status: 200, json: async () => ({ ok: true }) } as Response
+      return opts.onDelete ? opts.onDelete() : ({ ok: true, status: 200, json: async () => ({ ok: true }) } as Response)
     }
     if (url.startsWith('/api/admin/recipes')) return { ok: true, status: 200, json: async () => opts.recipes ?? [RECIPE] } as Response
     if (url.startsWith('/api/admin/uoms')) return { ok: true, status: 200, json: async () => UOMS } as Response
@@ -354,5 +355,73 @@ describe('RecipesClient — made stock (#666 Phase 2a)', () => {
       const del = calls.find((c) => c.init?.method === 'DELETE')
       expect(del?.url).toBe('/api/admin/recipes/r1/stock-item?venueId=v1')
     })
+  })
+
+  it('surfaces the blocker details when UNSTOCK is refused with IN USE', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    mockStockFetch({
+      recipes: [STOCKED_RECIPE],
+      onDelete: () =>
+        ({
+          ok: false,
+          status: 409,
+          json: async () => ({
+            error: 'IN USE',
+            blockers: [
+              { kind: 'STOCKTAKE', count: 2, label: 'Counted in 2 stocktakes', href: '#' },
+              { kind: 'SERVE', count: 1, label: 'Used as a serve on a menu product', href: '#' },
+            ],
+          }),
+        }) as Response,
+    })
+    render(<RecipesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('PIZZA DOUGH')).toBeTruthy())
+    fireEvent.click(screen.getByText('PIZZA DOUGH'))
+    await waitFor(() => expect(screen.getByText('INGREDIENTS & SUB-RECIPES')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'UNSTOCK' }))
+
+    expect(
+      await screen.findByText(
+        'IN USE — COUNTED IN 2 STOCKTAKES; USED AS A SERVE ON A MENU PRODUCT',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('treats a soft-deleted backing item as not stocked and offers STOCK THIS RECIPE', async () => {
+    await open([
+      {
+        ...STOCKED_RECIPE,
+        stockItem: { ...STOCKED_RECIPE.stockItem, deletedAt: '2026-12-01T00:00:00.000Z' },
+      },
+    ])
+
+    expect(screen.queryByText('STOCKED')).toBeNull()
+    expect(screen.getByText('NOT STOCKED')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'STOCK THIS RECIPE' })).toBeInTheDocument()
+  })
+
+  it('validates opening qty and cost price client-side before posting', async () => {
+    const calls = mockStockFetch({ recipes: [RECIPE] })
+    render(<RecipesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('PIZZA DOUGH')).toBeTruthy())
+    fireEvent.click(screen.getByText('PIZZA DOUGH'))
+    await waitFor(() => expect(screen.getByText('INGREDIENTS & SUB-RECIPES')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'STOCK THIS RECIPE' }))
+    fireEvent.change(screen.getByPlaceholderText('OPENING QTY'), { target: { value: '1.5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'STOCK' }))
+    expect(
+      await screen.findByText('OPENING QUANTITY MUST BE A WHOLE NUMBER ZERO OR MORE'),
+    ).toBeInTheDocument()
+    expect(calls.some((c) => c.init?.method === 'POST')).toBe(false)
+
+    fireEvent.change(screen.getByPlaceholderText('OPENING QTY'), { target: { value: '2' } })
+    fireEvent.change(screen.getByPlaceholderText('COST PRICE (OPTIONAL)'), { target: { value: '-3' } })
+    fireEvent.click(screen.getByRole('button', { name: 'STOCK' }))
+    expect(
+      await screen.findByText('COST PRICE MUST BE A FINITE NUMBER ZERO OR MORE'),
+    ).toBeInTheDocument()
+    expect(calls.some((c) => c.init?.method === 'POST')).toBe(false)
   })
 })
