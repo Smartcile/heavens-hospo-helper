@@ -6,7 +6,8 @@
  * rep details without a manual tick, grant the key ONLY to live Worker
  * Profiles that already hold every pre-existing worker key. Partial/custom
  * profiles and floor presets are left untouched. Idempotent — profiles that
- * already have the live key are skipped.
+ * already have any row for the key (live or soft-deleted) are skipped, so a
+ * revoked key is never resurrected on the next boot.
  */
 
 import {
@@ -48,11 +49,19 @@ export async function runWorkerDeliveryContactsMigration(
 
   for (const profile of profiles) {
     if (profile.deletedAt || profile.isActive === false) continue
+    // Any existing row for the key — live or soft-deleted (revoked by an admin)
+    // — means this profile is already handled. Never revive a revoked grant.
+    if (
+      profile.permissions.some(
+        (permission) => permission.permissionKey === WORKER_DELIVERY_CONTACTS_KEY,
+      )
+    ) {
+      continue
+    }
+
     const liveKeys = profile.permissions
       .filter((permission) => !permission.deletedAt)
       .map((permission) => permission.permissionKey)
-    if (liveKeys.includes(WORKER_DELIVERY_CONTACTS_KEY)) continue
-
     const normalised = new Set(normaliseWorkerPermissionKeys(liveKeys))
     const holdsAllPreExisting = PRE_EXISTING_WORKER_KEYS.every((key) => normalised.has(key))
     if (!holdsAllPreExisting) continue

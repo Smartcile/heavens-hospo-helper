@@ -57,7 +57,13 @@ export async function POST(req: NextRequest) {
   if (!departmentId) return NextResponse.json({ error: 'DEPARTMENT IS REQUIRED' }, { status: 400 })
   const parsedSortOrder = parseGroupSortOrder(body.sortOrder)
   if (!parsedSortOrder.ok) return NextResponse.json({ error: parsedSortOrder.error }, { status: 400 })
-  const isActive = typeof body.isActive === 'boolean' ? body.isActive : true
+  let isActive = true
+  if (body.isActive !== undefined) {
+    if (typeof body.isActive !== 'boolean') {
+      return NextResponse.json({ error: 'ACTIVE MUST BE TRUE OR FALSE' }, { status: 400 })
+    }
+    isActive = body.isActive
+  }
 
   const scoped = requireScopedVenueId(
     session,

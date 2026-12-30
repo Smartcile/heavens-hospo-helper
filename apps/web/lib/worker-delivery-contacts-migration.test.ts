@@ -69,18 +69,39 @@ describe('worker delivery contacts boot migration (#663)', () => {
     )
   })
 
-  it('is idempotent on a second run and revives a soft-deleted permission row', async () => {
+  it('does not revive a soft-deleted permission row revoked by an admin', async () => {
+    const revokedAt = new Date()
     const fake = fakeStore([
       profile('full', [...PRE_EXISTING_WORKER_KEYS], {
         permissions: [
           ...PRE_EXISTING_WORKER_KEYS.map((permissionKey) => ({ permissionKey, deletedAt: null })),
-          { permissionKey: WORKER_DELIVERY_CONTACTS_KEY, deletedAt: new Date() },
+          { permissionKey: WORKER_DELIVERY_CONTACTS_KEY, deletedAt: revokedAt },
         ],
       }),
     ])
 
     const first = await runWorkerDeliveryContactsMigration(fake.store)
+    expect(first.profilesGranted).toBe(0)
+    expect(first.grantedProfileIds).toEqual([])
+    expect(fake.grants).toEqual([])
+
+    const second = await runWorkerDeliveryContactsMigration(fake.store)
+    expect(second.profilesGranted).toBe(0)
+    expect(fake.grants).toEqual([])
+    const row = fake.profiles[0].permissions.find(
+      (p) => p.permissionKey === WORKER_DELIVERY_CONTACTS_KEY,
+    )
+    expect(row?.deletedAt).toEqual(revokedAt)
+  })
+
+  it('is idempotent on a second run', async () => {
+    const fake = fakeStore([profile('full', [...PRE_EXISTING_WORKER_KEYS])])
+
+    const first = await runWorkerDeliveryContactsMigration(fake.store)
     expect(first.profilesGranted).toBe(1)
+    expect(fake.grants).toEqual([
+      { profileId: 'full', permissionKey: WORKER_DELIVERY_CONTACTS_KEY },
+    ])
 
     const second = await runWorkerDeliveryContactsMigration(fake.store)
     expect(second.profilesGranted).toBe(0)
@@ -89,5 +110,21 @@ describe('worker delivery contacts boot migration (#663)', () => {
       (p) => p.permissionKey === WORKER_DELIVERY_CONTACTS_KEY,
     )
     expect(granted?.deletedAt).toBeNull()
+  })
+
+  it('leaves partial profiles untouched even when they hold a soft-deleted key', async () => {
+    const revokedAt = new Date()
+    const fake = fakeStore([
+      profile('partial', ['worker.tasks.view'], {
+        permissions: [
+          { permissionKey: 'worker.tasks.view', deletedAt: null },
+          { permissionKey: WORKER_DELIVERY_CONTACTS_KEY, deletedAt: revokedAt },
+        ],
+      }),
+    ])
+
+    const result = await runWorkerDeliveryContactsMigration(fake.store)
+    expect(result.profilesGranted).toBe(0)
+    expect(fake.grants).toEqual([])
   })
 })

@@ -155,6 +155,7 @@ describe('/api/admin/supplier-groups', () => {
     expect((await POST(postReq({ departmentId: 'd1' }))).status).toBe(400)
     expect((await POST(postReq({ name: 'KITCHEN' }))).status).toBe(400)
     expect((await POST(postReq({ name: 'KITCHEN', departmentId: 'd1', sortOrder: 1.5 }))).status).toBe(400)
+    expect((await POST(postReq({ name: 'KITCHEN', departmentId: 'd1', isActive: 'yes' }))).status).toBe(400)
 
     prisma.department.findFirst.mockResolvedValue(null)
     const foreign = await POST(postReq({ name: 'KITCHEN', departmentId: 'd-other' }))

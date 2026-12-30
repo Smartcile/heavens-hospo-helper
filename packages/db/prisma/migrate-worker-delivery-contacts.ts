@@ -1,7 +1,8 @@
 /**
  * Grants `worker.deliveries.contacts` (#663) to live Worker Profiles that hold
  * every pre-existing worker key (full-access/manager profiles). Partial/floor
- * profiles are untouched. Must run AFTER `prisma db push`; idempotent.
+ * profiles and profiles with a revoked (soft-deleted) row are untouched. Must
+ * run AFTER `prisma db push`; idempotent.
  *
  *   npm run db:migrate-worker-delivery-contacts
  */
