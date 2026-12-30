@@ -103,13 +103,16 @@ export function describeWeekdays(days: readonly number[] | null | undefined): st
   return labels.length ? labels.join(', ') : 'NOT SET'
 }
 
-function money(value: number): string {
+export function formatSupplierMoney(value: number): string {
   return `$${round2(value).toFixed(2)}`
 }
 
-function qty(value: number): string {
+export function formatSupplierQty(value: number): string {
   return String(round2(value))
 }
+
+const money = formatSupplierMoney
+const qty = formatSupplierQty
 
 /** Freight description for one supplier, or null when neither value is set. */
 export function describeFreightTerms(

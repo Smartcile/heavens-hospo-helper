@@ -64,6 +64,7 @@ describe('worker permission registry', () => {
       'worker.guides.author',
       'worker.events.manage',
       'worker.deliveries.record',
+      'worker.deliveries.contacts',
       'worker.food-safety.record',
       'worker.stocktake.count',
       'worker.timeclock.punch',
@@ -98,6 +99,19 @@ describe('worker permission registry', () => {
     expect(floor?.keys).not.toContain('worker.breaches.view')
     expect(floor?.keys).not.toContain('worker.breaches.create')
     expect(floor?.keys).not.toContain('worker.breaches.resolve')
+    // Supplier contact/rep details are permission-gated, not in floor/kitchen presets.
+    const kitchen = WORKER_PROFILE_PRESETS.find((preset) => preset.key === 'kitchen-crew')
+    const full = WORKER_PROFILE_PRESETS.find((preset) => preset.key === 'full')
+    expect(full?.keys).toContain('worker.deliveries.contacts')
+    expect(floor?.keys).not.toContain('worker.deliveries.contacts')
+    expect(kitchen?.keys).not.toContain('worker.deliveries.contacts')
+    expect(normaliseWorkerPermissionKeys(['worker.deliveries.contacts'])).toEqual([
+      'worker.deliveries.view',
+      'worker.deliveries.contacts',
+    ])
+    expect(workerPermissionLabel('worker.deliveries.contacts')).toContain(
+      'VIEW SUPPLIER CONTACT & REP DETAILS',
+    )
     expect(describeWorkerProfileKeys([])).toBe('NO ACCESS')
     expect(describeWorkerProfileKeys(['worker.tasks.view', 'worker.kitchen.view'])).toBe(
       '2 PERMISSIONS: TASKS + KITCHEN',

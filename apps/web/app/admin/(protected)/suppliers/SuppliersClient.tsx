@@ -5,6 +5,9 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { SupplierPurchasingPanel } from '@/components/admin/SupplierPurchasingPanel'
 import { SupplierCertificatesPanel } from '@/components/admin/SupplierCertificatesPanel'
+import { SupplierDirectoryTable } from '@/components/admin/SupplierDirectoryTable'
+import { SupplierGroupsPanel } from '@/components/admin/SupplierGroupsPanel'
+import type { SupplierGroupRef } from '@/lib/supplier-groups'
 import {
   describeSupplierTerms,
   orderedWeekdaysMonFirst,
@@ -31,6 +34,7 @@ interface Supplier {
   repRole?: string | null
   repEmail?: string | null
   repPhone?: string | null
+  groups?: SupplierGroupRef[]
   dropOffGuide: SupplierDropOffGuide | null
 }
 
@@ -88,6 +92,8 @@ function DayToggles({
 
 export function SuppliersClient() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
+  const [groups, setGroups] = useState<SupplierGroupRef[]>([])
+  const [view, setView] = useState<'list' | 'table' | 'groups'>('list')
   const [loading, setLoading] = useState(true)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [isCreating, setIsCreating] = useState(false)
@@ -107,6 +113,7 @@ export function SuppliersClient() {
   const [formRepRole, setFormRepRole] = useState('')
   const [formRepEmail, setFormRepEmail] = useState('')
   const [formRepPhone, setFormRepPhone] = useState('')
+  const [formGroupIds, setFormGroupIds] = useState<string[]>([])
   const [formDropOffGuideId, setFormDropOffGuideId] = useState('')
   const [guideOptions, setGuideOptions] = useState<GuideOption[]>([])
   const [guideError, setGuideError] = useState('')
@@ -122,6 +129,7 @@ export function SuppliersClient() {
     setFormDeliveryDays([]); setFormOrderingDays([])
     setFormMinSpend(''); setFormMinQty(''); setFormFreightCharge(''); setFormFreightFreeThreshold('')
     setFormRepName(''); setFormRepRole(''); setFormRepEmail(''); setFormRepPhone('')
+    setFormGroupIds([])
     setFormDropOffGuideId(''); setGuideError(''); setSaveError('')
   }
 
@@ -136,6 +144,7 @@ export function SuppliersClient() {
     setFormFreightFreeThreshold(numberToInput(s.freightFreeThreshold))
     setFormRepName(s.repName ?? ''); setFormRepRole(s.repRole ?? '')
     setFormRepEmail(s.repEmail ?? ''); setFormRepPhone(s.repPhone ?? '')
+    setFormGroupIds((s.groups ?? []).map((group) => group.id))
     setFormDropOffGuideId(s.dropOffGuide?.id ?? '')
     setGuideError(''); setSaveError('')
   }
@@ -145,6 +154,14 @@ export function SuppliersClient() {
     const r = await fetch('/api/admin/suppliers')
     if (r.ok) setSuppliers(await r.json())
     setLoading(false)
+  }
+
+  async function loadGroups() {
+    const r = await fetch('/api/admin/supplier-groups')
+    if (r.ok) {
+      const data = await r.json().catch(() => [])
+      setGroups(Array.isArray(data) ? data : [])
+    }
   }
 
   async function loadGuideOptions() {
@@ -171,7 +188,7 @@ export function SuppliersClient() {
     load()
   }
 
-  useEffect(() => { load(); loadGuideOptions() }, [])
+  useEffect(() => { load(); loadGroups(); loadGuideOptions() }, [])
 
   useEffect(() => {
     if (selectedId && !isCreating) {
@@ -226,6 +243,7 @@ export function SuppliersClient() {
       repRole: formRepRole.trim() || null,
       repEmail: formRepEmail.trim() || null,
       repPhone: formRepPhone.trim() || null,
+      groupIds: formGroupIds,
     }
     const url = isCreating ? '/api/admin/suppliers' : `/api/admin/suppliers/${selectedId}`
     const r = await fetch(url, {
@@ -255,15 +273,46 @@ export function SuppliersClient() {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">SUPPLIERS</h1>
-        <a
-          href="/api/admin/suppliers/pdf"
-          download
-          className="font-mono text-xs font-semibold uppercase tracking-wider border border-white bg-white text-black px-3 py-1.5 hover:bg-grey-light"
-        >
-          ⬇ PDF
-        </a>
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex border border-grey-mid" role="group" aria-label="SUPPLIER VIEW">
+            {(['list', 'table', 'groups'] as const).map((option) => {
+              const active = view === option
+              return (
+                <button
+                  key={option}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setView(option)}
+                  className={`font-mono text-xs font-semibold uppercase tracking-wider px-3 py-1.5 border-r border-grey-mid last:border-r-0 transition-colors ${
+                    active
+                      ? 'bg-white text-black'
+                      : 'bg-transparent text-grey-light hover:text-white'
+                  }`}
+                >
+                  {option.toUpperCase()}
+                </button>
+              )
+            })}
+          </div>
+          <a
+            href="/api/admin/suppliers/pdf"
+            download
+            className="font-mono text-xs font-semibold uppercase tracking-wider border border-white bg-white text-black px-3 py-1.5 hover:bg-grey-light"
+          >
+            ⬇ PDF
+          </a>
+        </div>
       </div>
 
+      {view === 'groups' ? (
+        <SupplierGroupsPanel onChanged={() => { loadGroups(); load() }} />
+      ) : view === 'table' ? (
+        <SupplierDirectoryTable
+          suppliers={suppliers}
+          groups={groups}
+          onEdit={(id) => { setIsCreating(false); setSelectedId(id); setView('list') }}
+        />
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-4">
           <div className="border border-grey-mid p-4">
@@ -317,6 +366,46 @@ export function SuppliersClient() {
                 <div>
                   <label className="font-mono text-xs uppercase text-grey-light block mb-1">NOTES</label>
                   <Input value={formNotes} onChange={(e) => setFormNotes(e.target.value)} placeholder="NOTES" />
+                </div>
+
+                <div className="border border-grey-mid p-3 space-y-2">
+                  <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">MASTER GROUPS</h3>
+                  {groups.filter((g) => g.isActive !== false || formGroupIds.includes(g.id)).length === 0 ? (
+                    <p className="font-mono text-xs text-grey-light uppercase">
+                      NO MASTER GROUPS YET — CREATE ONE UNDER GROUPS.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1">
+                      {groups
+                        .filter((g) => g.isActive !== false || formGroupIds.includes(g.id))
+                        .map((group) => {
+                          const selected = formGroupIds.includes(group.id)
+                          const label = `${group.name}${group.isActive === false ? ' [INACTIVE]' : ''}`
+                          return (
+                            <button
+                              key={group.id}
+                              type="button"
+                              aria-label={`MASTER GROUP ${group.name}`}
+                              aria-pressed={selected}
+                              onClick={() =>
+                                setFormGroupIds((prev) =>
+                                  prev.includes(group.id)
+                                    ? prev.filter((id) => id !== group.id)
+                                    : [...prev, group.id],
+                                )
+                              }
+                              className={`font-mono text-xs px-2 py-1.5 border transition-colors ${
+                                selected
+                                  ? 'bg-white text-black border-white'
+                                  : 'bg-transparent text-grey-light border-grey-mid hover:border-white hover:text-white'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          )
+                        })}
+                    </div>
+                  )}
                 </div>
 
                 <div className="border border-grey-mid p-3 space-y-3">
@@ -472,6 +561,7 @@ export function SuppliersClient() {
           </div>
         </div>
       </div>
+      )}
     </div>
   )
 }

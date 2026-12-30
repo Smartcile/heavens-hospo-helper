@@ -684,7 +684,9 @@ having a **PASS band** and a wider **critical danger band**.
   temperature check on every line. Chilled goods must arrive ≤ 5°C, frozen ≤ −18°C
   (set per product under **Inventory**); failing lines can be rejected and
   automatically raise an alert. Workers record deliveries from their phone at
-  `/w/deliveries`.
+  `/w/deliveries`; the screen also shows read-only supplier cards grouped by
+  active master group (terms, plus contact/rep details only when the Worker
+  Profile holds `worker.deliveries.contacts`; notes are never exposed).
 - **RECORDS** — every SSS record blank as a digital record type (opening/closing
   checks, fridge/freezer temperatures, manual delivery notes, cooking/reheating/
   cooling checks, rice pH, water activity, acid control, hot smoking, transport,
@@ -1882,7 +1884,8 @@ covering the worker screens/tiles (tasks, notices, guides, schedule,
 availability, shifts, time clock, floor plan, stocktake, deliveries, kitchen,
 food safety, events, gift cards, parking, breach notices, staff breaches,
 training status, staff directory, tips, help) and key actions (e.g. task/guide/
-event authoring, notice management, delivery recording, stocktake counting,
+event authoring, notice management, delivery recording, supplier contact & rep
+details on deliveries (`worker.deliveries.contacts`), stocktake counting,
 clocking in, kitchen status, gift-card issue, tips approve/issue, staff-breach
 create/resolve, floor-plan manage). Profiles are venue-owned, created from a
 preset or the grouped checklist, and editable/archived; deleting a profile

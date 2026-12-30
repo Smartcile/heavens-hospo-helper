@@ -6,6 +6,7 @@ import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { isVenueLocked, requireScopedVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { parseOptionalMoney, parseOptionalQty, parseWeekdays } from '@/lib/supplier-terms'
+import { parseGroupIds, sortSupplierGroups, type SupplierGroupRef } from '@/lib/supplier-groups'
 import { guideShareLinkForRow } from '@/lib/guide-share.server'
 
 function cleanText(value: unknown): string | null {
@@ -44,6 +45,21 @@ export async function GET(req: NextRequest) {
           shareToken: true,
         },
       },
+      supplierGroups: {
+        where: { supplierGroup: { deletedAt: null } },
+        select: {
+          supplierGroup: {
+            select: {
+              id: true,
+              name: true,
+              departmentId: true,
+              sortOrder: true,
+              isActive: true,
+              department: { select: { name: true } },
+            },
+          },
+        },
+      },
     },
     orderBy: { name: 'asc' },
   })
@@ -51,20 +67,33 @@ export async function GET(req: NextRequest) {
   // re-typed guide must never make Settings advertise instructions the worker
   // delivery screen would hide.
   return NextResponse.json(
-    suppliers.map(({ dropOffGuide, ...supplier }) => ({
-      ...supplier,
-      dropOffGuide:
-        dropOffGuide && !dropOffGuide.deletedAt && dropOffGuide.guideType === 'SUPPLIER_INFO'
-          ? {
-              id: dropOffGuide.id,
-              title: dropOffGuide.title,
-              status: dropOffGuide.status,
-              guideType: dropOffGuide.guideType,
-              shareEnabled: !!dropOffGuide.shareEnabled,
-              shareUrl: guideShareLinkForRow(dropOffGuide, req),
-            }
-          : null,
-    })),
+    suppliers.map(({ dropOffGuide, supplierGroups, ...supplier }) => {
+      const groups: SupplierGroupRef[] = sortSupplierGroups(
+        (supplierGroups ?? []).map((membership) => ({
+          id: membership.supplierGroup.id,
+          name: membership.supplierGroup.name,
+          departmentId: membership.supplierGroup.departmentId,
+          departmentName: membership.supplierGroup.department?.name ?? '',
+          sortOrder: membership.supplierGroup.sortOrder,
+          isActive: membership.supplierGroup.isActive,
+        })),
+      )
+      return {
+        ...supplier,
+        groups,
+        dropOffGuide:
+          dropOffGuide && !dropOffGuide.deletedAt && dropOffGuide.guideType === 'SUPPLIER_INFO'
+            ? {
+                id: dropOffGuide.id,
+                title: dropOffGuide.title,
+                status: dropOffGuide.status,
+                guideType: dropOffGuide.guideType,
+                shareEnabled: !!dropOffGuide.shareEnabled,
+                shareUrl: guideShareLinkForRow(dropOffGuide, req),
+              }
+            : null,
+      }
+    }),
   )
 }
 
@@ -100,12 +129,32 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: freightFreeThreshold.error }, { status: 400 })
   }
 
+  let groupIds: string[] | undefined
+  if (body.groupIds !== undefined) {
+    const parsed = parseGroupIds(body.groupIds)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    groupIds = parsed.value
+  }
+
   const scoped = requireScopedVenueId(session, req, typeof bodyVenueId === 'string' ? bodyVenueId : null)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   if (!(await staffHasPermission(session.user.id, scoped.venueId, 'ops.inventory.create'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   const venueId = scoped.venueId
+
+  if (groupIds && groupIds.length > 0) {
+    const liveGroups = await prisma.supplierGroup.findMany({
+      where: { id: { in: groupIds }, venueId, deletedAt: null },
+      select: { id: true },
+    })
+    if (liveGroups.length !== groupIds.length) {
+      return NextResponse.json(
+        { error: 'MASTER GROUPS MUST BE LIVE GROUPS IN THIS VENUE' },
+        { status: 400 },
+      )
+    }
+  }
 
   const supplier = await prisma.supplier.create({
     data: {
@@ -125,6 +174,13 @@ export async function POST(req: NextRequest) {
       repRole: cleanText(body.repRole),
       repEmail: cleanText(body.repEmail),
       repPhone: cleanText(body.repPhone),
+      ...(groupIds && groupIds.length > 0
+        ? {
+            supplierGroups: {
+              create: groupIds.map((supplierGroupId) => ({ supplierGroupId })),
+            },
+          }
+        : {}),
     },
   })
   return NextResponse.json(supplier, { status: 201 })

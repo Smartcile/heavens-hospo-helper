@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () => null) }))
 
-const { prisma, getWorkerSession } = vi.hoisted(() => ({
+const { prisma, getWorkerSession, workerProfileAllows } = vi.hoisted(() => ({
   prisma: {
     delivery: { findMany: vi.fn() },
     deliveryCapture: { findMany: vi.fn() },
@@ -9,10 +9,12 @@ const { prisma, getWorkerSession } = vi.hoisted(() => ({
     supplier: { findMany: vi.fn() },
   },
   getWorkerSession: vi.fn(),
+  workerProfileAllows: vi.fn(),
 }))
 
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/worker-session', () => ({ getWorkerSession }))
+vi.mock('@/lib/worker-access.server', () => ({ workerProfileAllows }))
 
 import { GET } from './route'
 
@@ -22,6 +24,7 @@ describe('GET /api/worker/deliveries', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     getWorkerSession.mockResolvedValue({ staffId: 'st1', venueId: 'v1', firstName: 'ALEX', role: 'STAFF' })
+    workerProfileAllows.mockResolvedValue(false)
     prisma.delivery.findMany.mockResolvedValue([])
     prisma.deliveryCapture.findMany.mockResolvedValue([])
     prisma.inventoryItem.findMany.mockResolvedValue([])
@@ -44,6 +47,14 @@ describe('GET /api/worker/deliveries', () => {
         freightCharge: 20,
         freightFreeThreshold: 250,
         dropOffGuide: { id: 'g1', title: 'BIDFOOD DROP-OFF', status: 'PUBLISHED', guideType: 'SUPPLIER_INFO', deletedAt: null },
+        supplierGroups: [
+          {
+            supplierGroup: { id: 'kg', name: 'KITCHEN', sortOrder: 1 },
+          },
+          {
+            supplierGroup: { id: 'bar', name: 'BAR', sortOrder: 2 },
+          },
+        ],
       },
       {
         id: 's2',
@@ -81,6 +92,10 @@ describe('GET /api/worker/deliveries', () => {
     const body = await res.json()
 
     expect(res.status).toBe(200)
+    expect(workerProfileAllows).toHaveBeenCalledWith(
+      expect.objectContaining({ staffId: 'st1', venueId: 'v1' }),
+      'worker.deliveries.contacts',
+    )
     expect(prisma.supplier.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { venueId: 'v1', deletedAt: null, isActive: true },
@@ -92,9 +107,27 @@ describe('GET /api/worker/deliveries', () => {
           freightCharge: true,
           freightFreeThreshold: true,
           dropOffGuide: { select: { id: true, title: true, status: true, guideType: true, deletedAt: true } },
+          supplierGroups: {
+            where: { supplierGroup: { deletedAt: null, isActive: true } },
+            select: { supplierGroup: { select: { id: true, name: true, sortOrder: true } } },
+          },
         }),
       }),
     )
+    const select = prisma.supplier.findMany.mock.calls[0][0].select as Record<string, unknown>
+    for (const forbidden of [
+      'contact',
+      'email',
+      'phone',
+      'notes',
+      'repName',
+      'repRole',
+      'repEmail',
+      'repPhone',
+    ]) {
+      expect(select).not.toHaveProperty(forbidden)
+    }
+    expect(body.canViewSupplierContacts).toBe(false)
     const blankTerms = {
       deliveryDays: [],
       orderingDays: [],
@@ -113,13 +146,81 @@ describe('GET /api/worker/deliveries', () => {
         minimumOrderQty: 5,
         freightCharge: 20,
         freightFreeThreshold: 250,
+        groups: [
+          { id: 'kg', name: 'KITCHEN', sortOrder: 1 },
+          { id: 'bar', name: 'BAR', sortOrder: 2 },
+        ],
         dropOffGuide: { id: 'g1', title: 'BIDFOOD DROP-OFF', status: 'PUBLISHED' },
       },
-      { id: 's2', name: 'NEW WORLD', ...blankTerms, dropOffGuide: null },
-      { id: 's3', name: 'OLD SUPPLIER', ...blankTerms, dropOffGuide: null },
-      { id: 's5', name: 'RE-TYPED SUPPLIER', ...blankTerms, dropOffGuide: null },
-      { id: 's4', name: 'NO GUIDE', ...blankTerms, dropOffGuide: null },
+      { id: 's2', name: 'NEW WORLD', ...blankTerms, groups: [], dropOffGuide: null },
+      { id: 's3', name: 'OLD SUPPLIER', ...blankTerms, groups: [], dropOffGuide: null },
+      { id: 's5', name: 'RE-TYPED SUPPLIER', ...blankTerms, groups: [], dropOffGuide: null },
+      { id: 's4', name: 'NO GUIDE', ...blankTerms, groups: [], dropOffGuide: null },
     ])
+    for (const supplier of body.suppliers) {
+      expect(supplier).not.toHaveProperty('contact')
+      expect(supplier).not.toHaveProperty('email')
+      expect(supplier).not.toHaveProperty('phone')
+      expect(supplier).not.toHaveProperty('notes')
+      expect(supplier).not.toHaveProperty('repName')
+      expect(supplier).not.toHaveProperty('repRole')
+      expect(supplier).not.toHaveProperty('repEmail')
+      expect(supplier).not.toHaveProperty('repPhone')
+    }
+  })
+
+  it('returns supplier contact and rep fields only when the worker has worker.deliveries.contacts', async () => {
+    workerProfileAllows.mockResolvedValue(true)
+    prisma.supplier.findMany.mockResolvedValue([
+      {
+        id: 's1',
+        name: 'BIDFOOD',
+        contact: 'JO',
+        email: 'orders@bidfood.co.nz',
+        phone: '0800 123',
+        notes: 'NEVER EXPOSE',
+        repName: 'JANE DOE',
+        repRole: 'ACCOUNT MANAGER',
+        repEmail: 'jane@bidfood.co.nz',
+        repPhone: '021 555',
+        deliveryDays: [1],
+        orderingDays: [2],
+        minimumDeliverySpend: null,
+        minimumOrderQty: null,
+        freightCharge: null,
+        freightFreeThreshold: null,
+        supplierGroups: [{ supplierGroup: { id: 'kg', name: 'KITCHEN', sortOrder: 1 } }],
+        dropOffGuide: null,
+      },
+    ])
+
+    const res = await GET(request)
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    const select = prisma.supplier.findMany.mock.calls[0][0].select as Record<string, unknown>
+    expect(select).toMatchObject({
+      contact: true,
+      email: true,
+      phone: true,
+      repName: true,
+      repRole: true,
+      repEmail: true,
+      repPhone: true,
+    })
+    expect(select).not.toHaveProperty('notes')
+    expect(body.canViewSupplierContacts).toBe(true)
+    expect(body.suppliers[0]).toMatchObject({
+      contact: 'JO',
+      email: 'orders@bidfood.co.nz',
+      phone: '0800 123',
+      repName: 'JANE DOE',
+      repRole: 'ACCOUNT MANAGER',
+      repEmail: 'jane@bidfood.co.nz',
+      repPhone: '021 555',
+      groups: [{ id: 'kg', name: 'KITCHEN', sortOrder: 1 }],
+    })
+    expect(body.suppliers[0]).not.toHaveProperty('notes')
   })
 
   it('returns PENDING captures without their private storage paths', async () => {

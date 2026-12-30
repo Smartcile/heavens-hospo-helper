@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
 const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
-  prisma: { supplier: { findMany: vi.fn(), create: vi.fn() } },
+  prisma: {
+    supplier: { findMany: vi.fn(), create: vi.fn() },
+    supplierGroup: { findMany: vi.fn() },
+  },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
 }))
@@ -48,6 +51,28 @@ describe('/api/admin/suppliers', () => {
         repEmail: 'jane@bidfood.co.nz',
         repPhone: '0800 123',
         dropOffGuide: { id: 'g1', title: 'BIDFOOD DROP-OFF', status: 'PUBLISHED', guideType: 'SUPPLIER_INFO', deletedAt: null },
+        supplierGroups: [
+          {
+            supplierGroup: {
+              id: 'g2',
+              name: 'BAR',
+              departmentId: 'd2',
+              sortOrder: 2,
+              isActive: true,
+              department: { name: 'FOH' },
+            },
+          },
+          {
+            supplierGroup: {
+              id: 'g1',
+              name: 'KITCHEN',
+              departmentId: 'd1',
+              sortOrder: 1,
+              isActive: false,
+              department: { name: 'BOH' },
+            },
+          },
+        ],
       },
       {
         id: 's2',
@@ -128,6 +153,34 @@ describe('/api/admin/suppliers', () => {
       repEmail: 'jane@bidfood.co.nz',
       repPhone: '0800 123',
     })
+    expect(body[0].groups).toEqual([
+      {
+        id: 'g1',
+        name: 'KITCHEN',
+        departmentId: 'd1',
+        departmentName: 'BOH',
+        sortOrder: 1,
+        isActive: false,
+      },
+      {
+        id: 'g2',
+        name: 'BAR',
+        departmentId: 'd2',
+        departmentName: 'FOH',
+        sortOrder: 2,
+        isActive: true,
+      },
+    ])
+    expect(body[1].groups).toEqual([])
+    expect(prisma.supplier.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: expect.objectContaining({
+          supplierGroups: expect.objectContaining({
+            where: { supplierGroup: { deletedAt: null } },
+          }),
+        }),
+      }),
+    )
     expect(body[1].dropOffGuide).toBeNull()
     expect(body[2].dropOffGuide).toBeNull()
     expect(body[3].dropOffGuide).toEqual({
@@ -158,6 +211,7 @@ describe('POST /api/admin/suppliers', () => {
     vi.clearAllMocks()
     getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
     guardAccess.mockResolvedValue(null)
+    prisma.supplierGroup.findMany.mockResolvedValue([])
     prisma.supplier.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
       id: 's-new',
       ...data,
@@ -219,6 +273,37 @@ describe('POST /api/admin/suppliers', () => {
         repPhone: null,
       }),
     })
+  })
+
+  it('saves optional groupIds as nested memberships after venue validation', async () => {
+    prisma.supplierGroup.findMany.mockResolvedValue([{ id: 'g1' }, { id: 'g2' }])
+
+    const res = await POST(
+      postRequest({ name: 'GROUPED SUPPLIER', groupIds: ['g1', 'g2', 'g1'] }),
+    )
+
+    expect(res.status).toBe(201)
+    expect(prisma.supplierGroup.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['g1', 'g2'] }, venueId: 'v1', deletedAt: null },
+      select: { id: true },
+    })
+    expect(prisma.supplier.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        supplierGroups: {
+          create: [{ supplierGroupId: 'g1' }, { supplierGroupId: 'g2' }],
+        },
+      }),
+    })
+  })
+
+  it('rejects malformed, foreign or deleted groupIds with 400', async () => {
+    const malformed = await POST(postRequest({ name: 'X', groupIds: 'g1' }))
+    expect(malformed.status).toBe(400)
+
+    prisma.supplierGroup.findMany.mockResolvedValue([{ id: 'g1' }])
+    const foreign = await POST(postRequest({ name: 'X', groupIds: ['g1', 'g-dead'] }))
+    expect(foreign.status).toBe(400)
+    expect(prisma.supplier.create).not.toHaveBeenCalled()
   })
 
   it('rejects invalid weekdays and money with 400', async () => {

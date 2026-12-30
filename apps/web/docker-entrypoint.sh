@@ -138,6 +138,12 @@ echo "Unifying access roles and worker profiles (#631, post-sync)..."
 # keys or overwrites later access edits. Idempotent.
 npm run db:migrate-access-unification
 echo ""
+echo "▸ Granting worker supplier-contact permission to full-access profiles (#663, post-sync)..."
+# Existing worker profiles are not retroactively granted new keys (#631), so
+# grant worker.deliveries.contacts only to live profiles holding every
+# pre-existing worker key. Partial/floor profiles stay unchanged. Idempotent.
+npm run db:migrate-worker-delivery-contacts || echo "⚠ Worker delivery-contacts migration failed (see error above) — continuing to start the app."
+echo ""
 echo "▸ Seeding database (safe to re-run)..."
 cd /app/packages/db
 npm run db:seed || echo "⚠ Seed step failed (see error above) — continuing to start the app."

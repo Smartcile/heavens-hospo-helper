@@ -10,6 +10,8 @@ import { useWorkerImmersive } from '@/components/worker/useWorkerImmersive'
 import { GuidePopup } from '@/components/GuidePopup'
 import { DELIVERY_CAPTURE_MAX_PHOTOS, deliveryCapturePhotoUrl } from '@/lib/delivery-captures'
 import { describeSupplierTerms } from '@/lib/supplier-terms'
+import { WorkerSupplierCards } from '@/components/worker/WorkerSupplierCards'
+import type { SupplierGroupRef } from '@/lib/supplier-groups'
 
 interface SupplierOption {
   id: string
@@ -20,6 +22,14 @@ interface SupplierOption {
   minimumOrderQty?: number | null
   freightCharge?: number | null
   freightFreeThreshold?: number | null
+  groups?: SupplierGroupRef[] | null
+  contact?: string | null
+  email?: string | null
+  phone?: string | null
+  repName?: string | null
+  repRole?: string | null
+  repEmail?: string | null
+  repPhone?: string | null
   dropOffGuide: { id: string; title: string; status: string } | null
 }
 
@@ -55,6 +65,7 @@ interface WorkerDeliveryData {
   deliveries: WorkerDelivery[]
   catalog: CatalogItem[]
   suppliers: SupplierOption[]
+  canViewSupplierContacts?: boolean
   captures?: WorkerCapture[]
   firstName: string
 }
@@ -327,6 +338,13 @@ export function WorkerDeliveriesClient() {
               ))}
             </div>
           </div>
+        )}
+
+        {!loading && (data?.suppliers?.length ?? 0) > 0 && (
+          <WorkerSupplierCards
+            suppliers={data?.suppliers ?? []}
+            canViewSupplierContacts={!!data?.canViewSupplierContacts}
+          />
         )}
 
         {!loading && (data?.deliveries.length ?? 0) === 0 && (

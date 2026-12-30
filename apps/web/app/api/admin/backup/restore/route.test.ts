@@ -168,6 +168,29 @@ describe('POST /api/admin/backup/restore', () => {
     expect(sqls.find((sql) => sql.includes('INSERT INTO "Task"'))).toContain('ON CONFLICT (id) DO NOTHING')
   })
 
+  it('restores supplier master groups after departments and memberships after suppliers (#663)', async () => {
+    const res = await POST(
+      upload(
+        JSON.stringify({
+          version: 1,
+          data: {
+            SupplierGroupMember: [{ id: 'm1' }],
+            Supplier: [{ id: 's1' }],
+            SupplierGroup: [{ id: 'g1' }],
+            Department: [{ id: 'd1' }],
+          },
+        }),
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    const sqls = executeRaw.mock.calls.map(([sql]) => String(sql))
+    const tableOrder = sqls.map((sql) => sql.match(/INSERT INTO "([^"]+)"/)?.[1])
+    expect(tableOrder).toEqual(['Department', 'SupplierGroup', 'Supplier', 'SupplierGroupMember'])
+    expect(body.restored).toEqual(['Department', 'SupplierGroup', 'Supplier', 'SupplierGroupMember'])
+  })
+
   it('inserts a row that only has an id without an empty SET clause', async () => {
     const res = await POST(upload(JSON.stringify({ version: 1, data: { Venue: [{ id: 'v1' }] } })))
 

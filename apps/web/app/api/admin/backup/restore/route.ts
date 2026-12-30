@@ -8,14 +8,14 @@ import { guardGlobalAccess } from '@/lib/permissions'
 // Parent tables first, then children. Anything not listed is restored afterwards
 // so a newer backup is not silently dropped.
 const RESTORE_ORDER = [
-  'Venue', 'Department', 'Section', 'Staff', 'StaffVenue', 'StaffSection',
+  'Venue', 'Department', 'SupplierGroup', 'Section', 'Staff', 'StaffVenue', 'StaffSection',
   'DepartmentLink',
   'Task', 'TaskRequiredTraining', 'TrainingModule', 'TrainingStep', 'TrainingAssignment', 'TrainingCompletion',
   'StepTask', 'StepModule', 'StepInventoryItem', 'ModuleDepartment', 'ModuleTask',
   'ResourceSection', 'ResourceLink',
   'Checklist', 'ChecklistTask',
   'Notice',
-  'InventoryCategory', 'UnitOfMeasure', 'IngredientReference', 'Supplier', 'SupplierItemCode', 'InventoryItem', 'ElementInventoryItem',
+  'InventoryCategory', 'UnitOfMeasure', 'IngredientReference', 'Supplier', 'SupplierGroupMember', 'SupplierItemCode', 'InventoryItem', 'ElementInventoryItem',
   'TableProfile', 'TableProfileItem', 'TableGroup',
   'FloorPlan', 'FloorPlanElement', 'FloorPlanSetup', 'SetupItem',
   'SectionBoundary',
