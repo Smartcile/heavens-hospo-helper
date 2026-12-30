@@ -7,6 +7,7 @@ import { SupplierPurchasingPanel } from '@/components/admin/SupplierPurchasingPa
 import { SupplierCertificatesPanel } from '@/components/admin/SupplierCertificatesPanel'
 import { SupplierOrderingAccountsPanel } from '@/components/admin/SupplierOrderingAccountsPanel'
 import { SupplierDeliveryExceptionsPanel } from '@/components/admin/SupplierDeliveryExceptionsPanel'
+import { SupplierPortalPanel } from '@/components/admin/SupplierPortalPanel'
 import { SupplierDirectoryTable } from '@/components/admin/SupplierDirectoryTable'
 import { SupplierGroupsPanel } from '@/components/admin/SupplierGroupsPanel'
 import type { SupplierGroupRef } from '@/lib/supplier-groups'
@@ -61,6 +62,8 @@ interface Supplier {
   orderingNotes?: string | null
   groups?: SupplierGroupRef[]
   dropOffGuide: SupplierDropOffGuide | null
+  portalEnabled?: boolean
+  portalSharedAt?: string | null
 }
 
 interface GuideOption {
@@ -195,11 +198,11 @@ export function SuppliersClient() {
     setGuideError(''); setSaveError('')
   }
 
-  async function load() {
-    setLoading(true)
+  async function load(showLoading = true) {
+    if (showLoading) setLoading(true)
     const r = await fetch('/api/admin/suppliers')
     if (r.ok) setSuppliers(await r.json())
-    setLoading(false)
+    if (showLoading) setLoading(false)
   }
 
   async function loadGroups() {
@@ -756,6 +759,16 @@ export function SuppliersClient() {
                     key={`delivery-exceptions-${selectedId}`}
                     venueId={suppliers.find((s) => s.id === selectedId)?.venueId ?? null}
                     supplierId={selectedId}
+                  />
+                )}
+                {!isCreating && selectedId && (
+                  <SupplierPortalPanel
+                    key={`portal-${selectedId}`}
+                    venueId={suppliers.find((s) => s.id === selectedId)?.venueId ?? null}
+                    supplierId={selectedId}
+                    portalEnabled={selectedSupplier?.portalEnabled === true}
+                    portalSharedAt={selectedSupplier?.portalSharedAt ?? null}
+                    onChanged={() => { void load(false) }}
                   />
                 )}
               </>

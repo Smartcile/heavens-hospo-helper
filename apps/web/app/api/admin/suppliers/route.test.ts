@@ -50,6 +50,9 @@ describe('/api/admin/suppliers', () => {
         repRole: 'ACCOUNT MANAGER',
         repEmail: 'jane@bidfood.co.nz',
         repPhone: '0800 123',
+        portalShareEnabled: true,
+        portalShareCreatedAt: new Date('2026-12-01T10:00:00.000Z'),
+        portalShareTokenHash: 'HASH-SECRET-TOKEN',
         dropOffGuide: { id: 'g1', title: 'BIDFOOD DROP-OFF', status: 'PUBLISHED', guideType: 'SUPPLIER_INFO', deletedAt: null },
         supplierGroups: [
           {
@@ -171,6 +174,17 @@ describe('/api/admin/suppliers', () => {
         isActive: true,
       },
     ])
+    // Supplier list payloads expose only derived portal flags — never the hash.
+    expect(body[0]).toMatchObject({
+      portalEnabled: true,
+      portalSharedAt: '2026-12-01T10:00:00.000Z',
+    })
+    expect(body[0]).not.toHaveProperty('portalShareTokenHash')
+    expect(body[0]).not.toHaveProperty('portalShareEnabled')
+    expect(body[0]).not.toHaveProperty('portalShareCreatedAt')
+    expect(body[1]).toMatchObject({ portalEnabled: false, portalSharedAt: null })
+    expect(JSON.stringify(body)).not.toContain('HASH-SECRET-TOKEN')
+    expect(JSON.stringify(body)).not.toMatch(/portalShareTokenHash|portalShareEnabled|portalShareCreatedAt/)
     expect(body[1].groups).toEqual([])
     expect(prisma.supplier.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -333,6 +347,28 @@ describe('POST /api/admin/suppliers', () => {
     const foreign = await POST(postRequest({ name: 'X', groupIds: ['g1', 'g-dead'] }))
     expect(foreign.status).toBe(400)
     expect(prisma.supplier.create).not.toHaveBeenCalled()
+  })
+
+  it('strips supplier portal secrets from the create response and adds derived flags', async () => {
+    prisma.supplier.create.mockResolvedValueOnce({
+      id: 's-new',
+      name: 'BIDFOOD',
+      portalShareEnabled: true,
+      portalShareCreatedAt: new Date('2026-12-01T10:00:00.000Z'),
+      portalShareTokenHash: 'HASH-SECRET-TOKEN',
+    })
+
+    const res = await POST(postRequest({ name: 'BIDFOOD' }))
+    expect(res.status).toBe(201)
+    const body = await res.json()
+    expect(body).toMatchObject({
+      id: 's-new',
+      portalEnabled: true,
+      portalSharedAt: '2026-12-01T10:00:00.000Z',
+    })
+    expect(JSON.stringify(body)).not.toMatch(
+      /portalShareTokenHash|portalShareEnabled|portalShareCreatedAt|HASH-SECRET-TOKEN/,
+    )
   })
 
   it('rejects invalid weekdays, money, timing and ordering fields with 400', async () => {

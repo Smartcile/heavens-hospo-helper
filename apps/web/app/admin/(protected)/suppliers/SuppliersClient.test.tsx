@@ -721,3 +721,56 @@ describe('SuppliersClient delivery exceptions panel (#680)', () => {
     expect(screen.getByRole('button', { name: 'IMPORT .ICS' })).toBeDefined()
   })
 })
+
+describe('SuppliersClient supplier portal panel (#681)', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  const PORTAL_VIEW = {
+    venueName: 'AKARANA WATERFRONT',
+    supplier: {
+      name: 'BIDFOOD', contact: 'JO', email: null, phone: null,
+      repName: null, repRole: null, repEmail: null, repPhone: null,
+    },
+    terms: {
+      deliveryDays: [], orderingDays: [], minimumDeliverySpend: null, minimumOrderQty: null,
+      freightCharge: null, freightFreeThreshold: null, leadTimeDays: null,
+      deliveryWindowFrom: null, deliveryWindowTo: null, deliveryMethod: null,
+      orderCutoffDay: null, orderCutoffTime: null, orderingMethods: [],
+      orderingUrl: null, orderingNotes: null,
+    },
+    exceptions: [], orders: [], deliveries: [], guide: null,
+  }
+
+  it('mounts the portal panel for the selected supplier and previews the dashboard', async () => {
+    const portalSuppliers = [
+      { ...SUPPLIERS[0], portalEnabled: true, portalSharedAt: '2026-12-01T10:00:00.000Z' },
+      SUPPLIERS[1],
+      SUPPLIERS[2],
+    ]
+    const calls: string[] = []
+    const spy = vi.fn((url: string, init?: RequestInit) => {
+      calls.push(String(url))
+      const okJson = (data: unknown) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(data) })
+      const u = String(url)
+      if (u === '/api/admin/suppliers/dropoff-guide-options') return okJson(OPTIONS)
+      if (u === '/api/admin/suppliers' && !init?.method) return okJson(portalSuppliers)
+      if (u.startsWith('/api/admin/suppliers/s1/portal-preview')) return okJson(PORTAL_VIEW)
+      return okJson([])
+    }) as unknown as FetchSpy
+    globalThis.fetch = spy
+    render(<SuppliersClient />)
+
+    await screen.findByText('DROP-OFF: BIDFOOD DROP-OFF')
+    fireEvent.click(screen.getByText('BIDFOOD'))
+
+    expect(await screen.findByText('SUPPLIER PORTAL')).toBeDefined()
+    expect(screen.getByText('ACTIVE')).toBeDefined()
+    expect(screen.getByText('REGENERATE LINK')).toBeDefined()
+    expect(screen.getByText('REVOKE')).toBeDefined()
+
+    fireEvent.click(screen.getByText('PREVIEW'))
+    expect(await screen.findByText('PREVIEW — THIS IS WHAT THE SUPPLIER SEES')).toBeDefined()
+    expect(screen.getByText('NO ORDERS YET')).toBeDefined()
+    expect(calls).toContain('/api/admin/suppliers/s1/portal-preview?venueId=v1')
+  })
+})

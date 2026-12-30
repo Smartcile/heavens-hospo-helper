@@ -376,6 +376,29 @@ describe('PUT /api/admin/suppliers/[id] ordering terms', () => {
     expect((await PUT(req({ orderCutoffDay: null }), params)).status).toBe(400)
   })
 
+  it('strips the portal token hash from the update response and adds derived flags', async () => {
+    prisma.supplier.update.mockResolvedValueOnce({
+      id: 's1',
+      name: 'BIDFOOD',
+      portalShareEnabled: true,
+      portalShareCreatedAt: new Date('2026-12-01T10:00:00.000Z'),
+      portalShareTokenHash: 'HASH-SECRET-TOKEN',
+      dropOffGuide: null,
+    })
+
+    const res = await PUT(req({ notes: 'NEW NOTE' }), params)
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body).toMatchObject({
+      id: 's1',
+      portalEnabled: true,
+      portalSharedAt: '2026-12-01T10:00:00.000Z',
+    })
+    expect(JSON.stringify(body)).not.toMatch(
+      /portalShareTokenHash|portalShareEnabled|portalShareCreatedAt|HASH-SECRET-TOKEN/,
+    )
+  })
+
   it('rejects a partial first window or cut-off when nothing is stored', async () => {
     expect((await PUT(req({ deliveryWindowFrom: '06:00' }), params)).status).toBe(400)
     expect((await PUT(req({ orderCutoffDay: 2 }), params)).status).toBe(400)

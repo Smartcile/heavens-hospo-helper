@@ -20,6 +20,7 @@ import {
 } from '@/lib/supplier-terms'
 import { parseGroupIds, sortSupplierGroups, type SupplierGroupRef } from '@/lib/supplier-groups'
 import { guideShareLinkForRow } from '@/lib/guide-share.server'
+import { withoutSupplierPortalSecret } from '@/lib/supplier-portal'
 
 function cleanText(value: unknown): string | null {
   if (value === null || value === undefined) return null
@@ -91,7 +92,7 @@ export async function GET(req: NextRequest) {
         })),
       )
       return {
-        ...supplier,
+        ...withoutSupplierPortalSecret(supplier),
         groups,
         dropOffGuide:
           dropOffGuide && !dropOffGuide.deletedAt && dropOffGuide.guideType === 'SUPPLIER_INFO'
@@ -233,5 +234,5 @@ export async function POST(req: NextRequest) {
         : {}),
     },
   })
-  return NextResponse.json(supplier, { status: 201 })
+  return NextResponse.json(withoutSupplierPortalSecret(supplier), { status: 201 })
 }
