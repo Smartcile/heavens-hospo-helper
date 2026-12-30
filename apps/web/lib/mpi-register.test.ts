@@ -3,23 +3,39 @@ import {
   MPI_REGISTER_CHANGED_MARKUP_HTML,
   MPI_REGISTER_EMPTY_RESULTS_HTML,
   MPI_REGISTER_FCP_FORM_HTML,
+  MPI_REGISTER_FCP_GET_WITH_NAV_HTML,
+  MPI_REGISTER_FCP_LINKED_RESULTS_HTML,
   MPI_REGISTER_FCP_RESULTS_HTML,
   MPI_REGISTER_IMPORTER_FORM_HTML,
   MPI_REGISTER_IMPORTER_RESULTS_HTML,
+  MPI_REGISTER_REGISTRATION_DETAIL_HTML,
+  MPI_REGISTER_REGISTRATION_DETAIL_INVALID_EXPIRY_HTML,
+  MPI_REGISTER_REGISTRATION_DETAIL_MISSING_EXPIRY_HTML,
+  MPI_REGISTER_SITE_DETAIL_HTML,
+  MPI_REGISTER_SITE_DETAIL_MISSING_LINK_HTML,
 } from './__fixtures__/mpi-pages'
 import {
   MPI_REGISTER_LINKS,
   MPI_REGISTER_LAYOUT_ERROR,
   MPI_RESOURCE_LINKS,
+  buildFollowUpPostPairs,
   buildRegisterPostPairs,
   classifyRegisterResponse,
   decodeHtmlEntities,
+  extractPageViewStateInputs,
   extractRegisterForm,
+  extractRegisterForms,
   findKeywordInputName,
   mpiCertificateTitle,
   normaliseRegisterKeyword,
+  parentRegistrationNumber,
   parseDmyDate,
+  parseJsfcljsCall,
   parseRegisterResults,
+  parseRegisterRowSiteLinks,
+  parseRegistrationDetailExpiry,
+  parseRowSiteLink,
+  parseSiteDetailRegistrationLink,
   registerNameLabel,
   registerPostBody,
   registerResultToCertificate,
@@ -209,7 +225,11 @@ describe('MPI register result parsing', () => {
 
   it('parses day-first dates and rejects impossible dates', () => {
     expect(parseDmyDate('02/08/2027')).toBe('2027-08-02')
+    expect(parseDmyDate('7/08/2027')).toBe('2027-08-07')
+    expect(parseDmyDate('07/08/2027')).toBe('2027-08-07')
     expect(parseDmyDate('31/02/2027')).toBeNull()
+    expect(parseDmyDate('13/13/2027')).toBeNull()
+    expect(parseDmyDate('00/08/2027')).toBeNull()
     expect(parseDmyDate('2027-08-02')).toBe('2027-08-02')
     expect(parseDmyDate('not a date')).toBeNull()
     expect(parseDmyDate(null)).toBeNull()
@@ -235,6 +255,12 @@ describe('MPI register result parsing', () => {
     expect(fcpCert.expiresOn).toBeNull()
     expect(fcpCert.sourceUrl).toBe('https://example.test')
     expect(fcpCert.notes).toContain('REGISTRATION TYPE: Template FCP')
+    // #660 — a resolved FCP expiry (from the parent registration detail) is kept.
+    const resolvedFcpCert = registerResultToCertificate(
+      { ...fcp, expiryDate: '7/08/2027', expiresOn: '2027-08-07' },
+      'https://example.test',
+    )
+    expect(resolvedFcpCert.expiresOn).toBe('2027-08-07')
     expect(mpiCertificateTitle('FOOD_CONTROL_PLAN')).toMatch(/NATIONAL PROGRAMME/)
     expect(registerNameLabel('FOOD_IMPORTER')).toContain('IMPORTER')
     expect(MPI_RESOURCE_LINKS).toHaveLength(4)
@@ -343,5 +369,179 @@ describe('captured MPI register fixtures', () => {
     expect(classifyRegisterResponse(MPI_REGISTER_CHANGED_MARKUP_HTML, [])).toBe('UNEXPECTED')
     expect(classifyRegisterResponse('', [])).toBe('UNEXPECTED')
     expect(MPI_REGISTER_LAYOUT_ERROR).toContain('LAYOUT UNEXPECTED')
+  })
+})
+
+const ROW_ONCLICK =
+  "jsfcljs(document.getElementById('j_id0:j_id30'),'j_id0:j_id30:searchResults:j_id31:0:j_id41,j_id0:j_id30:searchResults:j_id31:0:j_id41,paramSiteId,a1O6F00000CRngHUAT','')"
+
+describe('MPI FCP registration-detail chain helpers (#660)', () => {
+  it('strips the site suffix to the parent registration number', () => {
+    expect(parentRegistrationNumber('MPI000631/17')).toBe('MPI000631')
+    expect(parentRegistrationNumber('AKC001793/1')).toBe('AKC001793')
+    expect(parentRegistrationNumber('MPI000631')).toBe('MPI000631')
+    expect(parentRegistrationNumber('  MPI000631/2  ')).toBe('MPI000631')
+  })
+
+  it('parses jsfcljs onclick calls and ignores script function definitions', () => {
+    expect(parseJsfcljsCall(ROW_ONCLICK)).toEqual({
+      formId: 'j_id0:j_id30',
+      params: [
+        ['j_id0:j_id30:searchResults:j_id31:0:j_id41', 'j_id0:j_id30:searchResults:j_id31:0:j_id41'],
+        ['paramSiteId', 'a1O6F00000CRngHUAT'],
+      ],
+      target: '',
+    })
+    const siteDetailOnclick =
+      "jsfcljs(document.getElementById('j_id0:j_id2'),'j_id0:j_id2:j_id32:j_id37,j_id0:j_id2:j_id32:j_id37,paramSiteId,a1O6F00000CRngHUAT','_top')"
+    expect(parseJsfcljsCall(siteDetailOnclick)).toMatchObject({
+      formId: 'j_id0:j_id2',
+      target: '_top',
+    })
+    expect(parseJsfcljsCall('function jsfcljs(form, nvp, target) { form.submit(); }')).toBeNull()
+    expect(parseJsfcljsCall('onclick="not a call"')).toBeNull()
+    expect(parseJsfcljsCall('')).toBeNull()
+  })
+
+  it('extracts every form on the GET page while extractRegisterForm still picks j_id0:j_id2', () => {
+    const forms = extractRegisterForms(MPI_REGISTER_FCP_GET_WITH_NAV_HTML)
+    expect(forms.map((form) => form.id)).toEqual(['j_id0:j_id2', 'j_id0:j_id30'])
+    const nav = forms.find((form) => form.id === 'j_id0:j_id30')!
+    expect(nav.action).toBe('/publicregister/PublicRegisterSearch')
+    expect(nav.inputs).toEqual([{ name: 'j_id0:j_id30', value: 'j_id0:j_id30' }])
+
+    const search = extractRegisterForm(MPI_REGISTER_FCP_GET_WITH_NAV_HTML)
+    expect(search.action).toBe('/publicregister/PublicRegisterSearch')
+    expect(findKeywordInputName(search.inputs)).toBe('j_id0:j_id2:searchParams:j_id7:j_id10:keyword')
+    const byName = Object.fromEntries(search.inputs.map((input) => [input.name, input.value]))
+    expect(byName['com.salesforce.visualforce.ViewState']).toBe('FCP-GET-VIEWSTATE')
+
+    expect(extractPageViewStateInputs(MPI_REGISTER_FCP_LINKED_RESULTS_HTML)).toEqual([
+      { name: 'com.salesforce.visualforce.ViewState', value: 'FCP-SEARCH-VIEWSTATE' },
+      { name: 'com.salesforce.visualforce.ViewStateVersion', value: '202612300000000001' },
+      { name: 'com.salesforce.visualforce.ViewStateMAC', value: 'FCP-SEARCH-VIEWSTATEMAC' },
+    ])
+  })
+
+  it('parses the row site link from the first cell anchor onclick', () => {
+    const cell = `<td class="dataCell"><a onclick="${ROW_ONCLICK}">MPI000631/1</a></td>`
+    expect(parseRowSiteLink(cell)).toEqual({
+      formId: 'j_id0:j_id30',
+      params: [
+        ['j_id0:j_id30:searchResults:j_id31:0:j_id41', 'j_id0:j_id30:searchResults:j_id31:0:j_id41'],
+        ['paramSiteId', 'a1O6F00000CRngHUAT'],
+      ],
+    })
+    expect(parseRowSiteLink('<a href="#">AKC001793/1</a>')).toBeNull()
+    expect(parseRowSiteLink('AKC001793/1')).toBeNull()
+    expect(
+      parseRowSiteLink(
+        `<a onclick="jsfcljs(document.getElementById('j_id0:j_id30'),'j_id0:j_id30:j_id41,j_id0:j_id30:j_id41','')">X</a>`,
+      ),
+    ).toBeNull()
+  })
+
+  it('aligns row site links with parsed FCP rows', () => {
+    const rows = parseRegisterResults(MPI_REGISTER_FCP_LINKED_RESULTS_HTML, 'FOOD_CONTROL_PLAN')
+    expect(rows.map((row) => row.registrationNumber)).toEqual(['MPI000631/1', 'MPI000631/2', 'MPI000631/3'])
+    expect(rows.every((row) => row.expiryDate === null && row.expiresOn === null)).toBe(true)
+
+    const links = parseRegisterRowSiteLinks(MPI_REGISTER_FCP_LINKED_RESULTS_HTML)
+    expect(links).toHaveLength(3)
+    expect(links.map((link) => link?.formId)).toEqual(['j_id0:j_id30', 'j_id0:j_id30', 'j_id0:j_id30'])
+    expect(links.map((link) => link?.params.find(([name]) => name === 'paramSiteId')?.[1])).toEqual([
+      'a1O6F00000CRngHUAT',
+      'a1O6F00000CRngHUB',
+      'a1O6F00000CRngHUC',
+    ])
+    expect(parseRegisterRowSiteLinks(MPI_REGISTER_FCP_RESULTS_HTML)).toEqual([null, null, null])
+  })
+
+  it('finds the parent Registration Number link on the site detail page', () => {
+    expect(parseSiteDetailRegistrationLink(MPI_REGISTER_SITE_DETAIL_HTML, 'MPI000631')).toEqual({
+      formId: 'j_id0:j_id2',
+      params: [
+        ['j_id0:j_id2:j_id32:j_id37', 'j_id0:j_id2:j_id32:j_id37'],
+        ['paramSiteId', 'a1O6F00000CRngHUAT'],
+      ],
+    })
+    expect(parseSiteDetailRegistrationLink(MPI_REGISTER_SITE_DETAIL_MISSING_LINK_HTML, 'MPI000631')).toBeNull()
+    expect(parseSiteDetailRegistrationLink('', 'MPI000631')).toBeNull()
+
+    const fallbackHtml = `<table><tr><td><a onclick="${ROW_ONCLICK}">MPI000631</a></td></tr></table>`
+    expect(parseSiteDetailRegistrationLink(fallbackHtml, 'MPI000631')).toEqual({
+      formId: 'j_id0:j_id30',
+      params: [
+        ['j_id0:j_id30:searchResults:j_id31:0:j_id41', 'j_id0:j_id30:searchResults:j_id31:0:j_id41'],
+        ['paramSiteId', 'a1O6F00000CRngHUAT'],
+      ],
+    })
+    expect(parseSiteDetailRegistrationLink(fallbackHtml, 'MPI999999')).toBeNull()
+  })
+
+  it('reads the Expiry Date cell from the registration detail page', () => {
+    expect(parseRegistrationDetailExpiry(MPI_REGISTER_REGISTRATION_DETAIL_HTML)).toEqual({
+      expiryDate: '7/08/2027',
+      expiresOn: '2027-08-07',
+    })
+    expect(
+      parseRegistrationDetailExpiry('<table><tr><th>Expiry Date</th><td>07/08/2027</td></tr></table>'),
+    ).toEqual({ expiryDate: '07/08/2027', expiresOn: '2027-08-07' })
+    expect(
+      parseRegistrationDetailExpiry(
+        '<table><tr><th>Expiry&nbsp;Date</th><td>&nbsp;7/08/2027&nbsp;</td></tr></table>',
+      ),
+    ).toEqual({ expiryDate: '7/08/2027', expiresOn: '2027-08-07' })
+    expect(
+      parseRegistrationDetailExpiry('<div><span>Expiry Date</span><span>7/08/2027</span></div>'),
+    ).toEqual({ expiryDate: '7/08/2027', expiresOn: '2027-08-07' })
+    expect(parseRegistrationDetailExpiry(MPI_REGISTER_REGISTRATION_DETAIL_INVALID_EXPIRY_HTML)).toBeNull()
+    expect(parseRegistrationDetailExpiry(MPI_REGISTER_REGISTRATION_DETAIL_MISSING_EXPIRY_HTML)).toBeNull()
+    expect(parseRegistrationDetailExpiry('<table><tr><th>Expiry Date</th><td></td></tr></table>')).toBeNull()
+    expect(parseRegistrationDetailExpiry('')).toBeNull()
+  })
+
+  it('builds follow-up POST pairs with form inputs, page ViewState and pvp pairs only', () => {
+    const formInputs = [
+      { name: 'j_id0:j_id30', value: 'j_id0:j_id30' },
+      { name: 'AJAXREQUEST', value: '_viewRoot' },
+      { name: 'j_id0:j_id30', value: 'duplicate-ignored' },
+    ]
+    const pageHtml = [
+      '<span id="ajax-view-state">',
+      '<input type="hidden" name="com.salesforce.visualforce.ViewState" value="SEARCH-VS" />',
+      '<input type="hidden" name="com.salesforce.visualforce.ViewStateVersion" value="2" />',
+      '<input type="text" name="not-a-viewstate" value="x" />',
+      '</span>',
+    ].join('')
+    const params: [string, string][] = [
+      ['j_id0:j_id30:searchResults:j_id31:0:j_id41', 'j_id0:j_id30:searchResults:j_id31:0:j_id41'],
+      ['paramSiteId', 'a1O6F00000CRngHUAT'],
+    ]
+    const pairs = buildFollowUpPostPairs(formInputs, pageHtml, params)
+    expect(pairs).toEqual([
+      ['j_id0:j_id30', 'j_id0:j_id30'],
+      ['com.salesforce.visualforce.ViewState', 'SEARCH-VS'],
+      ['com.salesforce.visualforce.ViewStateVersion', '2'],
+      ...params,
+    ])
+    const body = registerPostBody(pairs)
+    expect(body).toContain('j_id0%3Aj_id30=j_id0%3Aj_id30')
+    expect(body).toContain('com.salesforce.visualforce.ViewState=SEARCH-VS')
+    expect(body).toContain('paramSiteId=a1O6F00000CRngHUAT')
+    expect(body).not.toContain('AJAXREQUEST')
+
+    // An in-form ViewState is kept; only missing ViewState* names come from pageHtml.
+    expect(
+      buildFollowUpPostPairs(
+        [{ name: 'com.salesforce.visualforce.ViewState', value: 'FORM-VS' }],
+        '<input type="hidden" name="com.salesforce.visualforce.ViewState" value="PAGE-VS" />' +
+          '<input type="hidden" name="com.salesforce.visualforce.ViewStateVersion" value="V2" />',
+        [],
+      ),
+    ).toEqual([
+      ['com.salesforce.visualforce.ViewState', 'FORM-VS'],
+      ['com.salesforce.visualforce.ViewStateVersion', 'V2'],
+    ])
   })
 })

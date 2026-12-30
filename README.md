@@ -735,14 +735,16 @@ having a **PASS band** and a wider **critical danger band**.
   tracking (EXPIRED / EXPIRES TODAY / EXPIRING / VALID / NO EXPIRY), private PDF
   or image storage (25 MB, served only to signed-in staff), a supplier register
   summary, **MPI LOOKUP** searching the MPI Food Importer and FCP/NP public
-  registers (multi-select adds one certificate per registration; read-only —
-  each register shows its status and last success/failure diagnostics in
-  memory, a genuine empty search shows NO MATCHES while an unexpected page
-  shows a clear error and is never cached), and a
-  **PDF / CSV / JSON** export (`scope=suppliers`, one CSV row per certificate
-  with supplier contact columns). The same FOOD SAFETY CERTIFICATES panel is
-  embedded against each supplier under **Settings → SUPPLIERS** (no export
-  buttons there).
+  registers (multi-select adds one certificate per registration; importer
+  expiry comes from the results row while FCP/NP expiry is read from the parent
+  registration detail and shown as NO EXPIRY LISTED / saved without one when
+  that detail is unavailable; read-only — each register shows its status and
+  last success/failure diagnostics in memory, a genuine empty search shows NO
+  MATCHES while an unexpected page shows a clear error and is never cached),
+  and a **PDF / CSV / JSON** export (`scope=suppliers`, one CSV row per
+  certificate with supplier contact columns). The same FOOD SAFETY CERTIFICATES
+  panel is embedded against each supplier under **Settings → SUPPLIERS** (no
+  export buttons there).
 - **ALERTS** — every out-of-range reading, failed delivery line or FAIL
   food-safety record becomes an alert (WARNING or CRITICAL). CRITICAL readings
   also post an URGENT notice to the floor. Managers resolve alerts with a note.
