@@ -7939,3 +7939,15 @@ Plugin v0.8.0 adds a per-product **Custom amount gift card** setting (`_hospo_cu
 - Print-group scope is stored per device/venue in localStorage `hospo:dockets:printGroup:<venueId>` (`ALL / PASS`, HOSPO groups, `UNMAPPED`); the `UNMAPPED` bucket is kept visible so orders are never lost; removed groups fall back to `ALL`.
 - Board location filter is client-side only on `locationNumber` and keeps untagged tickets visible (`NO LOCATION` badge + `UNTAGGED KEPT` note); the dashboard location filter is unchanged with new note wording `OPEN DOCKETS SHOW ALL LOCATIONS`.
 - SwiftDOSnet `GET /api/print-groups` (§5.12) is the primary print-group source with a tolerant old-build fallback to `/api/lookups` + `/api/product-filters` + `/api/products`; `printerMapping.available` is false, so printers are managed locally.
+
+## 2026-12-30 - SUPPLIER ORDERING/DELIVERY TERMS (#656 - PR #658)
+
+### Supplier ordering/delivery terms (#656 - PR #658)
+
+- Additive `Supplier` fields: `deliveryDays Int[] @default([])` / `orderingDays Int[] @default([])` (stored 0=Sun..6=Sat, UI/PDF Mon-first), nullable `minimumDeliverySpend`, `minimumOrderQty`, `freightCharge`, `freightFreeThreshold` (Float), and `repName/repRole/repEmail/repPhone` (one main rep per supplier). `prisma db push` only, no backfill/seed.
+- Pure Prisma-free `lib/supplier-terms.ts` owns weekday/money/qty parsing, Mon-first labels, `describeSupplierTerms` and non-blocking `purchaseOrderTermWarnings`.
+- `POST /api/admin/suppliers` + patch-style `PUT /api/admin/suppliers/[id]` validate the 10 fields (400 on invalid; `null`/`[]`/blank clears; omitted untouched).
+- Settings → Suppliers (`SuppliersClient`) has Mon-first day toggles, money/qty inputs, rep section, live terms summary and inline errors, plus `⬇ PDF`; `/api/admin/suppliers/pdf` (`lib/supplier-list-pdf.ts`, guard `ops.inventory.view`, same venue scoping as suppliers GET) renders an A4 landscape directory of non-deleted suppliers (inactive marked, notes omitted).
+- NEW PO (`PurchaseOrdersClient`) shows `purchaseOrderTermWarnings` under the supplier picker (subtotal ex GST, summed draft qty) — SAVE PO is never blocked and freight is never auto-added.
+- `/api/worker/deliveries` exposes the 6 term fields (no rep) and `WorkerDeliveriesClient` shows the terms summary.
+- Shared `SupplierSettingsLink` (`MANAGE SUPPLIERS →`) sits beside supplier pickers in purchase orders, invoice import, inventory, admin deliveries and food-safety record forms, and in `SupplierCertificatesPanel`.
