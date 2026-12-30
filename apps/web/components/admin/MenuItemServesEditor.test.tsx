@@ -6,6 +6,23 @@ vi.mock('@/components/ui/Toast', () => ({ pushToast: vi.fn() }))
 
 type FetchMock = ReturnType<typeof vi.fn>
 
+function initialServe() {
+  return {
+    id: 's1',
+    label: '30ML',
+    method: 'POURED',
+    qty: 30,
+    uomId: 'u1',
+    recipeId: null,
+    inventoryItemId: 'i1',
+    swiftPosId: 'GIN30',
+    price: 12.5,
+    pricePeriods: [
+      { label: 'HAPPY HOUR', price: 9, dayOfWeek: 1, fromTime: '16:00', toTime: '18:00' },
+    ],
+  }
+}
+
 function mockFetch() {
   return vi.fn((url: string, init?: RequestInit) => {
     const json = (data: unknown) =>
@@ -13,9 +30,7 @@ function mockFetch() {
     const u = String(url)
     if (u === '/api/admin/menu-items/m1/serves') {
       if (init?.method === 'PUT') return json([])
-      return json([
-        { label: '30ML', method: 'POURED', qty: 30, uomId: 'u1', recipeId: null, inventoryItemId: 'i1' },
-      ])
+      return json([initialServe()])
     }
     if (u.startsWith('/api/admin/recipes')) {
       return json([
@@ -47,6 +62,46 @@ function lastPutServes() {
   return JSON.parse((call![1] as RequestInit).body as string).serves
 }
 
+const EXISTING_PRICE_PERIOD = {
+  label: 'HAPPY HOUR',
+  price: 9,
+  dayOfWeek: 1,
+  fromTime: '16:00',
+  toTime: '18:00',
+}
+
+function existingServe(over: Record<string, unknown> = {}) {
+  return {
+    id: 's1',
+    label: '30ML',
+    method: 'POURED',
+    recipeId: null,
+    inventoryItemId: 'i1',
+    qty: 30,
+    uomId: 'u1',
+    swiftPosId: 'GIN30',
+    price: 12.5,
+    pricePeriods: [EXISTING_PRICE_PERIOD],
+    ...over,
+  }
+}
+
+function newServe(over: Record<string, unknown> = {}) {
+  return {
+    id: null,
+    label: null,
+    method: 'POURED',
+    recipeId: null,
+    inventoryItemId: 'i2',
+    qty: 1,
+    uomId: 'u2',
+    swiftPosId: null,
+    price: null,
+    pricePeriods: [],
+    ...over,
+  }
+}
+
 describe('MenuItemServesEditor', () => {
   beforeEach(() => { globalThis.fetch = mockFetch() })
   afterEach(() => { vi.restoreAllMocks() })
@@ -54,16 +109,58 @@ describe('MenuItemServesEditor', () => {
   it('loads a product\u2019s serves and saves qty edits', async () => {
     render(<MenuItemServesEditor menuItemId="m1" menuItemName="SEA LOVERS GIN" venueId="v1" />)
 
-    // The loaded serve renders its label + qty.
+    // The loaded serve renders its label + qty + price + happy hour period.
     await waitFor(() => expect(screen.getByDisplayValue('30ML')).toBeTruthy())
+    expect(screen.getByDisplayValue('GIN30')).toBeTruthy()
+    expect(screen.getByDisplayValue('12.5')).toBeTruthy()
+    expect(screen.getByDisplayValue('HAPPY HOUR')).toBeTruthy()
+    expect(screen.getByDisplayValue('9')).toBeTruthy()
 
     fireEvent.change(screen.getByDisplayValue('30'), { target: { value: '45' } })
     fireEvent.click(screen.getByText('SAVE SERVES'))
 
     await waitFor(() => {
+      expect(lastPutServes()).toEqual([existingServe({ qty: 45 })])
+    })
+  })
+
+  it('saves POS code, price and added price period rows', async () => {
+    render(<MenuItemServesEditor menuItemId="m1" menuItemName="SEA LOVERS GIN" venueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('30ML')).toBeTruthy())
+
+    fireEvent.change(screen.getByLabelText('SERVE POS CODE'), { target: { value: ' GIN30H ' } })
+    fireEvent.change(screen.getByLabelText('SERVE PRICE'), { target: { value: '11.5' } })
+    fireEvent.click(screen.getByText('+ ADD PRICE PERIOD'))
+
+    fireEvent.change(screen.getByLabelText('PRICE PERIOD DAY 2'), { target: { value: '5' } })
+    fireEvent.change(screen.getByLabelText('PRICE PERIOD FROM 2'), { target: { value: '17:00' } })
+    fireEvent.change(screen.getByLabelText('PRICE PERIOD TO 2'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('PRICE PERIOD PRICE 2'), { target: { value: '8.5' } })
+    fireEvent.change(screen.getByLabelText('PRICE PERIOD LABEL 2'), { target: { value: 'late' } })
+
+    fireEvent.click(screen.getByText('SAVE SERVES'))
+    await waitFor(() => {
       expect(lastPutServes()).toEqual([
-        { label: '30ML', method: 'POURED', recipeId: null, inventoryItemId: 'i1', qty: 45, uomId: 'u1' },
+        existingServe({
+          swiftPosId: 'GIN30H',
+          price: 11.5,
+          pricePeriods: [
+            EXISTING_PRICE_PERIOD,
+            { label: 'LATE', price: 8.5, dayOfWeek: 5, fromTime: '17:00', toTime: null },
+          ],
+        }),
       ])
+    })
+  })
+
+  it('removes a price period row', async () => {
+    render(<MenuItemServesEditor menuItemId="m1" menuItemName="SEA LOVERS GIN" venueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('30ML')).toBeTruthy())
+
+    fireEvent.click(screen.getByLabelText('REMOVE PRICE PERIOD 1'))
+    fireEvent.click(screen.getByText('SAVE SERVES'))
+    await waitFor(() => {
+      expect(lastPutServes()).toEqual([existingServe({ pricePeriods: [] })])
     })
   })
 
@@ -91,10 +188,7 @@ describe('MenuItemServesEditor', () => {
 
     fireEvent.click(screen.getByText('SAVE SERVES'))
     await waitFor(() => {
-      expect(lastPutServes()).toEqual([
-        { label: '30ML', method: 'POURED', recipeId: null, inventoryItemId: 'i1', qty: 30, uomId: 'u1' },
-        { label: null, method: 'POURED', recipeId: null, inventoryItemId: 'i2', qty: 1, uomId: 'u2' },
-      ])
+      expect(lastPutServes()).toEqual([existingServe(), newServe()])
     })
   })
 
@@ -109,9 +203,7 @@ describe('MenuItemServesEditor', () => {
 
     fireEvent.click(screen.getByText('SAVE SERVES'))
     await waitFor(() => {
-      expect(lastPutServes()).toEqual([
-        { label: '30ML', method: 'POURED', recipeId: null, inventoryItemId: null, qty: 30, uomId: 'u1' },
-      ])
+      expect(lastPutServes()).toEqual([existingServe({ inventoryItemId: null })])
     })
   })
 
@@ -132,7 +224,7 @@ describe('MenuItemServesEditor', () => {
     fireEvent.click(screen.getByText('SAVE SERVES'))
     await waitFor(() => {
       expect(lastPutServes()).toEqual([
-        { label: '30ML', method: 'POURED', recipeId: 'r2', inventoryItemId: null, qty: 30, uomId: null },
+        existingServe({ recipeId: 'r2', inventoryItemId: null, uomId: null }),
       ])
     })
   })
