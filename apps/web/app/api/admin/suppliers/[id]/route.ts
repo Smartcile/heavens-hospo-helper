@@ -4,6 +4,13 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
+import { parseOptionalMoney, parseOptionalQty, parseWeekdays } from '@/lib/supplier-terms'
+
+function cleanText(value: unknown): string | null {
+  if (value === null || value === undefined) return null
+  const text = String(value).trim()
+  return text ? text : null
+}
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -23,13 +30,55 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const { name, contact, email, phone, notes, dropOffGuideId } = await req.json()
+  const body = await req.json()
+  const { name, contact, email, phone, notes, dropOffGuideId } = body
   const data: Record<string, unknown> = {}
   if (name !== undefined) data.name = String(name).toUpperCase().trim()
   if (contact !== undefined) data.contact = contact || null
   if (email !== undefined) data.email = email || null
   if (phone !== undefined) data.phone = phone || null
   if (notes !== undefined) data.notes = notes || null
+
+  if (body.deliveryDays !== undefined) {
+    const parsed = parseWeekdays(
+      body.deliveryDays === null ? [] : body.deliveryDays,
+      'DELIVERY DAYS',
+    )
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    data.deliveryDays = parsed.value
+  }
+  if (body.orderingDays !== undefined) {
+    const parsed = parseWeekdays(
+      body.orderingDays === null ? [] : body.orderingDays,
+      'ORDERING DAYS',
+    )
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    data.orderingDays = parsed.value
+  }
+  if (body.minimumDeliverySpend !== undefined) {
+    const parsed = parseOptionalMoney(body.minimumDeliverySpend, 'MINIMUM DELIVERY SPEND')
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    data.minimumDeliverySpend = parsed.value
+  }
+  if (body.minimumOrderQty !== undefined) {
+    const parsed = parseOptionalQty(body.minimumOrderQty, 'MINIMUM ORDER QTY')
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    data.minimumOrderQty = parsed.value
+  }
+  if (body.freightCharge !== undefined) {
+    const parsed = parseOptionalMoney(body.freightCharge, 'FREIGHT CHARGE')
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    data.freightCharge = parsed.value
+  }
+  if (body.freightFreeThreshold !== undefined) {
+    const parsed = parseOptionalMoney(body.freightFreeThreshold, 'FREIGHT-FREE THRESHOLD')
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    data.freightFreeThreshold = parsed.value
+  }
+  if (body.repName !== undefined) data.repName = cleanText(body.repName)
+  if (body.repRole !== undefined) data.repRole = cleanText(body.repRole)
+  if (body.repEmail !== undefined) data.repEmail = cleanText(body.repEmail)
+  if (body.repPhone !== undefined) data.repPhone = cleanText(body.repPhone)
 
   // A supplier may only point at a live SUPPLIER_INFO guide in its own venue.
   // DRAFT is allowed on purpose — the supplier screen warns "PUBLISH TO SHOW

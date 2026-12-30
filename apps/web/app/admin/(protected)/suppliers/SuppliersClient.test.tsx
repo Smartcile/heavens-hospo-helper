@@ -15,6 +15,16 @@ const SUPPLIERS = [
     notes: null,
     isActive: true,
     venueId: 'v1',
+    deliveryDays: [1, 4],
+    orderingDays: [3],
+    minimumDeliverySpend: 150,
+    minimumOrderQty: 2,
+    freightCharge: 20,
+    freightFreeThreshold: 250,
+    repName: 'JANE DOE',
+    repRole: 'ACCOUNT MANAGER',
+    repEmail: 'jane@bidfood.co.nz',
+    repPhone: '0800 123',
     dropOffGuide: { id: 'g1', title: 'BIDFOOD DROP-OFF', status: 'PUBLISHED', guideType: 'SUPPLIER_INFO' },
   },
   {
@@ -119,5 +129,186 @@ describe('SuppliersClient drop-off guides', () => {
       )
       expect(JSON.parse((put![1] as RequestInit).body as string)).toEqual({ dropOffGuideId: null })
     })
+  })
+})
+
+function mockTermFetch(options: { error?: string } = {}) {
+  const calls: { url: string; init?: RequestInit }[] = []
+  const spy = vi.fn((url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), init })
+    const okJson = (data: unknown, status = 200) =>
+      Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) })
+    const u = String(url)
+    if (u === '/api/admin/suppliers/dropoff-guide-options') return okJson(OPTIONS)
+    if (u === '/api/admin/suppliers' && !init?.method) return okJson(SUPPLIERS)
+    if (u.startsWith('/api/admin/suppliers/') && init?.method === 'PUT') {
+      if (options.error) return okJson({ error: options.error }, 400)
+      return okJson({ id: 's1' })
+    }
+    if (u === '/api/admin/suppliers' && init?.method === 'POST') {
+      if (options.error) return okJson({ error: options.error }, 400)
+      return okJson({ id: 's-new' }, 201)
+    }
+    return okJson([])
+  })
+  return { spy, calls }
+}
+
+describe('SuppliersClient ordering & delivery terms', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('populates the terms, Mon-first toggles, rep and summary for a selected supplier', async () => {
+    globalThis.fetch = mockTermFetch().spy as unknown as typeof fetch
+    render(<SuppliersClient />)
+
+    await screen.findByText('DROP-OFF: BIDFOOD DROP-OFF')
+    fireEvent.click(screen.getByText('BIDFOOD'))
+
+    expect((await screen.findByLabelText('MINIMUM DELIVERY SPEND ($)') as HTMLInputElement).value).toBe('150')
+    expect((screen.getByLabelText('MINIMUM ORDER QTY') as HTMLInputElement).value).toBe('2')
+    expect((screen.getByLabelText('FREIGHT CHARGE ($)') as HTMLInputElement).value).toBe('20')
+    expect((screen.getByLabelText('FREIGHT-FREE THRESHOLD ($)') as HTMLInputElement).value).toBe('250')
+    expect((screen.getByLabelText('REP NAME') as HTMLInputElement).value).toBe('JANE DOE')
+    expect((screen.getByLabelText('REP ROLE') as HTMLInputElement).value).toBe('ACCOUNT MANAGER')
+    expect((screen.getByLabelText('REP EMAIL') as HTMLInputElement).value).toBe('jane@bidfood.co.nz')
+    expect((screen.getByLabelText('REP PHONE') as HTMLInputElement).value).toBe('0800 123')
+
+    const deliveryButtons = Array.from(document.querySelectorAll('button[aria-label^="DELIVERY DAY"]'))
+    expect(deliveryButtons.map((b) => b.getAttribute('aria-label'))).toEqual([
+      'DELIVERY DAY MON',
+      'DELIVERY DAY TUE',
+      'DELIVERY DAY WED',
+      'DELIVERY DAY THU',
+      'DELIVERY DAY FRI',
+      'DELIVERY DAY SAT',
+      'DELIVERY DAY SUN',
+    ])
+    expect(screen.getByLabelText('DELIVERY DAY MON').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByLabelText('DELIVERY DAY THU').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByLabelText('DELIVERY DAY TUE').getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByLabelText('ORDERING DAY WED').getAttribute('aria-pressed')).toBe('true')
+
+    expect(screen.getByText('DELIVERS: MON, THU')).toBeDefined()
+    expect(screen.getByText('ORDERS: WED')).toBeDefined()
+    expect(screen.getByText('MIN SPEND: $150.00')).toBeDefined()
+    expect(screen.getByText('MIN QTY: 2')).toBeDefined()
+    expect(screen.getByText('FREIGHT $20.00 · FREE OVER $250.00')).toBeDefined()
+  })
+
+  it('saves toggles, money and rep details on PUT and turns blank inputs into null', async () => {
+    const { spy, calls } = mockTermFetch()
+    globalThis.fetch = spy as unknown as typeof fetch
+    render(<SuppliersClient />)
+
+    await screen.findByText('DROP-OFF: BIDFOOD DROP-OFF')
+    fireEvent.click(screen.getByText('BIDFOOD'))
+    await screen.findByLabelText('MINIMUM DELIVERY SPEND ($)')
+
+    fireEvent.click(screen.getByLabelText('DELIVERY DAY WED'))
+    fireEvent.click(screen.getByLabelText('ORDERING DAY WED'))
+    fireEvent.change(screen.getByLabelText('MINIMUM DELIVERY SPEND ($)'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('MINIMUM ORDER QTY'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('FREIGHT CHARGE ($)'), { target: { value: '0' } })
+    fireEvent.change(screen.getByLabelText('FREIGHT-FREE THRESHOLD ($)'), { target: { value: '300' } })
+    fireEvent.change(screen.getByLabelText('REP NAME'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('REP PHONE'), { target: { value: ' 021 999 ' } })
+
+    fireEvent.click(screen.getByText('SAVE'))
+
+    await waitFor(() => {
+      const put = calls.find(
+        (c) => c.url === '/api/admin/suppliers/s1' && c.init?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String(put!.init!.body))).toEqual({
+        name: 'BIDFOOD',
+        contact: 'JO',
+        email: null,
+        phone: null,
+        notes: null,
+        deliveryDays: [1, 3, 4],
+        orderingDays: [],
+        minimumDeliverySpend: null,
+        minimumOrderQty: null,
+        freightCharge: 0,
+        freightFreeThreshold: 300,
+        repName: null,
+        repRole: 'ACCOUNT MANAGER',
+        repEmail: 'jane@bidfood.co.nz',
+        repPhone: '021 999',
+      })
+    })
+  })
+
+  it('creates a new supplier with the terms body', async () => {
+    const { spy, calls } = mockTermFetch()
+    globalThis.fetch = spy as unknown as typeof fetch
+    render(<SuppliersClient />)
+
+    await screen.findByText('DROP-OFF: BIDFOOD DROP-OFF')
+    fireEvent.click(screen.getByText('+ ADD'))
+
+    fireEvent.change(screen.getByPlaceholderText('SUPPLIER NAME'), { target: { value: 'new supplier' } })
+    fireEvent.click(screen.getByLabelText('DELIVERY DAY MON'))
+    fireEvent.click(screen.getByLabelText('ORDERING DAY FRI'))
+    fireEvent.change(screen.getByLabelText('MINIMUM DELIVERY SPEND ($)'), { target: { value: '100' } })
+    fireEvent.change(screen.getByLabelText('FREIGHT CHARGE ($)'), { target: { value: '15.5' } })
+    fireEvent.change(screen.getByLabelText('REP NAME'), { target: { value: '  SAM REP ' } })
+
+    fireEvent.click(screen.getByText('CREATE'))
+
+    await waitFor(() => {
+      const post = calls.find((c) => c.url === '/api/admin/suppliers' && c.init?.method === 'POST')
+      expect(post).toBeTruthy()
+      expect(JSON.parse(String(post!.init!.body))).toMatchObject({
+        name: 'NEW SUPPLIER',
+        deliveryDays: [1],
+        orderingDays: [5],
+        minimumDeliverySpend: 100,
+        minimumOrderQty: null,
+        freightCharge: 15.5,
+        freightFreeThreshold: null,
+        repName: 'SAM REP',
+      })
+    })
+  })
+
+  it('shows API validation errors inline and does not clear the form', async () => {
+    const { spy } = mockTermFetch({ error: 'MINIMUM DELIVERY SPEND CANNOT BE NEGATIVE' })
+    globalThis.fetch = spy as unknown as typeof fetch
+    render(<SuppliersClient />)
+
+    await screen.findByText('DROP-OFF: BIDFOOD DROP-OFF')
+    fireEvent.click(screen.getByText('BIDFOOD'))
+    await screen.findByLabelText('MINIMUM DELIVERY SPEND ($)')
+    fireEvent.click(screen.getByText('SAVE'))
+
+    expect(await screen.findByText('MINIMUM DELIVERY SPEND CANNOT BE NEGATIVE')).toBeDefined()
+    expect((screen.getByLabelText('MINIMUM DELIVERY SPEND ($)') as HTMLInputElement).value).toBe('150')
+  })
+
+  it('blocks invalid client-side money before calling the API', async () => {
+    const { spy, calls } = mockTermFetch()
+    globalThis.fetch = spy as unknown as typeof fetch
+    render(<SuppliersClient />)
+
+    await screen.findByText('DROP-OFF: BIDFOOD DROP-OFF')
+    fireEvent.click(screen.getByText('BIDFOOD'))
+    await screen.findByLabelText('MINIMUM DELIVERY SPEND ($)')
+    fireEvent.change(screen.getByLabelText('MINIMUM DELIVERY SPEND ($)'), { target: { value: '-5' } })
+    fireEvent.click(screen.getByText('SAVE'))
+
+    expect(await screen.findByText('MINIMUM DELIVERY SPEND CANNOT BE NEGATIVE')).toBeDefined()
+    expect(calls.some((c) => c.init?.method === 'PUT')).toBe(false)
+  })
+
+  it('links the header PDF button to the supplier list PDF', async () => {
+    globalThis.fetch = mockTermFetch().spy as unknown as typeof fetch
+    render(<SuppliersClient />)
+
+    await screen.findByText('DROP-OFF: BIDFOOD DROP-OFF')
+    const pdf = screen.getByText('⬇ PDF')
+    expect(pdf.getAttribute('href')).toBe('/api/admin/suppliers/pdf')
+    expect(pdf.getAttribute('download')).toBe('')
   })
 })

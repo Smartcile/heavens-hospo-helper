@@ -96,3 +96,121 @@ describe('PUT /api/admin/suppliers/[id] drop-off guide', () => {
     expect(prisma.supplier.update).not.toHaveBeenCalled()
   })
 })
+
+describe('PUT /api/admin/suppliers/[id] ordering terms', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
+    guardAccess.mockResolvedValue(null)
+    prisma.supplier.findFirst.mockResolvedValue({ id: 's1', venueId: 'v1' })
+    prisma.guide.findFirst.mockResolvedValue({ id: 'g1' })
+    prisma.supplier.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: 's1',
+      ...data,
+      dropOffGuide: null,
+    }))
+  })
+
+  it('updates every term and representative field', async () => {
+    const res = await PUT(
+      req({
+        deliveryDays: [4, 1, 1],
+        orderingDays: [2],
+        minimumDeliverySpend: '150.25',
+        minimumOrderQty: 2.5,
+        freightCharge: 0,
+        freightFreeThreshold: '250',
+        repName: 'Jane',
+        repRole: 'Rep',
+        repEmail: 'jane@x',
+        repPhone: '021',
+      }),
+      params,
+    )
+
+    expect(res.status).toBe(200)
+    expect(prisma.supplier.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          deliveryDays: [1, 4],
+          orderingDays: [2],
+          minimumDeliverySpend: 150.25,
+          minimumOrderQty: 2.5,
+          freightCharge: 0,
+          freightFreeThreshold: 250,
+          repName: 'Jane',
+          repRole: 'Rep',
+          repEmail: 'jane@x',
+          repPhone: '021',
+        },
+      }),
+    )
+  })
+
+  it('clears fields with null, [] or blank strings', async () => {
+    const res = await PUT(
+      req({
+        deliveryDays: null,
+        orderingDays: [],
+        minimumDeliverySpend: null,
+        minimumOrderQty: '',
+        freightCharge: null,
+        freightFreeThreshold: null,
+        repName: '',
+        repRole: null,
+        repEmail: '  ',
+        repPhone: null,
+      }),
+      params,
+    )
+
+    expect(res.status).toBe(200)
+    expect(prisma.supplier.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          deliveryDays: [],
+          orderingDays: [],
+          minimumDeliverySpend: null,
+          minimumOrderQty: null,
+          freightCharge: null,
+          freightFreeThreshold: null,
+          repName: null,
+          repRole: null,
+          repEmail: null,
+          repPhone: null,
+        },
+      }),
+    )
+  })
+
+  it('leaves omitted terms untouched and keeps drop-off-only saves single-field', async () => {
+    await PUT(req({ notes: 'NEW NOTE' }), params)
+    expect(prisma.supplier.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: { notes: 'NEW NOTE' } }),
+    )
+
+    await PUT(req({ dropOffGuideId: 'g1' }), params)
+    expect(prisma.supplier.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: { dropOffGuideId: 'g1' } }),
+    )
+  })
+
+  it('rejects invalid weekdays and money with 400 and does not update', async () => {
+    const cases: Record<string, unknown>[] = [
+      { deliveryDays: [9] },
+      { orderingDays: [1.5] },
+      { orderingDays: 'MON' },
+      { minimumDeliverySpend: -5 },
+      { minimumOrderQty: 'abc' },
+      { freightCharge: 'Infinity' },
+      { freightFreeThreshold: -0.01 },
+    ]
+    for (const body of cases) {
+      const res = await PUT(req(body), params)
+      const json = await res.json()
+      expect(res.status).toBe(400)
+      expect(json.error).toBeTruthy()
+    }
+    expect(prisma.supplier.update).not.toHaveBeenCalled()
+  })
+})

@@ -16,6 +16,7 @@ import {
   type SupplierCertificateKind,
 } from '@/lib/supplier-certificates'
 import { MpiRegisterLookupModal } from '@/components/admin/MpiRegisterLookupModal'
+import { SupplierSettingsLink } from '@/components/admin/SupplierSettingsLink'
 
 interface CertificateRow {
   id: string
@@ -326,12 +327,7 @@ export function SupplierCertificatesPanel({ venueId, fixedSupplierId, fixedSuppl
               <h2 className="font-mono text-xs uppercase tracking-wider text-white">
                 SUPPLIER REGISTER ({data.suppliers.length})
               </h2>
-              <a
-                href="/admin/settings?tab=suppliers"
-                className="font-mono text-2xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white"
-              >
-                OPEN SETTINGS → SUPPLIERS
-              </a>
+              <SupplierSettingsLink />
             </div>
             {data.suppliers.length === 0 ? (
               <p className="font-mono text-xs text-grey-light p-3 uppercase">NO SUPPLIERS YET</p>

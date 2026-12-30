@@ -4755,6 +4755,19 @@ model Supplier {
   // Optional SUPPLIER_INFO guide with this supplier's drop-off instructions.
   // One guide per supplier; the same guide can be reused across suppliers.
   dropOffGuideId String?
+  // Ordering / delivery trading terms (#656). Days are stored 0=Sun..6=Sat
+  // (same convention as Task.scheduleDays); the UI shows them Mon-first.
+  deliveryDays          Int[]    @default([])
+  orderingDays          Int[]    @default([])
+  minimumDeliverySpend  Float?
+  minimumOrderQty       Float?
+  freightCharge         Float?
+  freightFreeThreshold  Float?
+  // Main supplier representative (#656) — one per supplier, optional.
+  repName   String?
+  repRole   String?
+  repEmail  String?
+  repPhone  String?
   isActive  Boolean   @default(true)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt

@@ -94,6 +94,41 @@ describe('WorkerDeliveriesClient', () => {
     expect(screen.getByText(/BACK DOOR/)).toBeDefined()
   })
 
+  it('shows the supplier ordering terms summary but never rep details', async () => {
+    const withTerms = {
+      ...payload,
+      suppliers: [
+        {
+          id: 's1',
+          name: 'BIDFOOD',
+          deliveryDays: [1, 4],
+          orderingDays: [2],
+          minimumDeliverySpend: 150,
+          minimumOrderQty: 5,
+          freightCharge: 20,
+          freightFreeThreshold: 250,
+          repName: 'SHOULD NOT SHOW',
+          dropOffGuide: null,
+        },
+      ],
+    }
+    mockRoutes({ deliveries: withTerms })
+
+    render(<WorkerDeliveriesClient />)
+    await screen.findByText('DELIVERIES')
+    fireEvent.click(screen.getByText('+ RECEIVE'))
+
+    const combos = screen.getAllByRole('combobox')
+    fireEvent.change(combos[0], { target: { value: 's1' } })
+
+    expect(await screen.findByText('DELIVERS: MON, THU')).toBeDefined()
+    expect(screen.getByText('ORDERS: TUE')).toBeDefined()
+    expect(screen.getByText('MIN SPEND: $150.00')).toBeDefined()
+    expect(screen.getByText('MIN QTY: 5')).toBeDefined()
+    expect(screen.getByText('FREIGHT $20.00 · FREE OVER $250.00')).toBeDefined()
+    expect(screen.queryByText(/SHOULD NOT SHOW/)).toBeNull()
+  })
+
   it('hides drop-off instructions for an unpublished guide', async () => {
     const withDraft = {
       ...payload,

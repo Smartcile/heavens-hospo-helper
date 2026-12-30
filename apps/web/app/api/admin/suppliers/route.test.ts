@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
 const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
-  prisma: { supplier: { findMany: vi.fn() } },
+  prisma: { supplier: { findMany: vi.fn(), create: vi.fn() } },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
 }))
@@ -15,10 +15,17 @@ vi.mock('@/lib/permissions', () => ({
   staffHasPermission: vi.fn(async () => true),
   guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 
-import { GET } from './route'
+import { GET, POST } from './route'
 
 const request = (venueId?: string) =>
   new NextRequest(`http://localhost/api/admin/suppliers${venueId ? `?venueId=${venueId}` : ''}`)
+
+const postRequest = (body: unknown) =>
+  new NextRequest('http://localhost/api/admin/suppliers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 
 describe('/api/admin/suppliers', () => {
   beforeEach(() => {
@@ -30,6 +37,16 @@ describe('/api/admin/suppliers', () => {
         id: 's1',
         name: 'BIDFOOD',
         venueId: 'v1',
+        deliveryDays: [1, 4],
+        orderingDays: [3],
+        minimumDeliverySpend: 150,
+        minimumOrderQty: 2,
+        freightCharge: 20,
+        freightFreeThreshold: 250,
+        repName: 'JANE DOE',
+        repRole: 'ACCOUNT MANAGER',
+        repEmail: 'jane@bidfood.co.nz',
+        repPhone: '0800 123',
         dropOffGuide: { id: 'g1', title: 'BIDFOOD DROP-OFF', status: 'PUBLISHED', guideType: 'SUPPLIER_INFO', deletedAt: null },
       },
       {
@@ -83,6 +100,18 @@ describe('/api/admin/suppliers', () => {
       status: 'PUBLISHED',
       guideType: 'SUPPLIER_INFO',
     })
+    expect(body[0]).toMatchObject({
+      deliveryDays: [1, 4],
+      orderingDays: [3],
+      minimumDeliverySpend: 150,
+      minimumOrderQty: 2,
+      freightCharge: 20,
+      freightFreeThreshold: 250,
+      repName: 'JANE DOE',
+      repRole: 'ACCOUNT MANAGER',
+      repEmail: 'jane@bidfood.co.nz',
+      repPhone: '0800 123',
+    })
     expect(body[1].dropOffGuide).toBeNull()
     expect(body[2].dropOffGuide).toBeNull()
     expect(body[3].dropOffGuide).toBeNull()
@@ -96,5 +125,94 @@ describe('/api/admin/suppliers', () => {
     expect(prisma.supplier.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { venueId: 'v-manager', deletedAt: null } }),
     )
+  })
+})
+
+describe('POST /api/admin/suppliers', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
+    guardAccess.mockResolvedValue(null)
+    prisma.supplier.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: 's-new',
+      ...data,
+    }))
+  })
+
+  it('saves all ordering, delivery and representative fields', async () => {
+    const res = await POST(
+      postRequest({
+        name: ' bidfood ',
+        contact: 'JO',
+        deliveryDays: [4, 1, 1],
+        orderingDays: [3],
+        minimumDeliverySpend: '150.50',
+        minimumOrderQty: '2.5',
+        freightCharge: 20,
+        freightFreeThreshold: '250',
+        repName: ' Jane Doe ',
+        repRole: 'Account Manager',
+        repEmail: ' jane@example.com ',
+        repPhone: ' 021 555 ',
+      }),
+    )
+
+    expect(res.status).toBe(201)
+    expect(prisma.supplier.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        venueId: 'v1',
+        name: 'BIDFOOD',
+        deliveryDays: [1, 4],
+        orderingDays: [3],
+        minimumDeliverySpend: 150.5,
+        minimumOrderQty: 2.5,
+        freightCharge: 20,
+        freightFreeThreshold: 250,
+        repName: 'Jane Doe',
+        repRole: 'Account Manager',
+        repEmail: 'jane@example.com',
+        repPhone: '021 555',
+      }),
+    })
+  })
+
+  it('defaults omitted terms to empty days, null numbers and blank strings', async () => {
+    const res = await POST(postRequest({ name: 'PLAIN SUPPLIER', repName: '  ' }))
+
+    expect(res.status).toBe(201)
+    expect(prisma.supplier.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        deliveryDays: [],
+        orderingDays: [],
+        minimumDeliverySpend: null,
+        minimumOrderQty: null,
+        freightCharge: null,
+        freightFreeThreshold: null,
+        repName: null,
+        repRole: null,
+        repEmail: null,
+        repPhone: null,
+      }),
+    })
+  })
+
+  it('rejects invalid weekdays and money with 400', async () => {
+    const cases: Record<string, unknown>[] = [
+      { name: 'BAD DAYS', deliveryDays: [7] },
+      { name: 'NON-ARRAY DAYS', orderingDays: 'MON' },
+      { name: 'FRACTIONAL DAY', deliveryDays: [1.5] },
+      { name: 'NEGATIVE SPEND', minimumDeliverySpend: -1 },
+      { name: 'JUNK SPEND', minimumDeliverySpend: '12abc' },
+      { name: 'NEGATIVE QTY', minimumOrderQty: '-2' },
+      { name: 'JUNK FREIGHT', freightCharge: 'free' },
+      { name: 'INFINITY THRESHOLD', freightFreeThreshold: 'Infinity' },
+    ]
+    for (const body of cases) {
+      const res = await POST(postRequest(body))
+      const json = await res.json()
+      expect(res.status).toBe(400)
+      expect(json.error).toBeTruthy()
+    }
+    expect(prisma.supplier.create).not.toHaveBeenCalled()
   })
 })
