@@ -108,6 +108,8 @@ export async function findStaffBlockers(staffId: string): Promise<StaffBlocker[]
     prisma.stocktakeRecord.count({
       where: { OR: [{ completedById: id }, { assignedStaffId: id }] },
     }),
+    // COLLECTION PICKUPS (#662)
+    prisma.collectionPickup.count({ where: { createdById: id } }),
     // TIPS
     prisma.tipsShare.count({ where: { staffId: id } }),
   ])
@@ -162,6 +164,7 @@ export async function findStaffBlockers(staffId: string): Promise<StaffBlocker[]
     supplierCertificateCount,
     hsAlertCount,
     stocktakeRecordCount,
+    collectionPickupCount,
     tipsShareCount,
   ] = counts
 
@@ -198,6 +201,7 @@ export async function findStaffBlockers(staffId: string): Promise<StaffBlocker[]
       supplierCertificateCount +
       hsAlertCount,
     STOCKTAKE: stocktakeRecordCount,
+    COLLECTIONS: collectionPickupCount,
     TIPS: tipsShareCount,
   }
 

@@ -114,6 +114,13 @@ export async function findInventoryBlockers(
     prisma.supplierPriceMovement.count({
       where: { inventoryItemId: itemId, ...(live ? { deletedAt: null } : {}) },
     }),
+    // Collection pickup lines (#662).
+    prisma.collectionPickupLine.count({
+      where: {
+        inventoryItemId: itemId,
+        ...(live ? { pickup: { deletedAt: null } } : {}),
+      },
+    }),
   ])
 
   const kinds: InventoryBlockerKind[] = [
@@ -133,6 +140,7 @@ export async function findInventoryBlockers(
     'FURNITURE_BOM',
     'SUPPLIER_ALIAS',
     'PRICE_MOVEMENT',
+    'COLLECTION_PICKUP',
   ]
 
   return sortInventoryBlockers(

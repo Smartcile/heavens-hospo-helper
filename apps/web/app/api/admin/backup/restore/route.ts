@@ -16,6 +16,7 @@ const RESTORE_ORDER = [
   'Checklist', 'ChecklistTask',
   'Notice',
   'InventoryCategory', 'UnitOfMeasure', 'IngredientReference', 'Supplier', 'SupplierOrderingAccount', 'SupplierCredentialReveal', 'SupplierGroupMember', 'SupplierItemCode', 'InventoryItem', 'ElementInventoryItem',
+  'Guide', 'CollectionPartner', 'CollectionPickup', 'CollectionPickupLine',
   'TableProfile', 'TableProfileItem', 'TableGroup',
   'FloorPlan', 'FloorPlanElement', 'FloorPlanSetup', 'SetupItem',
   'SectionBoundary',

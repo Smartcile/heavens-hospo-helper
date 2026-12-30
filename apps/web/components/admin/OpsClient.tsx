@@ -102,7 +102,11 @@ export function OpsClient({
           <CustomersClient {...venueProps} sub={sub} canManageFtp={canManageFtp} />
         )}
         {area === 'inventory' && sub === 'inventory' && (
-          <InventoryClient {...venueProps} canPreviewStock={canPreviewStock} />
+          <InventoryClient
+            {...venueProps}
+            canPreviewStock={canPreviewStock}
+            canViewGuides={canViewGuides}
+          />
         )}
         {area === 'inventory' && sub === 'recipes' && <RecipesClient {...venueProps} />}
         {area === 'inventory' && sub === 'menu-items' && (

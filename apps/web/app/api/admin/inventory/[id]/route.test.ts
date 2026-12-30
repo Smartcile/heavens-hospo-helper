@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, findInventoryBlockers } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, staffHasPermission, findInventoryBlockers } = vi.hoisted(() => ({
   prisma: {
     inventoryItem: { findFirst: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    collectionPartner: { findFirst: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
+  staffHasPermission: vi.fn(),
   findInventoryBlockers: vi.fn(),
 }))
 
@@ -15,11 +17,11 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({
   sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
-  staffHasPermission: vi.fn(async () => true),
+  staffHasPermission,
   guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 vi.mock('@/lib/inventory-usage.server', () => ({ findInventoryBlockers }))
 
-import { DELETE } from './route'
+import { DELETE, PUT } from './route'
 
 const SESSION = { user: { id: 'st1', role: 'ADMIN', venueId: 'v1' } }
 
@@ -37,6 +39,7 @@ describe('/api/admin/inventory/[id] DELETE — in-use protection', () => {
     vi.clearAllMocks()
     getServerSession.mockResolvedValue(SESSION)
     guardAccess.mockResolvedValue(null)
+    staffHasPermission.mockResolvedValue(true)
     prisma.inventoryItem.findFirst.mockResolvedValue({ id: 'i1', venueId: 'v1' })
     prisma.inventoryItem.update.mockResolvedValue({ id: 'i1', deletedAt: new Date() })
     prisma.inventoryItem.delete.mockResolvedValue({ id: 'i1' })
@@ -159,5 +162,92 @@ describe('/api/admin/inventory/[id] DELETE — in-use protection', () => {
     guardAccess.mockResolvedValueOnce(new Response(null, { status: 403 }))
     expect((await DELETE(deleteReq(), params)).status).toBe(403)
     expect(prisma.inventoryItem.findFirst).not.toHaveBeenCalled()
+  })
+})
+
+describe('/api/admin/inventory/[id] PUT — keg fields (#662)', () => {
+  const putReq = (body: unknown) =>
+    new NextRequest('http://localhost/api/admin/inventory/i1', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getServerSession.mockResolvedValue(SESSION)
+    guardAccess.mockResolvedValue(null)
+    staffHasPermission.mockResolvedValue(true)
+    prisma.inventoryItem.findFirst.mockResolvedValue({ id: 'i1', venueId: 'v1' })
+    prisma.inventoryItem.update.mockResolvedValue({ id: 'i1' })
+    prisma.collectionPartner.findFirst.mockResolvedValue({ id: 'cp1' })
+  })
+
+  it('requires session, edit grant and permission', async () => {
+    getServerSession.mockResolvedValueOnce(null)
+    expect((await PUT(putReq({ name: 'X' }), params)).status).toBe(401)
+
+    getServerSession.mockResolvedValue(SESSION)
+    guardAccess.mockResolvedValueOnce(new Response(null, { status: 403 }))
+    expect((await PUT(putReq({ name: 'X' }), params)).status).toBe(403)
+
+    guardAccess.mockResolvedValue(null)
+    staffHasPermission.mockResolvedValueOnce(false)
+    expect((await PUT(putReq({ name: 'X' }), params)).status).toBe(403)
+    expect(prisma.inventoryItem.update).not.toHaveBeenCalled()
+  })
+
+  it('saves valid keg size, brand and venue-owned partner', async () => {
+    const res = await PUT(
+      putReq({ kegSizeLitres: '30', kegBrand: ' LION ', collectionPartnerId: 'cp1' }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.collectionPartner.findFirst).toHaveBeenCalledWith({
+      where: { id: 'cp1', venueId: 'v1', deletedAt: null },
+      select: { id: true },
+    })
+    expect(prisma.inventoryItem.update).toHaveBeenCalledWith({
+      where: { id: 'i1' },
+      data: expect.objectContaining({
+        kegSizeLitres: 30,
+        kegBrand: 'LION',
+        collectionPartnerId: 'cp1',
+      }),
+      include: { category: true },
+    })
+  })
+
+  it('clears keg fields when blank or null', async () => {
+    await PUT(
+      putReq({ kegSizeLitres: '', kegBrand: '', collectionPartnerId: '' }),
+      params,
+    )
+    expect(prisma.collectionPartner.findFirst).not.toHaveBeenCalled()
+    expect(prisma.inventoryItem.update).toHaveBeenCalledWith({
+      where: { id: 'i1' },
+      data: expect.objectContaining({
+        kegSizeLitres: null,
+        kegBrand: null,
+        collectionPartnerId: null,
+      }),
+      include: { category: true },
+    })
+  })
+
+  it('rejects invalid keg sizes, non-text brands and foreign partners with 400', async () => {
+    for (const bad of [0, 101, 'abc']) {
+      const res = await PUT(putReq({ kegSizeLitres: bad }), params)
+      expect(res.status, String(bad)).toBe(400)
+    }
+    expect((await PUT(putReq({ kegBrand: 5 }), params)).status).toBe(400)
+
+    prisma.collectionPartner.findFirst.mockResolvedValueOnce(null)
+    const foreign = await PUT(putReq({ collectionPartnerId: 'cp-other' }), params)
+    expect(foreign.status).toBe(400)
+    expect(await foreign.json()).toEqual({
+      error: 'COLLECTION PARTNER MUST BE A LIVE COLLECTION PARTNER IN THIS VENUE',
+    })
+    expect(prisma.inventoryItem.update).not.toHaveBeenCalled()
   })
 })
