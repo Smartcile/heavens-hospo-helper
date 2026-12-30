@@ -509,4 +509,27 @@ describe('POST /api/admin/backup/restore', () => {
     const noFile = await POST({ formData: async () => new FormData() } as unknown as NextRequest)
     expect(noFile.status).toBe(400)
   })
+
+  it('restores SwiftPOS promotions and sync state after venues (#671)', async () => {
+    const res = await POST(
+      upload(
+        JSON.stringify({
+          version: 1,
+          data: {
+            SwiftPosPromotionSyncState: [{ id: 's1', venueId: 'v1' }],
+            SwiftPosPromotion: [{ id: 'p1', venueId: 'v1' }],
+            Venue: [{ id: 'v1' }],
+          },
+        }),
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    const tableOrder = executeRaw.mock.calls.map(
+      ([sql]) => String(sql).match(/INSERT INTO "([^"]+)"/)?.[1],
+    )
+    expect(tableOrder).toEqual(['Venue', 'SwiftPosPromotion', 'SwiftPosPromotionSyncState'])
+    expect(body.restored).toEqual(['Venue', 'SwiftPosPromotion', 'SwiftPosPromotionSyncState'])
+  })
 })

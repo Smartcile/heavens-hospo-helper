@@ -120,6 +120,22 @@ function mockFetch(options: {
     if (u.startsWith('/api/admin/swiftpos/sales')) {
       return healthResponse(options.report ?? REPORT, options.reportOk ?? true, options.reportStatus ?? 200)
     }
+    if (u.startsWith('/api/admin/swiftpos/promotions')) {
+      return healthResponse(
+        {
+          venueId: 'v1',
+          venueName: 'DEMO',
+          canEdit: true,
+          connected: true,
+          sourceError: null,
+          counts: { PROMOTION: 0, HAPPY_HOUR: 0, DISCOUNT: 0, MIX_MATCH: 0, COMBO: 0, PRICE_LEVEL: 0 },
+          definitions: [],
+          syncState: null,
+        },
+        true,
+        200,
+      )
+    }
     if (u.startsWith('/api/admin/venues')) {
       if (init?.method === 'PUT') {
         const next = options.putResponses?.length ? options.putResponses.shift() : undefined
@@ -2321,5 +2337,38 @@ describe('SwiftPosSalesClient — gift-card mapping tab (#568 Phase 2)', () => {
       ),
     ).toBeTruthy()
     expect(screen.queryByText('SAVE MAPPING')).toBeNull()
+  })
+})
+
+describe('SwiftPosSalesClient — promotions tab (#671)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('opens the PROMOTIONS section for a venue', async () => {
+    useFetch({})
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+
+    fireEvent.click(screen.getByText('PROMOTIONS'))
+    expect(await screen.findByText('SWIFT POS PROMOTIONS & DISCOUNTS')).toBeTruthy()
+    expect(screen.getByText('REFRESH')).toBeTruthy()
+  })
+
+  it('shows the read-only notice under ALL VENUES', async () => {
+    useFetch({})
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="" />)
+    await waitFor(() => expect(screen.getByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy())
+
+    fireEvent.click(screen.getByText('PROMOTIONS'))
+    expect(
+      await screen.findByText(
+        'SELECT A VENUE IN THE LEFT PANEL TO SYNC SWIFT POS PROMOTIONS — ALL VENUES IS READ-ONLY.',
+      ),
+    ).toBeTruthy()
+    expect(screen.queryByText('REFRESH')).toBeNull()
   })
 })

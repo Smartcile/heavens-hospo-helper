@@ -13,13 +13,16 @@ import {
   formatSalesReportShare,
   formatSalesReportSignedMoney,
   isTemporalSalesReportGroup,
+  normaliseSalesReportDiscounts,
   normaliseSalesReportLocationScope,
   normaliseSalesReportOutsideRange,
+  normaliseSalesReportPromotionPricing,
   parseSalesReportQuery,
   reconciledHeaderGross,
   salesDatePresetRange,
   salesReportAverage,
   salesReportDateRangeError,
+  salesReportDiscountKindLabel,
   salesReportGroupLabel,
   salesReportRowLabel,
   salesReportScopeLocationIds,
@@ -609,5 +612,36 @@ describe('sortSalesReportRows', () => {
     expect(sorted.map((r) => r.key)).toEqual(['b', 'a', 'c'])
     expect(sorted).not.toBe(input)
     expect(input.map((r) => r.key)).toEqual(['b', 'a', 'c'])
+  })
+})
+
+describe('applied discounts + promotion pricing normalisers (#671)', () => {
+  it('normalises the additive blocks and keeps absent/malformed as null', () => {
+    expect(normaliseSalesReportDiscounts(undefined)).toBeNull()
+    expect(normaliseSalesReportDiscounts({ nope: true })).toBeNull()
+    expect(normaliseSalesReportDiscounts([])).toEqual([])
+    expect(
+      normaliseSalesReportDiscounts([
+        { kind: 'promotion', id: 18, lines: 12, receipts: 8, amount: 45 },
+      ]),
+    ).toEqual([{ kind: 'promotion', id: 18, lines: 12, receipts: 8, amount: 45 }])
+
+    expect(normaliseSalesReportPromotionPricing(undefined)).toBeNull()
+    expect(normaliseSalesReportPromotionPricing({})).toBeNull()
+    expect(
+      normaliseSalesReportPromotionPricing({
+        lines: 12,
+        actualGross: 180,
+        standardGross: 225,
+        discount: 45,
+      }),
+    ).toEqual({ lines: 12, actualGross: 180, standardGross: 225, discount: 45 })
+  })
+
+  it('labels the three discount bucket kinds', () => {
+    expect(salesReportDiscountKindLabel('promotion')).toBe('PROMOTION')
+    expect(salesReportDiscountKindLabel('discount')).toBe('DISCOUNT')
+    expect(salesReportDiscountKindLabel('mixmatch')).toBe('MIX & MATCH')
+    expect(salesReportDiscountKindLabel('other')).toBe('OTHER')
   })
 })

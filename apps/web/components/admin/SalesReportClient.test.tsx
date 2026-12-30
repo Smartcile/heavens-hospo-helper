@@ -1134,3 +1134,40 @@ describe('SalesReportClient — actual vs budget (#625)', () => {
     expect(within(screen.getByRole('table')).queryByText('BUDGET')).toBeNull()
   })
 })
+
+describe('SalesReportClient — discounts + promotion pricing (#671)', () => {
+  it('renders the applied-discount buckets and promotion pricing summary without changing totals', async () => {
+    setupFetch({
+      body: view({
+        discounts: [
+          { kind: 'discount', id: 11, lines: 4, receipts: 3, amount: 12.5 },
+          { kind: 'mixmatch', id: 2, lines: 6, receipts: 3, amount: 45 },
+          { kind: 'promotion', id: 18, lines: 12, receipts: 8, amount: 45 },
+        ],
+        promotionPricing: { lines: 12, actualGross: 180, standardGross: 225, discount: 45 },
+      }),
+    })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    expect(screen.getByText('DISCOUNTS & PROMOTION PRICING')).toBeTruthy()
+    expect(screen.getByText('PROMO LINES')).toBeTruthy()
+    expect(screen.getByText('PROMOTION DISCOUNT (EST.)')).toBeTruthy()
+    expect(screen.getByText('PROMOTION #18')).toBeTruthy()
+    expect(screen.getByText('DISCOUNT #11')).toBeTruthy()
+    expect(screen.getByText('MIX & MATCH #2')).toBeTruthy()
+    expect(screen.getAllByText('+$45.00').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('+$12.50')).toBeTruthy()
+    expect(screen.getAllByText(/NOT SUBTRACTED AGAIN/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText(/DISCOUNT ROWS DO NOT DRAW STOCK/).length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('shows the honest not-reported copy when the blocks are absent (older build)', async () => {
+    setupFetch({ body: view({ discounts: null, promotionPricing: null }) })
+    render(<SalesReportClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REPORT — DAY')).toBeTruthy())
+
+    expect(screen.getByText('DISCOUNTS & PROMOTION PRICING')).toBeTruthy()
+    expect(screen.getByText(/DISCOUNTS \/ PROMOTION PRICING NOT REPORTED/)).toBeTruthy()
+  })
+})

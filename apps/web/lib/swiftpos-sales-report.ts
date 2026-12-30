@@ -13,10 +13,14 @@ import {
   salesRangeWarning,
 } from './swiftpos'
 import { addTradingDays, venueLocalClock } from './swiftpos-trading-day'
-import type {
-  SwiftPosGroupedSalesAdjustments,
-  SwiftPosGroupedSalesRow,
-  SwiftPosGroupedSalesTotals,
+import {
+  parseGroupedPromotionPricing,
+  parseGroupedSalesDiscounts,
+  type SwiftPosGroupedSalesAdjustments,
+  type SwiftPosGroupedSalesRow,
+  type SwiftPosGroupedSalesTotals,
+  type SwiftPosPromotionPricing,
+  type SwiftPosSalesDiscount,
 } from './swiftpos-grouped'
 import {
   normaliseAppliedLocationIds,
@@ -305,12 +309,49 @@ export interface SalesReportView {
   totalsSource: 'VENDOR' | 'ROWS'
   /** Additive header residual (#84); null when the vendor build omitted it. */
   adjustments: SwiftPosGroupedSalesAdjustments | null
+  /**
+   * Additive applied-discount breakdown (#671, SwiftDOSnet #108); array when
+   * the vendor returned it (empty = nothing matched), null when omitted.
+   */
+  discounts?: SwiftPosSalesDiscount[] | null
+  /** Additive promotion-pricing estimate (#671, SwiftDOSnet #107); null when omitted. */
+  promotionPricing?: SwiftPosPromotionPricing | null
   truncated: boolean
   partial: boolean
   complete: boolean
   warnings: string[]
   fetchedAt: string
   cached: boolean
+}
+
+// ── Applied discounts / promotion pricing (#671) ─────────────────────────────
+
+/**
+ * Tolerant client parse of the additive `discounts` block (#671). Returns null
+ * when absent/malformed (older builds / restricted location subset); an empty
+ * array is a real "nothing matched" answer.
+ */
+export function normaliseSalesReportDiscounts(raw: unknown): SwiftPosSalesDiscount[] | null {
+  return parseGroupedSalesDiscounts(raw)
+}
+
+/** Tolerant client parse of the additive `promotionPricing` block (#671). */
+export function normaliseSalesReportPromotionPricing(
+  raw: unknown,
+): SwiftPosPromotionPricing | null {
+  return parseGroupedPromotionPricing(raw)
+}
+
+const SALES_REPORT_DISCOUNT_KIND_LABELS: Record<string, string> = {
+  promotion: 'PROMOTION',
+  discount: 'DISCOUNT',
+  mixmatch: 'MIX & MATCH',
+}
+
+/** Display label for a discount bucket kind (`promotion | discount | mixmatch`). */
+export function salesReportDiscountKindLabel(kind: string): string {
+  const key = kind.trim().toLowerCase()
+  return SALES_REPORT_DISCOUNT_KIND_LABELS[key] ?? key.toUpperCase()
 }
 
 /**

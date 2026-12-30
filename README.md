@@ -1086,6 +1086,20 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   adjustments, and an old SwiftDOSnet build without the echo fails soft to
   POS-location numbers with a visible note. Covers, clocks, dockets, sales
   pull/runs and meeting metrics stay POS-location; budgets stay venue-wide.
+- **PROMOTIONS** — Settings → SWIFT POS → **PROMOTIONS** imports SwiftPOS
+  promotion / happy-hour / discount / mix-and-match / combo / price-level
+  definitions read-only from SwiftDOSnet `GET /api/promotions` (contract §5.13,
+  additive `SwiftPosPromotion` + `SwiftPosPromotionSyncState`, consumer-scoped,
+  `prisma db push` only). REFRESH runs one locked sync (`GET/POST
+  /api/admin/swiftpos/promotions`, `ops.menus.view`/`.edit`, strict venue scope
+  on POST); six section tabs show definitions with kind/rule, items, window,
+  locations and an ACTIVE/UPCOMING/ENDED chip; ALL VENUES is read-only and an
+  older build shows the honest NOT AVAILABLE copy. **Nothing is written to
+  SwiftPOS and a truncated fetch never deactivates definitions.** The
+  `/admin/sales` report requests `?discounts=true` and shows the additive
+  applied-discount breakdown (`discounts`) and promotion-pricing estimate
+  (`promotionPricing`) without changing totals or stock consumption — discount
+  rows sit inside gross as negative child lines and never draw stock.
 - **STAFF SYNC** — pull the POS clerks and LINK them to staff (setting
   `Staff.swiftPosId`, and the worker PIN from the clerk id when the staff has no
   PIN) or CREATE a floor profile (clerk number as the PIN). A daily 07:00

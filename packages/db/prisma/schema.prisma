@@ -814,6 +814,9 @@ model Venue {
   swiftPosPrintGroupCategories SwiftPosPrintGroupCategory[]
   swiftPosPrinters        SwiftPosPrinter[]
   swiftPosPrinterPrintGroups SwiftPosPrinterPrintGroup[]
+  // SwiftPOS promotion / discount / happy-hour definitions (#671). Consumer-scoped.
+  swiftPosPromotions      SwiftPosPromotion[]
+  swiftPosPromotionSyncState SwiftPosPromotionSyncState?
 }
 
 // One read-only iVvy connection per HHH venue (#233). HHH only ever reads
@@ -8232,6 +8235,88 @@ model SwiftPosPrinterPrintGroup {
 
   @@unique([printerId, printGroupId])
   @@index([printGroupId])
+}
+
+
+// --- SWIFTPOS PROMOTIONS, DISCOUNTS & HAPPY HOURS (#671) ---
+// Read-only rule definitions imported from SwiftDOSnet `GET /api/promotions`
+// (contract §5.13, SwiftDOSnet #107/#108/#110). Six vendor sections share one
+// table discriminated by `section`; `externalId` is the raw vendor id as text
+// (promotionId / hhid / discountId / mmid / comboId / priceLevel). Raw vendor
+// values are kept verbatim — no invented enums — in `raw` (the complete vendor
+// row) with normalised core columns / `detail` for the admin panel. Dates and
+// times are unzoned local wall-clock strings stored as-is (never parsed as
+// Date). Consumer-venue-scoped (like print groups / docket states / menu links)
+// even when SwiftPOS is shared. Soft-deleted when a definition disappears from
+// a complete sync; revived in place when it reappears. Nothing is written to
+// SwiftPOS.
+enum SwiftPosPromotionSection {
+  PROMOTION
+  HAPPY_HOUR
+  DISCOUNT
+  MIX_MATCH
+  COMBO
+  PRICE_LEVEL
+}
+
+model SwiftPosPromotion {
+  id           String                   @id @default(uuid())
+  venueId      String
+  section      SwiftPosPromotionSection
+  externalId   String
+  name         String
+  // Raw vendor type value (promotionType / discountType / ruleType) as text; null when the section has none.
+  kind         String?
+  // Vendor enabled/active flag where the section provides one; null when absent.
+  active       Boolean?
+  // Unzoned local wall-clock strings exactly as stored by SwiftPOS.
+  startsOn     String?
+  endsOn       String?
+  // Raw days-of-week bitmask (bit 0 = Sunday ... bit 6 = Saturday, assumed).
+  daysOfWeek   Int?
+  startTime    String?
+  endTime      String?
+  // Raw CSV strings (never interpreted — a blank CSV is not "all").
+  locations    String?
+  priceLevels  String?
+  familyId     String?
+  // Normalised section payload (items / familyProducts / links / sizes / other scalars).
+  detail       Json
+  // The complete vendor row verbatim.
+  raw          Json
+  lastSyncedAt DateTime
+  createdAt    DateTime                 @default(now())
+  updatedAt    DateTime                 @updatedAt
+  deletedAt    DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, section, externalId])
+  @@index([venueId, section])
+  @@index([venueId, deletedAt])
+}
+
+// One row per consumer venue: last sync outcome + cross-instance run claim
+// (mirrors GiftCardPosSyncState's claim pattern). `runningSince` older than
+// 30 min is stale and reclaimable; the claim is a conditional updateMany and the
+// lock is released in `finally`.
+model SwiftPosPromotionSyncState {
+  id              String    @id @default(uuid())
+  venueId         String    @unique
+  lastAttemptAt   DateTime?
+  lastSuccessAt   DateTime?
+  lastStatus      String?
+  lastError       String?
+  lastTrigger     String?
+  definitionCount Int       @default(0)
+  sectionCounts   Json?
+  runningSince    DateTime?
+  runningToken    String?
+  runningTrigger  String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  venue Venue @relation(fields: [venueId], references: [id])
 }
 
 

@@ -1579,6 +1579,40 @@ yet**:
   note) rather than dropping them; the dashboard location filter is unchanged
   (paid receipts only) with updated wording `OPEN DOCKETS SHOW ALL LOCATIONS`.
 
+### Built (promotions / discounts / happy hours import + discount reporting, 2026-12 - #671)
+
+- **Definitions imported read-only** from SwiftDOSnet `GET /api/promotions`
+  (contract §5.13, SwiftDOSnet #107/#108/#110): six sections — `promotions`
+  (nested `items`), `happyHours` (nested `items`), `discounts`, `mixAndMatch`
+  (+ `familyProducts`), `combos` (+ `links`/`sizes`) and `priceLevels`. Raw
+  vendor values/ids/types are kept verbatim (no invented enums; blank CSV
+  locations are not "all"). Additive, consumer-scoped models
+  `SwiftPosPromotion` (`section` discriminator + `externalId`, normalised core
+  window/items/detail + `raw` full row, soft delete, unique
+  `[venueId, section, externalId]`) and `SwiftPosPromotionSyncState` (claim
+  lock + last sync outcome/counts). `prisma db push` only, no backfill; both
+  tables restore after `Venue`.
+- **Pure brain + sync.** `lib/swiftpos-promotions.ts` parses the envelope
+  tolerantly (camel/Pascal; malformed/missing sections flagged), computes
+  `ACTIVE | UPCOMING | ENDED` from unzoned venue-local wall-clock fields (no
+  `new Date()` on vendor strings) and plans create/update/unchanged/revive/
+  deactivate (deactivate only on a complete, clean fetch).
+  `lib/swiftpos-promotions.server.ts` `syncVenuePromotions` resolves the
+  source, checks identity, claims the lock, fetches `GET /api/promotions`,
+  writes in one transaction and returns `OK | NOT_AVAILABLE | AUTH_FAILED |
+  FAILED | BUSY`. Routes `GET/POST /api/admin/swiftpos/promotions`
+  (`ops.menus.view` / `ops.menus.edit`, strict venue scope on POST). Settings
+  → SWIFT POS → **PROMOTIONS** shows the six sections, counts, lifecycle chip
+  and last sync/error; ALL VENUES is read-only; an older build shows the
+  honest NOT AVAILABLE copy.
+- **Discount reporting (stock unchanged).** `GET /api/admin/swiftpos/sales/report`
+  sends `?discounts=true` and surfaces the additive `discounts`
+  (`[{ kind, id, lines, receipts, amount }]`) and nullable `promotionPricing`
+  blocks on the `/admin/sales` report + explainer; totals/reconciliation are
+  unchanged. Discount / Kids Eat Free lines are already negative child lines
+  inside product gross and **never draw stock** — consumption still expands
+  only matched product/serve lines.
+
 ### Still to do
 
 1. **Tailscale onboarding + API-only filter** documented (§8 of
