@@ -31,7 +31,7 @@ export async function GET(req: NextRequest) {
       kegBrand: true,
       collectionPartnerId: true,
       countingUnit: { select: { kind: true, conversionRatio: true } },
-      collectionPartner: { select: { name: true } },
+      collectionPartner: { select: { name: true, deletedAt: true } },
     },
     orderBy: { name: 'asc' },
   })
@@ -45,20 +45,24 @@ export async function GET(req: NextRequest) {
         })
       : []
 
-  const items: KegTallyItemInput[] = rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    unit: row.unit,
-    totalQty: row.totalQty,
-    densityGramsPerMl: row.densityGramsPerMl,
-    weightPerUnitGrams: row.weightPerUnitGrams,
-    countingKind: row.countingUnit?.kind ?? null,
-    countingRatio: row.countingUnit?.conversionRatio ?? 1,
-    kegSizeLitres: row.kegSizeLitres,
-    kegBrand: row.kegBrand,
-    collectionPartnerId: row.collectionPartnerId,
-    partnerName: row.collectionPartner?.name ?? null,
-  }))
+  const items: KegTallyItemInput[] = rows.map((row) => {
+    const partner =
+      row.collectionPartner && !row.collectionPartner.deletedAt ? row.collectionPartner : null
+    return {
+      id: row.id,
+      name: row.name,
+      unit: row.unit,
+      totalQty: row.totalQty,
+      densityGramsPerMl: row.densityGramsPerMl,
+      weightPerUnitGrams: row.weightPerUnitGrams,
+      countingKind: row.countingUnit?.kind ?? null,
+      countingRatio: row.countingUnit?.conversionRatio ?? 1,
+      kegSizeLitres: row.kegSizeLitres,
+      kegBrand: row.kegBrand,
+      collectionPartnerId: row.collectionPartnerId,
+      partnerName: partner?.name ?? null,
+    }
+  })
 
   return NextResponse.json(buildKegTally(items, balances))
 }

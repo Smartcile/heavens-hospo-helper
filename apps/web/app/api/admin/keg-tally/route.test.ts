@@ -40,7 +40,7 @@ const ITEM_ROW = {
   kegBrand: 'ASAHI',
   collectionPartnerId: 'cp1',
   countingUnit: { kind: 'COUNT', conversionRatio: 1 },
-  collectionPartner: { name: 'KEGSTAR' },
+  collectionPartner: { name: 'KEGSTAR', deletedAt: null },
 }
 
 beforeEach(() => {
@@ -108,6 +108,29 @@ describe('GET /api/admin/keg-tally', () => {
       ],
       grandTotal: 4,
     })
+  })
+
+  it('omits a soft-deleted collection partner name while still counting the item', async () => {
+    prisma.inventoryItem.findMany.mockResolvedValueOnce([
+      { ...ITEM_ROW, collectionPartner: { name: 'REMOVED PARTNER', deletedAt: new Date() } },
+    ])
+
+    const res = await GET(request('venueId=v1'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.sizes[0].items[0]).toMatchObject({
+      id: 'i1',
+      partnerId: 'cp1',
+      partnerName: null,
+      qty: 4,
+    })
+    expect(prisma.inventoryItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          collectionPartner: { select: { name: true, deletedAt: true } },
+        }),
+      }),
+    )
   })
 
   it('returns an empty tally without querying balances when there are no kegs', async () => {

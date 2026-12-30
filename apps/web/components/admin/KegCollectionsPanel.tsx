@@ -226,7 +226,10 @@ export function KegCollectionsPanel({
 
   const emailPreview = useMemo(() => {
     const lines = formLines
-      .filter((line) => line.inventoryItemId && Number(line.qty) > 0)
+      .filter(
+        (line) =>
+          line.inventoryItemId && Number.isInteger(Number(line.qty)) && Number(line.qty) > 0,
+      )
       .map((line) => {
         const item = items.find((row) => row.id === line.inventoryItemId)
         return {
@@ -284,7 +287,7 @@ export function KegCollectionsPanel({
     const lines = formLines
       .filter((line) => line.inventoryItemId)
       .map((line) => ({ inventoryItemId: line.inventoryItemId, qty: Number(line.qty) }))
-      .filter((line) => Number.isFinite(line.qty) && line.qty >= 1)
+      .filter((line) => Number.isInteger(line.qty) && line.qty >= 1)
     if (lines.length === 0) {
       setBookingError('ADD AT LEAST ONE ITEM')
       return

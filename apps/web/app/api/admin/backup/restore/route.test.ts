@@ -255,6 +255,7 @@ describe('POST /api/admin/backup/restore', () => {
             CollectionPickup: [{ id: 'p1' }],
             CollectionPartner: [{ id: 'cp1' }],
             InventoryItem: [{ id: 'i1' }],
+            SupplierItemCode: [{ id: 'sic1' }],
             Supplier: [{ id: 's1' }],
             Staff: [{ id: 'st1' }],
             Guide: [{ id: 'g1' }],
@@ -266,16 +267,37 @@ describe('POST /api/admin/backup/restore', () => {
     const body = await res.json()
 
     expect(res.status).toBe(200)
-    const tableOrder = executeRaw.mock.calls.map(
-      ([sql]) => String(sql).match(/INSERT INTO "([^"]+)"/)?.[1],
-    )
+    const tableOrder = executeRaw.mock.calls
+      .map(([sql]) => String(sql).match(/INSERT INTO "([^"]+)"/)?.[1])
+      .filter((model): model is string => Boolean(model))
+    const idx = (model: string) => tableOrder.indexOf(model)
+
+    // Relative FK ordering, not just membership:
+    // Supplier.dropOffGuideId -> Guide; CollectionPartner -> Venue/Supplier/Guide;
+    // InventoryItem.collectionPartnerId -> CollectionPartner;
+    // SupplierItemCode.inventoryItemId -> InventoryItem;
+    // CollectionPickup -> Venue/CollectionPartner/Staff;
+    // CollectionPickupLine -> CollectionPickup/InventoryItem.
+    expect(idx('Venue')).toBeGreaterThanOrEqual(0)
+    expect(idx('Staff')).toBeGreaterThanOrEqual(0)
+    expect(idx('Guide')).toBeLessThan(idx('Supplier'))
+    expect(idx('Venue')).toBeLessThan(idx('CollectionPartner'))
+    expect(idx('Supplier')).toBeLessThan(idx('CollectionPartner'))
+    expect(idx('Guide')).toBeLessThan(idx('CollectionPartner'))
+    expect(idx('CollectionPartner')).toBeLessThan(idx('InventoryItem'))
+    expect(idx('InventoryItem')).toBeLessThan(idx('SupplierItemCode'))
+    expect(idx('Staff')).toBeLessThan(idx('CollectionPickup'))
+    expect(idx('CollectionPartner')).toBeLessThan(idx('CollectionPickup'))
+    expect(idx('InventoryItem')).toBeLessThan(idx('CollectionPickupLine'))
+    expect(idx('CollectionPickup')).toBeLessThan(idx('CollectionPickupLine'))
     expect(tableOrder).toEqual([
       'Venue',
       'Staff',
-      'Supplier',
-      'InventoryItem',
       'Guide',
+      'Supplier',
       'CollectionPartner',
+      'InventoryItem',
+      'SupplierItemCode',
       'CollectionPickup',
       'CollectionPickupLine',
     ])

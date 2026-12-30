@@ -15,8 +15,14 @@ const RESTORE_ORDER = [
   'ResourceSection', 'ResourceLink',
   'Checklist', 'ChecklistTask',
   'Notice',
-  'InventoryCategory', 'UnitOfMeasure', 'IngredientReference', 'Supplier', 'SupplierOrderingAccount', 'SupplierCredentialReveal', 'SupplierGroupMember', 'SupplierItemCode', 'InventoryItem', 'ElementInventoryItem',
-  'Guide', 'CollectionPartner', 'CollectionPickup', 'CollectionPickupLine',
+  'InventoryCategory', 'UnitOfMeasure', 'IngredientReference',
+  // Guide before Supplier (Supplier.dropOffGuideId -> Guide) and CollectionPartner
+  // (CollectionPartner.guideId -> Guide); CollectionPartner before InventoryItem
+  // (InventoryItem.collectionPartnerId -> CollectionPartner); SupplierItemCode
+  // follows InventoryItem (SupplierItemCode.inventoryItemId -> InventoryItem).
+  'Guide', 'Supplier', 'SupplierOrderingAccount', 'SupplierCredentialReveal', 'SupplierGroupMember',
+  'CollectionPartner', 'InventoryItem', 'ElementInventoryItem', 'SupplierItemCode',
+  'CollectionPickup', 'CollectionPickupLine',
   'TableProfile', 'TableProfileItem', 'TableGroup',
   'FloorPlan', 'FloorPlanElement', 'FloorPlanSetup', 'SetupItem',
   'SectionBoundary',

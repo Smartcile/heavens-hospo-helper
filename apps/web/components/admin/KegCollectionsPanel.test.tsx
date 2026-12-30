@@ -265,6 +265,19 @@ describe('KegCollectionsPanel', () => {
     expect(calls.some((call) => call.method === 'POST')).toBe(false)
   })
 
+  it('rejects a fractional quantity client-side, matching the server rule', async () => {
+    renderPanel()
+    await screen.findByText('KEGSTAR')
+
+    fireEvent.click(screen.getByRole('button', { name: '+ BOOK PICKUP' }))
+    fireEvent.change(screen.getByLabelText('PICKUP ITEM 1'), { target: { value: 'i1' } })
+    fireEvent.change(screen.getByLabelText('PICKUP QTY 1'), { target: { value: '1.5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE PICKUP' }))
+
+    expect(await screen.findByText('ADD AT LEAST ONE ITEM')).toBeTruthy()
+    expect(calls.some((call) => call.method === 'POST')).toBe(false)
+  })
+
   it('creates, edits and deletes collection partners with a guide picker', async () => {
     renderPanel()
     await screen.findByText('KEGSTAR')
