@@ -158,6 +158,9 @@ describe('GET /api/admin/suppliers/pdf', () => {
       groups: [{ name: 'KITCHEN' }, { name: 'BAR' }],
     })
     expect(model.suppliers[0]).not.toHaveProperty('notes')
+    // Supplier ordering accounts/credentials are never included in the PDF (#679).
+    expect(model.suppliers[0]).not.toHaveProperty('orderingAccounts')
+    expect(JSON.stringify(model)).not.toMatch(/passwordEncrypted|credentialReveals|"v1:/)
     expect(model.suppliers[0]).not.toHaveProperty('supplierGroups')
 
     expect(res.headers.get('Content-Type')).toBe('application/pdf')

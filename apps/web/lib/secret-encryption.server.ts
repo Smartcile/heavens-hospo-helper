@@ -1,6 +1,6 @@
 // Server-only encryption for revealable secrets: parking kiosk codes, parking
-// type PINs, the staff floor PIN (#242) and the venue's SwiftDOSnet Bearer token
-// (#221 PR 5).
+// type PINs, the staff floor PIN (#242), the venue's SwiftDOSnet Bearer token
+// (#221 PR 5) and supplier ordering-portal account passwords (#679).
 //
 // AES-256-GCM with a versioned envelope:
 //   v1:<iv base64>:<tag base64>:<ciphertext base64>

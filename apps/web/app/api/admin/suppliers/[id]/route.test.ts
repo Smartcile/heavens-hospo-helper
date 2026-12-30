@@ -7,6 +7,7 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
     guide: { findFirst: vi.fn() },
     supplierGroup: { findMany: vi.fn() },
     supplierGroupMember: { deleteMany: vi.fn(), createMany: vi.fn() },
+    supplierOrderingAccount: { updateMany: vi.fn() },
     $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
@@ -422,12 +423,17 @@ describe('DELETE /api/admin/suppliers/[id]', () => {
     prisma.supplier.update.mockResolvedValue({ id: 's1' })
   })
 
-  it('soft-deletes a live supplier', async () => {
+  it('soft-deletes a live supplier and its live ordering accounts', async () => {
+    prisma.supplierOrderingAccount.updateMany.mockResolvedValue({ count: 1 })
     const res = await DELETE(req({}), params)
 
     expect(res.status).toBe(200)
     expect(prisma.supplier.update).toHaveBeenCalledWith({
       where: { id: 's1' },
+      data: { deletedAt: expect.any(Date) },
+    })
+    expect(prisma.supplierOrderingAccount.updateMany).toHaveBeenCalledWith({
+      where: { supplierId: 's1', deletedAt: null },
       data: { deletedAt: expect.any(Date) },
     })
   })

@@ -111,6 +111,9 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'delete', label: 'DELETE' },
           { key: 'duplicate', label: 'DUPLICATE' },
           { key: 'restore', label: 'RESTORE DELETED' },
+          // Supplier ordering-portal logins (#679). System-only: OWNER gets it
+          // via allPermissionKeys(), full managers do NOT inherit it.
+          { key: 'credentials', label: 'SUPPLIER ORDERING CREDENTIALS' },
         ],
       },
       {

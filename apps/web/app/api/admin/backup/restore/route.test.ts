@@ -191,6 +191,37 @@ describe('POST /api/admin/backup/restore', () => {
     expect(body.restored).toEqual(['Department', 'SupplierGroup', 'Supplier', 'SupplierGroupMember'])
   })
 
+  it('restores ordering accounts after suppliers and reveal audit rows after accounts (#679)', async () => {
+    const res = await POST(
+      upload(
+        JSON.stringify({
+          version: 1,
+          data: {
+            SupplierCredentialReveal: [{ id: 'r1' }],
+            SupplierOrderingAccount: [{ id: 'a1' }],
+            Supplier: [{ id: 's1' }],
+          },
+        }),
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    const tableOrder = executeRaw.mock.calls.map(
+      ([sql]) => String(sql).match(/INSERT INTO "([^"]+)"/)?.[1],
+    )
+    expect(tableOrder).toEqual([
+      'Supplier',
+      'SupplierOrderingAccount',
+      'SupplierCredentialReveal',
+    ])
+    expect(body.restored).toEqual([
+      'Supplier',
+      'SupplierOrderingAccount',
+      'SupplierCredentialReveal',
+    ])
+  })
+
   it('inserts a row that only has an id without an empty SET clause', async () => {
     const res = await POST(upload(JSON.stringify({ version: 1, data: { Venue: [{ id: 'v1' }] } })))
 

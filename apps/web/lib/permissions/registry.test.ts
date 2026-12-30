@@ -96,6 +96,22 @@ describe('review request permissions (#537)', () => {
   })
 })
 
+describe('supplier ordering credentials (#679)', () => {
+  it('adds ops.inventory.credentials for OWNER only and implies inventory view', () => {
+    expect(allPermissionKeys()).toContain('ops.inventory.credentials')
+    expect(areaKeyOfPermissionKey('ops.inventory.credentials')).toBe('ops')
+    const owner = PERMISSION_PRESETS.find((p) => p.key === 'owner')
+    expect(owner?.keys).toContain('ops.inventory.credentials')
+    for (const preset of PERMISSION_PRESETS.filter((p) => p.key !== 'owner')) {
+      expect(preset.keys).not.toContain('ops.inventory.credentials')
+    }
+    expect(completeGrantSet(['ops.inventory.credentials'])).toEqual(
+      expect.arrayContaining(['ops.inventory.view', 'ops.inventory.credentials']),
+    )
+    expect(registryErrors()).toEqual([])
+  })
+})
+
 describe('hidden pay (#453)', () => {
   it('adds team.payroll.viewhidden and keeps it out of the automatic presets', () => {
     expect(allPermissionKeys()).toContain('team.payroll.viewhidden')

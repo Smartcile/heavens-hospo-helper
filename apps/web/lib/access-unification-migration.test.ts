@@ -225,6 +225,10 @@ describe('access unification migration (#631)', () => {
     expect(NEW_SYSTEM_ONLY_PERMISSION_KEYS).toContain('team.payroll.viewhidden')
     expect(FULL_MANAGER).not.toContain('team.payroll.viewhidden')
     expect(ALL).toContain('team.payroll.viewhidden')
+    // Supplier ordering-portal passwords (#679) are excluded from full managers.
+    expect(NEW_SYSTEM_ONLY_PERMISSION_KEYS).toContain('ops.inventory.credentials')
+    expect(FULL_MANAGER).not.toContain('ops.inventory.credentials')
+    expect(ALL).toContain('ops.inventory.credentials')
   })
 
   it('maps ADMIN to OWNER at every live venue and skips soft-deleted staff', async () => {

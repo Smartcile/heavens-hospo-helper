@@ -151,6 +151,9 @@ describe('GET /api/worker/deliveries', () => {
       'repRole',
       'repEmail',
       'repPhone',
+      'orderingAccounts',
+      'credentialReveals',
+      'passwordEncrypted',
     ]) {
       expect(select).not.toHaveProperty(forbidden)
     }
@@ -211,7 +214,10 @@ describe('GET /api/worker/deliveries', () => {
       expect(supplier).not.toHaveProperty('repRole')
       expect(supplier).not.toHaveProperty('repEmail')
       expect(supplier).not.toHaveProperty('repPhone')
+      expect(supplier).not.toHaveProperty('orderingAccounts')
+      expect(supplier).not.toHaveProperty('passwordEncrypted')
     }
+    expect(JSON.stringify(body)).not.toMatch(/passwordEncrypted|credentialReveals|"v1:/)
   })
 
   it('returns supplier contact and rep fields only when the worker has worker.deliveries.contacts', async () => {
