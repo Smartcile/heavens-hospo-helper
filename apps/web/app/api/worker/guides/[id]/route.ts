@@ -5,6 +5,7 @@ import { workerGuideAccess, workerMayAssignTraining } from '@/lib/worker-guide-a
 import { diffGuideContent, guideChangeSnapshot } from '@/lib/guide-change'
 import { previewGuideRetrain } from '@/lib/guide-retrain.server'
 import { isSupplierInfo } from '@/lib/guide-types'
+import { withoutGuideShareToken } from '@/lib/guide-share'
 import { prisma } from '@hospo-ops/db'
 import {
   cleanAudiences,
@@ -45,7 +46,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   if (!guide || guide.deletedAt || guide.venueId !== session.venueId) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
-  return NextResponse.json(guide)
+  return NextResponse.json(withoutGuideShareToken(guide))
 }
 
 export async function PUT(req: NextRequest, { params }: Params) {
@@ -91,6 +92,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
         { status: 409 },
       )
     }
+    // Sharing is SUPPLIER_INFO-only — a public link must never survive a re-type.
+    updates.shareEnabled = false
+    updates.shareToken = null
   }
 
   // Filing a guide into a folder (the worker folder drag-and-drop) — the
@@ -176,5 +180,5 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   }
 
-  return NextResponse.json({ ...guide, retrain })
+  return NextResponse.json({ ...withoutGuideShareToken(guide), retrain })
 }

@@ -44,7 +44,7 @@ vi.mock('@/lib/guides.server', () => ({
   tableRowsWrite: vi.fn(() => ({})),
 }))
 
-import { DELETE, PUT } from './route'
+import { DELETE, GET, PUT } from './route'
 
 const req = (body: unknown) => ({ json: async () => body } as unknown as NextRequest)
 
@@ -193,14 +193,59 @@ describe('PUT /api/admin/guides/[id] reference-only supplier guides', () => {
     expect(prisma.guide.update).not.toHaveBeenCalled()
   })
 
-  it('allows a re-type when no supplier points at the guide', async () => {
+  it('allows a re-type when no supplier points at the guide and clears sharing', async () => {
     prisma.guide.findUnique.mockResolvedValue({ ...existing, guideType: 'SUPPLIER_INFO' })
     prisma.supplier.count.mockResolvedValue(0)
 
     const res = await PUT(req({ guideType: 'HOW_TO' }), { params: { id: 'g1' } })
 
     expect(res.status).toBe(200)
-    expect(prisma.guide.update).toHaveBeenCalled()
+    expect(prisma.guide.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ shareEnabled: false, shareToken: null }),
+      }),
+    )
+  })
+
+  it('saves the delivery location uppercased and trimmed', async () => {
+    saved = { ...saved, deliveryLocation: 'KITCHEN — UNDER THE STAIRS' }
+    await PUT(req({ deliveryLocation: '  kitchen   — under the stairs ' }), { params: { id: 'g1' } })
+
+    expect(prisma.guide.update.mock.calls[0][0].data.deliveryLocation).toBe('KITCHEN — UNDER THE STAIRS')
+  })
+
+  it('never returns the raw share token and builds the shareUrl server-side', async () => {
+    saved = { ...saved, shareEnabled: true, shareToken: 'secret-share-token-123' }
+    const res = await PUT(req({ title: 'NEW TITLE' }), { params: { id: 'g1' } })
+    const body = await res.json()
+
+    expect(body).not.toHaveProperty('shareToken')
+    expect(body.shareEnabled).toBe(true)
+    expect(body.shareUrl).toMatch(/\/g\/secret-share-token-123$/)
+  })
+})
+
+describe('GET /api/admin/guides/[id] share metadata', () => {
+  it('strips the share token and returns the server-built shareUrl', async () => {
+    prisma.guide.findUnique.mockResolvedValue({
+      ...existing,
+      guideType: 'SUPPLIER_INFO',
+      deliveryLocation: 'BOAT SHED',
+      shareEnabled: true,
+      shareToken: 'secret-share-token-123',
+      steps: [],
+      tableRows: [],
+      taskGuides: [],
+      audiences: [],
+      department: null,
+    })
+
+    const res = await GET({} as NextRequest, { params: { id: 'g1' } })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body).not.toHaveProperty('shareToken')
+    expect(body.shareEnabled).toBe(true)
+    expect(body.shareUrl).toMatch(/\/g\/secret-share-token-123$/)
   })
 })
 
@@ -217,7 +262,13 @@ describe('DELETE /api/admin/guides/[id]', () => {
       where: { guideId: 'g1' },
     })
     expect(prisma.guide.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ deletedAt: expect.any(Date) }) }),
+      expect.objectContaining({
+        data: expect.objectContaining({
+          deletedAt: expect.any(Date),
+          shareEnabled: false,
+          shareToken: null,
+        }),
+      }),
     )
     expect(prisma.$transaction).toHaveBeenCalled()
   })

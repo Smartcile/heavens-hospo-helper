@@ -6,6 +6,7 @@ import { guideTrainingState } from '@/lib/guide-warnings'
 import { workerGuideAccess, workerMayAssignTraining } from '@/lib/worker-guide-access'
 import { workerTaskAccess } from '@/lib/worker-task-access.server'
 import { isSupplierInfo } from '@/lib/guide-types'
+import { withoutGuideShareToken } from '@/lib/guide-share'
 import { prisma } from '@hospo-ops/db'
 import {
   cleanAudiences,
@@ -186,5 +187,5 @@ export async function POST(req: NextRequest) {
     include: { steps: { orderBy: { order: 'asc' }, include: { links: true } }, taskGuides: true, audiences: true },
   })
 
-  return NextResponse.json(guide, { status: 201 })
+  return NextResponse.json(withoutGuideShareToken(guide), { status: 201 })
 }

@@ -5,6 +5,7 @@ import { workerGuideAccess } from '@/lib/worker-guide-access'
 import { resolveStepLinks } from '@/lib/guide-links.server'
 import { loadStepAnnotations, stepAnnotationsFor } from '@/lib/guides.server'
 import { loadMenuItemIndex } from '@/lib/reference-table.server'
+import { withoutGuideShareToken } from '@/lib/guide-share'
 import { prisma } from '@hospo-ops/db'
 
 interface Params {
@@ -46,7 +47,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const byId = new Map(resolved.map((l) => [l.id, l]))
 
   return NextResponse.json({
-    ...guide,
+    ...withoutGuideShareToken(guide),
     steps: guide.steps.map((s) => ({
       ...s,
       links: s.links.map((l) => byId.get(l.id)).filter(Boolean),

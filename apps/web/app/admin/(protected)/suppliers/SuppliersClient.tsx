@@ -15,6 +15,7 @@ import {
 
 interface SupplierDropOffGuide {
   id: string; title: string; status: string; guideType: string | null
+  shareEnabled?: boolean; shareUrl?: string | null
 }
 
 interface Supplier {
@@ -113,6 +114,8 @@ export function SuppliersClient() {
   const [savingGuide, setSavingGuide] = useState(false)
 
   const selectedSupplier = suppliers.find((s) => s.id === selectedId) ?? null
+  const selectedGuide = selectedSupplier?.dropOffGuide ?? null
+  const shareActive = !!selectedGuide && selectedGuide.status === 'PUBLISHED' && !!selectedGuide.shareUrl
 
   function resetForm() {
     setFormName(''); setFormContact(''); setFormEmail(''); setFormPhone(''); setFormNotes('')
@@ -387,6 +390,30 @@ export function SuppliersClient() {
                     )}
                     {selectedSupplier?.dropOffGuide?.status === 'DRAFT' && (
                       <p className="font-mono text-xs text-warning">PUBLISH TO SHOW WORKERS</p>
+                    )}
+                    {selectedGuide && (
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="font-mono text-xs text-white">
+                            SHARE LINK: {shareActive ? 'SHARED' : 'NOT SHARED'}
+                          </p>
+                          {shareActive && selectedGuide.shareUrl && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => navigator.clipboard?.writeText(selectedGuide.shareUrl ?? '')}
+                            >
+                              COPY LINK
+                            </Button>
+                          )}
+                        </div>
+                        {shareActive && selectedGuide.shareUrl && (
+                          <p className="font-mono text-xs text-grey-light break-all">{selectedGuide.shareUrl}</p>
+                        )}
+                        {selectedGuide.status === 'DRAFT' && selectedGuide.shareEnabled && (
+                          <p className="font-mono text-xs text-warning">LINK PAUSED — PUBLISH THE GUIDE TO MAKE IT LIVE</p>
+                        )}
+                      </div>
                     )}
                     <div className="flex items-center gap-2 flex-wrap">
                       <select

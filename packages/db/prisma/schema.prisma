@@ -3743,6 +3743,15 @@ model Guide {
   // lib/reference-table.ts ColumnDef). Null/empty on every other guide type.
   tableColumns    Json?
   status          GuideStatus @default(DRAFT)
+  // Public supplier share (#661). The opaque token is stored in plaintext so an
+  // admin can re-copy the stable link and future PO emails can embed it; the
+  // public lookup requires shareEnabled + PUBLISHED + SUPPLIER_INFO + live.
+  // Revoking clears both columns; changing guideType away clears them too.
+  shareToken      String?     @unique
+  shareEnabled    Boolean     @default(false)
+  // Optional free-text delivery location label shown on the supplier share
+  // page and PDF (e.g. "BOAT SHED", "KITCHEN - UNDER THE STAIRS").
+  deliveryLocation String?
   isTracked       Boolean     @default(false)
   isOnboarding    Boolean     @default(false)
   requiresSignOff Boolean     @default(false)

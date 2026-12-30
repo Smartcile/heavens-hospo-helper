@@ -83,4 +83,39 @@ describe('GuideReaderContent annotations', () => {
 
     await waitFor(() => expect(dialog.querySelector('svg text')?.textContent).toBe('RIGHT SIDE'))
   })
+
+  it('supplier variant hides the reference badge, PDF attachment and step links', () => {
+    const supplierGuide: GuideReaderGuide = {
+      ...guide,
+      isTracked: false,
+      pdfPath: '/api/upload/internal.pdf',
+      steps: [
+        {
+          ...guide.steps[0],
+          links: [
+            {
+              id: 'l1',
+              kind: 'TASK',
+              targetId: 't1',
+              qty: null,
+              note: null,
+              order: 0,
+              target: { id: 't1', label: 'CHECK FRIDGE', sub: null, imageUrl: null, missing: false },
+            },
+          ],
+        },
+      ],
+    }
+
+    const admin = render(<GuideReaderContent guide={supplierGuide} variant="admin" />)
+    expect(admin.getByText('REFERENCE — NOT TRACKED')).toBeTruthy()
+    expect(admin.getByText('CHECK FRIDGE')).toBeTruthy()
+    expect(admin.getByText('📄 OPEN GUIDE PDF')).toBeTruthy()
+    admin.unmount()
+
+    const supplier = render(<GuideReaderContent guide={supplierGuide} variant="supplier" />)
+    expect(supplier.queryByText('REFERENCE — NOT TRACKED')).toBeNull()
+    expect(supplier.queryByText('CHECK FRIDGE')).toBeNull()
+    expect(supplier.queryByText('📄 OPEN GUIDE PDF')).toBeNull()
+  })
 })

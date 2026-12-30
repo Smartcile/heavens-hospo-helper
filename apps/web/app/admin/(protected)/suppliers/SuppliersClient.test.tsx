@@ -25,7 +25,14 @@ const SUPPLIERS = [
     repRole: 'ACCOUNT MANAGER',
     repEmail: 'jane@bidfood.co.nz',
     repPhone: '0800 123',
-    dropOffGuide: { id: 'g1', title: 'BIDFOOD DROP-OFF', status: 'PUBLISHED', guideType: 'SUPPLIER_INFO' },
+    dropOffGuide: {
+      id: 'g1',
+      title: 'BIDFOOD DROP-OFF',
+      status: 'PUBLISHED',
+      guideType: 'SUPPLIER_INFO',
+      shareEnabled: true,
+      shareUrl: 'https://hospo.example.com/g/shared-token',
+    },
   },
   {
     id: 's2',
@@ -36,7 +43,14 @@ const SUPPLIERS = [
     notes: null,
     isActive: true,
     venueId: 'v1',
-    dropOffGuide: { id: 'g2', title: 'NEW WORLD DROP-OFF', status: 'DRAFT', guideType: 'SUPPLIER_INFO' },
+    dropOffGuide: {
+      id: 'g2',
+      title: 'NEW WORLD DROP-OFF',
+      status: 'DRAFT',
+      guideType: 'SUPPLIER_INFO',
+      shareEnabled: true,
+      shareUrl: 'https://hospo.example.com/g/draft-token',
+    },
   },
   {
     id: 's3',
@@ -129,6 +143,25 @@ describe('SuppliersClient drop-off guides', () => {
       )
       expect(JSON.parse((put![1] as RequestInit).body as string)).toEqual({ dropOffGuideId: null })
     })
+  })
+
+  it('shows the share state and copyable link on the supplier record', async () => {
+    const writeText = vi.fn()
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    globalThis.fetch = mockFetch()
+    render(<SuppliersClient />)
+
+    await screen.findByText('DROP-OFF: BIDFOOD DROP-OFF')
+    fireEvent.click(screen.getByText('BIDFOOD'))
+
+    expect(await screen.findByText('SHARE LINK: SHARED')).toBeDefined()
+    expect(screen.getByText('https://hospo.example.com/g/shared-token')).toBeDefined()
+    fireEvent.click(screen.getByText('COPY LINK'))
+    expect(writeText).toHaveBeenCalledWith('https://hospo.example.com/g/shared-token')
+
+    fireEvent.click(screen.getByText('NEW WORLD'))
+    expect(await screen.findByText('SHARE LINK: NOT SHARED')).toBeDefined()
+    expect(screen.getByText('LINK PAUSED — PUBLISH THE GUIDE TO MAKE IT LIVE')).toBeDefined()
   })
 })
 

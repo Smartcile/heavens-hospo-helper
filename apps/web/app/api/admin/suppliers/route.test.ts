@@ -61,6 +61,20 @@ describe('/api/admin/suppliers', () => {
         venueId: 'v1',
         dropOffGuide: { id: 'g4', title: 'NOW A HOW TO', status: 'PUBLISHED', guideType: 'HOW_TO', deletedAt: null },
       },
+      {
+        id: 's5',
+        name: 'SHARED SUPPLIER',
+        venueId: 'v1',
+        dropOffGuide: {
+          id: 'g5',
+          title: 'SHARED DROP-OFF',
+          status: 'PUBLISHED',
+          guideType: 'SUPPLIER_INFO',
+          deletedAt: null,
+          shareEnabled: true,
+          shareToken: 'shared-token-0123456789abcdef0123456789abcdef',
+        },
+      },
       { id: 's3', name: 'NO GUIDE', venueId: 'v1', dropOffGuide: null },
     ])
   })
@@ -99,6 +113,8 @@ describe('/api/admin/suppliers', () => {
       title: 'BIDFOOD DROP-OFF',
       status: 'PUBLISHED',
       guideType: 'SUPPLIER_INFO',
+      shareEnabled: false,
+      shareUrl: null,
     })
     expect(body[0]).toMatchObject({
       deliveryDays: [1, 4],
@@ -114,7 +130,16 @@ describe('/api/admin/suppliers', () => {
     })
     expect(body[1].dropOffGuide).toBeNull()
     expect(body[2].dropOffGuide).toBeNull()
-    expect(body[3].dropOffGuide).toBeNull()
+    expect(body[3].dropOffGuide).toEqual({
+      id: 'g5',
+      title: 'SHARED DROP-OFF',
+      status: 'PUBLISHED',
+      guideType: 'SUPPLIER_INFO',
+      shareEnabled: true,
+      shareUrl: expect.stringMatching(/\/g\/shared-token-0123456789abcdef0123456789abcdef$/),
+    })
+    expect(body[3].dropOffGuide).not.toHaveProperty('shareToken')
+    expect(body[4].dropOffGuide).toBeNull()
   })
 
   it('locks a manager to their own venue', async () => {
