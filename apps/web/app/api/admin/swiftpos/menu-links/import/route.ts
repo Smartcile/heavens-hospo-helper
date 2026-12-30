@@ -39,7 +39,7 @@ interface CreatedImportRow {
   menuItemId: string
   recipeId?: string
   inventoryItemId?: string
-  serveId?: string
+  serveId: string
 }
 
 function invalid(error: string) {

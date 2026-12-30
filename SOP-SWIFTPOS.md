@@ -2366,11 +2366,13 @@ no live venue data leaves the site.
   stock drawdown is a report, never a deduction (#116). `/admin/sales` and
   `GET /api/admin/swiftpos/sales/report` (#541) use GET `/api/analytics/sales`
   only, are cached ~60 s, and expose no token/base URL.
-- **MENU LINKS → IMPORT (#379, #465)** creates local `Recipe` /
+- **MENU LINKS → IMPORT (#379, #465, #667)** creates local `Recipe` /
   `InventoryItem` + `MenuItem` rows from the product master already fetched by
-  the menu-links page; the `RETAIL` target (#465) also creates a 1:1 EACH
-  `MenuItemServe` linking the new product to its new stock item and requires
-  `ops.menus.edit` alongside the create grants. Per-row local name, price and
+  the menu-links page; `RECIPE` also creates a MADE `MenuItemServe` to its
+  recipe, and `STOCK` / `RETAIL` each create a 1:1 EACH `MenuItemServe` linking
+  the new product to its new stock item (RETAIL requires `ops.menus.edit`
+  alongside the create grants). Every applied row resolves the EACH unit and
+  `created.serves` counts all serves. Per-row local name, price and
   inventory category are editable before APPLY. The linked-product actions
   (`PRODUCT INFO`, `OPEN IN MENU ITEMS`) read/write local records only. It makes
   **no extra SwiftDOSnet call** and writes nothing to SwiftPOS or WooCommerce;

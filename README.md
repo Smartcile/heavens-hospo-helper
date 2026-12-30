@@ -1132,9 +1132,10 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   SwiftPOS code linked in one step. A taken code or duplicate name is refused
   with a 409 and writes nothing — use the row's picker/LINK instead. The batch
   **IMPORT** modal stays available: rows can be RECIPE, STOCK ITEM or **RETAIL**
-  (stock item + product + 1:1 EACH serve so sales draw stock; RETAIL also needs
-  `ops.menus.edit`), with editable local name, price and per-row inventory
-  category. Products carry an optional **LEDGER CATEGORY** (free text, in MENU
+  — RECIPE creates a MADE serve; STOCK and RETAIL create a stock item + product
+  + 1:1 EACH serve so sales draw stock (RETAIL also needs `ops.menus.edit`) —
+  and `created.serves` counts every serve, with editable local name, price and
+  per-row inventory category. Products carry an optional **LEDGER CATEGORY** (free text, in MENU
   ITEMS / PRODUCT INFO); the SwiftPOS SALES report shows a **SALES BY LEDGER
   CATEGORY** rollup beside the overall totals (unmatched/ambiguous sales stay
   visible; nothing is stored).

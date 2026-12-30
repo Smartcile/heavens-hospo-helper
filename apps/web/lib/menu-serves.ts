@@ -79,7 +79,7 @@ export function defaultMadeServe(recipeId: string): DefaultServeData {
 /** Default stock serve: one unit of a stock item in the EACH unit. */
 export function defaultStockServe(
   inventoryItemId: string,
-  uomId: string | null,
+  uomId: string,
 ): DefaultServeData {
   return {
     label: null,

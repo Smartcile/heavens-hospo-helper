@@ -167,6 +167,13 @@ describe('content pack', () => {
     expect(article?.bodyHtml).toContain('OPEN IN MAIL')
   })
 
+  it('documents the SwiftPOS import serves (#667)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'settings')
+    expect(article?.bodyHtml).toContain('RECIPE creates a MADE serve')
+    expect(article?.bodyHtml).toContain('STOCK and RETAIL create the stock item')
+    expect(article?.bodyHtml).not.toContain('STOCK creates no serve')
+  })
+
   it('documents the supplier portal link (#681)', () => {
     const article = HELP_ARTICLES.find((a) => a.slug === 'settings')
     expect(article?.bodyHtml).toContain('Supplier portal link')
