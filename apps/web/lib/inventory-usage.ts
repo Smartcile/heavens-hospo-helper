@@ -10,6 +10,7 @@ export type InventoryBlockerKind =
   | 'FLOOR_PLAN_SETUP'
   | 'STOCKTAKE'
   | 'RECIPE'
+  | 'RECIPE_STOCK'
   | 'TASK'
   | 'PRODUCT_LINK'
   | 'SERVE'
@@ -39,6 +40,7 @@ export const INVENTORY_BLOCKER_HREF: Record<InventoryBlockerKind, string> = {
   FLOOR_PLAN_SETUP: '/admin/events?tab=rooms',
   STOCKTAKE: '/admin/ops?tab=inventory&sub=stocktake',
   RECIPE: '/admin/ops?tab=inventory&sub=recipes',
+  RECIPE_STOCK: '/admin/ops?tab=inventory&sub=recipes',
   TASK: '/admin/execution?tab=tasks',
   PRODUCT_LINK: '/admin/ops?tab=inventory&sub=menu-items',
   SERVE: '/admin/ops?tab=inventory&sub=menu-items',
@@ -68,6 +70,8 @@ export function describeInventoryBlocker(kind: InventoryBlockerKind, count: numb
       return `Counted in ${plural(n, 'a stocktake', `${n} stocktakes`)}`
     case 'RECIPE':
       return `Used in ${plural(n, 'a recipe', `${n} recipes`)}`
+    case 'RECIPE_STOCK':
+      return `Backs ${plural(n, 'a stocked recipe', `${n} stocked recipes`)}`
     case 'TASK':
       return `Linked to ${plural(n, 'a task', `${n} tasks`)}`
     case 'PRODUCT_LINK':
@@ -105,6 +109,7 @@ export const INVENTORY_BLOCKER_ORDER: InventoryBlockerKind[] = [
   'FLOOR_PLAN_SETUP',
   'STOCKTAKE',
   'RECIPE',
+  'RECIPE_STOCK',
   'TASK',
   'PRODUCT_LINK',
   'SERVE',

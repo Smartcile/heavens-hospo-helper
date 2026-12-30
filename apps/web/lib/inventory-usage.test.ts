@@ -12,6 +12,8 @@ describe('inventory-usage', () => {
   it('describes singular and plural blockers in plain English', () => {
     expect(describeInventoryBlocker('RECIPE', 1)).toBe('Used in a recipe')
     expect(describeInventoryBlocker('RECIPE', 3)).toBe('Used in 3 recipes')
+    expect(describeInventoryBlocker('RECIPE_STOCK', 1)).toBe('Backs a stocked recipe')
+    expect(describeInventoryBlocker('RECIPE_STOCK', 2)).toBe('Backs 2 stocked recipes')
     expect(describeInventoryBlocker('FLOOR_PLAN_ELEMENT', 1)).toBe('Used on a floor plan element')
     expect(describeInventoryBlocker('STOCKTAKE', 2)).toBe('Counted in 2 stocktakes')
     expect(describeInventoryBlocker('TASK', 1)).toBe('Linked to a task')
@@ -23,6 +25,7 @@ describe('inventory-usage', () => {
   it('exposes a stable error code and a management page for every kind', () => {
     expect(INVENTORY_IN_USE_ERROR).toBe('IN USE')
     expect(INVENTORY_BLOCKER_HREF.RECIPE).toBe('/admin/ops?tab=inventory&sub=recipes')
+    expect(INVENTORY_BLOCKER_HREF.RECIPE_STOCK).toBe('/admin/ops?tab=inventory&sub=recipes')
     expect(INVENTORY_BLOCKER_HREF.STOCKTAKE).toBe('/admin/ops?tab=inventory&sub=stocktake')
     expect(INVENTORY_BLOCKER_HREF.FLOOR_PLAN_ELEMENT).toBe('/admin/events?tab=rooms')
     expect(INVENTORY_BLOCKER_HREF.MENU_OPTION).toBe('/admin/ops?tab=inventory&sub=menu-items')

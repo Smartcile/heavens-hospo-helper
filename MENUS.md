@@ -114,6 +114,41 @@ read inside). They are currently **display/reference metadata only** (the
 SwiftPOS feed rings its own prices; importing SwiftPOS promotion/happy-hour
 rules from `/api/promotions` is a follow-up, #671).
 
+### Made products can be stocked and counted (#666 Phase 2a, built 2026-12)
+
+A made recipe can become an ordinary stock item through `Recipe.stockItemId
+String? @unique` → `InventoryItem` (reverse relation `recipeStock`):
+
+- **Authoring — STOCK THIS RECIPE:** `POST /api/admin/recipes/[id]/stock-item`
+  (guards `ops.recipes.edit` + `ops.inventory.create`, strict
+  `requireScopedVenueId`). It creates or reuses a backing `InventoryItem` — name
+  from the recipe, built-in `MADE / PREP` category by default (a category picker
+  may choose a venue or built-in category), `unit` / `countingUnitId` from the
+  recipe's yield unit, opening `totalQty`, optional `costPrice` — and links
+  `Recipe.stockItemId`. v1 restricts stocked made products to **COUNT (EA)**
+  yield units (stocktake counts are whole numbers). Already linked to a live
+  item → 409 `THIS RECIPE IS ALREADY STOCKED`. Soft-deleted backing items and
+  soft-deleted same-name items are revived in place; a stale link from a
+  soft-deleted recipe is cleared before re-linking (`@unique` spans soft-deleted
+  rows). `DELETE /api/admin/recipes/[id]/stock-item` unlinks while the item is
+  unreferenced elsewhere (409 `IN USE` + blockers otherwise); `DELETE
+  /api/admin/recipes/[id]` refuses a stocked recipe (unstock first).
+- **Inventory + stocktake:** it is an ordinary `InventoryItem`, so stocktake,
+  the ledger, serves, recipe lines and option targets work unchanged.
+  `findInventoryBlockers` adds `RECIPE_STOCK` — a live recipe blocks soft-delete,
+  and a permanent purge also counts soft-deleted recipes because the FK still
+  exists. The Recipes page shows a STOCKED badge, backing-item link and on-hand
+  (`StockBalance.qty` when present, else `totalQty`).
+- **Drawdown vs COGS:** `explodeRecipeForDrawdown` (`lib/inventory-engine.ts`)
+  stops at a stocked recipe (top-level or child) and draws its backing stock
+  item in yield units, warning on a short or unknown on-hand balance and never
+  silently exploding the ingredients. The order/stock previews
+  (`lib/order-drawdown.server.ts`, `lib/stock-posting.server.ts`) use it.
+  `explodeRecipe` is unchanged for COGS (standard cost still sums ingredients;
+  `lib/menu-cogs.server.ts`). Drawdown is compute-only — no
+  `StockMovement`/`StockBalance` writes until MAKE BATCH (#116 P1, Phase 2b).
+  SwiftPOS consumption adopts the made-stock rule in Phase 5.
+
 ### Consumption vs serve — the terminology
 
 - **Serve spec** = *how a sold item maps to stock* (the input).
@@ -328,9 +363,11 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
 - `lib/swiftpos.server.ts`: `fetchProductSales(baseUrl, from, to)`.
 - `lib/swiftpos-consumption.server.ts` `computeSwiftPosConsumption` — the
   **stock drawdown**: expand each matched sale through the product's serves
-  (`serve.qty × soldQty`; MADE → `explodeRecipe`; POURED / DRAUGHT / BOTTLED /
-  WINE → the linked stock item, via `canonicalQty` in `lib/unit-convert.ts`, using
-  the same grams-when-bridged rule as the recipe engine) and reconcile against
+  (`serve.qty × soldQty`; MADE → `explodeRecipe` — a stocked made product draws
+  its backing stock item via `explodeRecipeForDrawdown` from Phase 5; POURED /
+  DRAUGHT / BOTTLED / WINE → the linked stock item, via `canonicalQty` in
+  `lib/unit-convert.ts`, using the same grams-when-bridged rule as the recipe
+  engine) and reconcile against
   on-hand. **Serves-only by design** (#461/#467): matched sales never expand the
   parent product's option groups — `$0` components draw on their own matched
   rows, so parent-option expansion here would double-draw. The set-menu rollup

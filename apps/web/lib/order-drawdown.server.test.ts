@@ -1,20 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { prisma, explodeRecipe } = vi.hoisted(() => ({
+const { prisma, explodeRecipeForDrawdown } = vi.hoisted(() => ({
   prisma: {
     menuItemOptionChoice: { findMany: vi.fn() },
   },
-  explodeRecipe: vi.fn(),
+  explodeRecipeForDrawdown: vi.fn(),
 }))
 
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('./inventory-engine', () => ({ explodeRecipe }))
+vi.mock('./inventory-engine', () => ({ explodeRecipeForDrawdown }))
 
 import { loadChoiceDrawdowns } from './order-drawdown.server'
 
 beforeEach(() => {
   vi.clearAllMocks()
-  explodeRecipe.mockResolvedValue(new Map([['i-recipe', 100]]))
+  explodeRecipeForDrawdown.mockResolvedValue({ quantities: new Map([['i-recipe', 100]]), warnings: [] })
   prisma.menuItemOptionChoice.findMany.mockResolvedValue([
     {
       id: 'c1',
@@ -76,11 +76,12 @@ describe('loadChoiceDrawdowns', () => {
 
     const map = await loadChoiceDrawdowns(['c-recipe'])
 
-    expect(explodeRecipe).toHaveBeenCalledWith('r1', 1, prisma)
+    expect(explodeRecipeForDrawdown).toHaveBeenCalledWith('r1', 1, prisma)
     expect(map.get('c-recipe')).toMatchObject({
       componentQty: 2,
       resolved: new Map([['i-recipe', 100]]),
     })
+    expect(map.get('c-recipe')?.warning).toBeUndefined()
   })
 
   it('resolves a MENU_ITEM target through the child product recipe', async () => {
@@ -106,9 +107,42 @@ describe('loadChoiceDrawdowns', () => {
 
     const map = await loadChoiceDrawdowns(['c-product'])
 
-    expect(explodeRecipe).toHaveBeenCalledWith('r-fries', 1, prisma)
+    expect(explodeRecipeForDrawdown).toHaveBeenCalledWith('r-fries', 1, prisma)
     expect(map.get('c-product')?.resolved).toEqual(new Map([['i-recipe', 100]]))
     expect(map.get('c-product')?.warning).toBeUndefined()
+  })
+
+  it('keeps the made-stock drawdown AND surfaces its short/unknown warnings', async () => {
+    explodeRecipeForDrawdown.mockResolvedValue({
+      quantities: new Map([['i-made', 2]]),
+      warnings: [
+        {
+          kind: 'STOCKED_RECIPE_SHORT',
+          recipeId: 'r-aioli',
+          recipeName: 'AIOLI',
+          inventoryItemId: 'i-made',
+          message: 'AIOLI — NEEDS 2 EA OF AIOLI, ONLY 1 ON HAND (MADE STOCK SHORT — NEVER EXPLODED)',
+        },
+      ],
+    })
+    prisma.menuItemOptionChoice.findMany.mockResolvedValue([
+      {
+        id: 'c-recipe',
+        inventoryItemId: null,
+        qty: null,
+        uom: null,
+        inventoryItem: null,
+        recipeId: 'r-aioli',
+        componentQty: 1,
+        menuItemId: null,
+      },
+    ])
+
+    const map = await loadChoiceDrawdowns(['c-recipe'])
+
+    expect(map.get('c-recipe')?.resolved).toEqual(new Map([['i-made', 2]]))
+    expect(map.get('c-recipe')?.warning).toContain('MADE STOCK SHORT')
+    expect(map.get('c-recipe')?.warning).toContain('NEVER EXPLODED')
   })
 
   it('resolves a MENU_ITEM target through a single child stock serve', async () => {

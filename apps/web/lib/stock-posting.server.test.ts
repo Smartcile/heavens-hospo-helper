@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { prisma, explodeRecipe, loadChoiceDrawdowns, runSwiftPosSalesReport, computeSwiftPosConsumption } =
+const { prisma, explodeRecipeForDrawdown, loadChoiceDrawdowns, runSwiftPosSalesReport, computeSwiftPosConsumption } =
   vi.hoisted(() => ({
     prisma: {
       wooOrder: { findMany: vi.fn() },
@@ -23,14 +23,14 @@ const { prisma, explodeRecipe, loadChoiceDrawdowns, runSwiftPosSalesReport, comp
       stocktakeRecord: { findFirst: vi.fn(), update: vi.fn() },
       $transaction: vi.fn(),
     },
-    explodeRecipe: vi.fn(),
+    explodeRecipeForDrawdown: vi.fn(),
     loadChoiceDrawdowns: vi.fn(),
     runSwiftPosSalesReport: vi.fn(),
     computeSwiftPosConsumption: vi.fn(),
   }))
 
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('./inventory-engine', () => ({ explodeRecipe }))
+vi.mock('./inventory-engine', () => ({ explodeRecipeForDrawdown }))
 vi.mock('./order-drawdown.server', () => ({ loadChoiceDrawdowns }))
 vi.mock('./swiftpos-sales.server', () => ({ runSwiftPosSalesReport }))
 vi.mock('./swiftpos-consumption.server', () => ({ computeSwiftPosConsumption }))
@@ -96,7 +96,7 @@ beforeEach(() => {
   prisma.inventoryItem.findMany.mockResolvedValue([itemRow()])
   prisma.stockBalance.findMany.mockResolvedValue([])
   prisma.stocktakeRecord.findFirst.mockResolvedValue(null)
-  explodeRecipe.mockResolvedValue(new Map([['i1', 300]]))
+  explodeRecipeForDrawdown.mockResolvedValue({ quantities: new Map([['i1', 300]]), warnings: [] })
   loadChoiceDrawdowns.mockResolvedValue(new Map())
   runSwiftPosSalesReport.mockResolvedValue({
     ok: true,
@@ -136,7 +136,32 @@ describe('previewOrderPosting — LIVE recipe explosion', () => {
       balanceSource: 'LEDGER',
       balanceAfter: 700,
     })
-    expect(explodeRecipe).toHaveBeenCalledWith('r1', 2, prisma)
+    expect(explodeRecipeForDrawdown).toHaveBeenCalledWith('r1', 2, prisma)
+  })
+
+  it('draws a stocked made child as its backing item and surfaces short/unknown warnings', async () => {
+    prisma.wooOrder.findMany.mockResolvedValue([orderRow()])
+    prisma.inventoryItem.findMany.mockResolvedValue([itemRow({ id: 'i1', name: 'AIOLI', unit: 'EA', totalQty: 1 })])
+    explodeRecipeForDrawdown.mockResolvedValue({
+      quantities: new Map([['i1', 2]]),
+      warnings: [
+        {
+          kind: 'STOCKED_RECIPE_SHORT',
+          recipeId: 'r-aioli',
+          recipeName: 'AIOLI',
+          inventoryItemId: 'i1',
+          message: 'AIOLI — NEEDS 2 EA OF AIOLI, ONLY 1 ON HAND (MADE STOCK SHORT — NEVER EXPLODED)',
+        },
+      ],
+    })
+
+    const result = await previewOrderPosting({ venueId: 'v1', date: '2026-12-15' })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.preview.lines[0]).toMatchObject({ inventoryItemId: 'i1', requiredQty: 2, movementQty: -2 })
+    const warning = result.preview.warnings.find((w) => w.message.includes('MADE STOCK SHORT'))
+    expect(warning?.kind).toBe('UNRESOLVED_RECIPE')
+    expect(warning?.message).toContain('NEVER EXPLODED')
   })
 
   it('never reads the frozen explodedIngredients blob', async () => {
@@ -208,7 +233,7 @@ describe('previewOrderPosting — LIVE recipe explosion', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.preview.lines).toEqual([])
-    expect(explodeRecipe).not.toHaveBeenCalled()
+    expect(explodeRecipeForDrawdown).not.toHaveBeenCalled()
     expect(result.preview.warnings.some((w) => w.kind === 'SHARED_PRODUCT')).toBe(true)
   })
 
@@ -240,7 +265,7 @@ describe('previewOrderPosting — LIVE recipe explosion', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.preview.lines).toEqual([])
-    expect(explodeRecipe).not.toHaveBeenCalled()
+    expect(explodeRecipeForDrawdown).not.toHaveBeenCalled()
     expect(result.preview.warnings.some((w) => w.kind === 'UNRESOLVED_RECIPE')).toBe(true)
   })
 

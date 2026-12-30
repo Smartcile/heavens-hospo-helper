@@ -5,6 +5,7 @@ const models = [
   'setupItem',
   'stocktakeLineItem',
   'recipeLineItem',
+  'recipe',
   'task',
   'menuItemInventoryItem',
   'menuItemServe',
@@ -26,6 +27,7 @@ const { prisma } = vi.hoisted(() => {
     'setupItem',
     'stocktakeLineItem',
     'recipeLineItem',
+    'recipe',
     'task',
     'menuItemInventoryItem',
     'menuItemServe',
@@ -71,6 +73,7 @@ describe('findInventoryBlockers', () => {
       { model: 'setupItem', kind: 'FLOOR_PLAN_SETUP', label: 'Placed in a floor plan setup' },
       { model: 'stocktakeLineItem', kind: 'STOCKTAKE', label: 'Counted in a stocktake' },
       { model: 'recipeLineItem', kind: 'RECIPE', label: 'Used in a recipe' },
+      { model: 'recipe', kind: 'RECIPE_STOCK', label: 'Backs a stocked recipe' },
       { model: 'task', kind: 'TASK', label: 'Linked to a task' },
       { model: 'menuItemInventoryItem', kind: 'PRODUCT_LINK', label: 'Linked to a menu product' },
       { model: 'menuItemServe', kind: 'SERVE', label: 'Used as a serve on a menu product' },
@@ -107,6 +110,9 @@ describe('findInventoryBlockers', () => {
     expect(prisma.recipeLineItem.count).toHaveBeenCalledWith({
       where: { inventoryItemId: 'i1', recipe: { deletedAt: null } },
     })
+    expect(prisma.recipe.count).toHaveBeenCalledWith({
+      where: { stockItemId: 'i1', deletedAt: null },
+    })
     expect(prisma.task.count).toHaveBeenCalledWith({
       where: { linkedItemId: 'i1', deletedAt: null },
     })
@@ -132,6 +138,9 @@ describe('findInventoryBlockers', () => {
     // parent (or the link row itself) was soft-deleted.
     expect(prisma.stocktakeLineItem.count).toHaveBeenCalledWith({
       where: { itemId: 'i1' },
+    })
+    expect(prisma.recipe.count).toHaveBeenCalledWith({
+      where: { stockItemId: 'i1' },
     })
     expect(prisma.supplierItemCode.count).toHaveBeenCalledWith({
       where: { inventoryItemId: 'i1' },

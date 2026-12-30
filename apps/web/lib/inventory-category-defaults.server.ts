@@ -19,6 +19,8 @@ export const BUILT_IN_INVENTORY_CATEGORIES: BuiltInInventoryCategory[] = [
   { name: 'DRY GOODS', tab: 'FOOD', showDeepFields: true, showEquipmentFields: false },
   { name: 'BAKERY', tab: 'FOOD', showDeepFields: true, showEquipmentFields: false },
   { name: 'CONDIMENTS', tab: 'FOOD', showDeepFields: true, showEquipmentFields: false },
+  // Made-in-house products (#666 Phase 2a) — the default backing stock category.
+  { name: 'MADE / PREP', tab: 'FOOD', showDeepFields: true, showEquipmentFields: false },
   // BEVERAGE
   { name: 'LIQUOR', tab: 'BEVERAGE', showDeepFields: true, showEquipmentFields: false },
   { name: 'WINE', tab: 'BEVERAGE', showDeepFields: true, showEquipmentFields: false },
@@ -38,6 +40,9 @@ export const BUILT_IN_INVENTORY_CATEGORIES: BuiltInInventoryCategory[] = [
 ]
 
 export const BUILT_IN_INVENTORY_CATEGORY_NAMES = BUILT_IN_INVENTORY_CATEGORIES.map((c) => c.name)
+
+/** Built-in category used as the default backing stock for a stocked recipe (#666). */
+export const MADE_PREP_CATEGORY_NAME = 'MADE / PREP'
 
 type InventoryCategoryClient = Pick<Prisma.TransactionClient, 'inventoryCategory'>
 
@@ -62,4 +67,30 @@ export async function ensureBuiltInInventoryCategories(
       },
     })
   }
+}
+
+/**
+ * Ensure the global built-in MADE / PREP category exists and return it
+ * (#666 Phase 2a — the default backing stock category for a stocked recipe).
+ */
+export async function ensureMadePrepCategory(
+  client: InventoryCategoryClient = prisma,
+): Promise<{ id: string; name: string }> {
+  const existing = await client.inventoryCategory.findFirst({
+    where: { name: MADE_PREP_CATEGORY_NAME, venueId: null, deletedAt: null },
+    select: { id: true, name: true },
+  })
+  if (existing) return existing
+  const created = await client.inventoryCategory.create({
+    data: {
+      name: MADE_PREP_CATEGORY_NAME,
+      tab: 'FOOD',
+      showDeepFields: true,
+      showEquipmentFields: false,
+      isBuiltIn: true,
+      venueId: null,
+    },
+    select: { id: true, name: true },
+  })
+  return created
 }

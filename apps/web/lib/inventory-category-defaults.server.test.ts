@@ -3,7 +3,9 @@ import type { Prisma } from '@prisma/client'
 import {
   BUILT_IN_INVENTORY_CATEGORIES,
   BUILT_IN_INVENTORY_CATEGORY_NAMES,
+  MADE_PREP_CATEGORY_NAME,
   ensureBuiltInInventoryCategories,
+  ensureMadePrepCategory,
 } from '@/lib/inventory-category-defaults.server'
 
 vi.mock('@hospo-ops/db', () => ({ prisma: {} }))
@@ -56,6 +58,45 @@ describe('ensureBuiltInInventoryCategories', () => {
         isBuiltIn: true,
         venueId: null,
       },
+    })
+    expect(BUILT_IN_INVENTORY_CATEGORIES.some((c) => c.name === MADE_PREP_CATEGORY_NAME)).toBe(true)
+  })
+})
+
+describe('ensureMadePrepCategory', () => {
+  it('returns the existing global MADE / PREP category without creating one', async () => {
+    const findFirst = vi.fn().mockResolvedValue({ id: 'cat-made', name: 'MADE / PREP' })
+    const create = vi.fn()
+    const client = {
+      inventoryCategory: { findFirst, create },
+    } as unknown as Pick<Prisma.TransactionClient, 'inventoryCategory'>
+
+    expect(await ensureMadePrepCategory(client)).toEqual({ id: 'cat-made', name: 'MADE / PREP' })
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { name: 'MADE / PREP', venueId: null, deletedAt: null },
+      select: { id: true, name: true },
+    })
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('creates the built-in MADE / PREP category when missing', async () => {
+    const findFirst = vi.fn().mockResolvedValue(null)
+    const create = vi.fn().mockResolvedValue({ id: 'cat-new', name: 'MADE / PREP' })
+    const client = {
+      inventoryCategory: { findFirst, create },
+    } as unknown as Pick<Prisma.TransactionClient, 'inventoryCategory'>
+
+    expect(await ensureMadePrepCategory(client)).toEqual({ id: 'cat-new', name: 'MADE / PREP' })
+    expect(create).toHaveBeenCalledWith({
+      data: {
+        name: 'MADE / PREP',
+        tab: 'FOOD',
+        showDeepFields: true,
+        showEquipmentFields: false,
+        isBuiltIn: true,
+        venueId: null,
+      },
+      select: { id: true, name: true },
     })
   })
 })

@@ -79,6 +79,20 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
           select: { id: true, price: true, wooProductId: true, wooCategoryId: true, imageUrl: true, shortDescription: true, isVariable: true, variations: true, dietaryInfo: true, swiftPosId: true, tastingNotes: true, vintage: true, howToServe: true },
           where: { deletedAt: null },
         },
+        stockItem: {
+          select: {
+            id: true,
+            name: true,
+            unit: true,
+            totalQty: true,
+            costPrice: true,
+            countingUnitId: true,
+            categoryId: true,
+            deletedAt: true,
+            category: { select: { id: true, name: true, tab: true } },
+            stockBalance: { select: { qty: true, unit: true, deletedAt: true } },
+          },
+        },
       },
     })
     return { updated }
@@ -97,7 +111,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
 
   const recipe = await prisma.recipe.findFirst({
     where: { id: params.id, deletedAt: null },
-    select: { id: true, venueId: true },
+    select: { id: true, venueId: true, stockItemId: true },
   })
   if (!recipe) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!sessionCanAccessVenue(session, recipe.venueId)) {
@@ -105,6 +119,14 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
   }
   if (!(await staffHasPermission(session.user.id, recipe.venueId, 'ops.recipes.delete'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  // #666 Phase 2a: a stocked recipe owns a `@unique` backing InventoryItem.
+  // Unstock it first (DELETE .../stock-item) so the link is never orphaned.
+  if (recipe.stockItemId) {
+    return NextResponse.json(
+      { error: 'THIS RECIPE IS STOCKED — UNSTOCK IT BEFORE DELETING' },
+      { status: 409 },
+    )
   }
 
   await prisma.recipe.update({ where: { id: params.id }, data: { deletedAt: new Date() } })

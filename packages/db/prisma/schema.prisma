@@ -4699,6 +4699,11 @@ model InventoryItem {
   // per-item cache. `totalQty` is deliberately NOT decremented by a posting.
   stockMovements  StockMovement[]
   stockBalance    StockBalance?
+  // #666 Phase 2a: at most one recipe can be stocked AS this inventory item
+  // (`Recipe.stockItemId @unique`). The relation spans soft-deleted rows, so
+  // inventory delete/purge is blocked while a recipe (live, or any row on a
+  // permanent purge) still references it — revive or unlink the recipe first.
+  recipeStock     Recipe?
 
   // --- Furniture relations ---
   chairItem       InventoryItem?     @relation("FurnitureChair", fields: [chairItemId], references: [id])
@@ -5193,8 +5198,15 @@ model Recipe {
   updatedAt    DateTime  @updatedAt
   deletedAt    DateTime?
 
+  // #666 Phase 2a: "STOCK THIS RECIPE" — the backing InventoryItem this made
+  // recipe draws/sells from (yield units). Nullable; @unique (1:1) spans
+  // soft-deleted rows, so a soft-deleted item/recipe needs revive-or-unlink
+  // handling and inventory delete blocks while a recipe references the item.
+  stockItemId String? @unique
+
   venue     Venue            @relation(fields: [venueId], references: [id])
   yieldUnit UnitOfMeasure    @relation("RecipeYield", fields: [yieldUnitId], references: [id])
+  stockItem InventoryItem?   @relation(fields: [stockItemId], references: [id])
   lineItems RecipeLineItem[] @relation("ParentRecipe")
   parentOf  RecipeLineItem[] @relation("ChildRecipe")
   menuItems MenuItem[]
