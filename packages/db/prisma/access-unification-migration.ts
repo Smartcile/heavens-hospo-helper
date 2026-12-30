@@ -98,7 +98,8 @@ export const NEW_SYSTEM_ONLY_PERMISSION_KEYS: string[] = allPermissionKeys().fil
     key.startsWith('settings.') ||
     key === 'bookings.bookings.override' ||
     key === 'team.staff.purge' ||
-    key === 'team.payroll.viewhidden',
+    key === 'team.payroll.viewhidden' ||
+    key === 'ops.inventory.credentials',
 )
 
 /** All keys except the new system-only ones (legacy full manager). */

@@ -709,6 +709,8 @@ model Venue {
   stocktakeRecords    StocktakeRecord[]
   suppliers           Supplier[]
   supplierGroups      SupplierGroup[]
+  supplierOrderingAccounts SupplierOrderingAccount[]
+  supplierCredentialReveals SupplierCredentialReveal[]
   unitsOfMeasure      UnitOfMeasure[]
   ingredientReferences IngredientReference[]
   recipes             Recipe[]
@@ -4870,9 +4872,56 @@ model Supplier {
   certificates             SupplierCertificate[]
   foodSafetyRecords        FoodSafetyRecord[]
   supplierGroups           SupplierGroupMember[]
+  orderingAccounts         SupplierOrderingAccount[]
+  credentialReveals        SupplierCredentialReveal[]
 
   @@index([venueId])
   @@index([dropOffGuideId])
+}
+
+// Supplier ordering-portal account (#679). One supplier can have several
+// accounts (e.g. Bidfood / Konvoy / Produce Crates portals). The password is
+// stored ONLY as an AES-256-GCM envelope via lib/secret-encryption.server.ts;
+// list payloads expose `hasPassword` at most, and plaintext is returned only
+// through the audited reveal action gated by `ops.inventory.credentials`.
+model SupplierOrderingAccount {
+  id                String   @id @default(uuid())
+  venueId           String
+  supplierId        String
+  label             String
+  url               String?
+  username          String?
+  passwordEncrypted String?
+  notes             String?
+  sortOrder         Int      @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  deletedAt         DateTime?
+
+  venue             Venue                     @relation(fields: [venueId], references: [id])
+  supplier          Supplier                  @relation(fields: [supplierId], references: [id])
+  credentialReveals SupplierCredentialReveal[]
+
+  @@index([venueId, supplierId, sortOrder])
+  @@index([supplierId])
+}
+
+// Append-only audit row for a supplier account password reveal (#679). Never
+// stores a password or envelope; actorId is a plain Staff id (attribution only).
+model SupplierCredentialReveal {
+  id         String   @id @default(uuid())
+  venueId    String
+  accountId  String
+  supplierId String
+  actorId    String
+  createdAt  DateTime @default(now())
+
+  venue     Venue                    @relation(fields: [venueId], references: [id])
+  supplier  Supplier                 @relation(fields: [supplierId], references: [id])
+  account   SupplierOrderingAccount  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([venueId, createdAt])
+  @@index([accountId, createdAt])
 }
 
 model UnitOfMeasure {

@@ -193,6 +193,8 @@ describe('/api/admin/suppliers', () => {
     })
     expect(body[3].dropOffGuide).not.toHaveProperty('shareToken')
     expect(body[4].dropOffGuide).toBeNull()
+    // Supplier list payloads never expose ordering-account credentials (#679).
+    expect(JSON.stringify(body)).not.toMatch(/passwordEncrypted|orderingAccounts|credentialReveals|"v1:/)
   })
 
   it('locks a manager to their own venue', async () => {

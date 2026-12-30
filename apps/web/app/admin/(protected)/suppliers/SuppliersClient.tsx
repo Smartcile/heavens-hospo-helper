@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { SupplierPurchasingPanel } from '@/components/admin/SupplierPurchasingPanel'
 import { SupplierCertificatesPanel } from '@/components/admin/SupplierCertificatesPanel'
+import { SupplierOrderingAccountsPanel } from '@/components/admin/SupplierOrderingAccountsPanel'
 import { SupplierDirectoryTable } from '@/components/admin/SupplierDirectoryTable'
 import { SupplierGroupsPanel } from '@/components/admin/SupplierGroupsPanel'
 import type { SupplierGroupRef } from '@/lib/supplier-groups'
@@ -740,6 +741,13 @@ export function SuppliersClient() {
                     key={selectedId}
                     supplierId={selectedId}
                     venueId={suppliers.find((s) => s.id === selectedId)?.venueId}
+                  />
+                )}
+                {!isCreating && selectedId && (
+                  <SupplierOrderingAccountsPanel
+                    key={`accounts-${selectedId}`}
+                    venueId={suppliers.find((s) => s.id === selectedId)?.venueId ?? null}
+                    supplierId={selectedId}
                   />
                 )}
               </>

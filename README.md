@@ -478,6 +478,24 @@ an optional non-secret ordering link/notes. Master groups group suppliers for th
 admin directory, PDF supplier list and worker cards; portal credentials are
 handled separately and are never stored on the supplier terms fields.
 
+**Supplier ordering accounts** live in the **ORDERING ACCOUNTS** panel on the
+selected supplier under **Settings → SUPPLIERS**. Each supplier can have several
+accounts (label, portal URL, username, password, notes). Passwords are
+encrypted at rest with the existing `encryptSecret` AES-256-GCM envelope and are
+write-only: leaving the password blank on edit keeps the existing one, and
+**CLEAR PASSWORD** removes it. Lists expose `hasPassword` only and never return
+the ciphertext; ordinary `ops.inventory.view` sees labels + `has*` flags only.
+URL/username/notes, account CRUD and password reveal require the dedicated
+`ops.inventory.credentials` grant (OWNER has it; other presets and full managers
+do not inherit it). **REVEAL** and **COPY PASSWORD** both call the reveal
+endpoint, which writes an append-only `SupplierCredentialReveal` audit row
+(actor, timestamp, account) before returning the password with
+`Cache-Control: no-store`. Rotating `PARKING_SECRET_KEY` (or `NEXTAUTH_SECRET`
+when that is used as the key) makes stored supplier passwords unrevealable —
+re-enter them via an edit. Ordering accounts are never included in the supplier
+PDF, worker supplier cards, emails, logs or supplier API payloads, and deleting
+a supplier also soft-deletes its accounts.
+
 ### UNITS OF MEASURE — VOLUME ↔ WEIGHT ↔ COUNT
 
 Every unit of measure knows its dimension (**VOLUME** / **MASS** / **COUNT**) and converts

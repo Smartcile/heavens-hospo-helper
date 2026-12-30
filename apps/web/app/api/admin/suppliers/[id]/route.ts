@@ -256,6 +256,13 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  await prisma.supplier.update({ where: { id: params.id }, data: { deletedAt: new Date() } })
+  const now = new Date()
+  await prisma.supplier.update({ where: { id: params.id }, data: { deletedAt: now } })
+  // Stale ordering-portal logins must not reappear if the supplier is revived
+  // later; soft-delete its live accounts with it.
+  await prisma.supplierOrderingAccount.updateMany({
+    where: { supplierId: params.id, deletedAt: null },
+    data: { deletedAt: now },
+  })
   return NextResponse.json({ success: true })
 }
