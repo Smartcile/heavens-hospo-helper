@@ -4091,9 +4091,13 @@ all-or-nothing `$transaction`; **409 `IMPORT CONFLICTS`, zero writes**;
 idempotent replay hits `CODE_TAKEN`; no vendor call, no Woo push. Creates a
 `MenuItem` **always** (UPPERCASE name, POS price, `swiftPosId`, `recipeId`,
 `isActive: true`, not on a menu, `wooProductId` null) plus for RECIPE a new
-`Recipe` (`yieldQty: 1`, ensured built-in `EACH`, no lines) or for STOCK a new
-`InventoryItem` (chosen live category, unit `EA`, `totalQty: 0`). No serves/
-equipment/menu membership. Additive GET `/api/admin/swiftpos/menu-links`
+`Recipe` (`yieldQty: 1`, ensured built-in `EACH`, no lines) or for STOCK/RETAIL
+a new `InventoryItem` (chosen live category, unit `EA`, `totalQty: 0`). Every
+applied row also creates its linked serve (#667): RECIPE a `MADE` serve to the
+recipe, STOCK/RETAIL a 1:1 `EACH` serve to the new item — the built-in `EACH`
+yield unit is resolved for every applied row; `created.serves` counts all
+serves and RECIPE/STOCK/RETAIL rows include `serveId`. Equipment/menu
+membership is still not created. Additive GET `/api/admin/swiftpos/menu-links`
 context `import: { canCreateRecipe, canCreateStock, recipes, inventoryItems,
 categories }` via `canAccessAtVenue`. Extracted `lib/uom-builtins.server.ts`
 (`ensureBuiltInUoms`, `resolveYieldUnit`) and
@@ -7050,8 +7054,10 @@ batches (PRs #425–#490) to main; it is not part of the feature set below.
 - Local stock drawdown (`lib/order-drawdown.ts` / `.server.ts`) resolves
   `MENU_ITEM`, `RECIPE` (× `componentQty`) and `INVENTORY_ITEM` choices through
   one loader; stock-posting preview reports unresolved child targets; reconcile
-  uses the resolved path. SwiftPOS consumption stays serves-only (parent option
-  groups never expanded there).
+  uses the resolved path. SwiftPOS consumption no longer stays serves-only
+  (#667 PR 2): matched product sales keep the serve path (a parent sale never
+  expands its options), and unmatched option codes draw only when a single live
+  option choice owns the code; ambiguity is reported, never guessed.
 - Pure `lib/swiftpos-composition.ts` builds request-time `compositionRollups`
   on the sales report (no extra vendor call, nothing persisted): parent
   qty/gross/net unchanged, nested component rows with rung / expected /
@@ -7067,10 +7073,13 @@ batches (PRs #425–#490) to main; it is not part of the feature set below.
   (`lib/kvs-prep-totals.ts` + `.server.ts`): parent `swiftPosId` → `PARENT`;
   choice `swiftPosCode` / child product `swiftPosId` → `COMPONENT` with names,
   qty and basis; a local DB error degrades to `{}`.
-- `buildKvsCookTotals` attaches instruction / `$0` component lines to the
-  nearest preceding dish in the same print group, matches choices by
+- `buildKvsCookTotals` attaches instruction / `$0` component lines to their
+  parent dish via SwiftDOSnet #109 context (`parentDetailId` /
+  `parentLineCounter` / `parentInventoryCode`) when present, falling back to
+  the nearest preceding dish in the same print group; matches choices by
   `swiftPosCode` (PLU text/description/code) and child products by
-  `swiftPosId`, aggregates open + in-window straight tickets into parent dish
+  `swiftPosId`, never guesses shared keys (surfaces `ambiguous` unmatched),
+  aggregates open + in-window straight tickets into parent dish
   and modifier/portion rows (component qty = parent line qty × `componentQty`;
   standalone component lines count as their own dish); excludes SERVED lines,
   respects the station filter, lists unmatched instruction text separately.
@@ -7140,11 +7149,13 @@ batches (PRs #425–#490) to main; it is not part of the feature set below.
   `MenuItemDetailsModal` honours read-only without `ops.menus.edit` and adds a
   ledger-category datalist; `OpsClient` forwards `?product=`.
 - Batch import gains a `RETAIL` target = new stock item + recipe-less product +
-  1:1 EACH `MenuItemServe` (`OTHER`, qty 1) so retail sales draw stock (STOCK
-  remains serve-less); per-row editable localName/price/category; requires
+  1:1 EACH `MenuItemServe` (`OTHER`, qty 1) so retail sales draw stock; since
+  #667 STOCK and RETAIL both create this 1:1 EACH serve (RECIPE creates a MADE
+  serve); per-row editable localName/price/category; requires
   `ops.menus.create` + `ops.inventory.create` + `ops.menus.edit`
   (`import.canCreateRetail`); response adds `created.serves` / `serveId`.
-  Per-row retail create is deferred.
+  Per-row CREATE PRODUCT with a recipe creates a `MADE` serve in the same POST;
+  plain recipe-less products still get no serve picker.
 - Additive nullable `MenuItem.ledgerCategory` (free text, trimmed/UPPERCASE,
   ≤80; `prisma db push` only, no backfill), accepted by menu-item POST/PUT,
   returned on local + shared items and editable in `MenuItemsClient` / PRODUCT
@@ -7951,3 +7962,194 @@ Plugin v0.8.0 adds a per-product **Custom amount gift card** setting (`_hospo_cu
 - NEW PO (`PurchaseOrdersClient`) shows `purchaseOrderTermWarnings` under the supplier picker (subtotal ex GST, summed draft qty) — SAVE PO is never blocked and freight is never auto-added.
 - `/api/worker/deliveries` exposes the 6 term fields (no rep) and `WorkerDeliveriesClient` shows the terms summary.
 - Shared `SupplierSettingsLink` (`MANAGE SUPPLIERS →`) sits beside supplier pickers in purchase orders, invoice import, inventory, admin deliveries and food-safety record forms, and in `SupplierCertificatesPanel`.
+
+## 2026-12-30 - MPI FOOD CONTROL PLAN EXPIRY CAPTURE (#660 - PR #668)
+
+### MPI food control plan expiry capture (#660 - PR #668)
+
+- `lib/mpi-register.ts` / `lib/mpi-register.server.ts` now resolve FCP/NP expiry by following each row's site-detail → parent registration-detail chain (`jsfcljs` follow-up POSTs with refreshed ViewState, no `AJAXREQUEST`, same-origin, merged cookies).
+- Parents are deduped per lookup, capped at 15 with concurrency 3, 5 s per POST / 8 s overall; successful expiries are cached in-process for 30 min (cleared by `resetMpiRegisterCache()`); any failure falls back to null expiry without changing `OK`/diagnostics.
+- Slash dates (`7/08/2027`, `07/08/2027`) parse day-first into `YYYY-MM-DD`, rejecting invalid dates; Food Importer parsing is unchanged.
+- `registerResultToCertificate` now carries FCP `expiresOn`; the certificate modal already renders `EXPIRES <date>` for rows with an expiry date. No schema change.
+
+## 2026-12-30 - SUPPLIER DELIVERY GUIDE WITH SHARE LINK AND PDF (#661 - PR #669)
+
+### Supplier delivery guide share link and PDF (#661 - PR #669)
+
+- Additive `Guide` columns: `shareToken String? @unique`, `shareEnabled Boolean @default(false)`, `deliveryLocation String?` (`prisma db push` only).
+- Sharing is only allowed for live `PUBLISHED` `SUPPLIER_INFO` guides via `POST/DELETE /api/admin/guides/[id]/share` (guard `training.playbook.edit` + venue scope); responses return server-built `shareUrl` + `shareEnabled`, never the raw token.
+- Public read-only access: `GET /api/public/guides/[token]` (whitelisted payload, `Cache-Control: no-store`) + `/pdf` (`?inline=1`, supplier PDF variant; every failure 404) and the no-login page `/g/[token]` (`SupplierGuideShareClient` + `GuideReaderContent` `variant="supplier"`).
+- Shared PDF data builder in `lib/guide-pdf-build.server.ts` used by admin and public PDF routes (`GuidePdfData` gains `deliveryLocation` + `variant: 'supplier' | 'admin'`; supplier variant omits step-link rows, internal meta lines and uploaded PDF attachments).
+- Strip `shareToken` from admin/worker guide payloads; clear share on delete and when `guideType` changes away from `SUPPLIER_INFO`; supplier share state exposed in `/api/admin/suppliers` + `SuppliersClient`; `GuidesClient` adds `DELIVERY LOCATION` + share panel (generate/copy/regenerate/revoke).
+- Phase 2 (`GuideStepMarker` floor-plan markers + `supplierDeliveryInstructionsUrl` PO-email helper) is not built.
+
+## 2026-12-30 - SUPPLIER GROUPS, SUMMARY CARDS AND GROUPABLE TABLE (#663 - PR #676)
+
+### Supplier master groups and worker supplier cards (#663 - PR #676)
+
+- Additive `SupplierGroup` (venue-scoped, unique uppercase `name` spanning soft deletes with revive-in-place, required owning `departmentId`, `sortOrder`, `isActive`, timestamps, soft delete) + `SupplierGroupMember` (hard join, unique supplier/group, cascade). UI label `MASTER GROUP`.
+- Routes `/api/admin/supplier-groups` GET/POST, `/[id]` PUT/DELETE, `/department-options` GET; guards `ops.inventory.view/create/edit/delete`; same venue resolution as suppliers; duplicate live name 409; delete clears memberships; POST/PUT validate boolean `isActive`.
+- Supplier GET adds sorted live `groups`; POST/PUT accept patch-style `groupIds` (omitted untouched, `[]` clears, live same-venue validated, transactional).
+- Settings → Suppliers header `LIST | TABLE | GROUPS` (default LIST), `SupplierGroupsPanel`, `SupplierDirectoryTable`, supplier form master-group multi-select; PDF adds `MASTER GROUP` column; pure helper `lib/supplier-groups.ts`; reuse `lib/supplier-terms.ts`.
+- Worker deliveries: `/w/deliveries` shows read-only `WorkerSupplierCards` grouped by active master group + `UNGROUPED`; `/api/worker/deliveries` adds `groups` (live active) + `canViewSupplierContacts`, exposing contact/rep fields only with new worker key `worker.deliveries.contacts` (under DELIVERIES, implies view; in full/all-screens preset, excluded from floor-essentials/kitchen-crew; in `NEW_WORKER_KEYS`). `notes` never exposed.
+- Boot migration `db:migrate-worker-delivery-contacts` grants the key only to live profiles that hold every pre-existing worker key AND have no existing row for the key (live or soft-deleted — revoked stays revoked); wired in `docker-entrypoint.sh`. Backup restore order includes `SupplierGroup` after `Department`, `SupplierGroupMember` after `Supplier`. No P&L/ledger fields yet.
+
+## 2026-12-30 - GUIDES TEMPLATE BLOCKS AND TEMPLATE INDEX (#664 - PR #672)
+
+### Copyable guide template blocks and template index (#664 - PR #672)
+
+- Additive `GuideStep.isTemplate Boolean @default(false)` + `templateSubject String?` (`content` = template body; subject is copy metadata only, never printed in PDFs; `prisma db push` only).
+- Pure Prisma-free `lib/guide-templates.ts` is the `{{token}}` engine (`{{venue.*}}`, `{{supplier.*}}`, `{{date.today}}`, bare manual tokens; unresolved fields stay literal; unknown dotted-token authoring warnings; built-in template registry). `lib/guide-templates.server.ts` builds `templateContext` from `Venue`, active `Service`/`ServiceSlot` hours (closed days split groups, no SUN→MON wrap), same-venue guide-linked `Supplier` rows (`Supplier.dropOffGuideId`) and venue-local today; reader/list payloads add `templateContext` only when template steps exist.
+- `GuideReaderContent` / `GuideTemplateCopy`: COPY on every step, `TEMPLATE` badge + COPY SUBJECT / COPY BODY, COPIED feedback, fill-in modal for manual/missing tokens (supplier picker when several linked suppliers exist); shared across admin preview/`GuidePopup` and worker reader; nothing is auto-sent.
+- `GuidesClient` / `WorkerGuideEditor` add MARK AS TEMPLATE, optional EMAIL SUBJECT, token hints/warnings; `lib/guides.server.ts` persists `isTemplate` / trimmed `templateSubject`.
+- `lib/guide-change.ts`: template subject changes are significant (`STEP n TEMPLATE SUBJECT CHANGED`); toggling `isTemplate` alone is cosmetic.
+- Training hub adds `TEMPLATES` (`/admin/training?tab=templates`, `GuideTemplatesIndex` reusing `GET /api/admin/guides`): searchable venue-wide template steps with copy controls + open-guide, link-only built-in template cards (licence email, duty manager notice, review request), collection request card still `PLANNED (#662)`.
+- Supplier public share payload whitelist (#661) still needs `isTemplate`/`templateSubject`/`templateContext` added if supplier-side template copy is required.
+
+## 2026-12-30 - GUIDE IMPORT STEP CONTENT FIX (#673 - PR #678)
+
+### Guide import keeps step content and order (#673 - PR #678)
+
+- `POST /api/admin/import/guides` accepts the parser's `contentHtml` step field (preferred when non-empty, falls back to plain `content`).
+- Applied to CREATE and UPDATE/REVIVE paths including REPLACE STEPS; recreated steps are ordered `0..n-1` via `guideStepsCreate(cleanSteps)`.
+- Existing imported guides with empty step content can be repaired by re-importing with UPDATE + REPLACE STEPS (no migration needed). No schema change.
+
+## 2026-12-30 - FLAKY PRINT PROFILES AND PDF CONVENTION TESTS (#674 - PR #675)
+
+### Stabilise flaky PrintProfilesPanel and PDF convention tests (#674 - PR #675)
+
+- Test-only: `PrintProfilesPanel.test.tsx` awaits the builder (`findByLabelText('Profile name')`) after the profile list renders instead of a sync query racing the follow-up `useEffect([profiles])`; the two file-tree scan tests in `pdf-viewer-convention.test.ts` carry an explicit 30 s timeout. No app behaviour change.
+
+## 2026-12-30 - SUPPLIER LEAD TIME, DELIVERY WINDOW AND ORDER CUT-OFF (#677 - PR #682)
+
+### Supplier lead time, delivery window and order cut-off (#677 - PR #682)
+
+- Additive nullable `Supplier` fields `leadTimeDays Int?`, `deliveryWindowFrom/To String?` (`HH:mm`, both-or-neither, `to > from`), `deliveryMethod SupplierDeliveryMethod?` (`SELF_DELIVERY | COURIER | OTHER`), `orderCutoffDay Int?` + `orderCutoffTime String?` (both-or-neither; day 0=Sun..6=Sat, UI Mon-first), `orderingMethods SupplierOrderingMethod[] @default([])` (`HOSPO_APP | OTHER_APP | EMAIL | TEXT | PORTAL | PHONE`), `orderingUrl String?` (http/https only), `orderingNotes String?`; `prisma db push` only, no backfill/seed.
+- `lib/supplier-terms.ts` owns parsing/validation/describe helpers (`describeLeadTime`, `describeDeliveryWindow`, `describeDeliveryMethod`, `describeOrderCutoff`, `describeOrderingMethods`) and extends `describeSupplierTerms` + `purchaseOrderTermWarnings`.
+- Admin POST/PUT validate all fields; PUT merges partial window/cut-off updates with stored values. Exposed on Settings → SUPPLIERS form/summary/TABLE, PDF (`LEAD TIME`/`WINDOW` columns, method in DELIVERS, cut-off/methods in ORDERS), worker `/api/worker/deliveries` (not contact-gated) + supplier cards, and NEW PO warnings (non-blocking). Portal credentials remain separate (#679).
+
+## 2026-12-30 - SUPPLIER ORDERING ACCOUNT CREDENTIALS (#679 - PR #683)
+
+### Secure supplier ordering account credentials (#679 - PR #683)
+
+- Additive `SupplierOrderingAccount` (venue-scoped, multiple per supplier, `passwordEncrypted` via `encryptSecret`, `sortOrder`, soft delete; write-only API: blank/omitted keeps, `clearPassword` clears, password + clear 400, tampered envelope 409) + append-only `SupplierCredentialReveal` audit rows (`venueId`, `accountId`, `supplierId`, `actorId`, `createdAt`; no password stored).
+- New system-only permission `ops.inventory.credentials` (`SUPPLIER ORDERING CREDENTIALS`, under `ops.inventory`, implies `ops.inventory.view` via `completeGrantSet`, excluded from `fullManagerPermissionKeys()`, OWNER-only by default) gates account CRUD, credential metadata fields (URL/username/notes) and audited reveal; list metadata stays visible to `ops.inventory.view`.
+- Routes `/api/admin/supplier-accounts` (GET/POST), `/[id]` (PUT/DELETE soft delete), `/[id]/reveal` (POST, `Cache-Control: no-store`, audit inserted before returning, fail-closed); venue-scoped, 403 without the permission, 404 cross-venue/soft-deleted. Pure `lib/supplier-accounts.ts` + `lib/supplier-accounts.server.ts`.
+- `SupplierOrderingAccountsPanel` in `SuppliersClient` (masked password, REVEAL/HIDE, COPY USERNAME/PASSWORD via reveal, OPEN PORTAL, `+ ADD ACCOUNT`, `CREDENTIALS HIDDEN — OWNER ACCESS REQUIRED` when `canManage` is false). Supplier delete soft-deletes accounts; accounts/credentials never appear in supplier list/detail/PDF, `/api/worker/deliveries`, worker cards or logs.
+- Both tables in `RESTORE_ORDER` after `Supplier` (account, then reveal). `prisma db push` only, no backfill/seed.
+
+## 2026-12-30 - SUPPLIER DELIVERY EXCEPTIONS ON THE CALENDAR (#680 - PR #684)
+
+### Supplier delivery exceptions and calendar overlay (#680 - PR #684)
+
+- Additive `SupplierDeliveryException` (enums `SupplierDeliveryExceptionKind` `NO_DELIVERY|SPECIAL_DELIVERY|CHANGED_TIME`, `SupplierDeliveryExceptionSource` `MANUAL|ICS|PUBLIC_HOLIDAY`; `venueId`, `supplierId`, `date @db.Date`, `timeFrom?`/`timeTo?` `"HH:mm"`, `replacementDate @db.Date?`, `note?` ≤500, timestamps, `deletedAt`; `@@unique([supplierId, date])` spanning soft deletes — create revives in place; indexes `(venueId, date)`, `(supplierId)`; inverse relations on `Venue`/`Supplier`). `prisma db push` only, no backfill.
+- Pure `lib/supplier-deliveries.ts` (`resolveSupplierDeliveries` overlay: live exception overrides weekly `deliveryDays` — `NO_DELIVERY` suppresses and emits additive `MOVED_IN` on `replacementDate` unless the destination date has its own `NO_DELIVERY`; `SPECIAL_DELIVERY`/`CHANGED_TIME` use exception window → supplier delivery window → none; public holidays never auto-suppressed; UTC day keys, `getUTCDay()` 0=Sun); server half `lib/supplier-deliveries.server.ts`.
+- Routes `GET/POST /api/admin/supplier-delivery-exceptions` (range payload + bulk create, 409 live conflicts), `PUT/DELETE /api/admin/supplier-delivery-exceptions/[id]`, `GET .../holidays` (reads `PublicHoliday`, no payroll grant), `POST .../ics` (preview only, 100 KB cap, 90-day horizon, max 200); mutations use strict `requireScopedVenueId`; guards `ops.inventory.view` / `ops.inventory.edit`.
+- `/admin/calendar` optional `SUPPLIER DELIVERIES` overlay (separate fetch; `/api/admin/calendar` payload untouched) with clickable chips → quick modal (`MOVE TO DATE` / `CHANGE TIME` / `NO DELIVERY`) and day-modal `SUPPLIER DELIVERIES` section (`EDIT` / `REMOVE` / `+ SPECIAL DELIVERY`); Settings → SUPPLIERS `SupplierDeliveryExceptionsPanel` (add single/multi-date, apply public holidays per supplier, `.ics` paste/upload preview → commit). Worker `/w/calendar` unchanged. Backup restore needs no `RESTORE_ORDER` edit (unlisted fallback after `Venue`/`Supplier`).
+
+## 2026-12-30 - PRIVATE SUPPLIER PORTAL LINK AND DASHBOARD (#681 - PR #685)
+
+### Private supplier portal link and dashboard (#681 - PR #685)
+
+- Additive `Supplier.portalShareTokenHash String? @unique` (sha256 only via `hashApiKey`; raw token returned once), `portalShareEnabled Boolean @default(false)`, `portalShareCreatedAt DateTime?`; `prisma db push` only, no backfill.
+- Admin routes `POST/DELETE /api/admin/suppliers/[id]/portal-link` (`ops.inventory.edit`, strict `requireScopedVenueId`, `no-store`, returns one-time `/s/<token>`) and `GET /api/admin/suppliers/[id]/portal-preview` (`ops.inventory.view`).
+- Public `GET /api/public/suppliers/[token]` + `/s/[token]` page; shared whitelist in `lib/supplier-portal.ts` / `lib/supplier-portal.server.ts`, rendered by `SupplierPortalDashboard` / `SupplierPortalPanel`.
+- Public payload is supplier+venue scoped: contact/rep, terms+schedule, future exceptions (no note/source), SENT/PARTIALLY_RECEIVED/RECEIVED POs (no notes), received deliveries (no H&S temps/verdicts/photos/staff), published shared drop-off guide link/PDF — never supplier notes, credentials/ordering accounts, certificates, or other suppliers/venues; ordering notes/URL shown as non-secret supplier terms.
+- Admin supplier payloads expose only derived `portalEnabled`/`portalSharedAt` (hash stripped); 404 for invalid/revoked/disabled/deleted/inactive links; `no-store` everywhere.
+
+## 2026-12-30 - KEG COLLECTION TALLY AND SUPPLIER PICKUPS (#662 - PR #686)
+
+### Keg collection tally, partners and supplier pickups (#662 - PR #686)
+
+- Additive `CollectionPartner`, `CollectionPickup`, `CollectionPickupLine` + `CollectionPickupStatus` enum; `InventoryItem` gains `kegSizeLitres`, `kegBrand`, `collectionPartnerId`; `prisma db push` only, no backfill/seed.
+- Pure `lib/keg-tally.ts` (`StockBalance.qty` wins, `openingBalanceQty` fallback; no ledger writes), `lib/collection-pickups.ts` (transitions `REQUESTED → BOOKED|COLLECTED|CANCELLED`, `BOOKED → COLLECTED|CANCELLED`; stamps; line/date parsing; contact resolution), `lib/collection-email.ts` (`Akarana Collection` copy/mailto template with approved venue constants).
+- Routes `/api/admin/collection-partners` (+ `/[id]`), `/api/admin/collection-pickups` (+ `/[id]` PATCH actions/edits, DELETE `REQUESTED` only), `/api/admin/keg-tally`; inventory POST/PUT validate keg fields.
+- Inventory KEGS tab (`KegCollectionsPanel`) shows tally, pickups and partner manager; item form KEG / COLLECTION block; #661 supplier pickup guide link uses `guideShareLinkForRow` only when the partner guide is live + PUBLISHED + shared. Delete blockers: staff `COLLECTIONS`, inventory `COLLECTION_PICKUP`.
+- `RESTORE_ORDER` fixed so `Guide` precedes `Supplier`/`CollectionPartner`, `CollectionPartner` precedes `InventoryItem`/`SupplierItemCode`, then `CollectionPickup`/`CollectionPickupLine`. Marking a pickup `COLLECTED` does not move stock.
+
+## 2026-12-30 - STAFF DIRECTORY CONTACT DETAILS AND CALL LOGGING (#665 - PR #687)
+
+### Staff directory contacts, emergency contacts and call logging (#665 - PR #687)
+
+- Additive `Staff` six nullable contact/emergency columns (`phone`, `contactEmail`, `address`, `emergencyContactName`, `emergencyContactPhone`, `emergencyContactRelationship`); new venue-scoped `StaffCall` (`staffId` = person called, `calledById` = caller) added to `RESTORE_ORDER` after `Staff` and counted by the `CALLS` permanent-delete blocker (`staff-usage`); `prisma db push` only, no backfill.
+- Pure `lib/staff-contact.ts` (trim/normalise/validate, `telHref` sanitised to `[0-9+]`) + `lib/staff-calls.ts` / `lib/staff-calls.server.ts`.
+- Worker keys split under `worker.team`: `worker.team.view`, `worker.team.contacts` (contact details, emergency contacts, call history) and `worker.team.call` (LOG CALL); each action implies only `view`, neither implies the other; both excluded from floor/kitchen presets and flagged by the new-permission review strip. Admin contact data uses `team.staff.contacts` (read; write also needs `team.staff.edit`), fresh `OWNER` only.
+- Admin staff routes guard contacts server-side (stripped from JSON without `team.staff.contacts`; writes 403/422) with `canViewContacts`/`canEditContacts`; `StaffClient`/`StaffEditModal` gain CONTACT DETAILS + EMERGENCY CONTACT blocks; Team staff list search includes contact fields and `ADMIN_ONLY` staff.
+- Shared summary adds a CONTACT DETAILS box gated by admin `team.staff.contacts` or worker `worker.team.contacts` (admin summary includes `ADMIN_ONLY`, worker path never does); call history newest first; `canLogCall` worker-only.
+- `POST /api/worker/staff-directory/[id]/calls` (`requireWorkerKey(session, 'worker.team.call')`) logs at the session venue with the session caller; target must be operational + in venue scope, not self/`ADMIN_ONLY`; `calledAt` defaults to now and rejects >5 min future; note trimmed ≤500; `StaffSummaryPanel` LOG CALL refreshes the summary.
+- Existing roles/profiles do not auto-gain the new keys (fresh seed `OWNER` gets `team.staff.contacts`).
+
+## 2026-12-30 - PRODUCT MODEL (#666 - PRs #688, #689, #690, #691, #694)
+
+### Phase 1 — Serving options with POS code, price and price periods (#666 - PR #688)
+
+- Additive `MenuItemServe.swiftPosId String?` + `price Float?` (GST-incl; null → `MenuItem.price`); new `MenuItemServePricePeriod` (`menuItemServeId` cascade, `label?`, `price`, `dayOfWeek 0–6`, `fromTime`/`toTime` `"HH:mm"`, `toTime` null = end of day, `sortOrder`, timestamps, `@@unique([menuItemServeId, dayOfWeek, fromTime])`, replace-set, no soft delete); `prisma db push` only, no backfill.
+- Pure `lib/serve-pricing.ts` (`cleanServePricePeriods`, `effectiveServePrice` → `{ price, source PERIOD|SERVE|PRODUCT, label }`, venue-local input, no clock reads); shared window validator in `lib/menu-availability.ts`.
+- `PUT /api/admin/menu-items/[id]/serves` diffs by serve id (id present → update, omitted existing → soft-deleted, no id → create) and accepts `swiftPosId`, `price`, `pricePeriods[]`; `MenuItemServesEditor` adds POS CODE, PRICE, PRICE PERIODS; reference table SERVE summary shows price/periods; `MENUS.md` §2/§6 updated. Display/reference only until #671 promotions sync; consumption adopts in Phase 5.
+
+### Phase 2a — Made products can be stocked and counted (#666 - PR #689)
+
+- Additive `Recipe.stockItemId String? @unique` → `InventoryItem` (reverse `InventoryItem.recipeStock Recipe?`; 1:1 spans soft deletes — revive-or-unlink on reuse/delete); built-in `MADE / PREP` inventory category (`ensureMadePrepCategory`); `prisma db push` only, no backfill.
+- Routes `POST/DELETE /api/admin/recipes/[id]/stock-item` (`ops.recipes.edit` + `ops.inventory.create`, strict venue scope): POST creates/reuses/revives a backing `InventoryItem` (name from recipe, `MADE / PREP` default, `unit`/`countingUnitId` from yield unit, opening `totalQty`, optional `costPrice`), requires a `COUNT` yield unit in v1, 409 `THIS RECIPE IS ALREADY STOCKED` when linked to a live item, same-name reuse requires count-compatible unit, clears stale links; DELETE uses `unstockBlockers` (`UNSTOCK_BLOCKING_KINDS` in `lib/inventory-usage.ts` — blocks only live authoring links RECIPE/SERVE/MENU_OPTION/MENU_LINE/PRODUCT_LINK/FLOOR_PLAN_*/SUPPLIER_CODE/FURNITURE_BOM, ignores stocktake/PO/invoice/delivery/price/alias/pickup/task and its own RECIPE_STOCK).
+- Recipe DELETE 409 while stocked; recipe PUT rejects non-COUNT yield-unit changes while stocked.
+- `GET /api/admin/recipes` includes `stockItem` (category + `stockBalance` + `deletedAt`); Recipes UI shows STOCKED/on-hand (`StockBalance.qty` else `totalQty`), STOCK THIS RECIPE modal, UNSTOCK, blocker labels via `apiErrorText`.
+- Drawdown: `explodeRecipeForDrawdown` stops at stocked recipes, draws backing items in yield units, warns short/unknown/mismatch/missing (canonical unit labels); wired into `order-drawdown.server.ts` + `stock-posting.server.ts` previews. `explodeRecipe`/`menu-cogs.server.ts` unchanged for COGS; `findInventoryBlockers` adds `RECIPE_STOCK` (permanent purge counts soft-deleted recipes). No ledger writes; Phase 2b MAKE BATCH waits on #116 P1.
+
+### Phase 3 — Add/remove modifiers tied to the parent product (#666 - PR #690)
+
+- Additive `MenuItemOptionChoice.action String?` (`ADD | REMOVE`, null = ADD; `prisma db push` only, no backfill).
+- Pure `lib/menu-options.ts`: `OptionAction`, `normaliseOptionAction`, signed `normalisePriceDelta`/`normaliseSignedPriceDelta` (negative delta allowed for REMOVE only; ADD floors negatives to 0), `formatPriceDelta` renders `-$2.00`; validation requires a component target for REMOVE and rejects negative ADD; `resolveOptionCode(parent, code)` resolves a SwiftPOS code per parent product → `OPTION` (with action/delta) / `AMBIGUOUS` / `PARENT` / `NONE` (single matching choice takes precedence over the parent's own code; duplicates under one parent are AMBIGUOUS, never guessed).
+- Drawdown: `loadChoiceDrawdowns` selects `action` live by choice id (no order snapshot schema change) and carries `DrawdownChoice.action`; `choiceDrawdownMap` signs REMOVE negatives; `mergeDrawdown(base, choices, multiplier?, warnings?)` applies ADD pass then REMOVE pass (order-independent), subtracts REMOVE from the parent build clamped at 0, warns `REMOVE_NOT_IN_BUILD` / `REMOVE_CLAMPED`; `stock-posting.server.ts` order preview and `inventory/reconcile` (per-line base from that line's own `explodedIngredients`; payload now includes `warnings`) surface them as `UNRESOLVED_RECIPE` `OPTION — …` warnings; composes with Phase 2a made-stock `explodeRecipeForDrawdown`.
+- `lib/order-options.ts` `normaliseOrderOptions` keeps signed snapshot deltas; `toOption` honours the live action.
+- `PUT /api/admin/menu-items/[id]/options` persists `action` (`null` for ADD) and validates REMOVE target/negative-delta rules; `GET` returns `action`; old payloads without action still work.
+- UI: `MenuItemOptionsEditor` per-choice ADD/REMOVE toggle + signed price delta input (REMOVE→ADD resets negatives to 0); `MenuItemsClient` OPTIONS button on each product row (not shared rows) and selected-product action bar; `OrderOptionPicker` and `EventShareClient` show negative deltas. `MENUS.md` §12 updated.
+
+### Phase 4 — One PRODUCTS page (#666 - PR #691)
+
+- Additive, no schema change. New `GET /api/admin/products` (`ops.inventory.view`, `resolveScopedVenueId` venue scope, optional `?kind=ALL|PURCHASED|MADE|SOLD`) aggregates stock `InventoryItem` (excluding furniture, equipment categories and made-recipe backing items), `Recipe` (build lines one level + sub-recipe target, yield, optional stocked backing item) and `MenuItem` (local + live shared-in via `MenuItemVenue`/PRODUCTS scope, receiving-venue price override; gift-card categories hidden) into `{ venueId, products }`. Each card carries `kind` (`PURCHASED`/`MADE`/`SOLD`), build, used-in (recipe lines, serves, option choices, menus with `legacyStockLine`, products), serves (label, target, `swiftPosId`, `price`, `pricePeriods`), option groups (`action`, signed `priceDelta`, `swiftPosCode`), POS codes, prices/sizes, stock on hand (`StockBalance.qty` else `totalQty`), supplier, keg/collection partner and usage counts. New pure `lib/products.ts`.
+- New ops inventory sub-tab `products` (first tab; default stays `inventory`) + read-only `ProductsClient`: ALL/PURCHASED/MADE/SOLD filters, name/POS-code search, inline SERVES/OPTIONS open existing editors, links to MENU ITEMS/RECIPES/INVENTORY; shared products read-only.
+- Menu builder hides adding stock items to menus; existing `MenuMenuItem.inventoryItemId` lines stay readable/saved with a `LEGACY STOCK LINE` flag (`MenuBuilder`, `MenuLineEditor`); `MenuItem.variations` untouched. Docs: `NAVIGATION.md`, `MENUS.md`, help `inventory`/`menus`.
+
+### Phase 5 — POS consumption of the new model (#666 - PR #694)
+
+- No schema change. `matchSalesToItems` matches sale codes against `MenuItem.swiftPosId` **and** `MenuItemServe.swiftPosId` (case-insensitive, single ownership registry): a unique serve match carries `serveId`/`serveLabel` and draws only that serve; a product match keeps `serveId: null` and expands every serve; any code claimed by >1 product/serve is ambiguous and reported, never guessed.
+- `findDuplicateSwiftPosCodes`/`SalesMatch.duplicates` and menu-links reports (`buildProductLinks` linked/duplicates/orphans + orphan CSV + `SwiftPosMenuLinks` serve badge, no product UNLINK for serve codes) include serve codes; menu-links GET selects live serves.
+- `computeSwiftPosConsumption` loads serve `id`/`label`/`swiftPosId`, draws only the matched serve for a serve code, and uses `explodeRecipeForDrawdown` for recipe serves (made-stock backing item drawn in yield units, warnings appended to `errors`); #667 REMOVE/ADD option-code drawdown composes via the shared `loadChoiceDrawdowns` + `choiceDrawdownMap` tally.
+- `buildSalesReportPayload` selects serve `id`/`swiftPosId` and narrows `serveSummary` to the matched serve. Docs: `MENUS.md` §2/§3.3/§8/§12, `SOP-SWIFTPOS.md`, help `menus`.
+
+## 2026-12-30 - SWIFTPOS CREATION FLOWS LINK A SERVE AND MODIFIER CODES (#667 - PRs #692, #693)
+
+### SwiftPOS creation flows link a serve (#667 - PR #692)
+
+- No schema change. Pure defaults in `lib/menu-serves.ts` (`defaultMadeServe(recipeId)`, `defaultStockServe(inventoryItemId, uomId)`).
+- Batch `POST /api/admin/swiftpos/menu-links/import`: RECIPE → MADE serve; STOCK/RETAIL → 1:1 EACH serve; every applied row resolves the EACH yield unit; `created.serves` counts all serves; RECIPE/STOCK/RETAIL rows include `serveId`; conflict/replay (`CODE_TAKEN`) and all-or-nothing unchanged.
+- `POST /api/admin/swiftpos/menu-links/create-recipe` creates the MADE serve in the same tx and returns `serveId`. `POST /api/admin/menu-items` creates a MADE serve in the tx when `swiftPosId` + `recipeId` (plain SwiftPOS/recipe-less and non-SwiftPOS unchanged).
+- Docs updated: `SwiftPosImportModal`, `MENUS.md` §8, README, NAVIGATION, help `settings` article, `SOP-SWIFTPOS`.
+
+### SwiftPOS modifier codes, matching, rollup and consumption (#667 - PR #693)
+
+- No schema change. Option codes are product-owned: `MenuItemOptionChoice.swiftPosCode` must be unique across live choices in the venue and must not match any live `MenuItem.swiftPosId`; `PUT /api/admin/menu-items/[id]/options` 400s on duplicates/collisions (app-level; soft deletes ignored; existing duplicates readable until edited). Shared helper `buildOptionCodeOwnership` in `lib/menu-options.ts`.
+- SwiftPOS sales rollup (`lib/swiftpos-composition.ts`): ownership-based `ambiguous` (multi-owner or product-code collision → no `attributedQty`/standalone claim, rung + caveat); optional SwiftDOSnet #109 passthrough fields on `SwiftPosSale` (`instruction`, `parentInventoryCode`, `parentLineCounter`); exact `parentInventoryCode` rungs when present.
+- KVS (`lib/kvs-prep-totals.ts`): composition map keeps all owners per key (single stays bare, shared keys become arrays; PARENT entries carry `itemId`); `buildKvsCookTotals` resolves shared keys by parent context (`parentDetailId`/`parentLineCounter`/`parentInventoryCode` preferred over preceding-dish), unresolved shared modifiers surface as `ambiguous` unmatched, never guessed; `DocketLine` gains parent fields (`lib/swiftpos-dockets.ts`); `KitchenDocketsClient` shows `· AMBIGUOUS`.
+- SwiftPOS consumption (`lib/swiftpos-consumption.server.ts`): no longer serves-only — matched product sales keep the serves path (a parent sale never expands its options); unmatched rows with exactly one live option-choice owner draw via `loadChoiceDrawdowns` + `choiceDrawdownMap` at `sale.qty` (stock/recipe/child targets; composes with #666 Phase 3 REMOVE sign and Phase 2a made stock); ambiguous/multi-owner or product-code-colliding codes are reported in `errors` and not drawn; unattributable instruction rows reported; non-positive net tallies dropped. Product-match precedence kept.
+- Docs: `MENUS.md` §8/§12, `SOP-SWIFTPOS.md`, help articles (`inventory`/`menus`/`orders`) updated; README/NAVIGATION had no matching wording.
+
+## 2026-12-30 - SWIFTPOS PROMOTIONS, DISCOUNTS AND HAPPY HOURS IMPORT (#671 - PR #696)
+
+### SwiftPOS promotions import and applied-discount reporting (#671 - PR #696)
+
+- Additive `SwiftPosPromotion` (consumer-venue-scoped; `SwiftPosPromotionSection` enum `PROMOTION | HAPPY_HOUR | DISCOUNT | MIX_MATCH | COMBO | PRICE_LEVEL`, raw vendor `externalId`/`kind`/`detail`/`raw`, unzoned local string dates/times, `@@unique([venueId, section, externalId])`, soft delete) + `SwiftPosPromotionSyncState` (claim lock + last status/error/counts); both restored after `Venue`; `prisma db push` only, no backfill.
+- Pure `lib/swiftpos-promotions.ts` (tolerant six-section parser, lifecycle `ACTIVE | UPCOMING | ENDED` on wall-clock strings, `planPromotionSync` create/update/unchanged/deactivate; truncated/malformed never deactivates); `lib/swiftpos-promotions.server.ts` `syncVenuePromotions({ venueId, trigger })` (identity check, claim lock, fetch, plan, upsert transaction reviving soft-deleted in place, stamps state; returns `OK | NOT_AVAILABLE | AUTH_FAILED | FAILED | BUSY`, no vendor writes).
+- Vendor `fetchPromotions(connection)` in `lib/swiftpos.server.ts` — `GET /api/promotions` (§5.13), 404 mapped to `NOT_AVAILABLE`.
+- Route `GET/POST /api/admin/swiftpos/promotions` (`ops.menus.view` / `ops.menus.edit`, strict venue gate on POST, MANAGER venue-locked, honest 404 copy naming the SwiftDOSnet gap).
+- Settings → SWIFT POS → PROMOTIONS panel (`SwiftPosPromotions.tsx`): six tabs, lifecycle chips, last sync/error, REFRESH, ALL VENUES read-only.
+- Sales report: `/api/admin/swiftpos/sales/report` sends `?discounts=true` and parses/merges additive `discounts: [{ kind, id, lines, receipts, amount }]` + `promotionPricing` (merged across location calls; null on older builds/restricted subsets) into payload/UI; `SalesReportExplainer` gets DISCOUNTS copy. Totals, reconciliation and stock consumption are unchanged — discount rows never draw stock.
+- Docs: `SOP-SWIFTPOS.md`, `MENUS.md` §8, `README.md`, `NAVIGATION.md`, help `sales-reports`.
+
+## 2026-12-30 - PRODUCT MODEL HELP ARTICLE AND FLOWCHART (#670 - PR #697)
+
+### Heavenly Help product model article and flowchart (#670 - PR #697, PR A)
+
+- New `product-model` help article in `apps/web/content/help/articles.ts`: `PRODUCT MODEL & SETUP`, category `OPS`, audience `ADMIN`, `sortOrder: 95`; documents the shipped product model (Purchased / Made / Sold, serving options + price periods, ADD/REMOVE modifiers, menus, consumption, PRODUCTS page, SwiftPOS create/link).
+- New image `/help/product-model-flowchart.png` (1800×2860, ~272 KB; exported from the PROPOSED panel of `.agent/product-flowchart-compare.html` at 2x, wording updated to shipped #666/#667/#671 behaviour; source HTML is gitignored).
+- Cross-references (plain bold title `PRODUCT MODEL & SETUP`) added in `inventory`, `ops-menu`, `menu-training` and `settings`; `lib/help.test.ts` asserts article metadata, image/alt, key terms and cross-references. No schema/API/seed/permission changes. PR B adds real UI screenshots + captions and closes #670.
