@@ -27,6 +27,13 @@ const SUPPLIERS: SupplierDirectoryRow[] = [
     minimumOrderQty: 2,
     freightCharge: 20,
     freightFreeThreshold: 250,
+    leadTimeDays: 2,
+    deliveryWindowFrom: '06:00',
+    deliveryWindowTo: '12:00',
+    deliveryMethod: 'COURIER',
+    orderCutoffDay: 2,
+    orderCutoffTime: '15:00',
+    orderingMethods: ['EMAIL', 'PORTAL'],
     dropOffGuide: { title: 'BIDFOOD DROP-OFF', status: 'PUBLISHED' },
     groups: [GROUPS[1], GROUPS[2]],
   },
@@ -60,8 +67,14 @@ describe('SupplierDirectoryTable', () => {
     expect(screen.getAllByText('KITCHEN').length).toBeGreaterThan(0)
     expect(screen.getAllByText('OLD GROUP [INACTIVE]').length).toBeGreaterThan(0)
     expect(screen.getAllByText('MASTER GROUP').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('LEAD TIME').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('2 DAYS').length).toBeGreaterThan(0)
     expect(screen.getAllByText('MON, THU').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('06:00–12:00').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('COURIER').length).toBeGreaterThan(0)
     expect(screen.getAllByText('WED').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('BY TUE 15:00').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('VIA EMAIL, PORTAL').length).toBeGreaterThan(0)
     expect(screen.getAllByText('$150.00').length).toBeGreaterThan(0)
     expect(screen.getAllByText('2').length).toBeGreaterThan(0)
     expect(screen.getAllByText('FREIGHT $20.00 · FREE OVER $250.00').length).toBeGreaterThan(0)

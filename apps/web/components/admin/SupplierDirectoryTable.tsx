@@ -2,7 +2,12 @@
 
 import { useMemo, useState } from 'react'
 import {
+  describeDeliveryMethod,
+  describeDeliveryWindow,
   describeFreightTerms,
+  describeLeadTime,
+  describeOrderCutoff,
+  describeOrderingMethods,
   describeWeekdays,
   formatSupplierMoney,
   formatSupplierQty,
@@ -35,6 +40,30 @@ function repLines(row: SupplierDirectoryRow): string[] {
   if (name) lines.push(name)
   if (row.repPhone && row.repPhone.trim()) lines.push(row.repPhone)
   if (row.repEmail && row.repEmail.trim()) lines.push(row.repEmail)
+  return lines
+}
+
+function deliveryLines(row: SupplierDirectoryRow): string[] {
+  const lines: string[] = []
+  if (row.deliveryDays && row.deliveryDays.length > 0) {
+    lines.push(describeWeekdays(row.deliveryDays))
+  }
+  const window = describeDeliveryWindow(row.deliveryWindowFrom, row.deliveryWindowTo)
+  if (window) lines.push(window)
+  const method = describeDeliveryMethod(row.deliveryMethod)
+  if (method) lines.push(method)
+  return lines
+}
+
+function orderingLines(row: SupplierDirectoryRow): string[] {
+  const lines: string[] = []
+  if (row.orderingDays && row.orderingDays.length > 0) {
+    lines.push(describeWeekdays(row.orderingDays))
+  }
+  const cutoff = describeOrderCutoff(row.orderCutoffDay, row.orderCutoffTime)
+  if (cutoff) lines.push(`BY ${cutoff}`)
+  const methods = describeOrderingMethods(row.orderingMethods)
+  if (methods) lines.push(`VIA ${methods}`)
   return lines
 }
 
@@ -122,6 +151,7 @@ export function SupplierDirectoryTable({
                     <th className="py-1.5 pr-3">MASTER GROUP</th>
                     <th className="py-1.5 pr-3">CONTACT</th>
                     <th className="py-1.5 pr-3">REP</th>
+                    <th className="py-1.5 pr-3">LEAD TIME</th>
                     <th className="py-1.5 pr-3">DELIVERS</th>
                     <th className="py-1.5 pr-3">ORDERS</th>
                     <th className="py-1.5 pr-3">MIN SPEND</th>
@@ -163,14 +193,13 @@ export function SupplierDirectoryTable({
                           <LinesCell lines={repLines(row)} />
                         </td>
                         <td className="py-2 pr-3 whitespace-nowrap">
-                          {row.deliveryDays && row.deliveryDays.length > 0
-                            ? describeWeekdays(row.deliveryDays)
-                            : '-'}
+                          {describeLeadTime(row.leadTimeDays) ?? '-'}
                         </td>
                         <td className="py-2 pr-3 whitespace-nowrap">
-                          {row.orderingDays && row.orderingDays.length > 0
-                            ? describeWeekdays(row.orderingDays)
-                            : '-'}
+                          <LinesCell lines={deliveryLines(row)} />
+                        </td>
+                        <td className="py-2 pr-3 whitespace-nowrap">
+                          <LinesCell lines={orderingLines(row)} />
                         </td>
                         <td className="py-2 pr-3 whitespace-nowrap">
                           {row.minimumDeliverySpend != null

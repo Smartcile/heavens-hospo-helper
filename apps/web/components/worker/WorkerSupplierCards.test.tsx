@@ -12,6 +12,15 @@ const SUPPLIERS = [
     minimumOrderQty: 5,
     freightCharge: 20,
     freightFreeThreshold: 250,
+    leadTimeDays: 2,
+    deliveryWindowFrom: '06:00',
+    deliveryWindowTo: '12:00',
+    deliveryMethod: 'COURIER' as const,
+    orderCutoffDay: 2,
+    orderCutoffTime: '15:00',
+    orderingMethods: ['EMAIL', 'PORTAL'] as const,
+    orderingUrl: 'https://portal.example.com/order',
+    orderingNotes: 'ORDER BEFORE 8AM',
     groups: [
       { id: 'g1', name: 'KITCHEN', sortOrder: 1, isActive: true },
       { id: 'g2', name: 'BAR', sortOrder: 2, isActive: true },
@@ -47,6 +56,13 @@ describe('WorkerSupplierCards', () => {
     expect(screen.getAllByText('MIN SPEND: $150.00').length).toBeGreaterThan(0)
     expect(screen.getAllByText('MIN QTY: 5').length).toBeGreaterThan(0)
     expect(screen.getAllByText('FREIGHT $20.00 · FREE OVER $250.00').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('LEAD TIME: 2 DAYS').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('DELIVERY WINDOW: 06:00–12:00').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('DELIVERY METHOD: COURIER').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('ORDER CUT-OFF: TUE 15:00').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('ORDER VIA: EMAIL, PORTAL').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('ORDERING LINK: https://portal.example.com/order').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('ORDERING NOTES: ORDER BEFORE 8AM').length).toBeGreaterThan(0)
     expect(screen.queryByText('JO')).toBeNull()
     expect(screen.queryByText('JANE DOE · ACCOUNT MANAGER')).toBeNull()
     expect(screen.queryByText('NEVER SHOW NOTES')).toBeNull()

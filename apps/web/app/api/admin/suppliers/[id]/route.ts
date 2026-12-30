@@ -4,7 +4,19 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
-import { parseOptionalMoney, parseOptionalQty, parseWeekdays } from '@/lib/supplier-terms'
+import {
+  parseDeliveryMethod,
+  parseOptionalCutoffDay,
+  parseOptionalHttpUrl,
+  parseOptionalLeadTimeDays,
+  parseOptionalMoney,
+  parseOptionalQty,
+  parseOptionalTimeHHmm,
+  parseOrderingMethods,
+  parseWeekdays,
+  validateDeliveryWindow,
+  validateOrderCutoff,
+} from '@/lib/supplier-terms'
 import { parseGroupIds } from '@/lib/supplier-groups'
 
 function cleanText(value: unknown): string | null {
@@ -21,7 +33,14 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
   const supplier = await prisma.supplier.findFirst({
     where: { id: params.id, deletedAt: null },
-    select: { id: true, venueId: true },
+    select: {
+      id: true,
+      venueId: true,
+      deliveryWindowFrom: true,
+      deliveryWindowTo: true,
+      orderCutoffDay: true,
+      orderCutoffTime: true,
+    },
   })
   if (!supplier) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!sessionCanAccessVenue(session, supplier.venueId)) {
@@ -80,6 +99,67 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   if (body.repRole !== undefined) data.repRole = cleanText(body.repRole)
   if (body.repEmail !== undefined) data.repEmail = cleanText(body.repEmail)
   if (body.repPhone !== undefined) data.repPhone = cleanText(body.repPhone)
+
+  if (body.leadTimeDays !== undefined) {
+    const parsed = parseOptionalLeadTimeDays(body.leadTimeDays)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    data.leadTimeDays = parsed.value
+  }
+  if (body.deliveryWindowFrom !== undefined || body.deliveryWindowTo !== undefined) {
+    let mergedFrom: string | null = supplier.deliveryWindowFrom ?? null
+    let mergedTo: string | null = supplier.deliveryWindowTo ?? null
+    if (body.deliveryWindowFrom !== undefined) {
+      const parsed = parseOptionalTimeHHmm(body.deliveryWindowFrom, 'DELIVERY WINDOW FROM')
+      if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+      mergedFrom = parsed.value
+      data.deliveryWindowFrom = parsed.value
+    }
+    if (body.deliveryWindowTo !== undefined) {
+      const parsed = parseOptionalTimeHHmm(body.deliveryWindowTo, 'DELIVERY WINDOW TO')
+      if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+      mergedTo = parsed.value
+      data.deliveryWindowTo = parsed.value
+    }
+    // A one-sided patch must not leave a half-set window against the stored row.
+    const window = validateDeliveryWindow(mergedFrom, mergedTo)
+    if (!window.ok) return NextResponse.json({ error: window.error }, { status: 400 })
+  }
+  if (body.deliveryMethod !== undefined) {
+    const parsed = parseDeliveryMethod(body.deliveryMethod)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    data.deliveryMethod = parsed.value
+  }
+  if (body.orderCutoffDay !== undefined || body.orderCutoffTime !== undefined) {
+    let mergedDay: number | null = supplier.orderCutoffDay ?? null
+    let mergedTime: string | null = supplier.orderCutoffTime ?? null
+    if (body.orderCutoffDay !== undefined) {
+      const parsed = parseOptionalCutoffDay(body.orderCutoffDay)
+      if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+      mergedDay = parsed.value
+      data.orderCutoffDay = parsed.value
+    }
+    if (body.orderCutoffTime !== undefined) {
+      const parsed = parseOptionalTimeHHmm(body.orderCutoffTime, 'ORDER CUT-OFF TIME')
+      if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+      mergedTime = parsed.value
+      data.orderCutoffTime = parsed.value
+    }
+    const cutoff = validateOrderCutoff(mergedDay, mergedTime)
+    if (!cutoff.ok) return NextResponse.json({ error: cutoff.error }, { status: 400 })
+  }
+  if (body.orderingMethods !== undefined) {
+    const parsed = parseOrderingMethods(
+      body.orderingMethods === null ? [] : body.orderingMethods,
+    )
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    data.orderingMethods = parsed.value
+  }
+  if (body.orderingUrl !== undefined) {
+    const parsed = parseOptionalHttpUrl(body.orderingUrl)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    data.orderingUrl = parsed.value
+  }
+  if (body.orderingNotes !== undefined) data.orderingNotes = cleanText(body.orderingNotes)
 
   // A supplier may only point at a live SUPPLIER_INFO guide in its own venue.
   // DRAFT is allowed on purpose — the supplier screen warns "PUBLISH TO SHOW

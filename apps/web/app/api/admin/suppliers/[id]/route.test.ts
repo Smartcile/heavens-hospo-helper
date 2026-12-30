@@ -106,7 +106,14 @@ describe('PUT /api/admin/suppliers/[id] ordering terms', () => {
     vi.clearAllMocks()
     getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
     guardAccess.mockResolvedValue(null)
-    prisma.supplier.findFirst.mockResolvedValue({ id: 's1', venueId: 'v1' })
+    prisma.supplier.findFirst.mockResolvedValue({
+      id: 's1',
+      venueId: 'v1',
+      deliveryWindowFrom: null,
+      deliveryWindowTo: null,
+      orderCutoffDay: null,
+      orderCutoffTime: null,
+    })
     prisma.guide.findFirst.mockResolvedValue({ id: 'g1' })
     prisma.supplierGroup.findMany.mockResolvedValue([])
     prisma.supplier.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
@@ -255,7 +262,126 @@ describe('PUT /api/admin/suppliers/[id] ordering terms', () => {
     expect(prisma.supplierGroupMember.deleteMany).not.toHaveBeenCalled()
   })
 
-  it('rejects invalid weekdays and money with 400 and does not update', async () => {
+  it('updates and clears timing and ordering fields', async () => {
+    const res = await PUT(
+      req({
+        leadTimeDays: '2',
+        deliveryWindowFrom: '06:00',
+        deliveryWindowTo: '12:00',
+        deliveryMethod: 'COURIER',
+        orderCutoffDay: 2,
+        orderCutoffTime: '15:00',
+        orderingMethods: ['PORTAL', 'EMAIL', 'EMAIL'],
+        orderingUrl: ' https://portal.example.com/order ',
+        orderingNotes: '  Call before 8am ',
+      }),
+      params,
+    )
+
+    expect(res.status).toBe(200)
+    expect(prisma.supplier.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          leadTimeDays: 2,
+          deliveryWindowFrom: '06:00',
+          deliveryWindowTo: '12:00',
+          deliveryMethod: 'COURIER',
+          orderCutoffDay: 2,
+          orderCutoffTime: '15:00',
+          orderingMethods: ['EMAIL', 'PORTAL'],
+          orderingUrl: 'https://portal.example.com/order',
+          orderingNotes: 'Call before 8am',
+        },
+      }),
+    )
+
+    vi.clearAllMocks()
+    getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
+    guardAccess.mockResolvedValue(null)
+    prisma.supplier.findFirst.mockResolvedValue({
+      id: 's1',
+      venueId: 'v1',
+      deliveryWindowFrom: '06:00',
+      deliveryWindowTo: '12:00',
+      orderCutoffDay: 2,
+      orderCutoffTime: '15:00',
+    })
+    prisma.supplier.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: 's1',
+      ...data,
+    }))
+    const cleared = await PUT(
+      req({
+        leadTimeDays: null,
+        deliveryWindowFrom: '',
+        deliveryWindowTo: null,
+        deliveryMethod: '',
+        orderCutoffDay: null,
+        orderCutoffTime: '',
+        orderingMethods: null,
+        orderingUrl: '',
+        orderingNotes: '  ',
+      }),
+      params,
+    )
+    expect(cleared.status).toBe(200)
+    expect(prisma.supplier.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          leadTimeDays: null,
+          deliveryWindowFrom: null,
+          deliveryWindowTo: null,
+          deliveryMethod: null,
+          orderCutoffDay: null,
+          orderCutoffTime: null,
+          orderingMethods: [],
+          orderingUrl: null,
+          orderingNotes: null,
+        },
+      }),
+    )
+  })
+
+  it('merges partial window and cut-off patches with the stored pair', async () => {
+    prisma.supplier.findFirst.mockResolvedValue({
+      id: 's1',
+      venueId: 'v1',
+      deliveryWindowFrom: '06:00',
+      deliveryWindowTo: '12:00',
+      orderCutoffDay: 2,
+      orderCutoffTime: '15:00',
+    })
+
+    const window = await PUT(req({ deliveryWindowTo: '10:00' }), params)
+    expect(window.status).toBe(200)
+    expect(prisma.supplier.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: { deliveryWindowTo: '10:00' } }),
+    )
+
+    const cutoffTime = await PUT(req({ orderCutoffTime: '16:00' }), params)
+    expect(cutoffTime.status).toBe(200)
+    expect(prisma.supplier.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: { orderCutoffTime: '16:00' } }),
+    )
+
+    const cutoffDay = await PUT(req({ orderCutoffDay: 3 }), params)
+    expect(cutoffDay.status).toBe(200)
+    expect(prisma.supplier.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: { orderCutoffDay: 3 } }),
+    )
+
+    // Clearing one half of either pair against a stored half is refused.
+    expect((await PUT(req({ deliveryWindowFrom: null }), params)).status).toBe(400)
+    expect((await PUT(req({ orderCutoffDay: null }), params)).status).toBe(400)
+  })
+
+  it('rejects a partial first window or cut-off when nothing is stored', async () => {
+    expect((await PUT(req({ deliveryWindowFrom: '06:00' }), params)).status).toBe(400)
+    expect((await PUT(req({ orderCutoffDay: 2 }), params)).status).toBe(400)
+    expect(prisma.supplier.update).not.toHaveBeenCalled()
+  })
+
+  it('rejects invalid weekdays, money, timing and ordering fields with 400 and does not update', async () => {
     const cases: Record<string, unknown>[] = [
       { deliveryDays: [9] },
       { orderingDays: [1.5] },
@@ -264,6 +390,18 @@ describe('PUT /api/admin/suppliers/[id] ordering terms', () => {
       { minimumOrderQty: 'abc' },
       { freightCharge: 'Infinity' },
       { freightFreeThreshold: -0.01 },
+      { leadTimeDays: -1 },
+      { leadTimeDays: '1.5' },
+      { deliveryWindowFrom: '6:00', deliveryWindowTo: '12:00' },
+      { deliveryWindowFrom: '12:00', deliveryWindowTo: '06:00' },
+      { deliveryWindowFrom: '06:00' },
+      { deliveryMethod: 'DRONE' },
+      { orderCutoffDay: 7, orderCutoffTime: '15:00' },
+      { orderCutoffDay: 2 },
+      { orderCutoffTime: '3pm' },
+      { orderingMethods: ['DRONE'] },
+      { orderingMethods: 'EMAIL' },
+      { orderingUrl: 'portal.example.com' },
     ]
     for (const body of cases) {
       const res = await PUT(req(body), params)

@@ -5,7 +5,19 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { isVenueLocked, requireScopedVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
-import { parseOptionalMoney, parseOptionalQty, parseWeekdays } from '@/lib/supplier-terms'
+import {
+  parseDeliveryMethod,
+  parseOptionalCutoffDay,
+  parseOptionalHttpUrl,
+  parseOptionalLeadTimeDays,
+  parseOptionalMoney,
+  parseOptionalQty,
+  parseOptionalTimeHHmm,
+  parseOrderingMethods,
+  parseWeekdays,
+  validateDeliveryWindow,
+  validateOrderCutoff,
+} from '@/lib/supplier-terms'
 import { parseGroupIds, sortSupplierGroups, type SupplierGroupRef } from '@/lib/supplier-groups'
 import { guideShareLinkForRow } from '@/lib/guide-share.server'
 
@@ -129,6 +141,35 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: freightFreeThreshold.error }, { status: 400 })
   }
 
+  const leadTimeDays = parseOptionalLeadTimeDays(body.leadTimeDays)
+  if (!leadTimeDays.ok) return NextResponse.json({ error: leadTimeDays.error }, { status: 400 })
+  const deliveryWindowFrom = parseOptionalTimeHHmm(body.deliveryWindowFrom, 'DELIVERY WINDOW FROM')
+  if (!deliveryWindowFrom.ok) {
+    return NextResponse.json({ error: deliveryWindowFrom.error }, { status: 400 })
+  }
+  const deliveryWindowTo = parseOptionalTimeHHmm(body.deliveryWindowTo, 'DELIVERY WINDOW TO')
+  if (!deliveryWindowTo.ok) {
+    return NextResponse.json({ error: deliveryWindowTo.error }, { status: 400 })
+  }
+  const deliveryWindow = validateDeliveryWindow(deliveryWindowFrom.value, deliveryWindowTo.value)
+  if (!deliveryWindow.ok) return NextResponse.json({ error: deliveryWindow.error }, { status: 400 })
+  const deliveryMethod = parseDeliveryMethod(body.deliveryMethod)
+  if (!deliveryMethod.ok) return NextResponse.json({ error: deliveryMethod.error }, { status: 400 })
+  const orderCutoffDay = parseOptionalCutoffDay(body.orderCutoffDay)
+  if (!orderCutoffDay.ok) return NextResponse.json({ error: orderCutoffDay.error }, { status: 400 })
+  const orderCutoffTime = parseOptionalTimeHHmm(body.orderCutoffTime, 'ORDER CUT-OFF TIME')
+  if (!orderCutoffTime.ok) {
+    return NextResponse.json({ error: orderCutoffTime.error }, { status: 400 })
+  }
+  const orderCutoff = validateOrderCutoff(orderCutoffDay.value, orderCutoffTime.value)
+  if (!orderCutoff.ok) return NextResponse.json({ error: orderCutoff.error }, { status: 400 })
+  const orderingMethods = parseOrderingMethods(body.orderingMethods ?? [])
+  if (!orderingMethods.ok) {
+    return NextResponse.json({ error: orderingMethods.error }, { status: 400 })
+  }
+  const orderingUrl = parseOptionalHttpUrl(body.orderingUrl)
+  if (!orderingUrl.ok) return NextResponse.json({ error: orderingUrl.error }, { status: 400 })
+
   let groupIds: string[] | undefined
   if (body.groupIds !== undefined) {
     const parsed = parseGroupIds(body.groupIds)
@@ -174,6 +215,15 @@ export async function POST(req: NextRequest) {
       repRole: cleanText(body.repRole),
       repEmail: cleanText(body.repEmail),
       repPhone: cleanText(body.repPhone),
+      leadTimeDays: leadTimeDays.value,
+      deliveryWindowFrom: deliveryWindow.value.from,
+      deliveryWindowTo: deliveryWindow.value.to,
+      deliveryMethod: deliveryMethod.value,
+      orderCutoffDay: orderCutoff.value.day,
+      orderCutoffTime: orderCutoff.value.time,
+      orderingMethods: orderingMethods.value,
+      orderingUrl: orderingUrl.value,
+      orderingNotes: cleanText(body.orderingNotes),
       ...(groupIds && groupIds.length > 0
         ? {
             supplierGroups: {

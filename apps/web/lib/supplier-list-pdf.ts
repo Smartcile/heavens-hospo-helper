@@ -4,7 +4,16 @@
 
 import { jsPDF } from 'jspdf'
 import { pdfSafe } from '@/lib/pdf-safe'
-import { describeFreightTerms, describeWeekdays, type SupplierTermsLike } from '@/lib/supplier-terms'
+import {
+  describeDeliveryMethod,
+  describeDeliveryWindow,
+  describeFreightTerms,
+  describeLeadTime,
+  describeOrderCutoff,
+  describeOrderingMethods,
+  describeWeekdays,
+  type SupplierTermsLike,
+} from '@/lib/supplier-terms'
 
 export interface SupplierListPdfRow extends SupplierTermsLike {
   name: string
@@ -27,14 +36,16 @@ export interface SupplierListPdfModel {
 
 // Total width stays 273 mm (A4 landscape minus 12 mm margins).
 const COLUMNS: { label: string; width: number }[] = [
-  { label: 'SUPPLIER', width: 38 },
-  { label: 'MASTER GROUP', width: 34 },
-  { label: 'CONTACT', width: 44 },
-  { label: 'DELIVERS', width: 20 },
-  { label: 'ORDERS', width: 20 },
-  { label: 'MIN SPEND', width: 20 },
-  { label: 'MIN QTY', width: 14 },
-  { label: 'FREIGHT', width: 38 },
+  { label: 'SUPPLIER', width: 35 },
+  { label: 'MASTER GROUP', width: 24 },
+  { label: 'CONTACT', width: 30 },
+  { label: 'LEAD TIME', width: 18 },
+  { label: 'DELIVERS', width: 22 },
+  { label: 'WINDOW', width: 17 },
+  { label: 'ORDERS', width: 27 },
+  { label: 'MIN SPEND', width: 16 },
+  { label: 'MIN QTY', width: 12 },
+  { label: 'FREIGHT', width: 27 },
   { label: 'REPRESENTATIVE', width: 45 },
 ]
 
@@ -56,10 +67,24 @@ function cellLines(row: SupplierListPdfRow): string[][] {
   const contact = [row.contact, row.phone, row.email].filter(
     (value): value is string => Boolean(value && value.trim()),
   )
-  const delivery =
-    row.deliveryDays && row.deliveryDays.length > 0 ? describeWeekdays(row.deliveryDays) : '-'
-  const ordering =
-    row.orderingDays && row.orderingDays.length > 0 ? describeWeekdays(row.orderingDays) : '-'
+  const leadTime = describeLeadTime(row.leadTimeDays) ?? '-'
+  const window = describeDeliveryWindow(row.deliveryWindowFrom, row.deliveryWindowTo) ?? '-'
+  const deliveryLines: string[] = []
+  if (row.deliveryDays && row.deliveryDays.length > 0) {
+    deliveryLines.push(describeWeekdays(row.deliveryDays))
+  }
+  const method = describeDeliveryMethod(row.deliveryMethod)
+  if (method) deliveryLines.push(method)
+  if (deliveryLines.length === 0) deliveryLines.push('-')
+  const orderingLines: string[] = []
+  if (row.orderingDays && row.orderingDays.length > 0) {
+    orderingLines.push(describeWeekdays(row.orderingDays))
+  }
+  const cutoff = describeOrderCutoff(row.orderCutoffDay, row.orderCutoffTime)
+  if (cutoff) orderingLines.push(`CUT-OFF ${cutoff}`)
+  const orderingMethods = describeOrderingMethods(row.orderingMethods)
+  if (orderingMethods) orderingLines.push(`VIA ${orderingMethods}`)
+  if (orderingLines.length === 0) orderingLines.push('-')
   const minSpend = row.minimumDeliverySpend != null ? money(row.minimumDeliverySpend) : '-'
   const minQty = row.minimumOrderQty != null ? String(row.minimumOrderQty) : '-'
   const freight = (describeFreightTerms(row) ?? '-').split(' · ')
@@ -76,8 +101,10 @@ function cellLines(row: SupplierListPdfRow): string[][] {
     [row.name + (row.isActive ? '' : ' [INACTIVE]')],
     [groupNames.length > 0 ? groupNames.join(' · ') : '-'],
     contact.length > 0 ? contact : ['-'],
-    [delivery],
-    [ordering],
+    [leadTime],
+    deliveryLines,
+    [window],
+    orderingLines,
     [minSpend],
     [minQty],
     freight,

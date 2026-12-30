@@ -4797,6 +4797,21 @@ enum UomKind {
   COUNT // base unit: ea — "1 CASE 12 = 12 EA"
 }
 
+enum SupplierDeliveryMethod {
+  SELF_DELIVERY
+  COURIER
+  OTHER
+}
+
+enum SupplierOrderingMethod {
+  HOSPO_APP
+  OTHER_APP
+  EMAIL
+  TEXT
+  PORTAL
+  PHONE
+}
+
 model Supplier {
   id        String    @id @default(uuid())
   venueId   String
@@ -4821,6 +4836,20 @@ model Supplier {
   repRole   String?
   repEmail  String?
   repPhone  String?
+  // Ordering/delivery timing (#677). `leadTimeDays` is whole days from order to
+  // delivery (0 = same day). Window and cut-off pairs are "HH:mm" local times,
+  // both-or-neither; `orderCutoffDay` is 0=Sun..6=Sat like deliveryDays.
+  leadTimeDays        Int?
+  deliveryWindowFrom  String?
+  deliveryWindowTo    String?
+  deliveryMethod      SupplierDeliveryMethod?
+  orderCutoffDay      Int?
+  orderCutoffTime     String?
+  // How orders are placed (#677) — non-secret methods, link and notes.
+  // Portal credentials are stored separately (encrypted + permission-gated).
+  orderingMethods     SupplierOrderingMethod[] @default([])
+  orderingUrl         String?
+  orderingNotes       String?
   isActive  Boolean   @default(true)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
