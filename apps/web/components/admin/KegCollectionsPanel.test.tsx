@@ -223,6 +223,12 @@ describe('KegCollectionsPanel', () => {
       expect(preview).toContain('Reference: PO-7')
       expect(preview).toContain('Notes: CALL FIRST')
       expect(preview).toContain('Pickup guide: https://hospo.example/g/token')
+      expect(preview).toContain('Address: 10 Tamaki Drive, Orakei, Auckland, 1071')
+      expect(preview).toContain('Building: Hyundai Marine Sports Centre')
+      expect(preview).toContain(
+        'Operating hours: Mon-Wed 7:00am-3:00pm, Thu-Sat 7:00am-9:00pm, Sun 7:00am-5:00pm',
+      )
+      expect(preview).toContain('Contact: manager@akaranaeatery.co.nz')
     })
     expect(screen.getByText('SUBJECT: Akarana Collection')).toBeTruthy()
 

@@ -42,14 +42,27 @@ describe('buildCollectionRequestEmail', () => {
     expect(email.body).toContain('2 x PRODUCE CRATE')
   })
 
-  it('includes the venue address, building, hours and contact constants', () => {
+  it('uses the approved Akarana venue template and includes address, building, hours and contact', () => {
+    expect(AKARANA_COLLECTION_VENUE).toEqual({
+      name: 'Akarana Eatery',
+      address: '10 Tamaki Drive, Orakei, Auckland, 1071',
+      building: 'Hyundai Marine Sports Centre',
+      hours: 'Mon-Wed 7:00am-3:00pm, Thu-Sat 7:00am-9:00pm, Sun 7:00am-5:00pm',
+      contactEmail: 'manager@akaranaeatery.co.nz',
+    })
     const email = buildCollectionRequestEmail({ partner, lines: [] })
 
-    expect(email.body).toContain(`Address: ${AKARANA_COLLECTION_VENUE.address}`)
-    expect(email.body).toContain(`Building: ${AKARANA_COLLECTION_VENUE.building}`)
-    expect(email.body).toContain(`Operating hours: ${AKARANA_COLLECTION_VENUE.hours}`)
-    expect(email.body).toContain(`Contact: ${AKARANA_COLLECTION_VENUE.contactEmail}`)
+    expect(email.body).toContain('Hi Kegstar,')
+    expect(email.body).toContain('Address: 10 Tamaki Drive, Orakei, Auckland, 1071')
+    expect(email.body).toContain('Building: Hyundai Marine Sports Centre')
+    expect(email.body).toContain(
+      'Operating hours: Mon-Wed 7:00am-3:00pm, Thu-Sat 7:00am-9:00pm, Sun 7:00am-5:00pm',
+    )
+    expect(email.body).toContain('Contact: manager@akaranaeatery.co.nz')
+    expect(email.body).toContain('Thanks,\nAkarana Eatery')
     expect(email.body).toContain('Please follow the pickup guide')
+    expect(email.body).not.toContain('venue@akarana.example')
+    expect(email.body).not.toContain('AKARANA WATERFRONT')
   })
 
   it('includes the pickup guide URL line only when a link is supplied', () => {

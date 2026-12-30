@@ -18,9 +18,9 @@ export interface CollectionVenueDetails {
 }
 
 /**
- * Default venue template values. Placeholders for the single-venue Akarana
- * collection template until per-venue fields are editable; kept out of the UI
- * and API so there is exactly one place to change them.
+ * Approved Akarana collection template values (#662). Kept out of the UI and
+ * API so there is exactly one place to change them; callers may pass a
+ * `venue` override once per-venue settings exist.
  */
 export interface CollectionVenueTemplate {
   name: string
@@ -31,11 +31,11 @@ export interface CollectionVenueTemplate {
 }
 
 export const AKARANA_COLLECTION_VENUE: CollectionVenueTemplate = {
-  name: 'AKARANA',
-  address: 'AKARANA WATERFRONT',
-  building: 'MAIN BUILDING',
-  hours: 'DURING VENUE OPERATING HOURS',
-  contactEmail: 'venue@akarana.example',
+  name: 'Akarana Eatery',
+  address: '10 Tamaki Drive, Orakei, Auckland, 1071',
+  building: 'Hyundai Marine Sports Centre',
+  hours: 'Mon-Wed 7:00am-3:00pm, Thu-Sat 7:00am-9:00pm, Sun 7:00am-5:00pm',
+  contactEmail: 'manager@akaranaeatery.co.nz',
 }
 
 export interface CollectionEmailPartner {
