@@ -179,6 +179,74 @@ describe('loadChoiceDrawdowns', () => {
     expect(map.get('c-product')?.resolved).toEqual(new Map([['i-fries', 2]]))
   })
 
+  it('carries REMOVE action through for a stock-item choice (#666)', async () => {
+    prisma.menuItemOptionChoice.findMany.mockResolvedValue([
+      {
+        id: 'c-no-fries',
+        name: 'NO FRIES',
+        action: 'REMOVE',
+        inventoryItemId: 'i1',
+        qty: 50,
+        uom: { id: 'u-ea', name: 'EA', baseUnit: 'ea', conversionRatio: 1, kind: 'COUNT' },
+        inventoryItem: { densityGramsPerMl: null, weightPerUnitGrams: 50 },
+      },
+    ])
+
+    const map = await loadChoiceDrawdowns(['c-no-fries'])
+
+    expect(map.get('c-no-fries')).toMatchObject({
+      inventoryItemId: 'i1',
+      qty: 50,
+      action: 'REMOVE',
+      name: 'NO FRIES',
+    })
+  })
+
+  it('resolves a REMOVE recipe target through the made-stock drawdown path (#666 Phase 2a)', async () => {
+    explodeRecipeForDrawdown.mockResolvedValue({ quantities: new Map([['i-made', 2]]), warnings: [] })
+    prisma.menuItemOptionChoice.findMany.mockResolvedValue([
+      {
+        id: 'c-no-aioli',
+        name: 'NO AIOLI',
+        action: 'REMOVE',
+        inventoryItemId: null,
+        qty: null,
+        uom: null,
+        inventoryItem: null,
+        recipeId: 'r-aioli',
+        componentQty: 1,
+        menuItemId: null,
+      },
+    ])
+
+    const map = await loadChoiceDrawdowns(['c-no-aioli'])
+
+    expect(explodeRecipeForDrawdown).toHaveBeenCalledWith('r-aioli', 1, prisma)
+    expect(map.get('c-no-aioli')).toMatchObject({
+      action: 'REMOVE',
+      name: 'NO AIOLI',
+      resolved: new Map([['i-made', 2]]),
+    })
+  })
+
+  it('leaves ADD choices with the legacy shape (no action property)', async () => {
+    prisma.menuItemOptionChoice.findMany.mockResolvedValue([
+      {
+        id: 'c-add',
+        name: 'EXTRA FRIES',
+        action: null,
+        inventoryItemId: 'i1',
+        qty: 50,
+        uom: { id: 'u-ea', name: 'EA', baseUnit: 'ea', conversionRatio: 1, kind: 'COUNT' },
+        inventoryItem: { densityGramsPerMl: null, weightPerUnitGrams: 50 },
+      },
+    ])
+
+    const map = await loadChoiceDrawdowns(['c-add'])
+
+    expect(map.get('c-add')).not.toHaveProperty('action')
+  })
+
   it('warns instead of silently no-oping a child product with no recipe or serve', async () => {
     prisma.menuItemOptionChoice.findMany.mockResolvedValue([
       {

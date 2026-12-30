@@ -19,7 +19,7 @@
 import { prisma } from '@hospo-ops/db'
 import { explodeRecipeForDrawdown } from './inventory-engine'
 import { canonicalQty, type ItemLike, type UomLike } from './unit-convert'
-import { mergeDrawdown, type DrawdownChoice } from './order-drawdown'
+import { mergeDrawdown, type DrawdownChoice, type DrawdownWarning } from './order-drawdown'
 import { loadChoiceDrawdowns } from './order-drawdown.server'
 import { normaliseOrderOptions } from './order-options'
 import { computeSwiftPosConsumption } from './swiftpos-consumption.server'
@@ -312,8 +312,20 @@ export async function previewOrderPosting({ venueId, date }: OrderPreviewArgs): 
         }
       }
 
-      const merged = mergeDrawdown(base, choices, qty)
-      if (merged.size === 0) continue
+      // REMOVE choices subtract from this line's build (clamped at 0) and
+      // report when the parent build did not contain the component.
+      const mergeWarnings: DrawdownWarning[] = []
+      const merged = mergeDrawdown(base, choices, qty, mergeWarnings)
+      for (const warning of mergeWarnings) {
+        warnings.push(
+          unresolvedRecipeWarning({
+            productName: product.name,
+            reason: `OPTION — ${warning.message}`,
+            ref,
+          }),
+        )
+      }
+      if (![...merged.values()].some((value) => Number.isFinite(value) && value !== 0)) continue
       addToTally(tally, merged)
       contributingOrders.add(order.id)
     }

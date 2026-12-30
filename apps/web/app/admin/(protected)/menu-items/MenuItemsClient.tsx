@@ -7,6 +7,7 @@ import { SearchSelect } from '@/components/ui/SearchSelect'
 import { Modal } from '@/components/ui/Modal'
 import { AllergenPicker } from '@/components/ui/AllergenPicker'
 import { MenuItemServesEditor } from '@/components/admin/MenuItemServesEditor'
+import { MenuItemOptionsEditor } from '@/components/admin/MenuItemOptionsEditor'
 import { MenuItemDetailsModal } from '@/components/admin/MenuItemDetailsModal'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { ImportModal } from '@/components/import/ImportModal'
@@ -92,6 +93,7 @@ export function MenuItemsClient({
   const [formVariations, setFormVariations] = useState<Variation[]>([])
   const [previewImage, setPreviewImage] = useState<string | null>(null)
   const [servesOpen, setServesOpen] = useState(false)
+  const [optionsTarget, setOptionsTarget] = useState<{ id: string; name: string } | null>(null)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [pendingProductId, setPendingProductId] = useState<string | null>(initialProductId)
@@ -103,7 +105,7 @@ export function MenuItemsClient({
     setFormInherited([]); setFormIsVariable(false); setFormVariations([])
     setFormSharedPriceOverride(''); setSelectedIsShared(false); setFormImageUrl(null)
     setShareVenueIds([]); setPrefilledShareVenueIds([])
-    setServesOpen(false); setDetailsOpen(false)
+    setServesOpen(false); setOptionsTarget(null); setDetailsOpen(false)
   }
 
   function populateForm(m: MenuItem) {
@@ -312,35 +314,47 @@ export function MenuItemsClient({
             </div>
             <div className="space-y-0.5 max-h-[65vh] overflow-y-auto">
               {items.map((m) => (
-                <button key={m.id} onClick={() => { setIsCreating(false); setSelectedId(m.id) }}
-                  className={`w-full text-left px-2 py-1.5 font-mono text-xs uppercase border ${selectedId === m.id && !isCreating ? 'border-white text-white' : 'border-transparent text-grey-light hover:border-grey-mid hover:text-white'}`}>
-                  <span className="block truncate">
-                    {m.name}
-                    {m.sharedFromVenueName && (
-                      <span className="ml-1 font-mono text-xs text-info normal-case">(SHARED FROM {m.sharedFromVenueName})</span>
-                    )}
-                  </span>
-                  <span className="block text-xs text-grey-light normal-case">
-                    ${(m.sharedPriceOverride ?? m.price).toFixed(2)} · {m.recipe?.name ?? 'NO RECIPE'}
-                  </span>
-                  {(m.foodSafetyMethods?.length ?? 0) > 0 && (
-                    <span className="block text-2xs uppercase normal-case">
-                      <span className="text-grey-light">SAFE: </span>
-                      <span
-                        className={
-                          m.foodSafetyMethods!.some((fm) => fm.attention)
-                            ? 'text-warning'
-                            : m.foodSafetyMethods!.every((fm) => fm.proven)
-                              ? 'text-success'
-                              : 'text-grey-light'
-                        }
-                      >
-                        {m.foodSafetyMethods!.filter((fm) => fm.proven).length}/{m.foodSafetyMethods!.length} PROVEN
-                        {m.foodSafetyMethods!.some((fm) => fm.attention) ? ' · DUE WEEKLY' : ''}
-                      </span>
+                <div key={m.id} className={`flex items-stretch border ${selectedId === m.id && !isCreating ? 'border-white' : 'border-transparent hover:border-grey-mid'}`}>
+                  <button onClick={() => { setIsCreating(false); setSelectedId(m.id) }}
+                    className={`flex-1 min-w-0 text-left px-2 py-1.5 font-mono text-xs uppercase ${selectedId === m.id && !isCreating ? 'text-white' : 'text-grey-light hover:text-white'}`}>
+                    <span className="block truncate">
+                      {m.name}
+                      {m.sharedFromVenueName && (
+                        <span className="ml-1 font-mono text-xs text-info normal-case">(SHARED FROM {m.sharedFromVenueName})</span>
+                      )}
                     </span>
+                    <span className="block text-xs text-grey-light normal-case">
+                      ${(m.sharedPriceOverride ?? m.price).toFixed(2)} · {m.recipe?.name ?? 'NO RECIPE'}
+                    </span>
+                    {(m.foodSafetyMethods?.length ?? 0) > 0 && (
+                      <span className="block text-2xs uppercase normal-case">
+                        <span className="text-grey-light">SAFE: </span>
+                        <span
+                          className={
+                            m.foodSafetyMethods!.some((fm) => fm.attention)
+                              ? 'text-warning'
+                              : m.foodSafetyMethods!.every((fm) => fm.proven)
+                                ? 'text-success'
+                                : 'text-grey-light'
+                          }
+                        >
+                          {m.foodSafetyMethods!.filter((fm) => fm.proven).length}/{m.foodSafetyMethods!.length} PROVEN
+                          {m.foodSafetyMethods!.some((fm) => fm.attention) ? ' · DUE WEEKLY' : ''}
+                        </span>
+                      </span>
+                    )}
+                  </button>
+                  {!m.sharedFromVenueId && (
+                    <button
+                      type="button"
+                      onClick={() => setOptionsTarget({ id: m.id, name: m.name })}
+                      className="shrink-0 border-l border-grey-mid px-2 py-1 font-mono text-2xs uppercase text-grey-light hover:text-white"
+                      title="Customer choices and modifiers"
+                    >
+                      OPTIONS
+                    </button>
                   )}
-                </button>
+                </div>
               ))}
               {items.length === 0 && <p className="font-mono text-xs text-grey-light px-2 py-1">No menu items yet.</p>}
             </div>
@@ -568,6 +582,13 @@ export function MenuItemsClient({
                   {!isCreating && selectedId && !selectedIsShared && (
                     <>
                       <Button variant="ghost" size="sm" onClick={() => setServesOpen(true)}>ITEM LINKS (SERVES)</Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setOptionsTarget({ id: selectedId, name: formName || selectedItem?.name || '' })}
+                      >
+                        OPTIONS
+                      </Button>
                       <Button variant="ghost" size="sm" onClick={() => setDetailsOpen(true)}>PRODUCT INFO</Button>
                       <Button variant="danger" size="sm" onClick={handleDelete}>DELETE</Button>
                     </>
@@ -583,6 +604,15 @@ export function MenuItemsClient({
       {servesOpen && selectedId && (
         <Modal isOpen onClose={() => setServesOpen(false)} title={`ITEM LINKS — ${formName}`} size="lg">
           <MenuItemServesEditor menuItemId={selectedId} menuItemName={formName} venueId={venueId} onSaved={load} />
+        </Modal>
+      )}
+      {optionsTarget && (
+        <Modal isOpen onClose={() => setOptionsTarget(null)} title={`OPTIONS — ${optionsTarget.name}`} size="lg">
+          <MenuItemOptionsEditor
+            menuItemId={optionsTarget.id}
+            menuItemName={optionsTarget.name}
+            onSaved={load}
+          />
         </Modal>
       )}
       {detailsOpen && selectedId && (

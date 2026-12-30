@@ -224,6 +224,97 @@ describe('previewOrderPosting — LIVE recipe explosion', () => {
     }
   })
 
+  it('subtracts a REMOVE choice from the parent build (#666 Phase 3)', async () => {
+    prisma.wooOrder.findMany.mockResolvedValue([
+      orderRow({
+        items: [
+          {
+            qty: 2,
+            options: [
+              {
+                groupId: 'g1',
+                groupName: 'FRIES',
+                choiceId: 'c-no-fries',
+                choiceName: 'NO FRIES',
+                priceDelta: -1,
+              },
+            ],
+            menuItem: productRow(),
+          },
+        ],
+      }),
+    ])
+    // 1 EA of a 50 g item per sold unit → 50 × 2 = 100 g removed from 300 g.
+    loadChoiceDrawdowns.mockResolvedValue(
+      new Map([
+        [
+          'c-no-fries',
+          {
+            inventoryItemId: 'i1',
+            qty: 1,
+            uom: { id: 'u-ea', name: 'EA', baseUnit: 'ea', conversionRatio: 1, kind: 'COUNT' },
+            item: { densityGramsPerMl: null, weightPerUnitGrams: 50 },
+            action: 'REMOVE',
+            name: 'NO FRIES',
+          },
+        ],
+      ]),
+    )
+
+    const result = await previewOrderPosting({ venueId: 'v1', date: '2026-12-15' })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.preview.lines[0]).toMatchObject({ inventoryItemId: 'i1', requiredQty: 200, movementQty: -200 })
+    expect(result.preview.warnings.some((w) => w.message.includes('OPTION'))).toBe(false)
+  })
+
+  it('warns when a REMOVE choice subtracts a component the parent build does not contain', async () => {
+    prisma.wooOrder.findMany.mockResolvedValue([
+      orderRow({
+        items: [
+          {
+            qty: 1,
+            options: [
+              {
+                groupId: 'g1',
+                groupName: 'FRIES',
+                choiceId: 'c-no-onion',
+                choiceName: 'NO ONION',
+                priceDelta: 0,
+              },
+            ],
+            menuItem: productRow(),
+          },
+        ],
+      }),
+    ])
+    loadChoiceDrawdowns.mockResolvedValue(
+      new Map([
+        [
+          'c-no-onion',
+          {
+            inventoryItemId: 'i-onion',
+            qty: 1,
+            uom: { id: 'u-ea', name: 'EA', baseUnit: 'ea', conversionRatio: 1, kind: 'COUNT' },
+            item: { densityGramsPerMl: null, weightPerUnitGrams: 50 },
+            action: 'REMOVE',
+            name: 'NO ONION',
+          },
+        ],
+      ]),
+    )
+
+    const result = await previewOrderPosting({ venueId: 'v1', date: '2026-12-15' })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    // Base i1 is untouched, the missing i-onion is clamped at 0 (no line).
+    expect(result.preview.lines.map((l) => l.inventoryItemId)).toEqual(['i1'])
+    expect(result.preview.lines[0].requiredQty).toBe(300)
+    const warning = result.preview.warnings.find((w) => w.message.includes('OPTION —'))
+    expect(warning?.kind).toBe('UNRESOLVED_RECIPE')
+    expect(warning?.message).toMatch(/NO ONION — THE PARENT BUILD DOES NOT CONTAIN THIS COMPONENT/)
+  })
+
   it('skips a shared product and warns instead of deducting the owner venue', async () => {
     prisma.wooOrder.findMany.mockResolvedValue([
       orderRow({ items: [{ qty: 1, options: null, menuItem: productRow({ venueId: 'v2' }) }] }),

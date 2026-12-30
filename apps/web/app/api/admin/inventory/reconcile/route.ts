@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { normaliseOrderOptions } from '@/lib/order-options'
-import { mergeDrawdown, type DrawdownChoice } from '@/lib/order-drawdown'
+import { mergeDrawdown, type DrawdownChoice, type DrawdownWarning } from '@/lib/order-drawdown'
 import { loadChoiceDrawdowns } from '@/lib/order-drawdown.server'
 
 export async function POST(_req: NextRequest) {
@@ -40,17 +40,28 @@ export async function POST(_req: NextRequest) {
   )
   const drawdownByChoice = await loadChoiceDrawdowns(choiceIds)
 
-  let tally = new Map<string, number>()
+  const tally = new Map<string, number>()
+  const warnings: DrawdownWarning[] = []
   const processedOrders = new Set<string>()
+
+  const addToTally = (extra: ReadonlyMap<string, number>) => {
+    for (const [id, qty] of extra) {
+      if (!Number.isFinite(qty) || qty === 0) continue
+      tally.set(id, (tally.get(id) ?? 0) + qty)
+    }
+  }
 
   for (const li of orderItems) {
     const blob = li.explodedIngredients as {
       ingredients?: { inventoryItemId: string; requiredBaseQty: number }[]
     } | null
 
+    // Each line's options merge against THAT line's own build — a REMOVE on
+    // one line can never subtract another line's requirement.
+    const base = new Map<string, number>()
     if (blob?.ingredients && Array.isArray(blob.ingredients)) {
       for (const ing of blob.ingredients) {
-        tally.set(ing.inventoryItemId, (tally.get(ing.inventoryItemId) ?? 0) + ing.requiredBaseQty)
+        base.set(ing.inventoryItemId, (base.get(ing.inventoryItemId) ?? 0) + ing.requiredBaseQty)
       }
     }
 
@@ -58,7 +69,8 @@ export async function POST(_req: NextRequest) {
       .map((o) => drawdownByChoice.get(o.choiceId))
       .filter((c): c is DrawdownChoice => !!c)
 
-    tally = mergeDrawdown(tally, choices, li.qty || 1)
+    const merged = mergeDrawdown(base, choices, li.qty || 1, warnings)
+    addToTally(merged)
 
     if (blob?.ingredients?.length || choices.length > 0) processedOrders.add(li.orderId)
   }
@@ -87,5 +99,6 @@ export async function POST(_req: NextRequest) {
     reconciledCount: tally.size,
     ordersProcessed: processedOrders.size,
     details,
+    warnings,
   })
 }

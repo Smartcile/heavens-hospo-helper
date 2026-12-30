@@ -241,7 +241,13 @@ export function EventShareClient({ token }: { token: string }) {
                 {(l.choices ?? []).map((c, i) => (
                   <div key={`${c.choiceId}-${i}`} className="flex justify-between gap-2 font-mono text-2xs text-grey-light pl-2">
                     <span>{c.groupName ? `${c.groupName}: ` : ''}{c.choiceName}</span>
-                    <span>{c.priceDelta > 0 ? `+${money(c.priceDelta)}` : ''}</span>
+                    <span>
+                      {c.priceDelta < 0
+                        ? `-${money(Math.abs(c.priceDelta))}`
+                        : c.priceDelta > 0
+                          ? `+${money(c.priceDelta)}`
+                          : ''}
+                    </span>
                   </div>
                 ))}
               </div>

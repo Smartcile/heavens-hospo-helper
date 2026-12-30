@@ -48,6 +48,10 @@ describe('MenuItemOptionsEditor', () => {
     expect(screen.getByDisplayValue('SIDE')).toBeTruthy()
     expect(screen.getByDisplayValue('FRIES')).toBeTruthy()
     expect(screen.getByDisplayValue('SALAD')).toBeTruthy()
+    // Existing choices without an action default to ADD.
+    const actionGroups = screen.getAllByRole('group', { name: 'CHOICE ACTION' })
+    expect(actionGroups).toHaveLength(2)
+    expect(actionGroups[0].querySelector('button[aria-pressed="true"]')?.textContent).toBe('ADD')
 
     fireEvent.click(screen.getByText('SAVE OPTIONS'))
 
@@ -150,6 +154,113 @@ describe('MenuItemOptionsEditor', () => {
         ],
       })
     })
+  })
+
+  it('toggles a choice to REMOVE and round-trips its negative price delta and action (#666 Phase 3)', async () => {
+    const removeGroup: MenuOptionGroup[] = [
+      {
+        id: 'og1',
+        name: 'FRIES',
+        minSelect: 0,
+        maxSelect: 1,
+        choices: [
+          {
+            id: 'c1',
+            name: 'NO FRIES',
+            priceDelta: -2,
+            action: 'REMOVE',
+            isDefault: false,
+            inventoryItemId: 'i-fries',
+          },
+        ],
+      },
+    ]
+    render(
+      <MenuItemOptionsEditor menuItemId="p1" menuItemName="BEEF BURGER" initialOptions={removeGroup} />,
+    )
+
+    const actionGroup = screen.getByRole('group', { name: 'CHOICE ACTION' })
+    const removeButton = actionGroup.querySelector('button[aria-pressed="true"]') as HTMLButtonElement
+    expect(removeButton.textContent).toBe('REMOVE')
+    expect((screen.getByLabelText('PRICE DELTA') as HTMLInputElement).value).toBe('-2')
+    // The summary uses formatPriceDelta, which renders the minus sign.
+    expect(screen.getByText(/-?\$2\.00/)).toBeTruthy()
+
+    fireEvent.click(screen.getByText('SAVE OPTIONS'))
+
+    await waitFor(() => {
+      const call = (globalThis.fetch as unknown as FetchMock).mock.calls.find(
+        ([u, i]) => String(u) === '/api/admin/menu-items/p1/options' && (i as RequestInit)?.method === 'PUT',
+      )
+      expect(call).toBeTruthy()
+      const body = JSON.parse((call![1] as RequestInit).body as string)
+      expect(body.groups[0].choices[0]).toMatchObject({
+        id: 'c1',
+        name: 'NO FRIES',
+        action: 'REMOVE',
+        priceDelta: -2,
+        inventoryItemId: 'i-fries',
+      })
+    })
+  })
+
+  it('resets a negative price delta to 0 when REMOVE is toggled back to ADD', () => {
+    const removeGroup: MenuOptionGroup[] = [
+      {
+        id: 'og1',
+        name: 'FRIES',
+        minSelect: 0,
+        maxSelect: 1,
+        choices: [
+          {
+            id: 'c1',
+            name: 'NO FRIES',
+            priceDelta: -2,
+            action: 'REMOVE',
+            isDefault: false,
+            inventoryItemId: 'i-fries',
+          },
+        ],
+      },
+    ]
+    render(
+      <MenuItemOptionsEditor menuItemId="p1" menuItemName="BEEF BURGER" initialOptions={removeGroup} />,
+    )
+
+    const delta = screen.getByLabelText('PRICE DELTA') as HTMLInputElement
+    expect(delta.value).toBe('-2')
+    const actionGroup = screen.getByRole('group', { name: 'CHOICE ACTION' })
+    const addButton = Array.from(actionGroup.querySelectorAll('button')).find(
+      (b) => b.textContent === 'ADD',
+    ) as HTMLButtonElement
+    fireEvent.click(addButton)
+
+    expect(addButton.getAttribute('aria-pressed')).toBe('true')
+    expect(delta.value).toBe('0')
+  })
+
+  it('blocks a REMOVE choice without a component target and switches ADD back to default', async () => {
+    render(
+      <MenuItemOptionsEditor menuItemId="p1" menuItemName="BEEF BURGER" initialOptions={GROUPS} />,
+    )
+
+    const firstActionGroup = screen.getAllByRole('group', { name: 'CHOICE ACTION' })[0]
+    const [addBtn, removeBtn] = Array.from(firstActionGroup.querySelectorAll('button'))
+    expect(addBtn.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(removeBtn)
+    expect(addBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(removeBtn.getAttribute('aria-pressed')).toBe('true')
+
+    fireEvent.click(screen.getByText('SAVE OPTIONS'))
+
+    expect(screen.getByText(/REMOVE CHOICES NEED A COMPONENT TARGET/)).toBeTruthy()
+    const put = (globalThis.fetch as unknown as FetchMock).mock.calls.find(
+      ([u, i]) => String(u) === '/api/admin/menu-items/p1/options' && (i as RequestInit)?.method === 'PUT',
+    )
+    expect(put).toBeFalsy()
+
+    fireEvent.click(addBtn)
+    expect(addBtn.getAttribute('aria-pressed')).toBe('true')
   })
 
   it('picks a component target from the grouped searchable picker and saves it', async () => {
