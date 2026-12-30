@@ -509,6 +509,27 @@ toggle shows weekly delivery days and exceptions as clickable chips: click a
 delivery to move it, change its time or mark no delivery; click a day's
 `+ SPECIAL DELIVERY` to add one or `REVERT TO REGULAR` to delete an exception.
 
+**Supplier portal link** lives in the **SUPPLIER PORTAL** panel on the selected
+supplier. **GENERATE LINK** mints a private, no-login, read-only dashboard at
+`/s/<token>`; **REGENERATE** rotates the link (the old one stops working),
+**REVOKE** disables it, and **PREVIEW** opens the same dashboard from the admin
+side at any time. Only the sha256 hash of the token is stored on the supplier
+(`portalShareTokenHash`, plus `portalShareEnabled` / `portalShareCreatedAt`), so
+the full link is shown once and must be copied (or regenerated) — admin supplier
+payloads expose only `portalEnabled` / `portalSharedAt`. The public dashboard is
+an explicit whitelist scoped to that supplier and venue: supplier contact +
+rep, ordering/delivery terms and weekly schedule, upcoming delivery exceptions
+(date/kind/time only), purchase orders in `SENT` / `PARTIALLY_RECEIVED` /
+`RECEIVED` status (lines, prices and totals), received delivery history
+(items only), and the drop-off guide card when the assigned `SUPPLIER_INFO`
+guide is published and shared. Supplier private notes, the token hash, ordering
+accounts/credentials, certificates, PO notes, delivery temperatures/verdicts/
+photos/staff and other suppliers/venues are never included. The public API
+(`GET /api/public/suppliers/[token]`) and preview
+(`GET /api/admin/suppliers/[id]/portal-preview`) are `no-store`; invalid,
+disabled, revoked, deleted or inactive links 404. Link mutations require
+`ops.inventory.edit`; preview requires `ops.inventory.view`.
+
 ### UNITS OF MEASURE — VOLUME ↔ WEIGHT ↔ COUNT
 
 Every unit of measure knows its dimension (**VOLUME** / **MASS** / **COUNT**) and converts

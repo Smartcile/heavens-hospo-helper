@@ -4865,6 +4865,12 @@ model Supplier {
   orderingMethods     SupplierOrderingMethod[] @default([])
   orderingUrl         String?
   orderingNotes       String?
+  // Private supplier portal link (#681). Only the sha256 of the share token is
+  // stored (same pattern as Event.shareTokenHash); the raw token is returned
+  // once at generate/regenerate time in the `/s/<token>` URL.
+  portalShareTokenHash String?   @unique
+  portalShareEnabled   Boolean   @default(false)
+  portalShareCreatedAt DateTime?
   isActive  Boolean   @default(true)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt

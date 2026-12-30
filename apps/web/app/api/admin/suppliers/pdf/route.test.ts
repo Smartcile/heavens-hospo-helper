@@ -63,6 +63,9 @@ const SUPPLIER = {
   orderingMethods: ['EMAIL', 'PORTAL'],
   orderingUrl: 'https://portal.example.com/order',
   orderingNotes: 'ORDER BEFORE 8AM',
+  portalShareEnabled: true,
+  portalShareCreatedAt: new Date('2026-12-01T10:00:00.000Z'),
+  portalShareTokenHash: 'HASH-SECRET-TOKEN',
   supplierGroups: [
     { supplierGroup: { name: 'BAR', sortOrder: 2 } },
     { supplierGroup: { name: 'KITCHEN', sortOrder: 1 } },
@@ -161,6 +164,9 @@ describe('GET /api/admin/suppliers/pdf', () => {
     // Supplier ordering accounts/credentials are never included in the PDF (#679).
     expect(model.suppliers[0]).not.toHaveProperty('orderingAccounts')
     expect(JSON.stringify(model)).not.toMatch(/passwordEncrypted|credentialReveals|"v1:/)
+    // The supplier portal token hash is never included in the PDF (#681).
+    expect(model.suppliers[0]).not.toHaveProperty('portalShareTokenHash')
+    expect(JSON.stringify(model)).not.toMatch(/portalShare|HASH-SECRET-TOKEN/)
     expect(model.suppliers[0]).not.toHaveProperty('supplierGroups')
 
     expect(res.headers.get('Content-Type')).toBe('application/pdf')

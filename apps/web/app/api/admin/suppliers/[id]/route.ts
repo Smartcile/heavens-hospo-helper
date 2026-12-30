@@ -18,6 +18,7 @@ import {
   validateOrderCutoff,
 } from '@/lib/supplier-terms'
 import { parseGroupIds } from '@/lib/supplier-groups'
+import { withoutSupplierPortalSecret } from '@/lib/supplier-portal'
 
 function cleanText(value: unknown): string | null {
   if (value === null || value === undefined) return null
@@ -235,7 +236,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
             include,
           })
         })
-  return NextResponse.json(updated)
+  return NextResponse.json(withoutSupplierPortalSecret(updated))
 }
 
 export async function DELETE(_req: NextRequest, { params }: { params: { id: string } }) {

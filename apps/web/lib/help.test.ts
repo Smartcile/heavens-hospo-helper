@@ -154,6 +154,15 @@ describe('content pack', () => {
     expect(article?.bodyHtml).toContain('COPY BODY')
   })
 
+  it('documents the supplier portal link (#681)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'settings')
+    expect(article?.bodyHtml).toContain('Supplier portal link')
+    expect(article?.bodyHtml).toContain('SUPPLIER PORTAL')
+    expect(article?.bodyHtml).toContain('/s/&lt;token&gt;')
+    expect(article?.bodyHtml).toContain('GENERATE LINK')
+    expect(article?.bodyHtml).toContain('PREVIEW')
+  })
+
   it('documents the sales report actual-vs-budget comparison (#625)', () => {
     const article = HELP_ARTICLES.find((a) => a.slug === 'sales-reports')
     expect(article?.audience).toBe('ADMIN')
