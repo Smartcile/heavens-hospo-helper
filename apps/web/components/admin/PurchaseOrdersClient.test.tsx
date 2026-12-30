@@ -146,6 +146,13 @@ describe('PurchaseOrdersClient', () => {
         minimumOrderQty: 5,
         freightCharge: 20,
         freightFreeThreshold: 250,
+        leadTimeDays: 2,
+        deliveryWindowFrom: '06:00',
+        deliveryWindowTo: '12:00',
+        deliveryMethod: 'COURIER',
+        orderCutoffDay: 2,
+        orderCutoffTime: '15:00',
+        orderingMethods: ['EMAIL', 'PORTAL'],
       },
     ]
     render(<PurchaseOrdersClient role="MANAGER" sessionVenueId="v1" />)
@@ -161,6 +168,11 @@ describe('PurchaseOrdersClient', () => {
       screen.getByText('FREIGHT $20.00 — $250.00 MORE FOR FREE FREIGHT (OVER $250.00)'),
     ).toBeDefined()
     expect(screen.getByText('DELIVERS MON, THU · ORDER BY TUE')).toBeDefined()
+    expect(
+      screen.getByText(
+        'LEAD TIME 2 DAYS · DELIVERY 06:00–12:00 · COURIER · CUT-OFF TUE 15:00 · ORDER VIA EMAIL, PORTAL',
+      ),
+    ).toBeDefined()
 
     await pick('PO ITEM 1', 'FLO', 'FLOUR · KG')
     fireEvent.change(screen.getByLabelText('PO QTY 1'), { target: { value: '30' } })

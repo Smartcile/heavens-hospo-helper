@@ -25,6 +25,15 @@ const SUPPLIERS = [
     repRole: 'ACCOUNT MANAGER',
     repEmail: 'jane@bidfood.co.nz',
     repPhone: '0800 123',
+    leadTimeDays: 2,
+    deliveryWindowFrom: '06:00',
+    deliveryWindowTo: '12:00',
+    deliveryMethod: 'COURIER',
+    orderCutoffDay: 2,
+    orderCutoffTime: '15:00',
+    orderingMethods: ['EMAIL', 'PORTAL'],
+    orderingUrl: 'https://portal.example.com/order',
+    orderingNotes: 'ORDER BEFORE 8AM',
     dropOffGuide: {
       id: 'g1',
       title: 'BIDFOOD DROP-OFF',
@@ -226,6 +235,32 @@ describe('SuppliersClient ordering & delivery terms', () => {
     expect(screen.getByText('MIN SPEND: $150.00')).toBeDefined()
     expect(screen.getByText('MIN QTY: 2')).toBeDefined()
     expect(screen.getByText('FREIGHT $20.00 · FREE OVER $250.00')).toBeDefined()
+
+    expect((screen.getByLabelText('LEAD TIME (DAYS)') as HTMLInputElement).value).toBe('2')
+    expect((screen.getByLabelText('DELIVERY WINDOW FROM') as HTMLInputElement).value).toBe('06:00')
+    expect((screen.getByLabelText('DELIVERY WINDOW TO') as HTMLInputElement).value).toBe('12:00')
+    expect((screen.getByLabelText('DELIVERY METHOD') as HTMLSelectElement).value).toBe('COURIER')
+    expect((screen.getByLabelText('ORDER CUT-OFF DAY') as HTMLSelectElement).value).toBe('2')
+    expect((screen.getByLabelText('ORDER CUT-OFF TIME') as HTMLInputElement).value).toBe('15:00')
+    expect((screen.getByLabelText('ORDERING LINK (URL)') as HTMLInputElement).value).toBe(
+      'https://portal.example.com/order',
+    )
+    expect((screen.getByLabelText('ORDERING NOTES') as HTMLInputElement).value).toBe('ORDER BEFORE 8AM')
+    expect(screen.getByLabelText('ORDERING METHOD EMAIL').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByLabelText('ORDERING METHOD PORTAL').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByLabelText('ORDERING METHOD PHONE').getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByText('LEAD TIME: 2 DAYS')).toBeDefined()
+    expect(screen.getByText('DELIVERY WINDOW: 06:00–12:00')).toBeDefined()
+    expect(screen.getByText('DELIVERY METHOD: COURIER')).toBeDefined()
+    expect(screen.getByText('ORDER CUT-OFF: TUE 15:00')).toBeDefined()
+    expect(screen.getByText('ORDER VIA: EMAIL, PORTAL')).toBeDefined()
+    expect(screen.getByText('ORDERING LINK: https://portal.example.com/order')).toBeDefined()
+    expect(screen.getByText('ORDERING NOTES: ORDER BEFORE 8AM')).toBeDefined()
+
+    const cutoffDay = screen.getByLabelText('ORDER CUT-OFF DAY') as HTMLSelectElement
+    expect(Array.from(cutoffDay.options).map((option) => option.textContent)).toEqual([
+      '— NONE —', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN',
+    ])
   })
 
   it('saves toggles, money and rep details on PUT and turns blank inputs into null', async () => {
@@ -269,9 +304,153 @@ describe('SuppliersClient ordering & delivery terms', () => {
         repRole: 'ACCOUNT MANAGER',
         repEmail: 'jane@bidfood.co.nz',
         repPhone: '021 999',
+        leadTimeDays: 2,
+        deliveryWindowFrom: '06:00',
+        deliveryWindowTo: '12:00',
+        deliveryMethod: 'COURIER',
+        orderCutoffDay: 2,
+        orderCutoffTime: '15:00',
+        orderingMethods: ['EMAIL', 'PORTAL'],
+        orderingUrl: 'https://portal.example.com/order',
+        orderingNotes: 'ORDER BEFORE 8AM',
         groupIds: [],
       })
     })
+  })
+
+  it('updates timing and ordering terms and saves them on PUT', async () => {
+    const { spy, calls } = mockTermFetch()
+    globalThis.fetch = spy as unknown as typeof fetch
+    render(<SuppliersClient />)
+
+    await screen.findByText('DROP-OFF: BIDFOOD DROP-OFF')
+    fireEvent.click(screen.getByText('BIDFOOD'))
+    await screen.findByLabelText('LEAD TIME (DAYS)')
+
+    fireEvent.change(screen.getByLabelText('LEAD TIME (DAYS)'), { target: { value: '3' } })
+    fireEvent.change(screen.getByLabelText('DELIVERY WINDOW FROM'), { target: { value: '07:00' } })
+    fireEvent.change(screen.getByLabelText('DELIVERY WINDOW TO'), { target: { value: '11:30' } })
+    fireEvent.change(screen.getByLabelText('DELIVERY METHOD'), { target: { value: 'SELF_DELIVERY' } })
+    fireEvent.change(screen.getByLabelText('ORDER CUT-OFF DAY'), { target: { value: '4' } })
+    fireEvent.change(screen.getByLabelText('ORDER CUT-OFF TIME'), { target: { value: '14:00' } })
+    fireEvent.click(screen.getByLabelText('ORDERING METHOD EMAIL'))
+    fireEvent.click(screen.getByLabelText('ORDERING METHOD PHONE'))
+    fireEvent.change(screen.getByLabelText('ORDERING LINK (URL)'), {
+      target: { value: ' https://new.example.com/order ' },
+    })
+    fireEvent.change(screen.getByLabelText('ORDERING NOTES'), { target: { value: '  USE THE FORM  ' } })
+
+    expect(screen.getByText('LEAD TIME: 3 DAYS')).toBeDefined()
+    expect(screen.getByText('DELIVERY WINDOW: 07:00–11:30')).toBeDefined()
+    expect(screen.getByText('DELIVERY METHOD: SELF DELIVERY')).toBeDefined()
+    expect(screen.getByText('ORDER CUT-OFF: THU 14:00')).toBeDefined()
+    expect(screen.getByText('ORDER VIA: PORTAL, PHONE')).toBeDefined()
+
+    fireEvent.click(screen.getByText('SAVE'))
+
+    await waitFor(() => {
+      const put = calls.find(
+        (c) => c.url === '/api/admin/suppliers/s1' && c.init?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String(put!.init!.body))).toMatchObject({
+        leadTimeDays: 3,
+        deliveryWindowFrom: '07:00',
+        deliveryWindowTo: '11:30',
+        deliveryMethod: 'SELF_DELIVERY',
+        orderCutoffDay: 4,
+        orderCutoffTime: '14:00',
+        orderingMethods: ['PORTAL', 'PHONE'],
+        orderingUrl: 'https://new.example.com/order',
+        orderingNotes: 'USE THE FORM',
+      })
+    })
+  })
+
+  it('clears timing and ordering terms to null/[] on save', async () => {
+    const { spy, calls } = mockTermFetch()
+    globalThis.fetch = spy as unknown as typeof fetch
+    render(<SuppliersClient />)
+
+    await screen.findByText('DROP-OFF: BIDFOOD DROP-OFF')
+    fireEvent.click(screen.getByText('BIDFOOD'))
+    await screen.findByLabelText('LEAD TIME (DAYS)')
+
+    fireEvent.change(screen.getByLabelText('LEAD TIME (DAYS)'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('DELIVERY WINDOW FROM'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('DELIVERY WINDOW TO'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('DELIVERY METHOD'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('ORDER CUT-OFF DAY'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('ORDER CUT-OFF TIME'), { target: { value: '' } })
+    fireEvent.click(screen.getByLabelText('ORDERING METHOD EMAIL'))
+    fireEvent.click(screen.getByLabelText('ORDERING METHOD PORTAL'))
+    fireEvent.change(screen.getByLabelText('ORDERING LINK (URL)'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('ORDERING NOTES'), { target: { value: '  ' } })
+
+    fireEvent.click(screen.getByText('SAVE'))
+
+    await waitFor(() => {
+      const put = calls.find(
+        (c) => c.url === '/api/admin/suppliers/s1' && c.init?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String(put!.init!.body))).toMatchObject({
+        leadTimeDays: null,
+        deliveryWindowFrom: null,
+        deliveryWindowTo: null,
+        deliveryMethod: null,
+        orderCutoffDay: null,
+        orderCutoffTime: null,
+        orderingMethods: [],
+        orderingUrl: null,
+        orderingNotes: null,
+      })
+    })
+  })
+
+  it('blocks invalid timing and ordering fields client-side', async () => {
+    const { spy, calls } = mockTermFetch()
+    globalThis.fetch = spy as unknown as typeof fetch
+    render(<SuppliersClient />)
+
+    await screen.findByText('DROP-OFF: BIDFOOD DROP-OFF')
+    fireEvent.click(screen.getByText('BIDFOOD'))
+    await screen.findByLabelText('LEAD TIME (DAYS)')
+
+    fireEvent.change(screen.getByLabelText('LEAD TIME (DAYS)'), { target: { value: '-1' } })
+    fireEvent.click(screen.getByText('SAVE'))
+    expect(
+      await screen.findByText('LEAD TIME MUST BE A WHOLE NUMBER OF DAYS (0 OR MORE)'),
+    ).toBeDefined()
+
+    fireEvent.change(screen.getByLabelText('LEAD TIME (DAYS)'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('DELIVERY WINDOW FROM'), { target: { value: '06:00' } })
+    fireEvent.change(screen.getByLabelText('DELIVERY WINDOW TO'), { target: { value: '' } })
+    fireEvent.click(screen.getByText('SAVE'))
+    expect(
+      await screen.findByText('DELIVERY WINDOW NEEDS BOTH A START AND AN END TIME'),
+    ).toBeDefined()
+
+    fireEvent.change(screen.getByLabelText('DELIVERY WINDOW TO'), { target: { value: '05:00' } })
+    fireEvent.click(screen.getByText('SAVE'))
+    expect(await screen.findByText('DELIVERY WINDOW END MUST BE AFTER THE START')).toBeDefined()
+
+    fireEvent.change(screen.getByLabelText('DELIVERY WINDOW TO'), { target: { value: '12:00' } })
+    fireEvent.change(screen.getByLabelText('ORDER CUT-OFF DAY'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('ORDER CUT-OFF TIME'), { target: { value: '' } })
+    fireEvent.click(screen.getByText('SAVE'))
+    expect(
+      await screen.findByText('ORDER CUT-OFF NEEDS BOTH A DAY AND A TIME'),
+    ).toBeDefined()
+
+    fireEvent.change(screen.getByLabelText('ORDER CUT-OFF TIME'), { target: { value: '15:00' } })
+    fireEvent.change(screen.getByLabelText('ORDERING LINK (URL)'), {
+      target: { value: 'portal.example.com' },
+    })
+    fireEvent.click(screen.getByText('SAVE'))
+    expect(await screen.findByText('ORDERING LINK MUST BE A VALID http(s) URL')).toBeDefined()
+
+    expect(calls.some((c) => c.init?.method === 'PUT')).toBe(false)
   })
 
   it('creates a new supplier with the terms body', async () => {
@@ -288,6 +467,12 @@ describe('SuppliersClient ordering & delivery terms', () => {
     fireEvent.change(screen.getByLabelText('MINIMUM DELIVERY SPEND ($)'), { target: { value: '100' } })
     fireEvent.change(screen.getByLabelText('FREIGHT CHARGE ($)'), { target: { value: '15.5' } })
     fireEvent.change(screen.getByLabelText('REP NAME'), { target: { value: '  SAM REP ' } })
+    fireEvent.change(screen.getByLabelText('LEAD TIME (DAYS)'), { target: { value: '0' } })
+    fireEvent.change(screen.getByLabelText('DELIVERY METHOD'), { target: { value: 'OTHER' } })
+    fireEvent.click(screen.getByLabelText('ORDERING METHOD EMAIL'))
+    fireEvent.change(screen.getByLabelText('ORDERING NOTES'), {
+      target: { value: 'RING THE BELL' },
+    })
 
     fireEvent.click(screen.getByText('CREATE'))
 
@@ -303,6 +488,15 @@ describe('SuppliersClient ordering & delivery terms', () => {
         freightCharge: 15.5,
         freightFreeThreshold: null,
         repName: 'SAM REP',
+        leadTimeDays: 0,
+        deliveryWindowFrom: null,
+        deliveryWindowTo: null,
+        deliveryMethod: 'OTHER',
+        orderCutoffDay: null,
+        orderCutoffTime: null,
+        orderingMethods: ['EMAIL'],
+        orderingUrl: null,
+        orderingNotes: 'RING THE BELL',
       })
     })
   })

@@ -468,6 +468,16 @@ stocktakes on their phone at **Menu → Stocktake** with a scrollable count list
 shows par level alerts for items below threshold. The **STOCK** tab in the inventory page
 shows a hierarchy tree (Section → Table → Inventory Items).
 
+**Suppliers** live under **Admin → Settings → SUPPLIERS** (and link from supplier
+pickers across purchasing, invoice import, inventory, deliveries and food-safety
+forms). Each supplier can carry ordering/delivery days, minimum spend/qty,
+freight terms, a rep, **lead time** in days (0 = same day), a **delivery window**
+(start/end time), **delivery method**, an **order cut-off** day + time, and the
+**ordering methods** used (HOSPO app, other app, email, text, portal, phone) with
+an optional non-secret ordering link/notes. Master groups group suppliers for the
+admin directory, PDF supplier list and worker cards; portal credentials are
+handled separately and are never stored on the supplier terms fields.
+
 ### UNITS OF MEASURE — VOLUME ↔ WEIGHT ↔ COUNT
 
 Every unit of measure knows its dimension (**VOLUME** / **MASS** / **COUNT**) and converts

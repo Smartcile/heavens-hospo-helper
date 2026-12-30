@@ -8,7 +8,11 @@ import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { GST_RATE } from '@/lib/purchasing-api'
-import { purchaseOrderTermWarnings } from '@/lib/supplier-terms'
+import {
+  purchaseOrderTermWarnings,
+  type SupplierDeliveryMethod,
+  type SupplierOrderingMethod,
+} from '@/lib/supplier-terms'
 import { PriceMovementsPanel } from '@/components/admin/PriceMovementsPanel'
 import { SupplierSettingsLink } from '@/components/admin/SupplierSettingsLink'
 
@@ -21,6 +25,15 @@ interface SupplierOption {
   minimumOrderQty?: number | null
   freightCharge?: number | null
   freightFreeThreshold?: number | null
+  leadTimeDays?: number | null
+  deliveryWindowFrom?: string | null
+  deliveryWindowTo?: string | null
+  deliveryMethod?: SupplierDeliveryMethod | null
+  orderCutoffDay?: number | null
+  orderCutoffTime?: string | null
+  orderingMethods?: SupplierOrderingMethod[] | null
+  orderingUrl?: string | null
+  orderingNotes?: string | null
 }
 
 interface ItemOption {

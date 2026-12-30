@@ -9,7 +9,11 @@ import { cn } from '@/lib/utils'
 import { useWorkerImmersive } from '@/components/worker/useWorkerImmersive'
 import { GuidePopup } from '@/components/GuidePopup'
 import { DELIVERY_CAPTURE_MAX_PHOTOS, deliveryCapturePhotoUrl } from '@/lib/delivery-captures'
-import { describeSupplierTerms } from '@/lib/supplier-terms'
+import {
+  describeSupplierTerms,
+  type SupplierDeliveryMethod,
+  type SupplierOrderingMethod,
+} from '@/lib/supplier-terms'
 import { WorkerSupplierCards } from '@/components/worker/WorkerSupplierCards'
 import type { SupplierGroupRef } from '@/lib/supplier-groups'
 
@@ -22,6 +26,15 @@ interface SupplierOption {
   minimumOrderQty?: number | null
   freightCharge?: number | null
   freightFreeThreshold?: number | null
+  leadTimeDays?: number | null
+  deliveryWindowFrom?: string | null
+  deliveryWindowTo?: string | null
+  deliveryMethod?: SupplierDeliveryMethod | null
+  orderCutoffDay?: number | null
+  orderCutoffTime?: string | null
+  orderingMethods?: SupplierOrderingMethod[] | null
+  orderingUrl?: string | null
+  orderingNotes?: string | null
   groups?: SupplierGroupRef[] | null
   contact?: string | null
   email?: string | null

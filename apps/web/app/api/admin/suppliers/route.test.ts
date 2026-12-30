@@ -233,6 +233,15 @@ describe('POST /api/admin/suppliers', () => {
         repRole: 'Account Manager',
         repEmail: ' jane@example.com ',
         repPhone: ' 021 555 ',
+        leadTimeDays: '2',
+        deliveryWindowFrom: '06:00',
+        deliveryWindowTo: '12:00',
+        deliveryMethod: 'COURIER',
+        orderCutoffDay: 2,
+        orderCutoffTime: '15:00',
+        orderingMethods: ['PORTAL', 'EMAIL', 'EMAIL'],
+        orderingUrl: ' https://portal.example.com/order ',
+        orderingNotes: '  Call before 8am  ',
       }),
     )
 
@@ -251,6 +260,15 @@ describe('POST /api/admin/suppliers', () => {
         repRole: 'Account Manager',
         repEmail: 'jane@example.com',
         repPhone: '021 555',
+        leadTimeDays: 2,
+        deliveryWindowFrom: '06:00',
+        deliveryWindowTo: '12:00',
+        deliveryMethod: 'COURIER',
+        orderCutoffDay: 2,
+        orderCutoffTime: '15:00',
+        orderingMethods: ['EMAIL', 'PORTAL'],
+        orderingUrl: 'https://portal.example.com/order',
+        orderingNotes: 'Call before 8am',
       }),
     })
   })
@@ -271,6 +289,15 @@ describe('POST /api/admin/suppliers', () => {
         repRole: null,
         repEmail: null,
         repPhone: null,
+        leadTimeDays: null,
+        deliveryWindowFrom: null,
+        deliveryWindowTo: null,
+        deliveryMethod: null,
+        orderCutoffDay: null,
+        orderCutoffTime: null,
+        orderingMethods: [],
+        orderingUrl: null,
+        orderingNotes: null,
       }),
     })
   })
@@ -306,7 +333,7 @@ describe('POST /api/admin/suppliers', () => {
     expect(prisma.supplier.create).not.toHaveBeenCalled()
   })
 
-  it('rejects invalid weekdays and money with 400', async () => {
+  it('rejects invalid weekdays, money, timing and ordering fields with 400', async () => {
     const cases: Record<string, unknown>[] = [
       { name: 'BAD DAYS', deliveryDays: [7] },
       { name: 'NON-ARRAY DAYS', orderingDays: 'MON' },
@@ -316,6 +343,18 @@ describe('POST /api/admin/suppliers', () => {
       { name: 'NEGATIVE QTY', minimumOrderQty: '-2' },
       { name: 'JUNK FREIGHT', freightCharge: 'free' },
       { name: 'INFINITY THRESHOLD', freightFreeThreshold: 'Infinity' },
+      { name: 'NEGATIVE LEAD TIME', leadTimeDays: -1 },
+      { name: 'FRACTIONAL LEAD TIME', leadTimeDays: 1.5 },
+      { name: 'SHORT TIME', deliveryWindowFrom: '6:00', deliveryWindowTo: '12:00' },
+      { name: 'HALF WINDOW', deliveryWindowFrom: '06:00' },
+      { name: 'BACKWARDS WINDOW', deliveryWindowFrom: '12:00', deliveryWindowTo: '06:00' },
+      { name: 'BAD METHOD', deliveryMethod: 'DRONE' },
+      { name: 'BAD CUTOFF DAY', orderCutoffDay: 7, orderCutoffTime: '15:00' },
+      { name: 'HALF CUTOFF', orderCutoffTime: '15:00' },
+      { name: 'BAD CUTOFF TIME', orderCutoffDay: 2, orderCutoffTime: '3pm' },
+      { name: 'BAD ORDERING METHODS', orderingMethods: ['EMAIL', 'DRONE'] },
+      { name: 'NON-LIST ORDERING METHODS', orderingMethods: 'EMAIL' },
+      { name: 'BAD ORDERING URL', orderingUrl: 'javascript:alert(1)' },
     ]
     for (const body of cases) {
       const res = await POST(postRequest(body))

@@ -22,6 +22,13 @@ const BASE_ROW: SupplierListPdfRow = {
   repRole: 'ACCOUNT MANAGER',
   repEmail: 'jane@bidfood.co.nz',
   repPhone: '021 555',
+  leadTimeDays: 2,
+  deliveryWindowFrom: '06:00',
+  deliveryWindowTo: '12:00',
+  deliveryMethod: 'COURIER',
+  orderCutoffDay: 2,
+  orderCutoffTime: '15:00',
+  orderingMethods: ['EMAIL', 'PORTAL'],
   groups: [{ name: 'KITCHEN' }, { name: 'BAR' }],
 }
 
@@ -58,12 +65,19 @@ describe('generateSupplierListPdf', () => {
     const stream = pdfStream(doc)
     expect(stream).toContain('SUPPLIER LIST')
     expect(stream).toContain('MASTER GROUP')
+    expect(stream).toContain('LEAD TIME')
+    expect(stream).toContain('WINDOW')
     expect(stream).toContain('KITCHEN')
     expect(stream).toContain('BAR')
     expect(stream).toContain('BIDFOOD')
     expect(stream).toContain('OLD SUPPLIER [INACTIVE]')
+    expect(stream).toContain('2 DAYS')
     expect(stream).toContain('MON, THU')
+    expect(stream).toContain('06:00-12:00')
+    expect(stream).toContain('COURIER')
     expect(stream).toContain('WED')
+    expect(stream).toContain('CUT-OFF TUE 15:00')
+    expect(stream).toContain('VIA EMAIL, PORTAL')
     expect(stream).toContain('$150.00')
     expect(stream).toContain('FREIGHT $20.00')
     expect(stream).toContain('FREE OVER $250.00')
@@ -113,6 +127,11 @@ describe('generateSupplierListPdf', () => {
       ]),
     )
     expect(bare.getNumberOfPages()).toBe(1)
-    expect(pdfStream(bare)).toContain('MASTER GROUP')
+    const bareStream = pdfStream(bare)
+    expect(bareStream).toContain('MASTER GROUP')
+    expect(bareStream).toContain('LEAD TIME')
+    expect(bareStream).toContain('WINDOW')
+    expect(bareStream).not.toContain('SAME DAY')
+    expect(bareStream).not.toContain('CUT-OFF')
   })
 })

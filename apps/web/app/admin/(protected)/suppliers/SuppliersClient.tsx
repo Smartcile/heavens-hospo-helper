@@ -9,11 +9,25 @@ import { SupplierDirectoryTable } from '@/components/admin/SupplierDirectoryTabl
 import { SupplierGroupsPanel } from '@/components/admin/SupplierGroupsPanel'
 import type { SupplierGroupRef } from '@/lib/supplier-groups'
 import {
+  SUPPLIER_DELIVERY_METHOD_LABELS,
+  SUPPLIER_DELIVERY_METHODS,
+  SUPPLIER_ORDERING_METHODS,
+  SUPPLIER_ORDERING_METHOD_LABELS,
   describeSupplierTerms,
   orderedWeekdaysMonFirst,
+  parseDeliveryMethod,
+  parseOptionalCutoffDay,
+  parseOptionalHttpUrl,
+  parseOptionalLeadTimeDays,
   parseOptionalMoney,
   parseOptionalQty,
+  parseOptionalTimeHHmm,
+  parseOrderingMethods,
+  validateDeliveryWindow,
+  validateOrderCutoff,
   weekdayLabel,
+  type SupplierDeliveryMethod,
+  type SupplierOrderingMethod,
 } from '@/lib/supplier-terms'
 
 interface SupplierDropOffGuide {
@@ -34,6 +48,15 @@ interface Supplier {
   repRole?: string | null
   repEmail?: string | null
   repPhone?: string | null
+  leadTimeDays?: number | null
+  deliveryWindowFrom?: string | null
+  deliveryWindowTo?: string | null
+  deliveryMethod?: SupplierDeliveryMethod | null
+  orderCutoffDay?: number | null
+  orderCutoffTime?: string | null
+  orderingMethods?: SupplierOrderingMethod[] | null
+  orderingUrl?: string | null
+  orderingNotes?: string | null
   groups?: SupplierGroupRef[]
   dropOffGuide: SupplierDropOffGuide | null
 }
@@ -46,7 +69,7 @@ function numberToInput(value: number | null | undefined): string {
   return value == null ? '' : String(value)
 }
 
-function parsedOrNull(result: { ok: true; value: number | null } | { ok: false }): number | null {
+function parsedOrNull<T>(result: { ok: true; value: T | null } | { ok: false }): T | null {
   return result.ok ? result.value : null
 }
 
@@ -113,6 +136,15 @@ export function SuppliersClient() {
   const [formRepRole, setFormRepRole] = useState('')
   const [formRepEmail, setFormRepEmail] = useState('')
   const [formRepPhone, setFormRepPhone] = useState('')
+  const [formLeadTimeDays, setFormLeadTimeDays] = useState('')
+  const [formDeliveryWindowFrom, setFormDeliveryWindowFrom] = useState('')
+  const [formDeliveryWindowTo, setFormDeliveryWindowTo] = useState('')
+  const [formDeliveryMethod, setFormDeliveryMethod] = useState('')
+  const [formOrderCutoffDay, setFormOrderCutoffDay] = useState('')
+  const [formOrderCutoffTime, setFormOrderCutoffTime] = useState('')
+  const [formOrderingMethods, setFormOrderingMethods] = useState<SupplierOrderingMethod[]>([])
+  const [formOrderingUrl, setFormOrderingUrl] = useState('')
+  const [formOrderingNotes, setFormOrderingNotes] = useState('')
   const [formGroupIds, setFormGroupIds] = useState<string[]>([])
   const [formDropOffGuideId, setFormDropOffGuideId] = useState('')
   const [guideOptions, setGuideOptions] = useState<GuideOption[]>([])
@@ -129,6 +161,9 @@ export function SuppliersClient() {
     setFormDeliveryDays([]); setFormOrderingDays([])
     setFormMinSpend(''); setFormMinQty(''); setFormFreightCharge(''); setFormFreightFreeThreshold('')
     setFormRepName(''); setFormRepRole(''); setFormRepEmail(''); setFormRepPhone('')
+    setFormLeadTimeDays(''); setFormDeliveryWindowFrom(''); setFormDeliveryWindowTo('')
+    setFormDeliveryMethod(''); setFormOrderCutoffDay(''); setFormOrderCutoffTime('')
+    setFormOrderingMethods([]); setFormOrderingUrl(''); setFormOrderingNotes('')
     setFormGroupIds([])
     setFormDropOffGuideId(''); setGuideError(''); setSaveError('')
   }
@@ -144,6 +179,15 @@ export function SuppliersClient() {
     setFormFreightFreeThreshold(numberToInput(s.freightFreeThreshold))
     setFormRepName(s.repName ?? ''); setFormRepRole(s.repRole ?? '')
     setFormRepEmail(s.repEmail ?? ''); setFormRepPhone(s.repPhone ?? '')
+    setFormLeadTimeDays(numberToInput(s.leadTimeDays))
+    setFormDeliveryWindowFrom(s.deliveryWindowFrom ?? '')
+    setFormDeliveryWindowTo(s.deliveryWindowTo ?? '')
+    setFormDeliveryMethod(s.deliveryMethod ?? '')
+    setFormOrderCutoffDay(s.orderCutoffDay == null ? '' : String(s.orderCutoffDay))
+    setFormOrderCutoffTime(s.orderCutoffTime ?? '')
+    setFormOrderingMethods([...(s.orderingMethods ?? [])])
+    setFormOrderingUrl(s.orderingUrl ?? '')
+    setFormOrderingNotes(s.orderingNotes ?? '')
     setFormGroupIds((s.groups ?? []).map((group) => group.id))
     setFormDropOffGuideId(s.dropOffGuide?.id ?? '')
     setGuideError(''); setSaveError('')
@@ -204,6 +248,29 @@ export function SuppliersClient() {
     )
   }
 
+  function toggleOrderingMethod(method: SupplierOrderingMethod) {
+    setFormOrderingMethods((prev) =>
+      prev.includes(method)
+        ? prev.filter((m) => m !== method)
+        : SUPPLIER_ORDERING_METHODS.filter((m) => m === method || prev.includes(m)),
+    )
+  }
+
+  const previewLeadTime = parseOptionalLeadTimeDays(formLeadTimeDays)
+  const previewWindowFrom = parseOptionalTimeHHmm(formDeliveryWindowFrom)
+  const previewWindowTo = parseOptionalTimeHHmm(formDeliveryWindowTo)
+  const previewWindow =
+    previewWindowFrom.ok && previewWindowTo.ok
+      ? validateDeliveryWindow(previewWindowFrom.value, previewWindowTo.value)
+      : null
+  const previewCutoffDay = parseOptionalCutoffDay(formOrderCutoffDay)
+  const previewCutoffTime = parseOptionalTimeHHmm(formOrderCutoffTime)
+  const previewCutoff =
+    previewCutoffDay.ok && previewCutoffTime.ok
+      ? validateOrderCutoff(previewCutoffDay.value, previewCutoffTime.value)
+      : null
+  const previewOrderingMethods = parseOrderingMethods(formOrderingMethods)
+  const previewOrderingUrl = parseOptionalHttpUrl(formOrderingUrl)
   const summaryLines = describeSupplierTerms({
     deliveryDays: formDeliveryDays,
     orderingDays: formOrderingDays,
@@ -211,6 +278,15 @@ export function SuppliersClient() {
     minimumOrderQty: parsedOrNull(parseOptionalQty(formMinQty)),
     freightCharge: parsedOrNull(parseOptionalMoney(formFreightCharge)),
     freightFreeThreshold: parsedOrNull(parseOptionalMoney(formFreightFreeThreshold)),
+    leadTimeDays: parsedOrNull(previewLeadTime),
+    deliveryWindowFrom: previewWindow?.ok ? previewWindow.value.from : null,
+    deliveryWindowTo: previewWindow?.ok ? previewWindow.value.to : null,
+    deliveryMethod: parsedOrNull(parseDeliveryMethod(formDeliveryMethod)),
+    orderCutoffDay: previewCutoff?.ok ? previewCutoff.value.day : null,
+    orderCutoffTime: previewCutoff?.ok ? previewCutoff.value.time : null,
+    orderingMethods: previewOrderingMethods.ok ? previewOrderingMethods.value : [],
+    orderingUrl: parsedOrNull(previewOrderingUrl),
+    orderingNotes: formOrderingNotes.trim() || null,
   })
 
   async function handleSave() {
@@ -226,6 +302,26 @@ export function SuppliersClient() {
     if (!freightCharge.ok) { setSaveError(freightCharge.error); return }
     const freightFreeThreshold = parseOptionalMoney(formFreightFreeThreshold, 'FREIGHT-FREE THRESHOLD')
     if (!freightFreeThreshold.ok) { setSaveError(freightFreeThreshold.error); return }
+    const leadTimeDays = parseOptionalLeadTimeDays(formLeadTimeDays)
+    if (!leadTimeDays.ok) { setSaveError(leadTimeDays.error); return }
+    const deliveryWindowFrom = parseOptionalTimeHHmm(formDeliveryWindowFrom, 'DELIVERY WINDOW FROM')
+    if (!deliveryWindowFrom.ok) { setSaveError(deliveryWindowFrom.error); return }
+    const deliveryWindowTo = parseOptionalTimeHHmm(formDeliveryWindowTo, 'DELIVERY WINDOW TO')
+    if (!deliveryWindowTo.ok) { setSaveError(deliveryWindowTo.error); return }
+    const deliveryWindow = validateDeliveryWindow(deliveryWindowFrom.value, deliveryWindowTo.value)
+    if (!deliveryWindow.ok) { setSaveError(deliveryWindow.error); return }
+    const deliveryMethod = parseDeliveryMethod(formDeliveryMethod)
+    if (!deliveryMethod.ok) { setSaveError(deliveryMethod.error); return }
+    const orderCutoffDay = parseOptionalCutoffDay(formOrderCutoffDay)
+    if (!orderCutoffDay.ok) { setSaveError(orderCutoffDay.error); return }
+    const orderCutoffTime = parseOptionalTimeHHmm(formOrderCutoffTime, 'ORDER CUT-OFF TIME')
+    if (!orderCutoffTime.ok) { setSaveError(orderCutoffTime.error); return }
+    const orderCutoff = validateOrderCutoff(orderCutoffDay.value, orderCutoffTime.value)
+    if (!orderCutoff.ok) { setSaveError(orderCutoff.error); return }
+    const orderingMethods = parseOrderingMethods(formOrderingMethods)
+    if (!orderingMethods.ok) { setSaveError(orderingMethods.error); return }
+    const orderingUrl = parseOptionalHttpUrl(formOrderingUrl)
+    if (!orderingUrl.ok) { setSaveError(orderingUrl.error); return }
 
     const body: Record<string, unknown> = {
       name: formName.trim().toUpperCase(),
@@ -243,6 +339,15 @@ export function SuppliersClient() {
       repRole: formRepRole.trim() || null,
       repEmail: formRepEmail.trim() || null,
       repPhone: formRepPhone.trim() || null,
+      leadTimeDays: leadTimeDays.value,
+      deliveryWindowFrom: deliveryWindow.value.from,
+      deliveryWindowTo: deliveryWindow.value.to,
+      deliveryMethod: deliveryMethod.value,
+      orderCutoffDay: orderCutoff.value.day,
+      orderCutoffTime: orderCutoff.value.time,
+      orderingMethods: orderingMethods.value,
+      orderingUrl: orderingUrl.value,
+      orderingNotes: formOrderingNotes.trim() || null,
       groupIds: formGroupIds,
     }
     const url = isCreating ? '/api/admin/suppliers' : `/api/admin/suppliers/${selectedId}`
@@ -413,6 +518,87 @@ export function SuppliersClient() {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <DayToggles kind="delivery" label="DELIVERY DAYS" selected={formDeliveryDays} onToggle={(day) => toggleDay('delivery', day)} />
                     <DayToggles kind="ordering" label="ORDERING DAYS" selected={formOrderingDays} onToggle={(day) => toggleDay('ordering', day)} />
+                  </div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">LEAD TIME (DAYS)</label>
+                      <Input aria-label="LEAD TIME (DAYS)" value={formLeadTimeDays} onChange={(e) => setFormLeadTimeDays(e.target.value)} inputMode="numeric" placeholder="0 = SAME DAY" />
+                    </div>
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">DELIVERY WINDOW FROM</label>
+                      <Input aria-label="DELIVERY WINDOW FROM" type="time" value={formDeliveryWindowFrom} onChange={(e) => setFormDeliveryWindowFrom(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">DELIVERY WINDOW TO</label>
+                      <Input aria-label="DELIVERY WINDOW TO" type="time" value={formDeliveryWindowTo} onChange={(e) => setFormDeliveryWindowTo(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">DELIVERY METHOD</label>
+                      <select
+                        aria-label="DELIVERY METHOD"
+                        value={formDeliveryMethod}
+                        onChange={(e) => setFormDeliveryMethod(e.target.value)}
+                        className="w-full bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
+                      >
+                        <option value="">— NONE —</option>
+                        {SUPPLIER_DELIVERY_METHODS.map((method) => (
+                          <option key={method} value={method}>{SUPPLIER_DELIVERY_METHOD_LABELS[method]}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">ORDER CUT-OFF DAY</label>
+                      <select
+                        aria-label="ORDER CUT-OFF DAY"
+                        value={formOrderCutoffDay}
+                        onChange={(e) => setFormOrderCutoffDay(e.target.value)}
+                        className="w-full bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
+                      >
+                        <option value="">— NONE —</option>
+                        {orderedWeekdaysMonFirst().map((day) => (
+                          <option key={day} value={String(day)}>{weekdayLabel(day)}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">ORDER CUT-OFF TIME</label>
+                      <Input aria-label="ORDER CUT-OFF TIME" type="time" value={formOrderCutoffTime} onChange={(e) => setFormOrderCutoffTime(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">ORDERING LINK (URL)</label>
+                      <Input aria-label="ORDERING LINK (URL)" value={formOrderingUrl} onChange={(e) => setFormOrderingUrl(e.target.value)} placeholder="https://PORTAL..." />
+                    </div>
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">ORDERING NOTES</label>
+                      <Input aria-label="ORDERING NOTES" value={formOrderingNotes} onChange={(e) => setFormOrderingNotes(e.target.value)} placeholder="EMAIL / PHONE / NOTES" />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="font-mono text-xs uppercase text-grey-light block mb-1">ORDERING METHODS</label>
+                    <div className="flex flex-wrap gap-1">
+                      {SUPPLIER_ORDERING_METHODS.map((method) => {
+                        const active = formOrderingMethods.includes(method)
+                        const label = SUPPLIER_ORDERING_METHOD_LABELS[method]
+                        return (
+                          <button
+                            key={method}
+                            type="button"
+                            aria-label={`ORDERING METHOD ${label}`}
+                            aria-pressed={active}
+                            onClick={() => toggleOrderingMethod(method)}
+                            className={`font-mono text-xs px-2 py-1.5 border transition-colors ${
+                              active
+                                ? 'bg-white text-black border-white'
+                                : 'bg-transparent text-grey-light border-grey-mid hover:border-white hover:text-white'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        )
+                      })}
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                     <div>
