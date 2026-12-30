@@ -80,12 +80,15 @@ export function summariseVenueHours(services: readonly ServiceHoursInput[]): str
   const slots = services.flatMap((s) => s.slots ?? [])
   const perDay = DAY_ORDER.map((day) => ({ day, windows: dayWindows(slots, day) }))
   const groups: { days: number[]; windows: string }[] = []
-  for (const entry of perDay) {
-    if (!entry.windows) continue
+  perDay.forEach((entry, index) => {
+    if (!entry.windows) return
     const last = groups[groups.length - 1]
-    if (last && last.windows === entry.windows) last.days.push(entry.day)
+    // Only extend a range across adjacent DAY_ORDER days that are both open;
+    // skipping a closed day must never make its neighbours look consecutive.
+    const prevOpen = index > 0 && Boolean(perDay[index - 1].windows)
+    if (last && prevOpen && last.windows === entry.windows) last.days.push(entry.day)
     else groups.push({ days: [entry.day], windows: entry.windows })
-  }
+  })
   if (groups.length === 0) return null
   return groups
     .map((group) => {
@@ -131,7 +134,7 @@ export async function loadGuideTemplateContexts(
 
   const [venues, suppliers, services] = await Promise.all([
     prisma.venue.findMany({
-      where: { id: { in: venueIds } },
+      where: { id: { in: venueIds }, deletedAt: null },
       select: { id: true, name: true, address: true, brandEmail: true, timezone: true },
     }),
     prisma.supplier.findMany({

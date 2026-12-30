@@ -41,6 +41,37 @@ describe('summariseVenueHours', () => {
     expect(summariseVenueHours(services)).toBe('FRI 16:00–21:00; SAT–SUN 10:00–15:00')
   })
 
+  it('does not merge days across a closed day with the same windows', () => {
+    const slots = [
+      { dayOfWeek: 1, startTime: '11:30', endTime: '14:30' },
+      { dayOfWeek: 3, startTime: '11:30', endTime: '14:30' },
+    ]
+    expect(summariseVenueHours([{ slots }])).toBe(
+      'MON 11:30–14:30; WED 11:30–14:30',
+    )
+  })
+
+  it('keeps open MON separate from open WED–SUN when TUE is closed', () => {
+    const slots = [1, 3, 4, 5, 6, 0].map((dayOfWeek) => ({
+      dayOfWeek,
+      startTime: '11:30',
+      endTime: '14:30',
+    }))
+    expect(summariseVenueHours([{ slots }])).toBe(
+      'MON 11:30–14:30; WED–SUN 11:30–14:30',
+    )
+  })
+
+  it('does not wrap SUN and MON into a MON–SUN range', () => {
+    const slots = [
+      { dayOfWeek: 0, startTime: '10:00', endTime: '15:00' },
+      { dayOfWeek: 1, startTime: '10:00', endTime: '15:00' },
+    ]
+    const result = summariseVenueHours([{ slots }])
+    expect(result).toBe('MON 10:00–15:00; SUN 10:00–15:00')
+    expect(result).not.toContain('TUE')
+  })
+
   it('returns null when there are no usable service slots', () => {
     expect(summariseVenueHours([])).toBeNull()
     expect(summariseVenueHours([{ slots: [] }])).toBeNull()
@@ -122,6 +153,11 @@ describe('loadGuideTemplateContexts', () => {
       ],
       today: '2026-12-30',
     })
+    expect(db.venue.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: { in: ['v1'] }, deletedAt: null },
+      }),
+    )
     expect(db.supplier.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { dropOffGuideId: { in: ['g1'] }, deletedAt: null },
