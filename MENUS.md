@@ -522,16 +522,22 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   hint when a local product already has the name), and disables APPLY while
   any row conflicts or a required inventory category is missing. A 409 lists
   the server conflicts inline; success toasts + reloads.
-- **What each row creates:**
+- **What each row creates (#667 — every target links a serve):**
   - **CREATE RECIPE** — `Recipe { venueId, name, yieldQty: 1, yieldUnitId: EACH,
     instructions: null, prepTime: null }` (no lines) + `MenuItem { venueId,
-    name, price, recipeId, swiftPosId = inventoryCode, wooProductId: null }`.
+    name, price, recipeId, swiftPosId = inventoryCode, wooProductId: null }` +
+    a MADE `MenuItemServe` (`lib/menu-serves.ts` `defaultMadeServe`: `method:
+    'MADE'`, `recipeId`, `qty: 1`, `uomId: null`, `label: null`, `sortOrder:
+    0`) so a POS sale consumes the recipe.
   - **CREATE STOCK ITEM** — `InventoryItem { venueId, name, categoryId, unit:
     'EA', defaultParLevel: 0, totalQty: 0 }` + `MenuItem { venueId, name, price,
-    recipeId: null, swiftPosId = inventoryCode, wooProductId: null }`. No
-    `MenuItemServe`, `MenuItemInventoryItem`, menu membership, Woo push or
-    notice is created; the modal notes that a serve is added from the product
-    later.
+    recipeId: null, swiftPosId = inventoryCode, wooProductId: null }` + a 1:1
+    EACH `MenuItemServe` (`defaultStockServe`: `method: 'OTHER'`,
+    `inventoryItemId`, `qty: 1`, `uomId` EACH from `resolveYieldUnit`,
+    `label: null`, `sortOrder: 0`) so a sale draws the stock item. No
+    `MenuItemInventoryItem`, menu membership, Woo push or notice is created.
+  - **RETAIL** — unchanged: `InventoryItem` + recipe-less `MenuItem` + a 1:1
+    EACH `MenuItemServe` (same shape as STOCK).
   - Names are `(description || inventoryCode)`, whitespace-collapsed and
     UPPERCASE; the POS price is copied as-is when finite and ≥ 0, else 0.
     `MenuItem` is active and on no menu.
@@ -546,9 +552,10 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   (`BUILT_IN_INVENTORY_CATEGORIES`, `ensureBuiltInInventoryCategories`) and
   `lib/uom-builtins.server.ts` (`BUILT_IN_UOMS`, `ensureBuiltInUoms`,
   `resolveYieldUnit`) — shared with the existing category/UOM GETs. The import
-  transaction ensures built-in categories and, when any RECIPE row exists,
+  transaction ensures built-in categories and, whenever any row is applied,
   resolves/ensures the `EACH` (COUNT, baseUnit `ea`) yield unit (preferring a
   venue-scoped EACH, else the global built-in, creating built-ins if missing)
+  — RECIPE uses it as the recipe yield unit, STOCK/RETAIL as the serve UOM —
   so a fresh venue works.
 - **Conflicts — blocking + skip/report (no reuse, no copy):**
   `BLANK_CODE`, `CODE_TAKEN` (a live `MenuItem` already holds the code,
@@ -571,8 +578,10 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   read of live MenuItems/Recipes/InventoryItems/Categories, re-run
   `planProductImports`; any conflict returns **409 `{ error: 'IMPORT
   CONFLICTS', conflicts }` with zero writes** (all-or-nothing), otherwise
-  creates the rows and returns `{ ok: true, created: { recipes, inventoryItems,
-  menuItems }, rows }`. Replaying the same import hits `CODE_TAKEN`. No
+  creates the rows (including the linked serve after each `MenuItem`) and
+  returns `{ ok: true, created: { recipes, inventoryItems, menuItems, serves },
+  rows }` with `serveId` on every RECIPE/STOCK/RETAIL row. Replaying the same
+  import hits `CODE_TAKEN`. No
   SwiftDOSnet call, no Woo push, no schema change (`recipe`/`inventoryItem`/
   `menuItem` names and `MenuItem.swiftPosId` stay non-unique; the transaction
   re-read narrows the race and the DUPLICATE report remains the safety net).
@@ -601,7 +610,8 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   conflict, and shows a 409 inline with a `LINK IT INSTEAD` hint. Save posts
   `POST /api/admin/menu-items` with `venueId`, `swiftPosId` and the product
   fields; success toasts `PRODUCT CREATED & LINKED TO <code>` and reloads the
-  list so the row flips to LINKED.
+  list so the row flips to LINKED. When a recipe is attached, the create also
+  writes the MADE serve in the same transaction (#667).
 - **`SwiftPosCreateRecipeModal`** — one shared name for the recipe + menu item
   (prefilled from the row, editable), PRICE, YIELD QTY (1), YIELD UNIT (EACH
   default), PREP (MIN), INSTRUCTIONS, SHORT DESCRIPTION and optional ingredient
@@ -616,6 +626,9 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   (`codeConflictMessage` holder message, or `A LOCAL PRODUCT WITH THIS NAME
   ALREADY EXISTS — LINK IT INSTEAD`). Writes `swiftPosId` on create; requests
   without `swiftPosId` are unchanged (including `wooProductId` auto-generation).
+  When `swiftPosId` **and** `recipeId` are supplied, a MADE `MenuItemServe`
+  (`defaultMadeServe`) is created in the same transaction (#667); a plain
+  SwiftPOS product with no recipe stays unchanged (no serve yet).
 - **New route `POST /api/admin/swiftpos/menu-links/create-recipe`** — 401;
   guards `ops.menus.create`, `ops.recipes.create`, `ops.menus.edit` (403 on the
   first failure); strict `requireScopedVenueId` (MANAGER active venue locked;
@@ -627,8 +640,9 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   check, resolve the yield unit (`resolveYieldUnit` ensures built-in EACH when
   blank), create the `Recipe` with nested `RecipeLineItem`s and the `MenuItem`
   (`recipeId`, `swiftPosId`, `price`, `wooProductId: null`, `isActive: true`,
-  descriptions/dietary as supplied), returning `{ ok: true, recipeId,
-  menuItemId }`. No SwiftDOSnet call, no Woo push, no schema change.
+  descriptions/dietary as supplied) and its MADE `MenuItemServe`
+  (`defaultMadeServe`, #667), returning `{ ok: true, recipeId, menuItemId,
+  serveId }`. No SwiftDOSnet call, no Woo push, no schema change.
 - **Pure `lib/swiftpos-create.ts`** (client-safe) — `prefillProductFromSwiftPosRow`,
   `prefillRecipeFromSwiftPosRow`, `parseCreatePrice`, `validateProductCreate`
   and `validateRecipeCreate` reusing `suggestLocalName`, `normaliseImportPrice`,
@@ -654,19 +668,22 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
     category, `totalQty: 0`) + a recipe-less `MenuItem` + a 1:1
     `MenuItemServe` (`method: 'OTHER'`, `inventoryItemId`, `qty: 1`, `uomId`
     EACH from `resolveYieldUnit`, `sortOrder: 0`) so a retail sale draws stock.
-    `STOCK` is unchanged (no serve). RETAIL uses the same conflict rules and
-    required category as STOCK and additionally requires `ops.menus.edit` in
-    addition to `ops.menus.create` + `ops.inventory.create`; the GET payload
-    adds `import.canCreateRetail`.
+    `STOCK` now creates the same 1:1 EACH serve (#667); RECIPE creates a MADE
+    serve. RETAIL uses the same conflict rules and required category as STOCK
+    and additionally requires `ops.menus.edit` in addition to
+    `ops.menus.create` + `ops.inventory.create`; the GET payload adds
+    `import.canCreateRetail`.
   - Per-row `localName` (trimmed/whitespace-collapsed/UPPERCASE; blank falls
     back to `suggestLocalName`), editable `price`, and a per-row inventory
     category (`categoryId`) for STOCK/RETAIL; the batch category selector is the
     fill-all default. The modal offers `RETAIL — STOCK ITEM + 1:1 SERVE` and
     `ALL RETAIL` only when `canCreateRetail`, and posts the edited name/price/
-    category. Response adds `created.serves` and row `serveId` for RETAIL rows.
+    category. Response adds `created.serves` (every target) and row `serveId`
+    for RECIPE/STOCK/RETAIL rows.
   - All-or-nothing transaction, 409 `IMPORT CONFLICTS` with zero writes, no
-    SwiftDOSnet call, no Woo push. Per-row `CREATE PRODUCT` retail stock/serve
-    stays a follow-up (batch-only for now).
+    SwiftDOSnet call, no Woo push. Per-row `CREATE PRODUCT` with a recipe
+    creates the MADE serve (#667); a plain product (no recipe) has no serve
+    picker yet (link-only).
 - **Product ledger category (`MenuItem.ledgerCategory String?`, additive
   `db push`):** free text, stored trimmed/UPPERCASE (whitespace collapsed, max
   80). Edited on the product form in MENU ITEMS and in PRODUCT INFO (datalist

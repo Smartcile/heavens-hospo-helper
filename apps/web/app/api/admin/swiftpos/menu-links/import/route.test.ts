@@ -327,7 +327,7 @@ describe('POST /api/admin/swiftpos/menu-links/import validation', () => {
 })
 
 describe('POST /api/admin/swiftpos/menu-links/import creates records', () => {
-  it('creates a Recipe (yield 1, EACH) plus a MenuItem carrying the code for a RECIPE row', async () => {
+  it('creates a Recipe (yield 1, EACH) plus a MenuItem and MADE serve for a RECIPE row', async () => {
     mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A']))
     const res = await POST(
       request({
@@ -352,9 +352,14 @@ describe('POST /api/admin/swiftpos/menu-links/import creates records', () => {
     expect(res.status).toBe(200)
     expect(body).toEqual({
       ok: true,
-      created: { recipes: 1, inventoryItems: 0, menuItems: 1, serves: 0 },
+      created: { recipes: 1, inventoryItems: 0, menuItems: 1, serves: 1 },
       rows: [
-        { inventoryCode: 'HEINEKEN', menuItemId: 'menu-item-2', recipeId: 'recipe-1' },
+        {
+          inventoryCode: 'HEINEKEN',
+          menuItemId: 'menu-item-2',
+          recipeId: 'recipe-1',
+          serveId: 'serve-3',
+        },
       ],
     })
     expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(1)
@@ -394,10 +399,24 @@ describe('POST /api/admin/swiftpos/menu-links/import creates records', () => {
       },
       select: { id: true },
     })
+    expect(mocks.prisma.menuItemServe.create).toHaveBeenCalledWith({
+      data: {
+        menuItemId: 'menu-item-2',
+        venueId: 'A',
+        label: null,
+        method: 'MADE',
+        recipeId: 'recipe-1',
+        inventoryItemId: null,
+        qty: 1,
+        uomId: null,
+        sortOrder: 0,
+      },
+      select: { id: true },
+    })
     expect(mocks.prisma.inventoryItem.create).not.toHaveBeenCalled()
   })
 
-  it('creates an InventoryItem (EA, category) plus a MenuItem with no recipe for a STOCK row', async () => {
+  it('creates an InventoryItem (EA, category) plus a MenuItem and 1:1 EACH serve for a STOCK row', async () => {
     mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A']))
     const res = await POST(
       request({
@@ -420,12 +439,13 @@ describe('POST /api/admin/swiftpos/menu-links/import creates records', () => {
     expect(res.status).toBe(200)
     expect(body).toEqual({
       ok: true,
-      created: { recipes: 0, inventoryItems: 1, menuItems: 1, serves: 0 },
+      created: { recipes: 0, inventoryItems: 1, menuItems: 1, serves: 1 },
       rows: [
         {
           inventoryCode: 'SALAD',
           menuItemId: 'menu-item-2',
           inventoryItemId: 'inventory-item-1',
+          serveId: 'serve-3',
         },
       ],
     })
@@ -454,8 +474,25 @@ describe('POST /api/admin/swiftpos/menu-links/import creates records', () => {
       select: { id: true },
     })
     expect(mocks.prisma.recipe.create).not.toHaveBeenCalled()
-    expect(mocks.prisma.menuItemServe.create).not.toHaveBeenCalled()
-    expect(mocks.prisma.unitOfMeasure.findFirst).not.toHaveBeenCalled()
+    expect(mocks.prisma.menuItemServe.create).toHaveBeenCalledWith({
+      data: {
+        menuItemId: 'menu-item-2',
+        venueId: 'A',
+        label: null,
+        method: 'OTHER',
+        recipeId: null,
+        inventoryItemId: 'inventory-item-1',
+        qty: 1,
+        uomId: 'uom-each',
+        sortOrder: 0,
+      },
+      select: { id: true },
+    })
+    // STOCK now resolves the EACH yield unit too.
+    expect(mocks.prisma.unitOfMeasure.findFirst).toHaveBeenCalledWith({
+      where: { venueId: 'A', name: 'EACH', deletedAt: null },
+      select: { id: true },
+    })
   })
 
   it('creates a mixed batch of recipe and stock rows in one transaction', async () => {
@@ -479,18 +516,35 @@ describe('POST /api/admin/swiftpos/menu-links/import creates records', () => {
     const body = await res.json()
 
     expect(res.status).toBe(200)
-    expect(body.created).toEqual({ recipes: 1, inventoryItems: 1, menuItems: 2, serves: 0 })
+    expect(body.created).toEqual({ recipes: 1, inventoryItems: 1, menuItems: 2, serves: 2 })
     expect(body.rows).toHaveLength(2)
     expect(body.rows[0]).toEqual({
       inventoryCode: 'BEER',
       menuItemId: 'menu-item-2',
       recipeId: 'recipe-1',
+      serveId: 'serve-3',
     })
     expect(body.rows[1]).toEqual({
       inventoryCode: 'SALAD',
-      menuItemId: 'menu-item-4',
-      inventoryItemId: 'inventory-item-3',
+      menuItemId: 'menu-item-5',
+      inventoryItemId: 'inventory-item-4',
+      serveId: 'serve-6',
     })
+    expect(mocks.prisma.menuItemServe.create).toHaveBeenCalledTimes(2)
+    expect(mocks.prisma.menuItemServe.create).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ data: expect.objectContaining({ method: 'MADE' }) }),
+    )
+    expect(mocks.prisma.menuItemServe.create).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        data: expect.objectContaining({
+          method: 'OTHER',
+          uomId: 'uom-each',
+          inventoryItemId: 'inventory-item-4',
+        }),
+      }),
+    )
     expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(1)
   })
 
@@ -674,6 +728,7 @@ describe('POST /api/admin/swiftpos/menu-links/import conflicts (zero writes)', (
     expect(mocks.prisma.recipe.create).not.toHaveBeenCalled()
     expect(mocks.prisma.inventoryItem.create).not.toHaveBeenCalled()
     expect(mocks.prisma.menuItem.create).not.toHaveBeenCalled()
+    expect(mocks.prisma.menuItemServe.create).not.toHaveBeenCalled()
   })
 
   it('409s same-name recipe / inventory / menu-item conflicts with zero writes', async () => {
@@ -738,6 +793,7 @@ describe('POST /api/admin/swiftpos/menu-links/import conflicts (zero writes)', (
     })
     expect(mocks.prisma.recipe.create).not.toHaveBeenCalled()
     expect(mocks.prisma.menuItem.create).not.toHaveBeenCalled()
+    expect(mocks.prisma.menuItemServe.create).not.toHaveBeenCalled()
   })
 
   it('409s UNKNOWN_CATEGORY when the category is not a live venue or built-in category', async () => {
@@ -785,6 +841,7 @@ describe('POST /api/admin/swiftpos/menu-links/import conflicts (zero writes)', (
 
     mocks.prisma.menuItem.create.mockClear()
     mocks.prisma.recipe.create.mockClear()
+    mocks.prisma.menuItemServe.create.mockClear()
     mocks.prisma.menuItem.findMany.mockResolvedValue([
       { id: 'menu-item-2', name: 'HEINEKEN', swiftPosId: 'HEINEKEN' },
     ])
@@ -795,5 +852,6 @@ describe('POST /api/admin/swiftpos/menu-links/import conflicts (zero writes)', (
     expect(secondBody.conflicts[0]).toMatchObject({ code: 'CODE_TAKEN' })
     expect(mocks.prisma.menuItem.create).not.toHaveBeenCalled()
     expect(mocks.prisma.recipe.create).not.toHaveBeenCalled()
+    expect(mocks.prisma.menuItemServe.create).not.toHaveBeenCalled()
   })
 })

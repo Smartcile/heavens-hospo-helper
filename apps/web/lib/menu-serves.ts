@@ -47,6 +47,51 @@ export interface ServeInput {
   pricePeriods?: CleanServePricePeriod[]
 }
 
+/**
+ * Fields for a freshly created `MenuItemServe` row. The caller adds
+ * `menuItemId` + `venueId`; the optional #666 fields (swiftPosId, price,
+ * pricePeriods) stay unset. Matches what `MenuItemServesEditor` sends for a
+ * RECIPE serve / what batch RETAIL created before these defaults.
+ */
+export interface DefaultServeData {
+  label: null
+  method: ServeMethod
+  recipeId: string | null
+  inventoryItemId: string | null
+  qty: number
+  uomId: string | null
+  sortOrder: number
+}
+
+/** Default MADE serve: one unit of a recipe, no unit, sort order 0. */
+export function defaultMadeServe(recipeId: string): DefaultServeData {
+  return {
+    label: null,
+    method: 'MADE',
+    recipeId,
+    inventoryItemId: null,
+    qty: 1,
+    uomId: null,
+    sortOrder: 0,
+  }
+}
+
+/** Default stock serve: one unit of a stock item in the EACH unit. */
+export function defaultStockServe(
+  inventoryItemId: string,
+  uomId: string,
+): DefaultServeData {
+  return {
+    label: null,
+    method: 'OTHER',
+    recipeId: null,
+    inventoryItemId,
+    qty: 1,
+    uomId,
+    sortOrder: 0,
+  }
+}
+
 /** The shape needed to render / summarise a serve. */
 export interface ServeLike {
   method: string | null
