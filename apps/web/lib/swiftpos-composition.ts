@@ -8,6 +8,7 @@
 // parent sales explain is flagged as STANDALONE. Computed on request from the
 // product sales report — never persisted.
 
+import { buildOptionCodeOwnership } from './menu-options'
 import type { MatchedSale } from './swiftpos'
 
 export type CompositionQuantityBasis = 'PER_ITEM' | 'PER_COVER'
@@ -146,6 +147,8 @@ export function rollupSalesComposition(
 ): SalesCompositionRollup {
   const byItem = new Map<string, SaleTotals>()
   const byCode = new Map<string, SaleTotals>()
+  const byParentCode = new Map<string, SaleTotals>()
+  const codesWithParent = new Set<string>()
   const itemNameByCode = new Map<string, string | null>()
 
   for (const sale of matched) {
@@ -160,10 +163,22 @@ export function rollupSalesComposition(
       addTotals(totals, sale.qty, sale.gross, sale.net)
       byCode.set(key, totals)
       if (!itemNameByCode.has(key)) itemNameByCode.set(key, sale.itemName ?? null)
+      const parentCode = codeKey(sale.parentInventoryCode)
+      if (parentCode) {
+        codesWithParent.add(key)
+        const combined = `${parentCode}|${key}`
+        const parentTotals = byParentCode.get(combined) ?? emptyTotals()
+        addTotals(parentTotals, sale.qty, sale.gross, sale.net)
+        byParentCode.set(combined, parentTotals)
+      }
     }
   }
 
   const productById = new Map(products.map((p) => [p.id, p]))
+  // Code ownership is computed from the local products + choices: a code
+  // claimed by more than one choice/product (including a product-code
+  // collision) is ambiguous and never attributed (#667).
+  const ownershipByCode = buildOptionCodeOwnership(products)
   const ambiguousCodes = new Set(
     (flags.ambiguousCodes ?? []).map((code) => codeKey(code)).filter((code): code is string => !!code),
   )
@@ -215,6 +230,9 @@ export function rollupSalesComposition(
         const componentQty = componentScale(choice.componentQty)
         const targetKey = targetKeyOf(choice)
         const shared = targetKey ? (parentsByTarget.get(targetKey)?.size ?? 0) > 1 : false
+        const parentCode = codeKey(parent.swiftPosId)
+        const exactParentTotals = (code: string): SaleTotals =>
+          parentCode ? byParentCode.get(`${parentCode}|${code}`) ?? emptyTotals() : emptyTotals()
 
         let targetItemId: string | null = null
         let targetName: string | null = null
@@ -226,11 +244,21 @@ export function rollupSalesComposition(
           const child = productById.get(choice.menuItemId)
           targetName = child?.name ?? null
           targetCode = codeKey(child?.swiftPosId) ?? codeKey(choice.swiftPosCode)
-          totals = byItem.get(choice.menuItemId) ?? emptyTotals()
+          // Exact parent-line linkage wins when the feed exposes it; otherwise
+          // keep matched child-product sales.
+          totals =
+            targetCode && codesWithParent.has(targetCode)
+              ? exactParentTotals(targetCode)
+              : byItem.get(choice.menuItemId) ?? emptyTotals()
         } else {
           targetCode = codeKey(choice.swiftPosCode)
           targetName = targetCode ? itemNameByCode.get(targetCode) ?? null : null
-          totals = targetCode ? byCode.get(targetCode) ?? emptyTotals() : emptyTotals()
+          totals =
+            targetCode && codesWithParent.has(targetCode)
+              ? exactParentTotals(targetCode)
+              : targetCode
+                ? byCode.get(targetCode) ?? emptyTotals()
+                : emptyTotals()
         }
 
         if (!targetCode) {
@@ -241,12 +269,24 @@ export function rollupSalesComposition(
           })
         }
 
-        const ambiguous = !!targetCode && ambiguousCodes.has(targetCode)
+        const choiceCode = codeKey(choice.swiftPosCode)
+        const targetOwnership = targetCode ? ownershipByCode.get(targetCode) : undefined
+        const choiceOwnership = choiceCode ? ownershipByCode.get(choiceCode) : undefined
+        const ambiguous =
+          !!targetCode &&
+          (ambiguousCodes.has(targetCode) ||
+            (!!choiceCode && ambiguousCodes.has(choiceCode)) ||
+            targetOwnership?.ambiguous === true ||
+            choiceOwnership?.ambiguous === true)
         const rungQty = round3(totals.qty)
         const expectedQty = round3((parentTotals.qty || 0) * componentQty)
-        const attributedQty = parentTotals.qty > 0 ? round3(Math.min(rungQty, expectedQty)) : 0
-        const standaloneQty = round3(Math.max(0, rungQty - attributedQty))
-        const standalone = standaloneQty > 0
+        // Ambiguous ownership is never guessed into attribution.
+        const attributedQty =
+          !ambiguous && parentTotals.qty > 0
+            ? round3(Math.min(rungQty, expectedQty))
+            : 0
+        const standaloneQty = ambiguous ? 0 : round3(Math.max(0, rungQty - attributedQty))
+        const standalone = !ambiguous && standaloneQty > 0
 
         choiceRows.push({
           choiceId: choice.id,
@@ -268,8 +308,17 @@ export function rollupSalesComposition(
         })
 
         if (ambiguous && targetCode) {
+          const owners = [
+            ...(targetOwnership?.owners ?? []),
+            ...(choiceOwnership && choiceOwnership !== targetOwnership ? choiceOwnership.owners : []),
+          ]
+          const productCollision =
+            owners.some((owner) => owner.kind === 'PRODUCT') &&
+            owners.some((owner) => owner.kind === 'CHOICE')
           groupCaveats.push(
-            `CODE ${targetCode} IS SHARED BY SEVERAL PRODUCTS — COMPONENT ATTRIBUTION IS AMBIGUOUS`,
+            productCollision
+              ? `CODE ${targetCode} COLLIDES WITH A PRODUCT SWIFTPOS CODE — COMPONENT ATTRIBUTION IS AMBIGUOUS`
+              : `CODE ${targetCode} IS SHARED BY SEVERAL PRODUCTS — COMPONENT ATTRIBUTION IS AMBIGUOUS`,
           )
         }
         if (shared) {

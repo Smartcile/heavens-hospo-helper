@@ -405,10 +405,19 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   DRAUGHT / BOTTLED / WINE → the linked stock item, via `canonicalQty` in
   `lib/unit-convert.ts`, using the same grams-when-bridged rule as the recipe
   engine) and reconcile against
-  on-hand. **Serves-only by design** (#461/#467): matched sales never expand the
-  parent product's option groups — `$0` components draw on their own matched
-  rows, so parent-option expansion here would double-draw. The set-menu rollup
-  lives in `lib/swiftpos-composition.ts` (§12) and is report-only.
+  on-hand. A matched product sale never expands the parent product's option
+  groups (no double draw). Since #667, an **unmatched** sale row whose code is
+  owned by exactly one live option choice draws that choice through the shared
+  `loadChoiceDrawdowns` + `choiceDrawdownMap` helpers (multiplier = sold qty;
+  stock, recipe and child-product targets compose with local orders, including
+  signed REMOVE choices). Precedence: an exact `MenuItem.swiftPosId` match
+  keeps the serves path; a code shared by `>1` choice or colliding with a
+  product code is reported in `errors` and never guessed/drawn. Print-group
+  0/20 instruction rows that the aggregate feed cannot attribute are reported
+  only. SwiftDOSnet #109 line fields (`parentInventoryCode` /
+  `parentLineCounter` / `instruction`) are passed through and preferred when
+  the feed exposes them (the product-grouped aggregate feed normally omits
+  them). The set-menu rollup lives in `lib/swiftpos-composition.ts` (§12).
 - `GET /api/admin/swiftpos/sales?from=&to=` (guard `ops.inventory.view`, MANAGER
   scoped): pulls + matches; add `&drawdown=1` to also get the drawdown +
   per-item variance + any expansion errors.
@@ -1403,19 +1412,27 @@ yet**:
   `lib/kvs-prep-totals.server.ts` reading the local venue's live `MenuItem`
   option groups/choices/child products) maps normalised keys to
   `{ role: PARENT | COMPONENT, productName, choiceName, parent: { itemId,
-  productName } | null, componentQty?, quantityBasis?, choiceId? }`:
-  the parent product's `swiftPosId` -> PARENT, each choice's `swiftPosCode`
-  ($0 PLU / instruction text) and child product `swiftPosId` -> COMPONENT.
-  A component entry wins when a key is shared with a parent product code (a
-  standalone sale still counts as its own dish). Loaded **post-cache**
-  alongside `dietary` (best-effort — a local DB error degrades to `{}`), never
-  cached with the vendor read. No schema change, no SwiftPOS writes.
-- **Pure `buildKvsCookTotals`.** Attaches instruction / `$0` component lines to
-  the nearest preceding dish in the same print group (blank instruction print
-  group follows the dish above; a different print group never attaches, as in
-  #464 `docketCourseSections`); matches choices by `swiftPosCode` against the
-  line's PLU text / description / code and child products by `swiftPosId`;
-  aggregates open-table + in-window straight tickets into parent dish rows and
+  productName } | null, componentQty?, quantityBasis?, choiceId?, itemId? }`
+  (a single owner stays a bare entry; a shared key becomes an array of every
+  owner — #667, no first-wins):
+  the parent product's `swiftPosId` -> PARENT (carrying its local `itemId`),
+  each choice's `swiftPosCode` ($0 PLU / instruction text) and child product
+  `swiftPosId` -> COMPONENT. A component entry wins when a key is shared with a
+  parent product code (a standalone sale still counts as its own dish). Loaded
+  **post-cache** alongside `dietary` (best-effort — a local DB error degrades
+  to `{}`), never cached with the vendor read. No schema change, no SwiftPOS
+  writes.
+- **Pure `buildKvsCookTotals`.** An explicit SwiftDOSnet #109 parent link
+  (`parentDetailId` on kitchen dockets, `parentLineCounter` on paid lines) or
+  `parentInventoryCode` is preferred; otherwise attaches instruction / `$0`
+  component lines to the nearest preceding dish in the same print group (blank
+  instruction print group follows the dish above; a different print group
+  never attaches, as in #464 `docketCourseSections`); matches choices by
+  `swiftPosCode` against the line's PLU text / description / code and child
+  products by `swiftPosId`. A shared modifier/instruction key resolves against
+  the preceding dish's parent `itemId`; with no unique matching owner it is
+  listed as an ambiguous unmatched modifier instead of guessed. Aggregates
+  open-table + in-window straight tickets into parent dish rows and
   modifier/component portion rows (e.g. `FRIES ×12`, `HALF-FRY ×3`, set-menu
   mains/desserts/platters). A component portion contributes `parent line qty ×
   componentQty` (same documented basis rule as the sales rollup: `PER_COVER` =
@@ -1859,7 +1876,13 @@ one component target (product, recipe or stock item).
   group/choice is **revived by its unique key** instead of failing on the
   unique constraint. Omitted `action` = ADD (stored `null`); REMOVE without a
   target is a 400. Component targets are venue-checked (missing/foreign
-  product, recipe, stock item or unit → 400).
+  product, recipe, stock item or unit → 400). **Option POS codes are
+  product-owned (#667):** a `swiftPosCode` may belong to only one live choice
+  and must not collide with any live product `swiftPosId` (including its own
+  parent) — duplicates within the product, across venue products or against a
+  product code are rejected with a 400 UPPERCASE error; soft-deleted rows are
+  ignored and existing duplicates stay readable until edited. `buildOptionCodeOwnership`
+  computes the same ownership table used by the rollup and consumption.
 - `GET /api/admin/menu-items/[id]/options/targets` returns the narrow picker
   lists (venue products excluding the parent, recipes, stock items, units).
 - Pure brain: `lib/menu-options.ts` (`normaliseOptionGroups`,
@@ -1893,12 +1916,16 @@ did not contain the component or the removal exceeds it. Signed deltas survive
 `normaliseOrderOptions` (`lib/order-options.ts`), so a REMOVE snapshot keeps its
 negative price delta. A child product with no recipe/serve, or with several
 serves and no recipe, is reported as an `UNRESOLVED_RECIPE` warning in the stock
-preview rather than silently no-oping. **SwiftPOS consumption stays serves-only** — the
-`$0` components carry their own POS codes and draw on their own matched sales
-rows, so expansion is never done here (regression-tested; that would
-double-draw). `PER_COVER` means parent sold qty for POS and line qty for local
-orders; a shared platter "serves 6 = one per set sale" is a single `PER_ITEM`
-component quantity.
+preview rather than silently no-oping. **SwiftPOS consumption (#667)** keeps
+each product's matched sales on its own serves (a parent sale never expands its
+option groups — no double draw) and additionally draws an **unmatched** sale
+row whose code resolves to exactly one live option choice through the same
+`loadChoiceDrawdowns` + `choiceDrawdownMap` helpers (stock, recipe and
+child-product targets, signed ADD/REMOVE); a code claimed by more than one
+choice or colliding with a product code is reported in `errors` and not drawn.
+`PER_COVER` means parent sold qty for POS and line qty for local orders; a
+shared platter "serves 6 = one per set sale" is a single `PER_ITEM` component
+quantity.
 
 ### SwiftPOS composition rollup (#461, built 2026-12)
 
@@ -1907,7 +1934,12 @@ parent set-menu product: the parent's qty/gross/net are **left unchanged**, and
 each component target (child product by `menuItemId`, or a `$0` choice matched
 by its `swiftPosCode` against a matched sales row code) is nested with rung qty,
 expected qty (`parent qty × componentQty`), attributed qty (bounded by expected)
-and standalone qty (rung beyond expected, flagged with a caveat). Shared
+and standalone qty (rung beyond expected, flagged with a caveat). Since #667
+code ownership is computed from local products + choices: a choice whose code
+is claimed by `>1` choice/product or collides with a product `swiftPosId` is
+marked `ambiguous` and never claims `attributedQty` (rung + caveat shown).
+When a sales row carries `parentInventoryCode` (SwiftDOSnet #109 line context)
+the exact parent's rung is used instead of the global code total. Shared
 components across parents, ambiguous codes, unmatched targets with no code, and
 partial/truncated reports are surfaced as caveats — nothing is summed into the
 parent total. Computed on request in `buildSalesReportPayload`

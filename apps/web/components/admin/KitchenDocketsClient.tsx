@@ -738,7 +738,8 @@ export function KitchenDocketsClient({
     : 0
   // Cook totals are read-only and derived client-side from the same 5 s poll:
   // open-table + in-window straight tickets, SERVED lines excluded, the
-  // print-group + STATION filters respected. Heuristic modifier attribution (#467 PR4).
+  // print-group + STATION filters respected. Parent-line links / parent ids
+  // resolve shared modifier codes; the preceding dish is the fallback (#467/#667).
   const cookTotals = buildKvsCookTotals(
     [...scopedOpenDockets, ...scopedStraightDockets].map(withLocalStates),
     data?.composition ?? {},
@@ -1378,10 +1379,11 @@ function UnmatchedModifiers({ modifiers }: { modifiers: KvsUnmatchedModifier[] }
       <div className="flex flex-wrap gap-1.5">
         {modifiers.map((mod) => (
           <span
-            key={mod.label}
+            key={`${mod.ambiguous ? 'ambiguous' : 'unmatched'}:${mod.label}`}
             className="font-mono text-2xs uppercase text-grey-light border border-grey-mid px-1.5 py-0.5"
           >
             {mod.label} ×{fmtQty(mod.count)}
+            {mod.ambiguous ? ' · AMBIGUOUS' : ''}
           </span>
         ))}
       </div>

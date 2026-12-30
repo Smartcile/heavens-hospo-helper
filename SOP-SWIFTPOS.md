@@ -596,11 +596,19 @@ adds an additive `compositionRollups` block computed on request from
 rows are nested (rung / expected / attributed / standalone) and never summed
 into the parent, and shared components, ambiguous codes, unmatched targets,
 standalone sales, partial and truncated reports are reported as caveats.
-Nothing is persisted (per-receipt history waits on the SmartDOSnet endpoint) and
-**SwiftPOS consumption remains serves-only** — the `$0` components draw on their
-own matched codes, so parent option groups are never expanded into stock. The
-SALES tab renders **SET MENU / COMPOSITION** under the ledger rollup and hides
-it when there are no composition groups.
+Nothing is persisted (per-receipt history waits on the SmartDOSnet endpoint).
+Code ownership is computed from local products + choices (#667): a choice whose
+code is claimed by more than one choice/product or collides with a product
+`swiftPosId` is `ambiguous` and claims no attributed qty (rung + caveat shown);
+`parentInventoryCode` on a sales row uses the exact parent's rung when present.
+**SwiftPOS consumption (#667)** keeps each product's matched sale on its own
+serves (a parent sale never expands its option groups), and also draws an
+**unmatched** sale row whose code resolves to exactly one live option choice via
+the shared `loadChoiceDrawdowns` + `choiceDrawdownMap` helpers (stock, recipe
+and child-product targets, signed ADD/REMOVE); a multi-owner code or product
+collision is reported in `errors` and not drawn. The SALES tab renders **SET
+MENU / COMPOSITION** under the ledger rollup and hides it when there are no
+composition groups.
 
 ### Trading day + scheduled pull (#123, built 2026-12)
 
@@ -930,20 +938,27 @@ shared cache keeps several browsers to roughly one vendor read per window.
 `GET /api/admin/swiftpos/dockets` adds an additive `composition` map built
 post-cache from the local venue's live `MenuItem` option groups/choices/child
 products (`lib/kvs-prep-totals.ts` pure builder + `lib/kvs-prep-totals.server.ts`
-loader). Keys are the normalised parent `swiftPosId` (`role: 'PARENT'`), each
-choice's `swiftPosCode` ($0 PLU / instruction text) and each child product's
-`swiftPosId` (`role: 'COMPONENT'`, with `productName`, `choiceName`, `parent`,
-`componentQty`, `quantityBasis`, `choiceId`). A local DB error degrades to `{}`
+loader). Keys are the normalised parent `swiftPosId` (`role: 'PARENT'`, carrying
+its local `itemId`), each choice's `swiftPosCode` ($0 PLU / instruction text)
+and each child product's `swiftPosId` (`role: 'COMPONENT'`, with `productName`,
+`choiceName`, `parent`, `componentQty`, `quantityBasis`, `choiceId`). Every
+owner is kept for a shared key (#667 — a single owner stays a bare entry, a
+shared key becomes an array; no first-wins). A local DB error degrades to `{}`
 without blanking the pass; no schema change and nothing written to SwiftPOS.
 
 `buildKvsCookTotals` (pure) computes the **COOK TOTALS** panel client-side from
 the same 5 s poll — no printing, no new route:
 
-- It attaches instruction / `$0` component lines to the nearest preceding dish
-  in the same print group (blank instruction print group follows the dish above;
-  a different print group never attaches, mirroring #464 course sections),
-  matching choices by `swiftPosCode` against the line's PLU text / description /
-  code and child products by `swiftPosId`.
+- It prefers SwiftDOSnet #109 parent linkage when present (`parentDetailId` on
+  kitchen dockets, `parentLineCounter` on paid lines, `parentInventoryCode` on
+  either); otherwise it attaches instruction / `$0` component lines to the
+  nearest preceding dish in the same print group (blank instruction print group
+  follows the dish above; a different print group never attaches, mirroring
+  #464 course sections). Choices match by `swiftPosCode` against the line's PLU
+  text / description / code and child products by `swiftPosId`.
+- A shared modifier/instruction key resolves against the preceding dish's parent
+  `itemId`; with no unique matching owner it is listed as an ambiguous
+  unmatched modifier instead of guessed.
 - It aggregates **open-table + in-window straight tickets** (with local line
   states applied) into parent dish rows and modifier/component portion rows;
   a component contributes `parent line qty × componentQty` (`PER_COVER` = parent
@@ -953,8 +968,7 @@ the same 5 s poll — no printing, no new route:
   filter is respected (attached lines ride the parent's station).
 - Unrecognised instruction text is listed separately as **UNMATCHED
   MODIFIERS** (count weighted by parent line qty); system rows are ignored.
-  Attribution is an HHH-local heuristic — SwiftPOS reports no vendor
-  parent-line id.
+  Shared codes with no matching parent dish are flagged `AMBIGUOUS`.
 
 ### Print-group scoped live dockets + local print groups (#630)
 

@@ -71,6 +71,32 @@ describe('parseSalesReport', () => {
     expect(parseSalesReport({ rows: [{ label: 'no code' }, null, 'nope'] })).toEqual([])
     expect(parseSalesReport(null)).toEqual([])
   })
+
+  it('passes through additive parent/instruction fields only when present (#667)', () => {
+    const rows = parseSalesReport([
+      {
+        key: 'PLU CHEESE',
+        qty: 1,
+        Instruction: true,
+        ParentInventoryCode: 'BURGER',
+        ParentLineCounter: '3',
+      },
+    ])
+    expect(rows[0]).toEqual({
+      inventoryCode: 'PLU CHEESE',
+      label: '',
+      qty: 1,
+      gross: 0,
+      net: 0,
+      instruction: true,
+      parentInventoryCode: 'BURGER',
+      parentLineCounter: 3,
+    })
+    const plain = parseSalesReport([{ key: 'X' }])[0]
+    expect(plain).not.toHaveProperty('instruction')
+    expect(plain).not.toHaveProperty('parentInventoryCode')
+    expect(plain).not.toHaveProperty('parentLineCounter')
+  })
 })
 
 describe('matchSalesToItems', () => {

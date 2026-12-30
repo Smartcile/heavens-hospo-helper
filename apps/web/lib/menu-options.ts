@@ -353,6 +353,7 @@ export interface OptionCodeParent {
   id: string
   name?: string | null
   swiftPosId?: string | null
+  deletedAt?: Date | string | null
   optionGroups?: readonly OptionCodeGroupInput[] | null
 }
 
@@ -424,4 +425,202 @@ export function resolveOptionCode(parent: OptionCodeParent, rawCode: unknown): O
     return { kind: 'PARENT', parentId, ...(parentName ? { parentName } : {}), code }
   }
   return { kind: 'NONE', parentId, code }
+}
+
+// ── Product-scoped option POS code ownership & validation (#667) ──────────
+
+export type OptionCodeOwnerKind = 'CHOICE' | 'PRODUCT'
+
+/** One live entity claiming a SwiftPOS code — a product (`swiftPosId`) or an option choice (`swiftPosCode`). */
+export interface OptionCodeOwner {
+  kind: OptionCodeOwnerKind
+  code: string
+  parentId: string
+  parentName?: string
+  groupId?: string
+  groupName?: string
+  choiceId?: string
+  choiceName?: string
+}
+
+export interface OptionCodeOwnership {
+  code: string
+  owners: OptionCodeOwner[]
+  /**
+   * True when more than one live owner claims the code — several choices, or
+   * a choice colliding with a product `swiftPosId` (including its own parent).
+   */
+  ambiguous: boolean
+}
+
+/**
+ * Build the code-ownership table from local products + their live option
+ * groups/choices. Soft-deleted products/groups/choices are ignored. A code is
+ * unique only when exactly one live owner claims it.
+ */
+export function buildOptionCodeOwnership(
+  parents: readonly OptionCodeParent[],
+): Map<string, OptionCodeOwnership> {
+  const byCode = new Map<string, OptionCodeOwnership>()
+  const addOwner = (rawCode: unknown, owner: OptionCodeOwner) => {
+    const code = normaliseCode(rawCode)
+    if (!code) return
+    const entry = byCode.get(code) ?? { code, owners: [], ambiguous: false }
+    entry.owners.push({ ...owner, code })
+    entry.ambiguous = entry.owners.length > 1
+    byCode.set(code, entry)
+  }
+
+  for (const parent of parents) {
+    if (parent.deletedAt) continue
+    const parentId = typeof parent.id === 'string' ? parent.id : ''
+    const parentName = normaliseOptionName(parent.name) || undefined
+    addOwner(parent.swiftPosId, {
+      kind: 'PRODUCT',
+      code: '',
+      parentId,
+      ...(parentName ? { parentName } : {}),
+    })
+    for (const group of parent.optionGroups ?? []) {
+      if (group.deletedAt) continue
+      const groupName = normaliseOptionName(group.name) || undefined
+      for (const choice of group.choices ?? []) {
+        if (choice.deletedAt) continue
+        const code = normaliseCode(choice.swiftPosCode)
+        if (!code) continue
+        const choiceName = normaliseOptionName(choice.name) || undefined
+        addOwner(code, {
+          kind: 'CHOICE',
+          code: '',
+          parentId,
+          ...(parentName ? { parentName } : {}),
+          ...(typeof group.id === 'string' && group.id ? { groupId: group.id } : {}),
+          ...(groupName ? { groupName } : {}),
+          ...(typeof choice.id === 'string' && choice.id ? { choiceId: choice.id } : {}),
+          ...(choiceName ? { choiceName } : {}),
+        })
+      }
+    }
+  }
+  return byCode
+}
+
+export interface OptionSwiftPosCodeChoiceRef {
+  id?: string | null
+  name?: string | null
+  swiftPosCode?: string | null
+  groupName?: string | null
+  productId?: string | null
+  productName?: string | null
+  deletedAt?: Date | string | null
+}
+
+export interface OptionSwiftPosCodeProductRef {
+  id?: string | null
+  name?: string | null
+  swiftPosId?: string | null
+  deletedAt?: Date | string | null
+}
+
+export interface OptionSwiftPosCodeValidationInput {
+  /** The product being edited. */
+  parent: { id?: string | null; name?: string | null; swiftPosId?: string | null }
+  /** Incoming normalised groups (the product's complete replacement set). */
+  groups: readonly Pick<MenuOptionGroup, 'name' | 'choices'>[]
+  /** Live choices on OTHER products in the same venue. */
+  otherChoices?: readonly OptionSwiftPosCodeChoiceRef[]
+  /** Live products in the venue with a swiftPosId (may include `parent`). */
+  products?: readonly OptionSwiftPosCodeProductRef[]
+}
+
+/**
+ * Validate a product's incoming option POS codes before saving (#667). A
+ * `swiftPosCode` may belong to only one live choice and must not collide with
+ * any live product's `swiftPosId` — in this product or another. Soft-deleted
+ * rows are ignored; callers pass other products' live choices only. Returns
+ * clear UPPERCASE 400 messages (empty when valid).
+ */
+export function validateOptionSwiftPosCodes(
+  input: OptionSwiftPosCodeValidationInput,
+): string[] {
+  const errors: string[] = []
+  const seenErrors = new Set<string>()
+  const push = (message: string) => {
+    if (seenErrors.has(message)) return
+    seenErrors.add(message)
+    errors.push(message)
+  }
+
+  const submittedByCode = new Map<string, { groupName: string; choiceName: string }[]>()
+  for (const group of input.groups) {
+    const groupName = normaliseOptionName(group.name)
+    for (const choice of group.choices) {
+      const code = normaliseCode(choice.swiftPosCode)
+      if (!code) continue
+      const list = submittedByCode.get(code) ?? []
+      list.push({ groupName, choiceName: normaliseOptionName(choice.name) })
+      submittedByCode.set(code, list)
+    }
+  }
+  if (submittedByCode.size === 0) return []
+
+  const otherByCode = new Map<string, OptionSwiftPosCodeChoiceRef[]>()
+  for (const ref of input.otherChoices ?? []) {
+    if (ref.deletedAt) continue
+    const code = normaliseCode(ref.swiftPosCode)
+    if (!code) continue
+    const list = otherByCode.get(code) ?? []
+    list.push(ref)
+    otherByCode.set(code, list)
+  }
+
+  const productsByCode = new Map<string, { name: string; self: boolean }[]>()
+  const addProduct = (product: OptionSwiftPosCodeProductRef, self: boolean) => {
+    if (product.deletedAt) return
+    const code = normaliseCode(product.swiftPosId)
+    if (!code) return
+    const list = productsByCode.get(code) ?? []
+    list.push({ name: normaliseOptionName(product.name) || code, self })
+    productsByCode.set(code, list)
+  }
+  addProduct(
+    { id: input.parent.id, name: input.parent.name, swiftPosId: input.parent.swiftPosId },
+    true,
+  )
+  for (const product of input.products ?? []) {
+    if (input.parent.id && product.id && product.id === input.parent.id) continue
+    addProduct(product, false)
+  }
+
+  for (const [code, submitted] of submittedByCode) {
+    const primary = submitted[0]
+    const label =
+      [primary?.groupName, primary?.choiceName].filter(Boolean).join(' — ') || 'CHOICE'
+
+    if (submitted.length > 1) {
+      const names = submitted.map((entry) => entry.choiceName || 'CHOICE').join(', ')
+      push(`OPTION CODE ${code} IS USED BY MORE THAN ONE CHOICE IN THIS PRODUCT: ${names}`)
+    }
+
+    for (const other of otherByCode.get(code) ?? []) {
+      const otherChoice = normaliseOptionName(other.name) || 'CHOICE'
+      const otherGroup = normaliseOptionName(other.groupName)
+      const otherProduct = normaliseOptionName(other.productName) || 'ANOTHER PRODUCT'
+      push(
+        `${label} — SWIFTPOS CODE ${code} IS ALREADY USED BY CHOICE ${
+          otherGroup ? `${otherGroup} — ` : ''
+        }${otherChoice} ON ${otherProduct}`,
+      )
+    }
+
+    for (const product of productsByCode.get(code) ?? []) {
+      push(
+        product.self
+          ? `${label} — SWIFTPOS CODE ${code} MATCHES THIS PRODUCT'S SWIFTPOS CODE`
+          : `${label} — SWIFTPOS CODE ${code} MATCHES THE SWIFTPOS CODE OF PRODUCT ${product.name}`,
+      )
+    }
+  }
+
+  return errors
 }
