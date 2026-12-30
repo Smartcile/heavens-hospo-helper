@@ -149,7 +149,7 @@ export function GuideReaderContent({ guide, variant = 'admin' }: { guide: GuideR
         <div className="flex flex-wrap items-center gap-2 mt-2">
           {guideTypeLabel(guide.guideType) && <span className="inline-block font-mono text-xs border border-grey-mid px-2 py-0.5 text-white">{guideTypeLabel(guide.guideType)}</span>}
           {guide.category && <span className="inline-block font-mono text-xs border border-grey-mid px-2 py-0.5 text-grey-light">{guide.category}</span>}
-          {!guide.isTracked && (
+          {!guide.isTracked && variant !== 'supplier' && (
             <span className="inline-block font-mono text-xs border border-grey-mid px-2 py-0.5 text-grey-light">REFERENCE — NOT TRACKED</span>
           )}
         </div>
@@ -162,7 +162,7 @@ export function GuideReaderContent({ guide, variant = 'admin' }: { guide: GuideR
         />
       )}
 
-      {(guide.pdfPath || guide.pdfUrl) && (
+      {variant !== 'supplier' && (guide.pdfPath || guide.pdfUrl) && (
         <div className="flex flex-wrap gap-2">
           {guide.pdfPath && (
             <button
@@ -224,7 +224,7 @@ export function GuideReaderContent({ guide, variant = 'admin' }: { guide: GuideR
                 ▶ WATCH VIDEO
               </a>
             )}
-            {s.links && s.links.length > 0 && <GuideStepLinks links={s.links} variant={variant} />}
+            {variant !== 'supplier' && s.links && s.links.length > 0 && <GuideStepLinks links={s.links} variant={variant} />}
           </div>
         )
       })}

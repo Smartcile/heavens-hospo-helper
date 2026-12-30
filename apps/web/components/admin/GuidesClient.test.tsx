@@ -566,3 +566,151 @@ describe('GuidesClient', () => {
     expect(screen.queryByText('WILL BE ASKED')).toBeNull()
   })
 })
+
+const SUPPLIER_GUIDE = {
+  id: 'gs1', title: 'BOAT SHED DELIVERY', description: 'Where to go', category: 'DELIVERY',
+  guideType: 'SUPPLIER_INFO', bodyHtml: null, deliveryLocation: 'BOAT SHED',
+  shareEnabled: false, shareUrl: null as string | null,
+  venueId: 'v1', departmentId: null, folderId: null, sourceMenuId: null,
+  status: 'PUBLISHED', isTracked: false, isOnboarding: false, requiresSignOff: false,
+  legacyToolsNote: null,
+  steps: [{ id: 's1', heading: null, content: 'Report to reception.', imageUrl: null, imageUrls: [], videoUrl: null, videoPath: null, links: [] }],
+  taskGuides: [], audiences: [], tableRows: [], department: null,
+}
+
+const SHARE_URL = `https://hospo.example.com/g/${'a'.repeat(48)}`
+
+function mockSupplierFetch(guide: typeof SUPPLIER_GUIDE = SUPPLIER_GUIDE) {
+  return vi.fn((url: string, init?: RequestInit) => {
+    const json = (data: unknown) => Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve(data),
+      blob: () => Promise.resolve(new Blob(['pdf'], { type: 'application/pdf' })),
+      headers: { get: () => null },
+    })
+    const u = String(url)
+    if (u === `/api/admin/guides/${guide.id}/share` && (init?.method ?? 'GET') === 'POST') {
+      return json({ shareUrl: SHARE_URL, shareEnabled: true })
+    }
+    if (u === `/api/admin/guides/${guide.id}/share` && init?.method === 'DELETE') {
+      return json({ shareUrl: null, shareEnabled: false })
+    }
+    if (u.startsWith('/api/admin/guides?') || u === '/api/admin/guides') return json([guide])
+    if (u.startsWith('/api/admin/guides/link-targets')) return json({ ITEM: [], TASK: [], CHECKLIST: [], GUIDE: [], SECTION: [], RECIPE: [] })
+    if (u.startsWith('/api/admin/guide-folders')) return json([])
+    if (u.startsWith('/api/admin/positions')) return json([])
+    if (u.startsWith('/api/admin/departments')) return json([])
+    if (u.startsWith('/api/admin/tasks')) return json([])
+    if (u.startsWith('/api/admin/venues')) return json([{ id: 'v1', name: 'DEMO VENUE — AUCKLAND' }])
+    return json(null)
+  }) as unknown as typeof fetch
+}
+
+describe('GuidesClient supplier delivery location and share link', () => {
+  beforeEach(() => { globalThis.fetch = mockFetch(); pdfMocks.PdfViewerModal.mockReset() })
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+  it('shows DELIVERY LOCATION only for SUPPLIER_INFO and saves it', async () => {
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+
+    fireEvent.click(screen.getByText('+ NEW GUIDE'))
+    expect(screen.queryByLabelText('DELIVERY LOCATION')).toBeNull()
+
+    fireEvent.change(selectWithOptionValue('SUPPLIER_INFO')!, { target: { value: 'SUPPLIER_INFO' } })
+    const location = screen.getByLabelText('DELIVERY LOCATION')
+    fireEvent.change(location, { target: { value: 'boat shed' } })
+    fireEvent.change(screen.getByPlaceholderText('HOW TO CLEAN THE COFFEE MACHINE'), { target: { value: 'BOAT SHED DELIVERY' } })
+    fireEvent.click(screen.getByText('SAVE GUIDE'))
+
+    await waitFor(() => {
+      const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      const post = calls.find(
+        (c) => String(c[0]) === '/api/admin/guides' && (c[1] as RequestInit | undefined)?.method === 'POST',
+      )
+      expect(post).toBeTruthy()
+      const body = JSON.parse((post![1] as RequestInit).body as string)
+      expect(body).toMatchObject({ guideType: 'SUPPLIER_INFO', deliveryLocation: 'boat shed' })
+    })
+  })
+
+  it('shows the share panel only for a published SUPPLIER_INFO guide', async () => {
+    globalThis.fetch = mockSupplierFetch({ ...SUPPLIER_GUIDE, id: 'gs2', title: 'DRAFT DROP-OFF', status: 'DRAFT' })
+    const { unmount } = render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('DRAFT DROP-OFF')).toBeTruthy())
+    const draftCard = cardFor('DRAFT DROP-OFF')
+    fireEvent.click([...draftCard.querySelectorAll('button')].find((b) => b.textContent === 'EDIT')!)
+    expect(await screen.findByLabelText('DELIVERY LOCATION')).toBeTruthy()
+    expect(screen.queryByText('SHARE LINK')).toBeNull()
+    expect(screen.queryByText('GENERATE LINK')).toBeNull()
+    unmount()
+
+    globalThis.fetch = mockFetch()
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+    fireEvent.click([...cardFor('FOOD SAFETY BASICS').querySelectorAll('button')].find((b) => b.textContent === 'EDIT')!)
+    await screen.findByText('SCHEDULE RETRAINING')
+    expect(screen.queryByText('SHARE LINK')).toBeNull()
+    expect(screen.queryByLabelText('DELIVERY LOCATION')).toBeNull()
+  })
+
+  it('generates, copies and revokes the share link for a published SUPPLIER_INFO guide', async () => {
+    const fetchMock = mockSupplierFetch()
+    globalThis.fetch = fetchMock
+    const writeText = vi.fn()
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('BOAT SHED DELIVERY')).toBeTruthy())
+    fireEvent.click([...cardFor('BOAT SHED DELIVERY').querySelectorAll('button')].find((b) => b.textContent === 'EDIT')!)
+
+    expect(await screen.findByText('SHARE LINK')).toBeTruthy()
+    expect(screen.getByText('NOT SHARED')).toBeTruthy()
+    expect((screen.getByLabelText('DELIVERY LOCATION') as HTMLInputElement).value).toBe('BOAT SHED')
+
+    fireEvent.click(screen.getByText('GENERATE LINK'))
+    expect(await screen.findByText('SHARED — LINK ACTIVE')).toBeTruthy()
+    expect(screen.getByText(SHARE_URL)).toBeTruthy()
+    expect(screen.getByText('COPY LINK')).toBeTruthy()
+    expect(screen.getByText('REGENERATE')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('COPY LINK'))
+    expect(writeText).toHaveBeenCalledWith(SHARE_URL)
+
+    fireEvent.click(screen.getByText('REVOKE'))
+    expect(await screen.findByText('LINK REVOKED')).toBeTruthy()
+    expect(screen.getByText('NOT SHARED')).toBeTruthy()
+    expect(screen.getByText('GENERATE LINK')).toBeTruthy()
+
+    const calls = (fetchMock as unknown as { mock: { calls: unknown[][] } }).mock.calls
+    expect(calls.some(
+      (c) => String(c[0]) === '/api/admin/guides/gs1/share' && (c[1] as RequestInit | undefined)?.method === 'POST',
+    )).toBe(true)
+    expect(calls.some(
+      (c) => String(c[0]) === '/api/admin/guides/gs1/share' && (c[1] as RequestInit | undefined)?.method === 'DELETE',
+    )).toBe(true)
+  })
+
+  it('shows an existing share link from the list payload and regenerates it', async () => {
+    const fetchMock = mockSupplierFetch({ ...SUPPLIER_GUIDE, shareEnabled: true, shareUrl: SHARE_URL })
+    globalThis.fetch = fetchMock
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('BOAT SHED DELIVERY')).toBeTruthy())
+    fireEvent.click([...cardFor('BOAT SHED DELIVERY').querySelectorAll('button')].find((b) => b.textContent === 'EDIT')!)
+
+    expect(await screen.findByText('SHARED — LINK ACTIVE')).toBeTruthy()
+    expect(screen.getByText(SHARE_URL)).toBeTruthy()
+
+    fireEvent.click(screen.getByText('REGENERATE'))
+    await waitFor(() => {
+      const calls = (fetchMock as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      expect(calls.some(
+        (c) => String(c[0]) === '/api/admin/guides/gs1/share' && (c[1] as RequestInit | undefined)?.method === 'POST',
+      )).toBe(true)
+    })
+  })
+})

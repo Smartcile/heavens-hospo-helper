@@ -28,6 +28,8 @@ import {
   type GuideStepInput,
 } from '@/lib/guides.server'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
+import { cleanDeliveryLocation, withoutGuideShareToken } from '@/lib/guide-share'
+import { guideShareLinkForRow } from '@/lib/guide-share.server'
 
 interface Params {
   params: { id: string }
@@ -69,7 +71,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const byId = new Map(resolved.map((l) => [l.id, l]))
 
   return NextResponse.json({
-    ...guide,
+    ...withoutGuideShareToken(guide),
+    shareUrl: guideShareLinkForRow(guide, _req),
     steps: guide.steps.map((s) => ({
       ...s,
       links: s.links.map((l) => byId.get(l.id)).filter(Boolean),
@@ -111,6 +114,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     updates.category = body.category ? String(body.category).toUpperCase().trim() : null
   if (body.guideType !== undefined) updates.guideType = guideTypeValue(body.guideType)
   if (body.bodyHtml !== undefined) updates.bodyHtml = cleanBodyHtml(body.bodyHtml)
+  if (body.deliveryLocation !== undefined) updates.deliveryLocation = cleanDeliveryLocation(body.deliveryLocation)
   if (body.pdfUrl !== undefined) updates.pdfUrl = body.pdfUrl ? String(body.pdfUrl).trim() : null
   if (body.pdfPath !== undefined) updates.pdfPath = body.pdfPath ? String(body.pdfPath).trim() : null
   if (body.departmentId !== undefined) updates.departmentId = body.departmentId || null
@@ -136,6 +140,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
         { status: 409 },
       )
     }
+    // Sharing is SUPPLIER_INFO-only — a public link must never survive a re-type.
+    updates.shareEnabled = false
+    updates.shareToken = null
   }
 
   // Steps are diffed by id rather than deleted and recreated, so step ids stay
@@ -231,7 +238,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   }
 
-  return NextResponse.json({ ...guide, retrain })
+  return NextResponse.json({
+    ...withoutGuideShareToken(guide),
+    shareUrl: guideShareLinkForRow(guide, req),
+    retrain,
+  })
 }
 
 export async function DELETE(_req: NextRequest, { params }: Params) {
@@ -267,7 +278,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     }),
     prisma.guide.update({
       where: { id: params.id },
-      data: { deletedAt: new Date() },
+      data: { deletedAt: new Date(), shareEnabled: false, shareToken: null },
     }),
   ])
 

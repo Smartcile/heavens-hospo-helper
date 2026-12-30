@@ -90,6 +90,24 @@ describe('/api/worker/guides/[id]', () => {
     ])
   })
 
+  it('strips the share token from the worker guide GET and PUT payloads', async () => {
+    db.guide.findUnique.mockResolvedValue({
+      ...storedGuide,
+      shareEnabled: true,
+      shareToken: 'secret-share-token-123',
+    })
+    const getRes = await GET({} as Parameters<typeof GET>[0], { params: { id: 'g1' } })
+    expect(await getRes.json()).not.toHaveProperty('shareToken')
+
+    db.guide.update.mockResolvedValueOnce({
+      ...storedGuide,
+      shareEnabled: true,
+      shareToken: 'secret-share-token-123',
+    })
+    const putRes = await PUT(jsonRequest({ title: 'RENAMED' }), { params: { id: 'g1' } })
+    expect(await putRes.json()).not.toHaveProperty('shareToken')
+  })
+
   it('replaces audiences and step links when supplied', async () => {
     const res = await PUT(
       jsonRequest({

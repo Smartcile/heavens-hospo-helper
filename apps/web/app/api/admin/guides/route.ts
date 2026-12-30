@@ -24,6 +24,8 @@ import {
 } from '@/lib/guides.server'
 import { requireScopedVenueId, resolveVenueScopeIds, venueIdFilter } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { cleanDeliveryLocation, withoutGuideShareToken } from '@/lib/guide-share'
+import { guideShareLinkForRow } from '@/lib/guide-share.server'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -71,7 +73,8 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json(
     guides.map((g) => ({
-      ...g,
+      ...withoutGuideShareToken(g),
+      shareUrl: guideShareLinkForRow(g, req),
       tableRows: g.tableRows.map((r) => ({
         ...r,
         menuItem: r.menuItemId ? menuIndex.get(r.menuItemId) ?? null : null,
@@ -93,6 +96,7 @@ export async function POST(req: NextRequest) {
     category,
     guideType,
     bodyHtml,
+    deliveryLocation,
     pdfPath,
     pdfUrl,
     departmentId,
@@ -113,6 +117,7 @@ export async function POST(req: NextRequest) {
     category?: string
     guideType?: string | null
     bodyHtml?: string | null
+    deliveryLocation?: string | null
     pdfPath?: string | null
     pdfUrl?: string | null
     departmentId?: string | null
@@ -158,6 +163,7 @@ export async function POST(req: NextRequest) {
       category: category ? String(category).toUpperCase().trim() : null,
       guideType: cleanGuideType,
       bodyHtml: cleanBodyHtml(bodyHtml),
+      deliveryLocation: referenceOnly ? cleanDeliveryLocation(deliveryLocation) : null,
       pdfPath: pdfPath ? String(pdfPath).trim() : null,
       pdfUrl: pdfUrl ? String(pdfUrl).trim() : null,
       venueId: scopedVenueId,
@@ -184,5 +190,8 @@ export async function POST(req: NextRequest) {
     },
   })
 
-  return NextResponse.json(guide, { status: 201 })
+  return NextResponse.json(
+    { ...withoutGuideShareToken(guide), shareUrl: guideShareLinkForRow(guide, req) },
+    { status: 201 },
+  )
 }

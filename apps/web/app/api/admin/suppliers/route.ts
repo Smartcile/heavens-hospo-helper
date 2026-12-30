@@ -6,6 +6,7 @@ import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { isVenueLocked, requireScopedVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { parseOptionalMoney, parseOptionalQty, parseWeekdays } from '@/lib/supplier-terms'
+import { guideShareLinkForRow } from '@/lib/guide-share.server'
 
 function cleanText(value: unknown): string | null {
   if (value === null || value === undefined) return null
@@ -32,7 +33,17 @@ export async function GET(req: NextRequest) {
   const suppliers = await prisma.supplier.findMany({
     where: { venueId, deletedAt: null },
     include: {
-      dropOffGuide: { select: { id: true, title: true, status: true, guideType: true, deletedAt: true } },
+      dropOffGuide: {
+        select: {
+          id: true,
+          title: true,
+          status: true,
+          guideType: true,
+          deletedAt: true,
+          shareEnabled: true,
+          shareToken: true,
+        },
+      },
     },
     orderBy: { name: 'asc' },
   })
@@ -49,6 +60,8 @@ export async function GET(req: NextRequest) {
               title: dropOffGuide.title,
               status: dropOffGuide.status,
               guideType: dropOffGuide.guideType,
+              shareEnabled: !!dropOffGuide.shareEnabled,
+              shareUrl: guideShareLinkForRow(dropOffGuide, req),
             }
           : null,
     })),

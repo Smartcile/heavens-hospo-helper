@@ -77,4 +77,17 @@ describe('POST /api/worker/guides', () => {
       }),
     )
   })
+
+  it('never returns the raw share token from a created guide', async () => {
+    db.guide.create.mockResolvedValue({
+      id: 'g1',
+      shareEnabled: true,
+      shareToken: 'secret-share-token-123',
+    })
+    const res = await POST(jsonRequest({ title: 'BOAT SHED', guideType: 'SUPPLIER_INFO' }))
+    const body = await res.json()
+
+    expect(res.status).toBe(201)
+    expect(body).not.toHaveProperty('shareToken')
+  })
 })

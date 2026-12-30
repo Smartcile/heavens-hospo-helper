@@ -85,6 +85,20 @@ describe('GET /api/worker/guides/[id]/read', () => {
     )
   })
 
+  it('never returns the raw share token in the reader payload', async () => {
+    db.guide.findUnique.mockResolvedValue({
+      ...guide,
+      shareEnabled: true,
+      shareToken: 'secret-share-token-123',
+    })
+    const res = await GET(request(), { params: { id: 'g1' } })
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body).not.toHaveProperty('shareToken')
+    expect(body.shareEnabled).toBe(true)
+  })
+
   it('keeps drafts hidden from workers without edit access', async () => {
     db.guide.findUnique.mockResolvedValue({ ...guide, status: 'DRAFT' })
 
