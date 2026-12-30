@@ -17,6 +17,7 @@ const models = [
   'furnitureBomItem',
   'supplierItemAlias',
   'supplierPriceMovement',
+  'collectionPickupLine',
 ] as const
 
 const { prisma } = vi.hoisted(() => {
@@ -37,6 +38,7 @@ const { prisma } = vi.hoisted(() => {
     'furnitureBomItem',
     'supplierItemAlias',
     'supplierPriceMovement',
+    'collectionPickupLine',
   ]
   return {
     prisma: Object.fromEntries(names.map((name) => [name, { count: vi.fn() }])),
@@ -81,6 +83,7 @@ describe('findInventoryBlockers', () => {
       { model: 'furnitureBomItem', kind: 'FURNITURE_BOM', label: 'Used on a furniture bill of materials' },
       { model: 'supplierItemAlias', kind: 'SUPPLIER_ALIAS', label: 'Remembered as a supplier item name' },
       { model: 'supplierPriceMovement', kind: 'PRICE_MOVEMENT', label: 'Has a price history entry' },
+      { model: 'collectionPickupLine', kind: 'COLLECTION_PICKUP', label: 'On a collection pickup' },
     ]
 
     for (const testCase of cases) {

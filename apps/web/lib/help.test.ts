@@ -154,6 +154,19 @@ describe('content pack', () => {
     expect(article?.bodyHtml).toContain('COPY BODY')
   })
 
+  it('documents the keg collection tally and pickups (#662)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'inventory')
+    expect(article?.bodyHtml).toContain('Kegs &amp; collections')
+    expect(article?.bodyHtml).toContain('KEGS')
+    expect(article?.bodyHtml).toContain('KEG TALLY')
+    expect(article?.bodyHtml).toContain('BOOK PICKUP')
+    expect(article?.bodyHtml).toContain('MANAGE PARTNERS')
+    expect(article?.bodyHtml).toContain('Akarana Collection')
+    expect(article?.bodyHtml).toContain('COPY SUBJECT')
+    expect(article?.bodyHtml).toContain('COPY BODY')
+    expect(article?.bodyHtml).toContain('OPEN IN MAIL')
+  })
+
   it('documents the supplier portal link (#681)', () => {
     const article = HELP_ARTICLES.find((a) => a.slug === 'settings')
     expect(article?.bodyHtml).toContain('Supplier portal link')

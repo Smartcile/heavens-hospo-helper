@@ -21,6 +21,7 @@ export type StaffBlockerKind =
   | 'PARKING'
   | 'COMPLIANCE'
   | 'STOCKTAKE'
+  | 'COLLECTIONS'
   | 'TIPS'
 
 export interface StaffBlocker {
@@ -49,6 +50,7 @@ export const STAFF_BLOCKER_HREF: Record<StaffBlockerKind, string> = {
   PARKING: '/admin/settings?tab=ftp',
   COMPLIANCE: '/admin/compliance?tab=deliveries',
   STOCKTAKE: '/admin/ops?tab=inventory&sub=stocktake',
+  COLLECTIONS: '/admin/ops?tab=inventory',
   TIPS: '/admin/tips',
 }
 
@@ -88,6 +90,8 @@ export function describeStaffBlocker(kind: StaffBlockerKind, count: number): str
       return `Has ${n} compliance or delivery ${plural(n, 'record', 'records')}`
     case 'STOCKTAKE':
       return `Has ${n} stocktake ${plural(n, 'record', 'records')}`
+    case 'COLLECTIONS':
+      return `Has ${n} collection pickup ${plural(n, 'record', 'records')}`
     case 'TIPS':
       return `Has ${n} tip ${plural(n, 'share', 'shares')}`
     default:
@@ -112,6 +116,7 @@ export const STAFF_BLOCKER_ORDER: StaffBlockerKind[] = [
   'PARKING',
   'COMPLIANCE',
   'STOCKTAKE',
+  'COLLECTIONS',
   'TIPS',
 ]
 

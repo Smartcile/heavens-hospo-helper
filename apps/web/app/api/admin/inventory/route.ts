@@ -4,8 +4,16 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { cleanStorageLocations } from '@/lib/inventory-locations'
+import { parseOptionalKegSizeLitres } from '@/lib/keg-tally'
 import { getAccessibleVenueIds, requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+
+function parseKegBrand(value: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (value === null || value === undefined) return { ok: true, value: null }
+  if (typeof value !== 'string') return { ok: false, error: 'KEG BRAND MUST BE TEXT' }
+  const trimmed = value.trim()
+  return { ok: true, value: trimmed ? trimmed : null }
+}
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -68,7 +76,7 @@ export async function POST(req: NextRequest) {
   const denied = await guardAccess(session, req, 'ops.inventory.create')
   if (denied) return denied
 
-  const { name, categoryId, unit, defaultParLevel, totalQty, furnitureType, elementWidth, elementDepth, elementShape, defaultColour, defaultChairCount, countingUnitId, orderingUnitId, yieldPercentage, costPrice, expiryDate, fallbackCategoryId, allergyInfo, imageUrls, storageLocations, storageSectionId, storageNotes, serialNumber, purchaseDate, warrantyExpiry, serviceIntervalDays, lastServicedAt, nextServiceAt, maintenanceNotes, supplierId, shelfLifeDays, canFreeze, freezerShelfLifeDays, densityGramsPerMl, weightPerUnitGrams, menuItemIds, serviceSupplierIds, venueId: bodyVenueId } = await req.json()
+  const { name, categoryId, unit, defaultParLevel, totalQty, furnitureType, elementWidth, elementDepth, elementShape, defaultColour, defaultChairCount, countingUnitId, orderingUnitId, yieldPercentage, costPrice, expiryDate, fallbackCategoryId, allergyInfo, imageUrls, storageLocations, storageSectionId, storageNotes, serialNumber, purchaseDate, warrantyExpiry, serviceIntervalDays, lastServicedAt, nextServiceAt, maintenanceNotes, supplierId, shelfLifeDays, canFreeze, freezerShelfLifeDays, densityGramsPerMl, weightPerUnitGrams, menuItemIds, serviceSupplierIds, kegSizeLitres, kegBrand, collectionPartnerId, venueId: bodyVenueId } = await req.json()
   const cleanLocations = cleanStorageLocations(storageLocations)
   if (!name || !categoryId) {
     return NextResponse.json({ error: 'name and categoryId are required' }, { status: 400 })
@@ -80,6 +88,34 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   const venueId = scoped.venueId
+
+  const kegSize = parseOptionalKegSizeLitres(kegSizeLitres)
+  if (!kegSize.ok) return NextResponse.json({ error: kegSize.error }, { status: 400 })
+  const brand = parseKegBrand(kegBrand)
+  if (!brand.ok) return NextResponse.json({ error: brand.error }, { status: 400 })
+  let collectionPartnerIdValue: string | null = null
+  if (collectionPartnerId !== null && collectionPartnerId !== undefined) {
+    if (typeof collectionPartnerId !== 'string') {
+      return NextResponse.json(
+        { error: 'COLLECTION PARTNER MUST BE A LIVE COLLECTION PARTNER IN THIS VENUE' },
+        { status: 400 },
+      )
+    }
+    const wanted = collectionPartnerId.trim()
+    if (wanted) {
+      const partner = await prisma.collectionPartner.findFirst({
+        where: { id: wanted, venueId, deletedAt: null },
+        select: { id: true },
+      })
+      if (!partner) {
+        return NextResponse.json(
+          { error: 'COLLECTION PARTNER MUST BE A LIVE COLLECTION PARTNER IN THIS VENUE' },
+          { status: 400 },
+        )
+      }
+      collectionPartnerIdValue = partner.id
+    }
+  }
 
   function computeNextService() {
     if (nextServiceAt) return new Date(nextServiceAt)
@@ -136,6 +172,9 @@ export async function POST(req: NextRequest) {
       freezerShelfLifeDays: freezerShelfLifeDays ? parseInt(String(freezerShelfLifeDays)) || null : null,
       densityGramsPerMl: densityGramsPerMl != null && densityGramsPerMl !== '' ? parseFloat(String(densityGramsPerMl)) : null,
       weightPerUnitGrams: weightPerUnitGrams != null && weightPerUnitGrams !== '' ? parseFloat(String(weightPerUnitGrams)) : null,
+      kegSizeLitres: kegSize.value,
+      kegBrand: brand.value,
+      collectionPartnerId: collectionPartnerIdValue,
     },
   })
   return NextResponse.json(item, { status: 201 })

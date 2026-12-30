@@ -50,6 +50,7 @@ const modelNames = [
   'supplierCertificate',
   'hsAlert',
   'stocktakeRecord',
+  'collectionPickup',
   'tipsShare',
 ] as const
 
@@ -104,6 +105,7 @@ const { prisma } = vi.hoisted(() => {
     'supplierCertificate',
     'hsAlert',
     'stocktakeRecord',
+    'collectionPickup',
     'tipsShare',
   ]
   return {
@@ -153,6 +155,7 @@ describe('findStaffBlockers (#485)', () => {
       { model: 'staffParkingPlate', kind: 'PARKING', label: 'Has 1 parking record' },
       { model: 'delivery', kind: 'COMPLIANCE', label: 'Has 1 compliance or delivery record' },
       { model: 'stocktakeRecord', kind: 'STOCKTAKE', label: 'Has 1 stocktake record' },
+      { model: 'collectionPickup', kind: 'COLLECTIONS', label: 'Has 1 collection pickup record' },
       { model: 'tipsShare', kind: 'TIPS', label: 'Has 1 tip share' },
     ]
 

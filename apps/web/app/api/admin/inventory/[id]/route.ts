@@ -6,7 +6,15 @@ import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { cleanStorageLocations } from '@/lib/inventory-locations'
 import { findInventoryBlockers } from '@/lib/inventory-usage.server'
 import { INVENTORY_IN_USE_ERROR } from '@/lib/inventory-usage'
+import { parseOptionalKegSizeLitres } from '@/lib/keg-tally'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
+
+function parseKegBrand(value: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (value === null || value === undefined) return { ok: true, value: null }
+  if (typeof value !== 'string') return { ok: false, error: 'KEG BRAND MUST BE TEXT' }
+  const trimmed = value.trim()
+  return { ok: true, value: trimmed ? trimmed : null }
+}
 
 // Single inventory item for the reference popup (photo, unit, cost, storage).
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
@@ -54,7 +62,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const { name, categoryId, unit, defaultParLevel, totalQty, furnitureType, elementWidth, elementDepth, elementShape, defaultColour, defaultChairCount, countingUnitId, orderingUnitId, countingUnitQty, orderingUnitQty, parLevelUnitId, yieldPercentage, costPrice, expiryDate, fallbackCategoryId, allergyInfo, imageUrls, storageLocations, storageSectionId, storageNotes, serialNumber, purchaseDate, warrantyExpiry, serviceIntervalDays, lastServicedAt, nextServiceAt, maintenanceNotes, supplierId, shelfLifeDays, canFreeze, freezerShelfLifeDays, densityGramsPerMl, weightPerUnitGrams, menuItemIds, serviceSupplierIds } = await req.json()
+  const { name, categoryId, unit, defaultParLevel, totalQty, furnitureType, elementWidth, elementDepth, elementShape, defaultColour, defaultChairCount, countingUnitId, orderingUnitId, countingUnitQty, orderingUnitQty, parLevelUnitId, yieldPercentage, costPrice, expiryDate, fallbackCategoryId, allergyInfo, imageUrls, storageLocations, storageSectionId, storageNotes, serialNumber, purchaseDate, warrantyExpiry, serviceIntervalDays, lastServicedAt, nextServiceAt, maintenanceNotes, supplierId, shelfLifeDays, canFreeze, freezerShelfLifeDays, densityGramsPerMl, weightPerUnitGrams, menuItemIds, serviceSupplierIds, kegSizeLitres, kegBrand, collectionPartnerId } = await req.json()
 
   const data: Record<string, unknown> = {}
   if (name !== undefined) data.name = name.toUpperCase().trim()
@@ -127,6 +135,45 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   // Density (volume ↔ mass ↔ count conversion)
   if (densityGramsPerMl !== undefined) data.densityGramsPerMl = densityGramsPerMl != null && densityGramsPerMl !== '' ? parseFloat(String(densityGramsPerMl)) : null
   if (weightPerUnitGrams !== undefined) data.weightPerUnitGrams = weightPerUnitGrams != null && weightPerUnitGrams !== '' ? parseFloat(String(weightPerUnitGrams)) : null
+
+  // Keg / collection metadata (#662)
+  if (kegSizeLitres !== undefined) {
+    const parsed = parseOptionalKegSizeLitres(kegSizeLitres)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    data.kegSizeLitres = parsed.value
+  }
+  if (kegBrand !== undefined) {
+    const parsed = parseKegBrand(kegBrand)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    data.kegBrand = parsed.value
+  }
+  if (collectionPartnerId !== undefined) {
+    if (collectionPartnerId === null || collectionPartnerId === '') {
+      data.collectionPartnerId = null
+    } else if (typeof collectionPartnerId !== 'string') {
+      return NextResponse.json(
+        { error: 'COLLECTION PARTNER MUST BE A LIVE COLLECTION PARTNER IN THIS VENUE' },
+        { status: 400 },
+      )
+    } else {
+      const wanted = collectionPartnerId.trim()
+      if (!wanted) {
+        data.collectionPartnerId = null
+      } else {
+        const partner = await prisma.collectionPartner.findFirst({
+          where: { id: wanted, venueId: item.venueId, deletedAt: null },
+          select: { id: true },
+        })
+        if (!partner) {
+          return NextResponse.json(
+            { error: 'COLLECTION PARTNER MUST BE A LIVE COLLECTION PARTNER IN THIS VENUE' },
+            { status: 400 },
+          )
+        }
+        data.collectionPartnerId = partner.id
+      }
+    }
+  }
 
   const updated = await prisma.inventoryItem.update({
     where: { id: params.id },

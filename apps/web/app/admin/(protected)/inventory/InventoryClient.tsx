@@ -19,6 +19,7 @@ import { getActiveVenueId } from '@/lib/active-venue'
 import { summariseInventoryBlockers, type InventoryBlocker } from '@/lib/inventory-usage'
 import { StockPostingPreviewDrawer } from '@/components/admin/StockPostingPreviewDrawer'
 import { SupplierSettingsLink } from '@/components/admin/SupplierSettingsLink'
+import { KegCollectionsPanel } from '@/components/admin/KegCollectionsPanel'
 import type { FurnitureView } from '@hospo-ops/types'
 
 interface Category { id: string; name: string; isBuiltIn: boolean; venueId: string | null; tab: string | null; showDeepFields: boolean; showEquipmentFields: boolean }
@@ -37,7 +38,9 @@ interface Item {
   serialNumber?: string | null; purchaseDate?: string | null; warrantyExpiry?: string | null
   serviceIntervalDays?: number | null; lastServicedAt?: string | null; nextServiceAt?: string | null
   maintenanceNotes?: string | null; supplierId?: string | null
+  kegSizeLitres?: number | null; kegBrand?: string | null; collectionPartnerId?: string | null
 }
+interface CollectionPartnerLite { id: string; name: string; isActive: boolean }
 interface Uom { id: string; name: string; baseUnit: string; kind?: string }
 interface IngredientRef { id: string; name: string; densityGramsPerMl: number | null; weightPerUnitGrams: number | null; notes: string | null; isBuiltIn: boolean }
 interface SectionLite { id: string; name: string; department: { id: string; name: string } }
@@ -52,7 +55,7 @@ interface PantryRef {
   weightPerUnitGrams: number | null; notes: string | null
 }
 
-export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPreviewStock = false }: { role: string; sessionVenueId: string; defaultVenueId?: string | null; canPreviewStock?: boolean }) {
+export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPreviewStock = false, canViewGuides = true }: { role: string; sessionVenueId: string; defaultVenueId?: string | null; canPreviewStock?: boolean; canViewGuides?: boolean }) {
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [categories, setCategories] = useState<Category[]>([])
   const [items, setItems] = useState<Item[]>([])
@@ -72,10 +75,10 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
   const [maintLogs, setMaintLogs] = useState<{ id: string; note: string; createdAt: string; staffName: string | null }[]>([])
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [showCatDropdown, setShowCatDropdown] = useState(false)
-  const [activeTab, setActiveTab] = useState<'FOOD' | 'BEVERAGE' | 'OTHER'>(() => {
+  const [activeTab, setActiveTab] = useState<'FOOD' | 'BEVERAGE' | 'OTHER' | 'KEGS'>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('hospo-inventory-tab')
-      if (saved === 'FOOD' || saved === 'BEVERAGE' || saved === 'OTHER') return saved
+      if (saved === 'FOOD' || saved === 'BEVERAGE' || saved === 'OTHER' || saved === 'KEGS') return saved
     }
     return 'OTHER'
   })
@@ -135,6 +138,10 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
   const [formNextServiceAt, setFormNextServiceAt] = useState('')
   const [formMaintenanceNotes, setFormMaintenanceNotes] = useState('')
   const [formSupplierId, setFormSupplierId] = useState('')
+  const [formKegSize, setFormKegSize] = useState('')
+  const [formKegBrand, setFormKegBrand] = useState('')
+  const [formCollectionPartnerId, setFormCollectionPartnerId] = useState('')
+  const [collectionPartners, setCollectionPartners] = useState<CollectionPartnerLite[]>([])
   const [formAltSupplierIds, setFormAltSupplierIds] = useState<string[]>([])
   const [formMenuItemIds, setFormMenuItemIds] = useState<string[]>([])
   const [formServiceSupplierIds, setFormServiceSupplierIds] = useState<string[]>([])
@@ -162,6 +169,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
     setFormSerialNumber(''); setFormPurchaseDate(''); setFormWarrantyExpiry('')
     setFormServiceIntervalDays(''); setFormLastServicedAt(''); setFormNextServiceAt('')
     setFormMaintenanceNotes(''); setFormSupplierId(''); setShowEquipmentFields(false)
+    setFormKegSize(''); setFormKegBrand(''); setFormCollectionPartnerId('')
   }
 
   function populateForm(item: Item) {
@@ -196,6 +204,9 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
     setFormNextServiceAt(item.nextServiceAt ? String(item.nextServiceAt).slice(0, 10) : '')
     setFormMaintenanceNotes(item.maintenanceNotes ?? '')
     setFormSupplierId(item.supplierId ?? '')
+    setFormKegSize(item.kegSizeLitres != null ? String(item.kegSizeLitres) : '')
+    setFormKegBrand(item.kegBrand ?? '')
+    setFormCollectionPartnerId(item.collectionPartnerId ?? '')
     const itemCat = categories.find((c) => c.id === item.categoryId)
     setShowDeepFields(itemCat?.showDeepFields ?? false)
     setShowEquipmentFields(itemCat?.showEquipmentFields ?? false)
@@ -210,7 +221,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
   async function load() {
     setLoading(true)
     const venueParam = venueId ? `?venueId=${venueId}` : ''
-    const [catRes, itemRes, prRes, uomRes, secRes, supRes, refRes, menuRes, venueRes] = await Promise.all([
+    const [catRes, itemRes, prRes, uomRes, secRes, supRes, refRes, menuRes, venueRes, partnerRes] = await Promise.all([
       fetch(`/api/admin/inventory/categories${venueParam}`),
       fetch(`/api/admin/inventory${venueParam}`),
       fetch(`/api/admin/furniture${venueParam}`),
@@ -220,6 +231,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
       fetch(`/api/admin/ingredient-references${venueParam}`),
       fetch(`/api/admin/menu-items${venueParam}`),
       venueId ? Promise.resolve(null) : fetch('/api/admin/venues'),
+      fetch(`/api/admin/collection-partners${venueParam}`),
     ])
     if (venueRes?.ok) {
       const rows: { id: string; name: string }[] = await venueRes.json()
@@ -249,6 +261,10 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
     if (menuRes.ok) {
       const data = await menuRes.json()
       setMenuItems(Array.isArray(data) ? data.map((m: { id: string; name: string }) => ({ id: m.id, name: m.name })) : [])
+    }
+    if (partnerRes?.ok) {
+      const data = await partnerRes.json().catch(() => [])
+      setCollectionPartners(Array.isArray(data) ? data : [])
     }
     setLoading(false)
   }
@@ -381,6 +397,9 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
       // Density: the cup-weight helper ("1 CUP = X G") is converted to g/mL on save
       densityGramsPerMl: formDensity != null && formDensity !== '' ? parseFloat(formDensity) : (formCupWeight != null && formCupWeight !== '' ? cupWeightToDensity(formCupWeight) : null),
       weightPerUnitGrams: formWeightPerUnit != null && formWeightPerUnit !== '' ? parseFloat(formWeightPerUnit) : null,
+      kegSizeLitres: formKegSize.trim() === '' ? null : parseFloat(formKegSize),
+      kegBrand: formKegBrand.trim() || null,
+      collectionPartnerId: formCollectionPartnerId || null,
       ...(venueId ? { venueId } : {}),
     }
     if (isCreating) {
@@ -451,6 +470,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
   const tabCategories = categories.filter((c) => {
     if (activeTab === 'FOOD') return c.tab === 'FOOD'
     if (activeTab === 'BEVERAGE') return c.tab === 'BEVERAGE'
+    if (activeTab === 'KEGS') return false
     return !c.tab || c.tab === null
   })
 
@@ -473,14 +493,16 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
         </div>
         <div className="flex items-center gap-2">
           <Panel variant="outline" padding="none" className="flex items-center">
-            {([['FOOD', 'FOOD'], ['BEVERAGE', 'BEVERAGE'], ['OTHER', 'OTHER']] as const).map(([key, label]) => (
+            {([['FOOD', 'FOOD'], ['BEVERAGE', 'BEVERAGE'], ['OTHER', 'OTHER'], ['KEGS', 'KEGS']] as const).map(([key, label]) => (
               <button key={key} onClick={() => { setActiveTab(key); localStorage.setItem('hospo-inventory-tab', key) }}
                 className={`font-mono text-xs uppercase px-3 py-1.5 border-r border-grey-mid last:border-r-0 ${activeTab === key ? 'bg-grey-mid/30 text-white' : 'text-grey-light hover:text-white'}`}>
                 {label}
               </button>
             ))}
           </Panel>
-          <Button size="sm" onClick={() => { setEditingCat(null); setNewCatName(''); setNewCatTab('FOOD'); setShowCatModal(true) }} variant="ghost">+ CATEGORY</Button>
+          {activeTab !== 'KEGS' && (
+            <Button size="sm" onClick={() => { setEditingCat(null); setNewCatName(''); setNewCatTab('FOOD'); setShowCatModal(true) }} variant="ghost">+ CATEGORY</Button>
+          )}
           {canPreviewStock && (
             <Button size="sm" onClick={() => setShowStockPreview(true)} variant="ghost"
               title="READ-ONLY STOCK LEDGER PREVIEW — NOTHING IS DEDUCTED">
@@ -491,6 +513,14 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
         </div>
       </div>
 
+      {activeTab === 'KEGS' ? (
+        <KegCollectionsPanel
+          venueId={venueId}
+          items={items}
+          suppliers={suppliers}
+          canViewGuides={canViewGuides}
+        />
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Expandable category boxes */}
         <div className="lg:col-span-8 space-y-3">
@@ -730,6 +760,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
           )}
         </div>
       </div>
+      )}
 
       <Modal isOpen={showCatModal} onClose={() => setShowCatModal(false)} title={editingCat ? 'EDIT CATEGORY' : 'NEW CATEGORY'} size="sm">
         <div className="space-y-3">
@@ -787,6 +818,62 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
               </div>
             </div>
           )}
+          <Panel variant="outline" padding="md" className="space-y-2">
+            <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">KEG / COLLECTION</h3>
+            <div className="grid grid-cols-6 gap-2">
+              <div className="col-span-2 space-y-1">
+                <Input
+                  label="KEG SIZE (L)"
+                  aria-label="KEG SIZE (L)"
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  value={formKegSize}
+                  onChange={(e) => setFormKegSize(e.target.value)}
+                  placeholder="e.g. 50"
+                />
+                <div className="flex gap-1">
+                  {[50, 30, 19].map((size) => (
+                    <button
+                      key={size}
+                      type="button"
+                      onClick={() => setFormKegSize(String(size))}
+                      className="font-mono text-xs uppercase border border-grey-mid px-1.5 py-0.5 text-grey-light hover:border-white hover:text-white"
+                    >
+                      {size}L
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="col-span-2">
+                <Input
+                  label="KEG BRAND"
+                  aria-label="KEG BRAND"
+                  value={formKegBrand}
+                  onChange={(e) => setFormKegBrand(e.target.value.toUpperCase())}
+                  placeholder="e.g. ASAHI"
+                />
+              </div>
+              <div className="col-span-2">
+                <SearchSelect
+                  label="COLLECTION PARTNER"
+                  value={formCollectionPartnerId}
+                  onChange={setFormCollectionPartnerId}
+                  options={[
+                    { value: '', label: '— NONE —' },
+                    ...collectionPartners.map((partner) => ({
+                      value: partner.id,
+                      label: partner.isActive ? partner.name : `${partner.name} [INACTIVE]`,
+                    })),
+                  ]}
+                  placeholder="—"
+                />
+              </div>
+            </div>
+            <p className="font-mono text-xs text-grey-light">
+              TAGGED KEGS COUNT IN THE KEGS TAB TALLY.
+            </p>
+          </Panel>
           {catShowDeep && (
             <button onClick={() => setShowDeepFields(!showDeepFields)}
               className="font-mono text-xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white">

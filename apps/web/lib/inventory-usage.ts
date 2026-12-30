@@ -22,6 +22,7 @@ export type InventoryBlockerKind =
   | 'FURNITURE_BOM'
   | 'SUPPLIER_ALIAS'
   | 'PRICE_MOVEMENT'
+  | 'COLLECTION_PICKUP'
 
 export interface InventoryBlocker {
   kind: InventoryBlockerKind
@@ -50,6 +51,7 @@ export const INVENTORY_BLOCKER_HREF: Record<InventoryBlockerKind, string> = {
   FURNITURE_BOM: '/admin/ops?tab=inventory',
   SUPPLIER_ALIAS: '/admin/settings?tab=suppliers',
   PRICE_MOVEMENT: '/admin/ops?tab=inventory&sub=invoices',
+  COLLECTION_PICKUP: '/admin/ops?tab=inventory',
 }
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many)
@@ -90,6 +92,8 @@ export function describeInventoryBlocker(kind: InventoryBlockerKind, count: numb
       return `Remembered as ${plural(n, 'a supplier item name', `${n} supplier item names`)}`
     case 'PRICE_MOVEMENT':
       return `Has ${plural(n, 'a price history entry', `${n} price history entries`)}`
+    case 'COLLECTION_PICKUP':
+      return `On ${plural(n, 'a collection pickup', `${n} collection pickups`)}`
     default:
       return 'Still in use'
   }
@@ -113,6 +117,7 @@ export const INVENTORY_BLOCKER_ORDER: InventoryBlockerKind[] = [
   'FURNITURE_BOM',
   'SUPPLIER_ALIAS',
   'PRICE_MOVEMENT',
+  'COLLECTION_PICKUP',
 ]
 
 /** Stable, deterministic ordering for a list of blockers. */
