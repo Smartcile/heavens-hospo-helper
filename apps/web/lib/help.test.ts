@@ -154,6 +154,23 @@ describe('content pack', () => {
     expect(article?.bodyHtml).toContain('COPY BODY')
   })
 
+  it('documents the product model, flowchart and setup flow (#670)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'product-model')
+    expect(article?.title).toBe('PRODUCT MODEL & SETUP')
+    expect(article?.category).toBe('OPS')
+    expect(article?.audience).toBe('ADMIN')
+    expect(article?.sortOrder).toBe(95)
+    const image = article?.bodyHtml.match(/<img\b[^>]*src="\/help\/product-model-flowchart\.png"[^>]*>/)?.[0] ?? ''
+    expect(image).toMatch(/\balt="[^"]+"/)
+    for (const term of ['PURCHASED', 'MADE', 'SOLD', 'SERVING OPTIONS', 'PRODUCTS']) {
+      expect(article?.bodyHtml).toContain(term)
+    }
+    for (const slug of ['inventory', 'ops-menu', 'menu-training', 'settings']) {
+      const referenced = HELP_ARTICLES.find((a) => a.slug === slug)
+      expect(referenced?.bodyHtml, `${slug} links to PRODUCT MODEL & SETUP`).toContain('PRODUCT MODEL &amp; SETUP')
+    }
+  })
+
   it('documents the keg collection tally and pickups (#662)', () => {
     const article = HELP_ARTICLES.find((a) => a.slug === 'inventory')
     expect(article?.bodyHtml).toContain('Kegs &amp; collections')
