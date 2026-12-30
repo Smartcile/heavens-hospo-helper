@@ -35,6 +35,12 @@ export async function GET(_req: NextRequest) {
       select: {
         id: true,
         name: true,
+        deliveryDays: true,
+        orderingDays: true,
+        minimumDeliverySpend: true,
+        minimumOrderQty: true,
+        freightCharge: true,
+        freightFreeThreshold: true,
         dropOffGuide: { select: { id: true, title: true, status: true, guideType: true, deletedAt: true } },
       },
       orderBy: { name: 'asc' },

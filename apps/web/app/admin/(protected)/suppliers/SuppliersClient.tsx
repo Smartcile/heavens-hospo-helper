@@ -5,6 +5,13 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { SupplierPurchasingPanel } from '@/components/admin/SupplierPurchasingPanel'
 import { SupplierCertificatesPanel } from '@/components/admin/SupplierCertificatesPanel'
+import {
+  describeSupplierTerms,
+  orderedWeekdaysMonFirst,
+  parseOptionalMoney,
+  parseOptionalQty,
+  weekdayLabel,
+} from '@/lib/supplier-terms'
 
 interface SupplierDropOffGuide {
   id: string; title: string; status: string; guideType: string | null
@@ -13,11 +20,69 @@ interface SupplierDropOffGuide {
 interface Supplier {
   id: string; name: string; contact: string | null; email: string | null
   phone: string | null; notes: string | null; isActive: boolean; venueId: string
+  deliveryDays?: number[] | null
+  orderingDays?: number[] | null
+  minimumDeliverySpend?: number | null
+  minimumOrderQty?: number | null
+  freightCharge?: number | null
+  freightFreeThreshold?: number | null
+  repName?: string | null
+  repRole?: string | null
+  repEmail?: string | null
+  repPhone?: string | null
   dropOffGuide: SupplierDropOffGuide | null
 }
 
 interface GuideOption {
   id: string; title: string; status: string
+}
+
+function numberToInput(value: number | null | undefined): string {
+  return value == null ? '' : String(value)
+}
+
+function parsedOrNull(result: { ok: true; value: number | null } | { ok: false }): number | null {
+  return result.ok ? result.value : null
+}
+
+function DayToggles({
+  kind,
+  label,
+  selected,
+  onToggle,
+}: {
+  kind: 'delivery' | 'ordering'
+  label: string
+  selected: number[]
+  onToggle: (day: number) => void
+}) {
+  return (
+    <div>
+      <label className="font-mono text-xs uppercase text-grey-light block mb-1">{label}</label>
+      <div className="flex flex-wrap gap-1">
+        {orderedWeekdaysMonFirst().map((day) => {
+          const dayLabel = weekdayLabel(day)
+          const active = selected.includes(day)
+          return (
+            <button
+              key={day}
+              type="button"
+              aria-label={`${kind === 'delivery' ? 'DELIVERY' : 'ORDERING'} DAY ${dayLabel}`}
+              aria-pressed={active}
+              onClick={() => onToggle(day)}
+              className={`font-mono text-xs px-2 py-1.5 border transition-colors ${
+                active
+                  ? 'bg-white text-black border-white'
+                  : 'bg-transparent text-grey-light border-grey-mid hover:border-white hover:text-white'
+              }`}
+            >
+              {dayLabel}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
 }
 
 export function SuppliersClient() {
@@ -31,23 +96,45 @@ export function SuppliersClient() {
   const [formEmail, setFormEmail] = useState('')
   const [formPhone, setFormPhone] = useState('')
   const [formNotes, setFormNotes] = useState('')
+  const [formDeliveryDays, setFormDeliveryDays] = useState<number[]>([])
+  const [formOrderingDays, setFormOrderingDays] = useState<number[]>([])
+  const [formMinSpend, setFormMinSpend] = useState('')
+  const [formMinQty, setFormMinQty] = useState('')
+  const [formFreightCharge, setFormFreightCharge] = useState('')
+  const [formFreightFreeThreshold, setFormFreightFreeThreshold] = useState('')
+  const [formRepName, setFormRepName] = useState('')
+  const [formRepRole, setFormRepRole] = useState('')
+  const [formRepEmail, setFormRepEmail] = useState('')
+  const [formRepPhone, setFormRepPhone] = useState('')
   const [formDropOffGuideId, setFormDropOffGuideId] = useState('')
   const [guideOptions, setGuideOptions] = useState<GuideOption[]>([])
   const [guideError, setGuideError] = useState('')
+  const [saveError, setSaveError] = useState('')
   const [savingGuide, setSavingGuide] = useState(false)
 
   const selectedSupplier = suppliers.find((s) => s.id === selectedId) ?? null
 
   function resetForm() {
     setFormName(''); setFormContact(''); setFormEmail(''); setFormPhone(''); setFormNotes('')
-    setFormDropOffGuideId(''); setGuideError('')
+    setFormDeliveryDays([]); setFormOrderingDays([])
+    setFormMinSpend(''); setFormMinQty(''); setFormFreightCharge(''); setFormFreightFreeThreshold('')
+    setFormRepName(''); setFormRepRole(''); setFormRepEmail(''); setFormRepPhone('')
+    setFormDropOffGuideId(''); setGuideError(''); setSaveError('')
   }
 
   function populateForm(s: Supplier) {
     setFormName(s.name); setFormContact(s.contact ?? ''); setFormEmail(s.email ?? '')
     setFormPhone(s.phone ?? ''); setFormNotes(s.notes ?? '')
+    setFormDeliveryDays([...(s.deliveryDays ?? [])])
+    setFormOrderingDays([...(s.orderingDays ?? [])])
+    setFormMinSpend(numberToInput(s.minimumDeliverySpend))
+    setFormMinQty(numberToInput(s.minimumOrderQty))
+    setFormFreightCharge(numberToInput(s.freightCharge))
+    setFormFreightFreeThreshold(numberToInput(s.freightFreeThreshold))
+    setFormRepName(s.repName ?? ''); setFormRepRole(s.repRole ?? '')
+    setFormRepEmail(s.repEmail ?? ''); setFormRepPhone(s.repPhone ?? '')
     setFormDropOffGuideId(s.dropOffGuide?.id ?? '')
-    setGuideError('')
+    setGuideError(''); setSaveError('')
   }
 
   async function load() {
@@ -90,15 +177,63 @@ export function SuppliersClient() {
     }
   }, [selectedId])
 
+  function toggleDay(kind: 'delivery' | 'ordering', day: number) {
+    const setter = kind === 'delivery' ? setFormDeliveryDays : setFormOrderingDays
+    setter((prev) =>
+      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day].sort((a, b) => a - b),
+    )
+  }
+
+  const summaryLines = describeSupplierTerms({
+    deliveryDays: formDeliveryDays,
+    orderingDays: formOrderingDays,
+    minimumDeliverySpend: parsedOrNull(parseOptionalMoney(formMinSpend)),
+    minimumOrderQty: parsedOrNull(parseOptionalQty(formMinQty)),
+    freightCharge: parsedOrNull(parseOptionalMoney(formFreightCharge)),
+    freightFreeThreshold: parsedOrNull(parseOptionalMoney(formFreightFreeThreshold)),
+  })
+
   async function handleSave() {
     if (!formName.trim()) return
-    const body: any = { name: formName.trim().toUpperCase(), contact: formContact || null, email: formEmail || null, phone: formPhone || null, notes: formNotes || null }
-    if (isCreating) {
-      const r = await fetch('/api/admin/suppliers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      if (!r.ok) return
-    } else if (selectedId) {
-      const r = await fetch(`/api/admin/suppliers/${selectedId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      if (!r.ok) return
+    if (!isCreating && !selectedId) return
+    setSaveError('')
+
+    const minimumDeliverySpend = parseOptionalMoney(formMinSpend, 'MINIMUM DELIVERY SPEND')
+    if (!minimumDeliverySpend.ok) { setSaveError(minimumDeliverySpend.error); return }
+    const minimumOrderQty = parseOptionalQty(formMinQty, 'MINIMUM ORDER QTY')
+    if (!minimumOrderQty.ok) { setSaveError(minimumOrderQty.error); return }
+    const freightCharge = parseOptionalMoney(formFreightCharge, 'FREIGHT CHARGE')
+    if (!freightCharge.ok) { setSaveError(freightCharge.error); return }
+    const freightFreeThreshold = parseOptionalMoney(formFreightFreeThreshold, 'FREIGHT-FREE THRESHOLD')
+    if (!freightFreeThreshold.ok) { setSaveError(freightFreeThreshold.error); return }
+
+    const body: Record<string, unknown> = {
+      name: formName.trim().toUpperCase(),
+      contact: formContact || null,
+      email: formEmail || null,
+      phone: formPhone || null,
+      notes: formNotes || null,
+      deliveryDays: formDeliveryDays,
+      orderingDays: formOrderingDays,
+      minimumDeliverySpend: minimumDeliverySpend.value,
+      minimumOrderQty: minimumOrderQty.value,
+      freightCharge: freightCharge.value,
+      freightFreeThreshold: freightFreeThreshold.value,
+      repName: formRepName.trim() || null,
+      repRole: formRepRole.trim() || null,
+      repEmail: formRepEmail.trim() || null,
+      repPhone: formRepPhone.trim() || null,
+    }
+    const url = isCreating ? '/api/admin/suppliers' : `/api/admin/suppliers/${selectedId}`
+    const r = await fetch(url, {
+      method: isCreating ? 'POST' : 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (!r.ok) {
+      const j = await r.json().catch(() => null)
+      setSaveError(String(j?.error ?? 'COULD NOT SAVE THE SUPPLIER'))
+      return
     }
     setSelectedId(null); setIsCreating(false); resetForm(); load()
   }
@@ -115,7 +250,16 @@ export function SuppliersClient() {
 
   return (
     <div className="space-y-4">
-      <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">SUPPLIERS</h1>
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">SUPPLIERS</h1>
+        <a
+          href="/api/admin/suppliers/pdf"
+          download
+          className="font-mono text-xs font-semibold uppercase tracking-wider border border-white bg-white text-black px-3 py-1.5 hover:bg-grey-light"
+        >
+          ⬇ PDF
+        </a>
+      </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-4">
@@ -171,6 +315,66 @@ export function SuppliersClient() {
                   <label className="font-mono text-xs uppercase text-grey-light block mb-1">NOTES</label>
                   <Input value={formNotes} onChange={(e) => setFormNotes(e.target.value)} placeholder="NOTES" />
                 </div>
+
+                <div className="border border-grey-mid p-3 space-y-3">
+                  <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">ORDERING &amp; DELIVERY TERMS</h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <DayToggles kind="delivery" label="DELIVERY DAYS" selected={formDeliveryDays} onToggle={(day) => toggleDay('delivery', day)} />
+                    <DayToggles kind="ordering" label="ORDERING DAYS" selected={formOrderingDays} onToggle={(day) => toggleDay('ordering', day)} />
+                  </div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">MINIMUM DELIVERY SPEND ($)</label>
+                      <Input aria-label="MINIMUM DELIVERY SPEND ($)" value={formMinSpend} onChange={(e) => setFormMinSpend(e.target.value)} inputMode="decimal" placeholder="0.00" />
+                    </div>
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">MINIMUM ORDER QTY</label>
+                      <Input aria-label="MINIMUM ORDER QTY" value={formMinQty} onChange={(e) => setFormMinQty(e.target.value)} inputMode="decimal" placeholder="0" />
+                    </div>
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">FREIGHT CHARGE ($)</label>
+                      <Input aria-label="FREIGHT CHARGE ($)" value={formFreightCharge} onChange={(e) => setFormFreightCharge(e.target.value)} inputMode="decimal" placeholder="0.00" />
+                    </div>
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">FREIGHT-FREE THRESHOLD ($)</label>
+                      <Input aria-label="FREIGHT-FREE THRESHOLD ($)" value={formFreightFreeThreshold} onChange={(e) => setFormFreightFreeThreshold(e.target.value)} inputMode="decimal" placeholder="0.00" />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="border border-grey-mid p-3 space-y-3">
+                  <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">REPRESENTATIVE</h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">REP NAME</label>
+                      <Input aria-label="REP NAME" value={formRepName} onChange={(e) => setFormRepName(e.target.value)} placeholder="REP NAME" />
+                    </div>
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">REP ROLE</label>
+                      <Input aria-label="REP ROLE" value={formRepRole} onChange={(e) => setFormRepRole(e.target.value)} placeholder="REP ROLE" />
+                    </div>
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">REP EMAIL</label>
+                      <Input aria-label="REP EMAIL" value={formRepEmail} onChange={(e) => setFormRepEmail(e.target.value)} placeholder="REP EMAIL" />
+                    </div>
+                    <div>
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-1">REP PHONE</label>
+                      <Input aria-label="REP PHONE" value={formRepPhone} onChange={(e) => setFormRepPhone(e.target.value)} placeholder="REP PHONE" />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="border border-grey-mid p-3 space-y-1">
+                  <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">TERMS SUMMARY</h3>
+                  {summaryLines.length > 0 ? (
+                    summaryLines.map((line) => (
+                      <p key={line} className="font-mono text-xs uppercase text-white">{line}</p>
+                    ))
+                  ) : (
+                    <p className="font-mono text-xs uppercase text-grey-light">NO TERMS SET</p>
+                  )}
+                </div>
+
                 {!isCreating && (
                   <div className="border border-grey-mid p-3 space-y-2">
                     <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">DROP-OFF GUIDE</h3>
@@ -215,6 +419,7 @@ export function SuppliersClient() {
                     {guideError && <p className="font-mono text-xs text-danger">{guideError}</p>}
                   </div>
                 )}
+                {saveError && <p className="font-mono text-xs text-danger">{saveError}</p>}
                 <div className="border-t border-grey-mid pt-3 flex items-center gap-2">
                   <Button onClick={handleSave} disabled={!formName.trim()}>{isCreating ? 'CREATE' : 'SAVE'}</Button>
                   {!isCreating && <Button variant="danger" size="sm" onClick={handleDelete}>DELETE</Button>}

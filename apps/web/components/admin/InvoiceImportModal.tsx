@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Textarea } from '@/components/ui/Textarea'
+import { SupplierSettingsLink } from '@/components/admin/SupplierSettingsLink'
 
 interface SupplierOption {
   id: string
@@ -352,17 +353,20 @@ export function InvoiceImportModal({
     <Modal isOpen={isOpen} onClose={handleClose} title="IMPORT SUPPLIER INVOICE" size="xl" dirty={dirty}>
       <div className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Select
-            label="SUPPLIER"
-            aria-label="SUPPLIER"
-            value={supplierId}
-            onChange={(e) => {
-              setSupplierId(e.target.value)
-              setPreview(null)
-            }}
-            options={suppliers.map((s) => ({ value: s.id, label: s.name }))}
-            placeholder="CHOOSE SUPPLIER"
-          />
+          <div className="space-y-1">
+            <Select
+              label="SUPPLIER"
+              aria-label="SUPPLIER"
+              value={supplierId}
+              onChange={(e) => {
+                setSupplierId(e.target.value)
+                setPreview(null)
+              }}
+              options={suppliers.map((s) => ({ value: s.id, label: s.name }))}
+              placeholder="CHOOSE SUPPLIER"
+            />
+            <SupplierSettingsLink />
+          </div>
           <Select
             label="TEMPLATE"
             aria-label="TEMPLATE"

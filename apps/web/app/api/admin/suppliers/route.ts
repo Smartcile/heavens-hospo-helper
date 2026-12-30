@@ -5,6 +5,13 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { isVenueLocked, requireScopedVenueId, sessionCanAccessVenue } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { parseOptionalMoney, parseOptionalQty, parseWeekdays } from '@/lib/supplier-terms'
+
+function cleanText(value: unknown): string | null {
+  if (value === null || value === undefined) return null
+  const text = String(value).trim()
+  return text ? text : null
+}
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -54,8 +61,31 @@ export async function POST(req: NextRequest) {
   const denied = await guardAccess(session, req, 'ops.inventory.create')
   if (denied) return denied
 
-  const { name, contact, email, phone, notes, venueId: bodyVenueId } = await req.json()
+  const body = await req.json()
+  const { name, contact, email, phone, notes, venueId: bodyVenueId } = body
   if (!name?.trim()) return NextResponse.json({ error: 'name is required' }, { status: 400 })
+
+  const deliveryDays = parseWeekdays(body.deliveryDays ?? [], 'DELIVERY DAYS')
+  if (!deliveryDays.ok) return NextResponse.json({ error: deliveryDays.error }, { status: 400 })
+  const orderingDays = parseWeekdays(body.orderingDays ?? [], 'ORDERING DAYS')
+  if (!orderingDays.ok) return NextResponse.json({ error: orderingDays.error }, { status: 400 })
+  const minimumDeliverySpend = parseOptionalMoney(body.minimumDeliverySpend, 'MINIMUM DELIVERY SPEND')
+  if (!minimumDeliverySpend.ok) {
+    return NextResponse.json({ error: minimumDeliverySpend.error }, { status: 400 })
+  }
+  const minimumOrderQty = parseOptionalQty(body.minimumOrderQty, 'MINIMUM ORDER QTY')
+  if (!minimumOrderQty.ok) {
+    return NextResponse.json({ error: minimumOrderQty.error }, { status: 400 })
+  }
+  const freightCharge = parseOptionalMoney(body.freightCharge, 'FREIGHT CHARGE')
+  if (!freightCharge.ok) return NextResponse.json({ error: freightCharge.error }, { status: 400 })
+  const freightFreeThreshold = parseOptionalMoney(
+    body.freightFreeThreshold,
+    'FREIGHT-FREE THRESHOLD',
+  )
+  if (!freightFreeThreshold.ok) {
+    return NextResponse.json({ error: freightFreeThreshold.error }, { status: 400 })
+  }
 
   const scoped = requireScopedVenueId(session, req, typeof bodyVenueId === 'string' ? bodyVenueId : null)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
@@ -72,6 +102,16 @@ export async function POST(req: NextRequest) {
       email: email || null,
       phone: phone || null,
       notes: notes || null,
+      deliveryDays: deliveryDays.value,
+      orderingDays: orderingDays.value,
+      minimumDeliverySpend: minimumDeliverySpend.value,
+      minimumOrderQty: minimumOrderQty.value,
+      freightCharge: freightCharge.value,
+      freightFreeThreshold: freightFreeThreshold.value,
+      repName: cleanText(body.repName),
+      repRole: cleanText(body.repRole),
+      repEmail: cleanText(body.repEmail),
+      repPhone: cleanText(body.repPhone),
     },
   })
   return NextResponse.json(supplier, { status: 201 })

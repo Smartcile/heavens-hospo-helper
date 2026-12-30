@@ -9,6 +9,7 @@ import { DateInput } from '@/components/ui/DateInput'
 import { deliveryLineVerdict, vehicleVerdict, verdictLabel, type Verdict } from '@/lib/food-safety'
 import { deliveryCapturePhotoUrl, deliveryEvidencePhotoUrl } from '@/lib/delivery-captures'
 import { FoodSafetyRecordFormModal } from '@/components/admin/FoodSafetyRecordFormModal'
+import { SupplierSettingsLink } from '@/components/admin/SupplierSettingsLink'
 import { cn } from '@/lib/utils'
 
 interface DeliveriesClientProps {
@@ -465,12 +466,15 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
             </h2>
 
             <div className="grid grid-cols-2 gap-3">
-              <Select
-                label="SUPPLIER"
-                value={supplierId}
-                onChange={(e) => setSupplierId(e.target.value)}
-                options={[{ value: '', label: 'OTHER / UNLISTED' }, ...(data?.suppliers ?? []).map((s) => ({ value: s.id, label: s.name }))]}
-              />
+              <div className="space-y-1">
+                <Select
+                  label="SUPPLIER"
+                  value={supplierId}
+                  onChange={(e) => setSupplierId(e.target.value)}
+                  options={[{ value: '', label: 'OTHER / UNLISTED' }, ...(data?.suppliers ?? []).map((s) => ({ value: s.id, label: s.name }))]}
+                />
+                <SupplierSettingsLink />
+              </div>
               {!supplierId && (
                 <Input label="SUPPLIER NAME" value={supplierName} onChange={(e) => setSupplierName(e.target.value)} placeholder="E.G. BIDFOOD" />
               )}

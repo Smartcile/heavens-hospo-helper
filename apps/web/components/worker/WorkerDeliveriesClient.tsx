@@ -9,10 +9,17 @@ import { cn } from '@/lib/utils'
 import { useWorkerImmersive } from '@/components/worker/useWorkerImmersive'
 import { GuidePopup } from '@/components/GuidePopup'
 import { DELIVERY_CAPTURE_MAX_PHOTOS, deliveryCapturePhotoUrl } from '@/lib/delivery-captures'
+import { describeSupplierTerms } from '@/lib/supplier-terms'
 
 interface SupplierOption {
   id: string
   name: string
+  deliveryDays?: number[] | null
+  orderingDays?: number[] | null
+  minimumDeliverySpend?: number | null
+  minimumOrderQty?: number | null
+  freightCharge?: number | null
+  freightFreeThreshold?: number | null
   dropOffGuide: { id: string; title: string; status: string } | null
 }
 
@@ -257,6 +264,7 @@ export function WorkerDeliveriesClient() {
   const liveLineVerdict = (l: LineForm) => deliveryLineVerdict(l.temp !== '' ? Number(l.temp) : null, l.storageType)
   const vehicleVerdictValue = vehicleVerdict(vehicleTemp !== '' ? Number(vehicleTemp) : null, lines.map((l) => l.storageType))
   const selectedSupplier = (data?.suppliers ?? []).find((s) => s.id === supplierId) ?? null
+  const selectedSupplierTerms = selectedSupplier ? describeSupplierTerms(selectedSupplier) : []
 
   return (
     <div className="min-h-screen bg-black">
@@ -382,6 +390,14 @@ export function WorkerDeliveriesClient() {
             />
             {!supplierId && (
               <Input label="SUPPLIER NAME" value={supplierName} onChange={(e) => setSupplierName(e.target.value)} placeholder="E.G. BIDFOOD" />
+            )}
+            {selectedSupplier && selectedSupplierTerms.length > 0 && (
+              <div className="border border-grey-mid px-3 py-2 space-y-0.5">
+                <span className="block font-mono text-xs uppercase tracking-wider text-grey-light">SUPPLIER TERMS</span>
+                {selectedSupplierTerms.map((line) => (
+                  <span key={line} className="block font-mono text-xs text-white uppercase">{line}</span>
+                ))}
+              </div>
             )}
             {selectedSupplier?.dropOffGuide?.status === 'PUBLISHED' && (
               <button

@@ -25,28 +25,45 @@ describe('GET /api/worker/deliveries', () => {
     prisma.delivery.findMany.mockResolvedValue([])
     prisma.deliveryCapture.findMany.mockResolvedValue([])
     prisma.inventoryItem.findMany.mockResolvedValue([])
+    const blankTerms = {
+      deliveryDays: [],
+      orderingDays: [],
+      minimumDeliverySpend: null,
+      minimumOrderQty: null,
+      freightCharge: null,
+      freightFreeThreshold: null,
+    }
     prisma.supplier.findMany.mockResolvedValue([
       {
         id: 's1',
         name: 'BIDFOOD',
+        deliveryDays: [1, 4],
+        orderingDays: [2],
+        minimumDeliverySpend: 150,
+        minimumOrderQty: 5,
+        freightCharge: 20,
+        freightFreeThreshold: 250,
         dropOffGuide: { id: 'g1', title: 'BIDFOOD DROP-OFF', status: 'PUBLISHED', guideType: 'SUPPLIER_INFO', deletedAt: null },
       },
       {
         id: 's2',
         name: 'NEW WORLD',
+        ...blankTerms,
         dropOffGuide: { id: 'g2', title: 'DRAFT DROP-OFF', status: 'DRAFT', guideType: 'SUPPLIER_INFO', deletedAt: null },
       },
       {
         id: 's3',
         name: 'OLD SUPPLIER',
+        ...blankTerms,
         dropOffGuide: { id: 'g3', title: 'DELETED DROP-OFF', status: 'PUBLISHED', guideType: 'SUPPLIER_INFO', deletedAt: new Date() },
       },
       {
         id: 's5',
         name: 'RE-TYPED SUPPLIER',
+        ...blankTerms,
         dropOffGuide: { id: 'g4', title: 'NOW A HOW TO', status: 'PUBLISHED', guideType: 'HOW_TO', deletedAt: null },
       },
-      { id: 's4', name: 'NO GUIDE', dropOffGuide: null },
+      { id: 's4', name: 'NO GUIDE', ...blankTerms, dropOffGuide: null },
     ])
   })
 
@@ -68,16 +85,40 @@ describe('GET /api/worker/deliveries', () => {
       expect.objectContaining({
         where: { venueId: 'v1', deletedAt: null, isActive: true },
         select: expect.objectContaining({
+          deliveryDays: true,
+          orderingDays: true,
+          minimumDeliverySpend: true,
+          minimumOrderQty: true,
+          freightCharge: true,
+          freightFreeThreshold: true,
           dropOffGuide: { select: { id: true, title: true, status: true, guideType: true, deletedAt: true } },
         }),
       }),
     )
+    const blankTerms = {
+      deliveryDays: [],
+      orderingDays: [],
+      minimumDeliverySpend: null,
+      minimumOrderQty: null,
+      freightCharge: null,
+      freightFreeThreshold: null,
+    }
     expect(body.suppliers).toEqual([
-      { id: 's1', name: 'BIDFOOD', dropOffGuide: { id: 'g1', title: 'BIDFOOD DROP-OFF', status: 'PUBLISHED' } },
-      { id: 's2', name: 'NEW WORLD', dropOffGuide: null },
-      { id: 's3', name: 'OLD SUPPLIER', dropOffGuide: null },
-      { id: 's5', name: 'RE-TYPED SUPPLIER', dropOffGuide: null },
-      { id: 's4', name: 'NO GUIDE', dropOffGuide: null },
+      {
+        id: 's1',
+        name: 'BIDFOOD',
+        deliveryDays: [1, 4],
+        orderingDays: [2],
+        minimumDeliverySpend: 150,
+        minimumOrderQty: 5,
+        freightCharge: 20,
+        freightFreeThreshold: 250,
+        dropOffGuide: { id: 'g1', title: 'BIDFOOD DROP-OFF', status: 'PUBLISHED' },
+      },
+      { id: 's2', name: 'NEW WORLD', ...blankTerms, dropOffGuide: null },
+      { id: 's3', name: 'OLD SUPPLIER', ...blankTerms, dropOffGuide: null },
+      { id: 's5', name: 'RE-TYPED SUPPLIER', ...blankTerms, dropOffGuide: null },
+      { id: 's4', name: 'NO GUIDE', ...blankTerms, dropOffGuide: null },
     ])
   })
 

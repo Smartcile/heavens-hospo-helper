@@ -18,6 +18,7 @@ import { inventoryItemUsageKey } from '@/lib/image-annotations'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { summariseInventoryBlockers, type InventoryBlocker } from '@/lib/inventory-usage'
 import { StockPostingPreviewDrawer } from '@/components/admin/StockPostingPreviewDrawer'
+import { SupplierSettingsLink } from '@/components/admin/SupplierSettingsLink'
 import type { FurnitureView } from '@hospo-ops/types'
 
 interface Category { id: string; name: string; isBuiltIn: boolean; venueId: string | null; tab: string | null; showDeepFields: boolean; showEquipmentFields: boolean }
@@ -938,9 +939,10 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
                     usageKey={selectedItem ? inventoryItemUsageKey(selectedItem.id) : undefined}
                   />
                   <div className="grid grid-cols-6 gap-2">
-                    <div className="col-span-3">
+                    <div className="col-span-3 space-y-1">
                       <SearchSelect label="SUPPLIER" value={formSupplierId} onChange={setFormSupplierId}
                         options={suppliers.map((s) => ({ value: s.id, label: s.name }))} placeholder="—" />
+                      <SupplierSettingsLink />
                     </div>
                     <div className="col-span-3">
                       <Combobox label="ALT. SUPPLIERS"
