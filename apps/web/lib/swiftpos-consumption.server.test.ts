@@ -695,3 +695,53 @@ describe('computeSwiftPosConsumption option groups (#461/#467/#667)', () => {
     expect(result.drawdown).toEqual([])
   })
 })
+
+describe('computeSwiftPosConsumption discount rows (#671 invariant)', () => {
+  it('leaves a zero-qty negative-gross discount row unmatched and draws no stock for it', async () => {
+    mocks.menuItemFindMany.mockResolvedValue([
+      {
+        id: 'pizza',
+        name: 'MARGHERITA',
+        swiftPosId: 'PIZZA-MARG',
+        serves: [
+          {
+            id: 'serve-pizza',
+            label: 'EACH',
+            swiftPosId: null,
+            recipeId: 'recipe-pizza',
+            inventoryItemId: null,
+            qty: 1,
+            uom: EA,
+            inventoryItem: null,
+          },
+        ],
+        optionGroups: [],
+      },
+    ])
+    mocks.explodeRecipeForDrawdown.mockResolvedValue({
+      quantities: new Map([['i-flour', 0.2]]),
+      warnings: [],
+    })
+
+    const result = await computeSwiftPosConsumption('v1', [
+      // Paid product line still draws its recipe.
+      { inventoryCode: 'PIZZA-MARG', label: 'Margherita', qty: 1, gross: 22, net: 20 },
+      // Kids Eat Free / discount child line: zero qty, negative gross, its own code.
+      { inventoryCode: 'KIDS-EAT-FREE', label: 'Kids Eat Free', qty: 0, gross: -22, net: -20 },
+    ])
+
+    expect(result.matchedQty).toBe(1)
+    expect(result.unmatched).toEqual([
+      {
+        inventoryCode: 'KIDS-EAT-FREE',
+        label: 'Kids Eat Free',
+        qty: 0,
+        gross: -22,
+        net: -20,
+      },
+    ])
+    expect(result.drawdown).toHaveLength(1)
+    expect(result.drawdown[0]).toMatchObject({ inventoryItemId: 'i-flour', qty: 0.2 })
+    expect(result.errors).toEqual([])
+  })
+})

@@ -11,6 +11,7 @@ import {
   fetchPaidDockets,
   fetchProductSales,
   fetchProducts,
+  fetchPromotions,
   fetchSwiftPosProbe,
   fetchTimeClock,
   isSwiftPosAuthFailure,
@@ -1279,5 +1280,105 @@ describe('fetchCoversReport', () => {
     expect(isSwiftPosAuthFailure(failure)).toBe(true)
     expect((failure as Error).message).not.toContain('secret detail')
     expect((failure as Error).message).not.toContain('AUTH_INVALID')
+  })
+})
+
+describe('fetchPromotions (#671, contract §5.13)', () => {
+  const TOKEN = 'sdos_PromotionsToken1234'
+  const CONNECTION = {
+    baseUrl: 'http://swift:5080',
+    authMode: 'TOKEN' as const,
+    authToken: TOKEN,
+  }
+
+  it('calls GET /api/promotions with the bearer header and parses all six sections', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = []
+    globalThis.fetch = vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      return Promise.resolve(
+        jsonResponse({
+          promotions: [
+            { promotionId: 25, name: 'Cocktail Happy Hour', promotionType: 1, enabled: true, items: [] },
+          ],
+          happyHours: [],
+          discounts: [{ discountId: 11, name: '10% Discount', enabled: true, discountType: 0 }],
+          mixAndMatch: [],
+          combos: [],
+          priceLevels: [{ priceLevel: 1, displayName: 'Eatery' }],
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const parsed = await fetchPromotions(CONNECTION)
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0].url.startsWith('http://swift:5080/api/promotions')).toBe(true)
+    const headers = (calls[0].init?.headers ?? {}) as Record<string, string>
+    expect(headers.Authorization).toBe(`Bearer ${TOKEN}`)
+    expect(calls[0].url).not.toContain(TOKEN)
+    expect(parsed.valid).toBe(true)
+    expect(parsed.complete).toBe(true)
+    expect(parsed.counts).toMatchObject({ PROMOTION: 1, DISCOUNT: 1, PRICE_LEVEL: 1, HAPPY_HOUR: 0 })
+  })
+
+  it('maps a 404 (older build) to SwiftPosHttpError(404) and a 401 to auth', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ title: 'Not Found' }, 404)),
+    ) as unknown as typeof fetch
+    const missing = await fetchPromotions(CONNECTION).catch((e: unknown) => e)
+    expect(missing).toBeInstanceOf(SwiftPosHttpError)
+    expect((missing as SwiftPosHttpError).status).toBe(404)
+    expect(isSwiftPosAuthFailure(missing)).toBe(false)
+
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ error: 'AUTH_INVALID' }, 401)),
+    ) as unknown as typeof fetch
+    const auth = await fetchPromotions(CONNECTION).catch((e: unknown) => e)
+    expect(auth).toBeInstanceOf(SwiftPosHttpError)
+    expect(isSwiftPosAuthFailure(auth)).toBe(true)
+  })
+})
+
+describe('fetchGroupedSales discounts opt-in (#671)', () => {
+  const CONNECTION = { baseUrl: 'http://swift:5080', authMode: 'NONE' as const, authToken: null }
+
+  it('sends discounts=true only when requested and parses both blocks', async () => {
+    const calls: string[] = []
+    globalThis.fetch = vi.fn((url: string) => {
+      calls.push(String(url))
+      return Promise.resolve(
+        jsonResponse({
+          groupBy: 'day',
+          rows: [],
+          totals: { gross: 10, net: 8.7, gst: 1.3, receipts: 1, qty: 1, avg: 10 },
+          discounts: [{ kind: 'mixmatch', id: 2, lines: 6, receipts: 3, amount: 45 }],
+          promotionPricing: { lines: 12, actualGross: 180, standardGross: 225, discount: 45 },
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const withDiscounts = await fetchGroupedSales(CONNECTION, {
+      groupBy: 'day',
+      from: '2026-12-15',
+      to: '2026-12-15',
+      discounts: true,
+    })
+    expect(new URL(calls[0]).searchParams.get('discounts')).toBe('true')
+    expect(withDiscounts.discounts).toEqual([
+      { kind: 'mixmatch', id: 2, lines: 6, receipts: 3, amount: 45 },
+    ])
+    expect(withDiscounts.promotionPricing).toEqual({
+      lines: 12,
+      actualGross: 180,
+      standardGross: 225,
+      discount: 45,
+    })
+
+    await fetchGroupedSales(CONNECTION, {
+      groupBy: 'day',
+      from: '2026-12-15',
+      to: '2026-12-15',
+    })
+    expect(new URL(calls[1]).searchParams.has('discounts')).toBe(false)
   })
 })

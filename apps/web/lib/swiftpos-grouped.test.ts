@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   isMasterGroupAttributionEcho,
+  parseGroupedPromotionPricing,
   parseGroupedSales,
+  parseGroupedSalesDiscounts,
+  sumGroupedPromotionPricing,
   sumGroupedSalesAdjustments,
+  sumGroupedSalesDiscounts,
   sumGroupedSalesRows,
   summariseGroupedSales,
   type SwiftPosGroupedSalesRow,
@@ -310,5 +314,128 @@ describe('sumGroupedSalesAdjustments', () => {
       sumGroupedSalesAdjustments([{ gross: 1, net: 1, gst: 0 }, null]),
     ).toBeNull()
     expect(sumGroupedSalesAdjustments([undefined])).toBeNull()
+  })
+})
+
+describe('parseGroupedSales — discounts + promotionPricing (#671, contract §5.2)', () => {
+  it('parses the additive discounts and promotionPricing blocks (camelCase)', () => {
+    const report = parseGroupedSales(
+      {
+        groupBy: 'day',
+        rows: [],
+        totals: { gross: 100, net: 90, gst: 10, receipts: 2, qty: 3, avg: 50 },
+        promotionPricing: {
+          lines: 12,
+          actualGross: 180,
+          standardGross: 225,
+          discount: 45,
+        },
+        discounts: [
+          { kind: 'discount', id: 11, lines: 4, receipts: 3, amount: 12.5 },
+          { kind: 'mixmatch', id: 2, lines: 6, receipts: 3, amount: 45 },
+          { kind: 'promotion', id: 18, lines: 12, receipts: 8, amount: 45 },
+        ],
+      },
+      'day',
+    )
+
+    expect(report.promotionPricing).toEqual({
+      lines: 12,
+      actualGross: 180,
+      standardGross: 225,
+      discount: 45,
+    })
+    expect(report.discounts).toEqual([
+      { kind: 'discount', id: 11, lines: 4, receipts: 3, amount: 12.5 },
+      { kind: 'mixmatch', id: 2, lines: 6, receipts: 3, amount: 45 },
+      { kind: 'promotion', id: 18, lines: 12, receipts: 8, amount: 45 },
+    ])
+    // Existing totals untouched by the additive blocks.
+    expect(report.totals?.gross).toBe(100)
+  })
+
+  it('accepts PascalCase and an empty discounts array (real "nothing matched" answer)', () => {
+    const report = parseGroupedSales(
+      {
+        GroupBy: 'day',
+        Rows: [],
+        Discounts: [],
+        PromotionPricing: {
+          Lines: 2,
+          ActualGross: 18,
+          StandardGross: 20,
+          Discount: 2,
+        },
+      },
+      'day',
+    )
+    expect(report.discounts).toEqual([])
+    expect(report.promotionPricing).toEqual({
+      lines: 2,
+      actualGross: 18,
+      standardGross: 20,
+      discount: 2,
+    })
+  })
+
+  it('keeps discounts / promotionPricing null when absent (older SwiftDOSnet)', () => {
+    const report = parseGroupedSales({ groupBy: 'day', rows: [] }, 'day')
+    expect(report.discounts).toBeNull()
+    expect(report.promotionPricing).toBeNull()
+  })
+
+  it('tolerates malformed discount entries and a bare/empty pricing object', () => {
+    expect(parseGroupedSalesDiscounts('oops')).toBeNull()
+    expect(
+      parseGroupedSalesDiscounts([
+        null,
+        'x',
+        { kind: '', id: 1 },
+        { kind: 'Discount', id: '-3', lines: '2', receipts: '1', amount: '5.005' },
+      ]),
+    ).toEqual([{ kind: 'discount', id: -3, lines: 2, receipts: 1, amount: 5.01 }])
+    expect(parseGroupedPromotionPricing({})).toBeNull()
+    expect(parseGroupedPromotionPricing(null)).toBeNull()
+  })
+})
+
+describe('sumGroupedSalesDiscounts / sumGroupedPromotionPricing (#671)', () => {
+  const a = { kind: 'discount', id: 11, lines: 3, receipts: 2, amount: 10 }
+  const b = { kind: 'discount', id: 11, lines: 1, receipts: 1, amount: 2.5 }
+  const promo = { kind: 'promotion', id: 18, lines: 2, receipts: 1, amount: 4 }
+
+  it('merges discount buckets by kind + id and sorts kind then numeric id', () => {
+    expect(
+      sumGroupedSalesDiscounts([
+        [promo, a],
+        [b],
+      ]),
+    ).toEqual([
+      { kind: 'discount', id: 11, lines: 4, receipts: 3, amount: 12.5 },
+      { kind: 'promotion', id: 18, lines: 2, receipts: 1, amount: 4 },
+    ])
+  })
+
+  it('returns null when any call omitted discounts (older build) or none were given', () => {
+    expect(sumGroupedSalesDiscounts([])).toBeNull()
+    expect(sumGroupedSalesDiscounts([[a], null])).toBeNull()
+    expect(sumGroupedSalesDiscounts([[a], undefined])).toBeNull()
+    expect(sumGroupedSalesDiscounts([[], []])).toEqual([])
+  })
+
+  it('sums promotion pricing across calls, treating omitted blocks as zero', () => {
+    expect(sumGroupedPromotionPricing([null, undefined])).toBeNull()
+    expect(
+      sumGroupedPromotionPricing([
+        { lines: 4, actualGross: 60, standardGross: 75, discount: 15 },
+        null,
+        { lines: 2, actualGross: 18.5, standardGross: 20.1, discount: 1.6 },
+      ]),
+    ).toEqual({
+      lines: 6,
+      actualGross: 78.5,
+      standardGross: 95.1,
+      discount: 16.6,
+    })
   })
 })

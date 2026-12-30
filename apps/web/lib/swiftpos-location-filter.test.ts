@@ -184,6 +184,19 @@ describe('mergeGroupedSalesCalls', () => {
       durationMs: number
       totalsSource: 'VENDOR' | 'ROWS'
       adjustments: { gross: number; net: number; gst: number } | null
+      discounts: Array<{
+        kind: string
+        id: number
+        lines: number
+        receipts: number
+        amount: number
+      }> | null
+      promotionPricing: {
+        lines: number
+        actualGross: number
+        standardGross: number
+        discount: number
+      } | null
       attributionApplied: boolean
     }> = {},
   ): GroupedSalesCallResult => ({
@@ -192,6 +205,8 @@ describe('mergeGroupedSalesCalls', () => {
     totals: { ...totals, avg: null },
     ...(extra.totalsSource ? { totalsSource: extra.totalsSource } : {}),
     ...(extra.adjustments !== undefined ? { adjustments: extra.adjustments } : {}),
+    ...(extra.discounts !== undefined ? { discounts: extra.discounts } : {}),
+    ...(extra.promotionPricing !== undefined ? { promotionPricing: extra.promotionPricing } : {}),
     ...(extra.attributionApplied !== undefined
       ? { attributionApplied: extra.attributionApplied }
       : {}),
@@ -326,6 +341,52 @@ describe('mergeGroupedSalesCalls', () => {
     if (!mixed.ok) return
     expect(mixed.adjustments).toBeNull()
     expect(mixed.totalsSource).toBe('ROWS')
+  })
+
+  it('merges discounts by kind + id and sums promotion pricing across calls (#671)', () => {
+    const rows = [{ key: '1', gross: 100, net: 90, gst: 10, receipts: 2, qty: 2 }]
+    const totals = { gross: 100, net: 90, gst: 10, receipts: 2, qty: 2 }
+    const merged = mergeGroupedSalesCalls([
+      success(rows, totals, {
+        discounts: [
+          { kind: 'promotion', id: 18, lines: 2, receipts: 1, amount: 4 },
+          { kind: 'discount', id: 11, lines: 3, receipts: 2, amount: 10 },
+        ],
+        promotionPricing: { lines: 4, actualGross: 60, standardGross: 75, discount: 15 },
+      }),
+      success(rows, totals, {
+        discounts: [{ kind: 'discount', id: 11, lines: 1, receipts: 1, amount: 2.5 }],
+        promotionPricing: null,
+      }),
+    ])
+    expect(merged.ok).toBe(true)
+    if (!merged.ok) return
+    expect(merged.discounts).toEqual([
+      { kind: 'discount', id: 11, lines: 4, receipts: 3, amount: 12.5 },
+      { kind: 'promotion', id: 18, lines: 2, receipts: 1, amount: 4 },
+    ])
+    expect(merged.promotionPricing).toEqual({
+      lines: 4,
+      actualGross: 60,
+      standardGross: 75,
+      discount: 15,
+    })
+
+    const legacy = mergeGroupedSalesCalls([success(rows, totals), success(rows, totals)])
+    expect(legacy.ok).toBe(true)
+    if (legacy.ok) {
+      expect(legacy.discounts).toBeNull()
+      expect(legacy.promotionPricing).toBeNull()
+    }
+
+    const mixed = mergeGroupedSalesCalls([
+      success(rows, totals, {
+        discounts: [{ kind: 'discount', id: 11, lines: 1, receipts: 1, amount: 1 }],
+      }),
+      success(rows, totals),
+    ])
+    expect(mixed.ok).toBe(true)
+    if (mixed.ok) expect(mixed.discounts).toBeNull()
   })
 
   it('fails the merge on a global auth failure or when every call fails', () => {

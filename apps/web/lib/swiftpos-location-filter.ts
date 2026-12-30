@@ -14,11 +14,15 @@
 import type { SwiftPosClerkSale, SwiftPosClerkSalesTotals } from './swiftpos'
 import type { SwiftPosLookupOption } from './swiftpos-connection'
 import {
+  sumGroupedPromotionPricing,
   sumGroupedSalesAdjustments,
+  sumGroupedSalesDiscounts,
   sumGroupedSalesRows,
   type SwiftPosGroupedSalesAdjustments,
   type SwiftPosGroupedSalesRow,
   type SwiftPosGroupedSalesTotals,
+  type SwiftPosPromotionPricing,
+  type SwiftPosSalesDiscount,
 } from './swiftpos-grouped'
 import type { CoversRow } from './swiftpos-covers'
 import { SWIFTPOS_MAX_REPORT_CALLS, parseLocationValues } from './swiftpos-multi'
@@ -368,6 +372,10 @@ export interface GroupedSalesCallSuccess {
   totalsSource?: 'VENDOR' | 'ROWS'
   /** Additive header residual (#84), when this call supplied one. */
   adjustments?: SwiftPosGroupedSalesAdjustments | null
+  /** Additive applied-discount breakdown (#671), when this call supplied one. */
+  discounts?: SwiftPosSalesDiscount[] | null
+  /** Additive promotion-pricing estimate (#671), when this call supplied one. */
+  promotionPricing?: SwiftPosPromotionPricing | null
   /** Vendor echoed `attribution: "mastergroup"` on this call (#552). */
   attributionApplied?: boolean
   truncated: boolean
@@ -384,6 +392,10 @@ export interface MergedGroupedSales {
   totals: SwiftPosGroupedSalesTotals
   totalsSource: 'VENDOR' | 'ROWS'
   adjustments: SwiftPosGroupedSalesAdjustments | null
+  /** Additive applied-discount breakdown (#671); null when absent on any call. */
+  discounts: SwiftPosSalesDiscount[] | null
+  /** Additive promotion-pricing estimate (#671); null when every call omitted it. */
+  promotionPricing: SwiftPosPromotionPricing | null
   /** True only when every successful call echoed `attribution: "mastergroup"` (#552). */
   attributionApplied: boolean
   truncated: boolean
@@ -490,6 +502,10 @@ export function mergeGroupedSalesCalls(
     : successes.every((success) => success.adjustments != null)
       ? sumGroupedSalesAdjustments(successes.map((success) => success.adjustments))
       : null
+  const discounts = sumGroupedSalesDiscounts(successes.map((success) => success.discounts))
+  const promotionPricing = sumGroupedPromotionPricing(
+    successes.map((success) => success.promotionPricing),
+  )
   const totalsSource: 'VENDOR' | 'ROWS' = successes.some(
     (success) => success.totalsSource === 'ROWS',
   )
@@ -509,6 +525,8 @@ export function mergeGroupedSalesCalls(
     totals,
     totalsSource,
     adjustments,
+    discounts,
+    promotionPricing,
     attributionApplied,
     truncated,
     partial,

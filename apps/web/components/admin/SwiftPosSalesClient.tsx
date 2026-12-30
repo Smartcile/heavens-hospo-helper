@@ -81,6 +81,7 @@ import { SwiftPosMembersPanel } from '@/components/admin/SwiftPosMembersPanel'
 import { SwiftPosCoversPanel } from '@/components/admin/SwiftPosCoversPanel'
 import { SwiftPosGiftCardsPanel } from '@/components/admin/SwiftPosGiftCardsPanel'
 import { SwiftPosPrintGroups } from '@/components/admin/SwiftPosPrintGroups'
+import { SwiftPosPromotions } from '@/components/admin/SwiftPosPromotions'
 
 interface VenueRow {
   id: string
@@ -369,7 +370,7 @@ export function SwiftPosSalesClient({
   const [reportAsPulledAt, setReportAsPulledAt] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [section, setSection] = useState<
-    'sales' | 'covers' | 'staff' | 'menu' | 'members' | 'giftcards' | 'printgroups'
+    'sales' | 'covers' | 'staff' | 'menu' | 'members' | 'giftcards' | 'printgroups' | 'promotions'
   >('sales')
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [healthAccess, setHealthAccess] = useState<HealthAccess>('OK')
@@ -1598,6 +1599,7 @@ export function SwiftPosSalesClient({
         <Button size="sm" variant={section === 'printgroups' ? 'primary' : 'ghost'} onClick={() => setSection('printgroups')}>PRINT GROUPS</Button>
         <Button size="sm" variant={section === 'members' ? 'primary' : 'ghost'} onClick={() => setSection('members')}>MEMBERS</Button>
         <Button size="sm" variant={section === 'giftcards' ? 'primary' : 'ghost'} onClick={() => setSection('giftcards')}>GIFT CARDS</Button>
+        <Button size="sm" variant={section === 'promotions' ? 'primary' : 'ghost'} onClick={() => setSection('promotions')}>PROMOTIONS</Button>
       </div>
 
       {section === 'sales' && (
@@ -2387,6 +2389,7 @@ export function SwiftPosSalesClient({
       {!noVenue && section === 'printgroups' && <SwiftPosPrintGroups venueId={venueId} />}
       {!noVenue && section === 'members' && <SwiftPosMembersPanel venueId={venueId} />}
       {section === 'giftcards' && <SwiftPosGiftCardsPanel venueId={venueId} />}
+      {section === 'promotions' && <SwiftPosPromotions venueId={venueId} />}
     </div>
   )
 }

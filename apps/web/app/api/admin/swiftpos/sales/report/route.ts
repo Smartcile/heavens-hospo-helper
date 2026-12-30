@@ -48,6 +48,8 @@ import type {
   SwiftPosGroupedSalesAdjustments,
   SwiftPosGroupedSalesRow,
   SwiftPosGroupedSalesTotals,
+  SwiftPosPromotionPricing,
+  SwiftPosSalesDiscount,
 } from '@/lib/swiftpos-grouped'
 import type {
   SwiftPosLocationSalesFailure,
@@ -297,6 +299,8 @@ export async function GET(req: NextRequest) {
           groupBy: call.groupBy,
           ...(call.location != null ? { location: call.location } : {}),
           ...(attributeParam ? { attribute: attributeParam } : {}),
+          // #671: additive discounts + promotionPricing blocks (contract §5.2).
+          discounts: true,
         }),
         fetchedAt: Date.now(),
       }),
@@ -312,7 +316,11 @@ export async function GET(req: NextRequest) {
   type ReportData = Pick<
     SwiftPosLocationSalesSuccess,
     'rows' | 'totals' | 'totalsSource' | 'truncated' | 'partial' | 'complete'
-  > & { adjustments: SwiftPosGroupedSalesAdjustments | null }
+  > & {
+    adjustments: SwiftPosGroupedSalesAdjustments | null
+    discounts: SwiftPosSalesDiscount[] | null
+    promotionPricing: SwiftPosPromotionPricing | null
+  }
 
   let data: ReportData
   let fetchedAt: number
@@ -341,6 +349,8 @@ export async function GET(req: NextRequest) {
       totals: loaded.result.totals,
       totalsSource: loaded.result.totalsSource,
       adjustments: loaded.result.adjustments ?? null,
+      discounts: loaded.result.discounts ?? null,
+      promotionPricing: loaded.result.promotionPricing ?? null,
       truncated: loaded.result.truncated,
       partial: loaded.result.partial,
       complete: loaded.result.complete,
@@ -372,6 +382,8 @@ export async function GET(req: NextRequest) {
       totalsSource: merged.totalsSource,
       // Attributed-location mode omits header adjustments (SwiftDOSnet #92).
       adjustments: merged.attributionApplied ? null : merged.adjustments,
+      discounts: merged.discounts,
+      promotionPricing: merged.promotionPricing,
       truncated: merged.truncated,
       partial: merged.partial,
       complete: merged.complete,
@@ -391,6 +403,8 @@ export async function GET(req: NextRequest) {
   let totals: SwiftPosGroupedSalesTotals = data.totals
   let totalsSource: 'VENDOR' | 'ROWS' = data.totalsSource
   let adjustments: SwiftPosGroupedSalesAdjustments | null = data.adjustments
+  let discounts: SwiftPosSalesDiscount[] | null = data.discounts
+  let promotionPricing: SwiftPosPromotionPricing | null = data.promotionPricing
   let truncated = data.truncated
   let partial = data.partial
   let complete = data.complete
@@ -404,6 +418,10 @@ export async function GET(req: NextRequest) {
     totals = restricted.totals
     totalsSource = 'ROWS'
     adjustments = null
+    // Envelope-level discount / promotion-pricing blocks cannot be attributed
+    // to a restricted location subset either (#671).
+    discounts = null
+    promotionPricing = null
     truncated = restricted.truncated
     partial = restricted.partial
     complete = restricted.complete
@@ -468,6 +486,11 @@ export async function GET(req: NextRequest) {
     totals,
     totalsSource,
     adjustments,
+    // #671: additive applied-discount breakdown + promotion-pricing estimate
+    // (null when an older build omits them or a restricted location subset
+    // could not attribute them). Existing totals are unchanged.
+    discounts,
+    promotionPricing,
     truncated,
     partial,
     complete,

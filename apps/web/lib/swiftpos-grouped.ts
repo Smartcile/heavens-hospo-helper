@@ -48,6 +48,32 @@ export interface SwiftPosGroupedSalesAdjustments {
   gst: number
 }
 
+/**
+ * One applied-discount bucket from `?discounts=true` (#671, SwiftDOSnet #108,
+ * contract §5.2): `kind` is `promotion | discount | mixmatch`, `id` the raw
+ * vendor id (discount ids can be negative historically), `amount` the vendor's
+ * discount estimate (promotion: standard - actual; discount/mixmatch: -SUM(Sales)).
+ */
+export interface SwiftPosSalesDiscount {
+  kind: string
+  id: number
+  lines: number
+  receipts: number
+  amount: number
+}
+
+/**
+ * Additive promotion-pricing estimate (#671, SwiftDOSnet #107, contract §5.2):
+ * GST-inclusive actual-vs-standard over counted promo lines only. Omitted when
+ * no counted `Promotion = true` line matched (never zero-filled).
+ */
+export interface SwiftPosPromotionPricing {
+  lines: number
+  actualGross: number
+  standardGross: number
+  discount: number
+}
+
 /** Vendor echo value when master-group attributed-location mode is active (#552). */
 export const SWIFTPOS_GROUPED_ATTRIBUTION_MASTERGROUP = 'mastergroup'
 
@@ -64,6 +90,13 @@ export interface SwiftPosGroupedSalesReport {
    * older build ignored the parameter (fail-soft signal).
    */
   attribution: string | null
+  /**
+   * Additive applied-discount breakdown (#671, `?discounts=true`): array when
+   * requested (empty when nothing matched), null when not requested / omitted.
+   */
+  discounts: SwiftPosSalesDiscount[] | null
+  /** Additive promotion-pricing estimate (#671); null when omitted/absent. */
+  promotionPricing: SwiftPosPromotionPricing | null
   truncated: boolean
   /** True when the response `groupBy` is missing or differs from requested. */
   groupByMismatch: boolean
@@ -180,6 +213,102 @@ function parseGroupedAdjustments(raw: unknown): SwiftPosGroupedSalesAdjustments 
   }
 }
 
+export function parseGroupedSalesDiscounts(raw: unknown): SwiftPosSalesDiscount[] | null {
+  if (!Array.isArray(raw)) return null
+  const out: SwiftPosSalesDiscount[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const o = entry as Record<string, unknown>
+    const kind = str(pick(o, 'kind', 'Kind')).toLowerCase()
+    if (!kind) continue
+    out.push({
+      kind,
+      id: Math.trunc(num(pick(o, 'id', 'Id'))),
+      lines: num(pick(o, 'lines', 'Lines')),
+      receipts: num(pick(o, 'receipts', 'Receipts')),
+      amount: round2(num(pick(o, 'amount', 'Amount'))),
+    })
+  }
+  return out
+}
+
+export function parseGroupedPromotionPricing(raw: unknown): SwiftPosPromotionPricing | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  const fields = ['lines', 'actualGross', 'standardGross', 'discount'] as const
+  const hasRecognised = fields.some((field) => {
+    const key = field[0].toUpperCase() + field.slice(1)
+    return pick(o, field, key) !== undefined
+  })
+  if (!hasRecognised) return null
+  return {
+    lines: Math.trunc(num(pick(o, 'lines', 'Lines'))),
+    actualGross: round2(num(pick(o, 'actualGross', 'ActualGross'))),
+    standardGross: round2(num(pick(o, 'standardGross', 'StandardGross'))),
+    discount: round2(num(pick(o, 'discount', 'Discount'))),
+  }
+}
+
+/**
+ * Sum per-location discount breakdowns. Null unless every call supplied an
+ * array (`[]` is a real "nothing matched" answer; null means an older build),
+ * so a mixed old/new fan-out never invents a partial breakdown. Entries merge
+ * by `kind` + `id` and stay ordered kind (alphabetical) then numeric id.
+ */
+export function sumGroupedSalesDiscounts(
+  lists: readonly (readonly SwiftPosSalesDiscount[] | null | undefined)[],
+): SwiftPosSalesDiscount[] | null {
+  if (lists.length === 0 || lists.some((list) => !Array.isArray(list))) return null
+  const byKey = new Map<string, SwiftPosSalesDiscount>()
+  for (const list of lists) {
+    if (!list) continue
+    for (const entry of list) {
+      const key = `${entry.kind}:${entry.id}`
+      const existing = byKey.get(key)
+      if (!existing) {
+        byKey.set(key, { ...entry })
+        continue
+      }
+      existing.lines += entry.lines
+      existing.receipts += entry.receipts
+      existing.amount = round2(existing.amount + entry.amount)
+    }
+  }
+  return [...byKey.values()]
+    .map((entry) => ({ ...entry, amount: round2(entry.amount) }))
+    .sort((a, b) => a.kind.localeCompare(b.kind) || a.id - b.id)
+}
+
+/**
+ * Sum per-location promotion-pricing estimates. The block is omitted when a
+ * location had no counted promo line, so a null entry contributes zero; null
+ * only when every call omitted it (older build / no promo lines anywhere).
+ */
+export function sumGroupedPromotionPricing(
+  list: readonly (SwiftPosPromotionPricing | null | undefined)[],
+): SwiftPosPromotionPricing | null {
+  const present = list.filter(
+    (entry): entry is SwiftPosPromotionPricing => Boolean(entry),
+  )
+  if (present.length === 0) return null
+  let lines = 0
+  let actualGross = 0
+  let standardGross = 0
+  for (const entry of present) {
+    lines += entry.lines
+    actualGross += entry.actualGross
+    standardGross += entry.standardGross
+  }
+  actualGross = round2(actualGross)
+  standardGross = round2(standardGross)
+  return {
+    lines: Math.trunc(lines),
+    actualGross,
+    standardGross,
+    discount: round2(standardGross - actualGross),
+  }
+}
+
 /**
  * Sum per-call adjustments. Null unless every entry supplied an object, so a
  * mixed old/new build (or a line-filtered call) never invents a partial
@@ -233,6 +362,10 @@ export function parseGroupedSales(
     totals: parseGroupedTotals(pick(o, 'totals', 'Totals')),
     adjustments: parseGroupedAdjustments(pick(o, 'adjustments', 'Adjustments')),
     attribution: attribution || null,
+    discounts: parseGroupedSalesDiscounts(pick(o, 'discounts', 'Discounts')),
+    promotionPricing: parseGroupedPromotionPricing(
+      pick(o, 'promotionPricing', 'PromotionPricing'),
+    ),
     truncated: parseTruncated(
       pick(o, 'truncated', 'Truncated'),
       rowList.length,

@@ -71,7 +71,11 @@ an unreachable target until it is re-saved.
 | Auth errors | `401 { error: "AUTH_REQUIRED" \| "AUTH_INVALID" }`, `403 { error: "SCOPE_DENIED" }` |
 
 Endpoints HHH consumes: `/api/version`, `/api/lookups`, `/api/products`,
-`/api/analytics/sales`, `/api/analytics/covers`, `/api/table-tracking/kitchen-dockets`,
+`/api/analytics/sales` (opt-in `discounts=true` adds the **applied-discount
+breakdown + `promotionPricing` estimate**, contract §5.2, SwiftDOSnet
+#107/#108 — see the promotions subsection below), `/api/promotions` (#671,
+contract §5.13, SwiftDOSnet #107/#108/#110 — read-only promotion / happy-hour /
+discount / mix-and-match / combo / price-level definitions), `/api/analytics/covers`, `/api/table-tracking/kitchen-dockets`,
 `/api/timeclock` (#397, paired SwiftDOSnet#64 — live Touch open clocks plus
 committed main-DB clocks in a date range; the additive read-only `finished`
 list of clocked-out Touch clocks awaiting commit is paired SwiftDOSnet#81, #445)
@@ -2082,6 +2086,118 @@ reports area beside the dashboard widgets. It is read-only and backed by
   audit month, so a day bucket can sit adjacent while totals reconcile by
   receipt range); `media` attributes a receipt to its largest tender only, so
   split tenders are not apportioned.
+
+### Promotions, discounts, happy hours + applied-discount reporting (#671)
+
+- **Vendor contract (`GET /api/promotions`, §5.13, SwiftDOSnet #107/#108/#110).**
+  Read-only, live SQL only (no definition table in the warehouse mirror), no
+  parameters. Envelope `{ promotions, happyHours, discounts, mixAndMatch,
+  combos, priceLevels }` — every section is an array (`[]`, never null). Raw
+  vendor values, ids and section types are passed through unchanged (no
+  invented enums): `promotions` carry nested `items` (`inventoryCode`,
+  `priceLevel`, `promotionPrice`, derived `description`/`masterGroup`/
+  `masterGroupName`, `promotionType`, `enabled`, `startDate`/`endDate`,
+  `daysOfWeek` bitmask, `startTime`/`endTime`, `locations`); `happyHours`
+  (`hhid`, `active`, nested `items` with `productCode`/`happyHourPrice`/
+  `prePrice`/`postPrice`); `discounts` (`discountId`, `discountType`,
+  `discountAmount`, `locations`, `priceLevels`, `daysOfWeek`,
+  `startDate`/`endDate`, `autoApply`, eligibility fields); `mixAndMatch`
+  (`mmid`, `ruleName`, `ruleType`, `familyId`, `values`/`strings`,
+  `familyProducts{ productCode }`); `combos` (`comboId`, `comboName`,
+  `comboPrice`, `links{ inventoryCode }`, `sizes`); `priceLevels`
+  (`priceLevel` incl. `0`/`-1`, `description`, `displayName`). Blank CSV
+  `locations`/`priceLevels` is **not** "all" — consumers decide. Dates/times
+  are unqualified local wall clock or null; open-ended sentinel dates
+  (`1970-01-01`, `2050-12-31`) stay as stored. `daysOfWeek` bit semantics
+  (bit 0 = Sunday … bit 6 = Saturday) are assumed/unverified. A store failure
+  is a plain `500` (a `postgres`-only deployment with no reachable SwiftPOS
+  connection gets a `500`); an **older build without the endpoint answers
+  `404`**.
+- **Schema (additive, `prisma db push` only, no backfill).** `SwiftPosPromotion`
+  (`venueId`, `section` enum `PROMOTION | HAPPY_HOUR | DISCOUNT | MIX_MATCH |
+  COMBO | PRICE_LEVEL`, `externalId` raw vendor id as text, `name`, `kind`
+  raw type text, `active`, `startsOn`/`endsOn` unzoned strings, `daysOfWeek`,
+  `startTime`/`endTime`, `locations`/`priceLevels` CSV, `familyId`, `detail`
+  normalised section JSON, `raw` full vendor row JSON, `lastSyncedAt`,
+  timestamps, `deletedAt`; `@@unique([venueId, section, externalId])`, indexes
+  `(venueId, section)` + `(venueId, deletedAt)`) + `SwiftPosPromotionSyncState`
+  (one row per venue: `lastAttemptAt`, `lastSuccessAt`, `lastStatus`,
+  `lastError`, `lastTrigger`, `definitionCount`, `sectionCounts` JSON, lock
+  fields `runningSince`/`runningToken`/`runningTrigger`). Consumer-venue-scoped
+  (like print groups / menu links / docket states) even when SwiftPOS is
+  shared; connection resolved through `resolveSwiftPosVenue`. Added to
+  `RESTORE_ORDER` immediately after `Venue`.
+- **Pure brain — `lib/swiftpos-promotions.ts`** (Prisma-free): tolerant
+  camel/Pascal parser for all six sections (invalid envelope → `valid: false`;
+  missing/non-array section → `truncated: true`, `complete: false`; malformed
+  rows counted and skipped), venue-local `promotionClock` + `promotionLifecycle`
+  (`ACTIVE | UPCOMING | ENDED` from wall-clock dates/days/times — never
+  `new Date()` on vendor strings; before start or off today's day mask →
+  UPCOMING; past endDate/endTime → ENDED; across-midnight windows handled;
+  vendor `enabled`/`active` shown separately), and `planPromotionSync` →
+  create / update / unchanged / **revive soft-deleted in place** / deactivate
+  (deactivation only when `complete && malformedRows === 0`, so a
+  truncated/malformed fetch never deletes definitions).
+- **Fetch + sync.** `fetchPromotions(connection)` in `lib/swiftpos.server.ts`
+  uses the shared connection/auth/timeout stack (`GET /api/promotions`, 404
+  stays a typed `SwiftPosHttpError(404)`). `syncVenuePromotions({ venueId,
+  trigger })` in `lib/swiftpos-promotions.server.ts` resolves the source,
+  proves identity first, claims the per-venue lock (mirrors
+  `GiftCardPosSyncState`; 30 min stale reclaim, conditional `updateMany`,
+  released in `finally`), fetches, plans, writes everything in **one
+  transaction** (create/update/deactivate + bump `lastSyncedAt` on every live
+  row) and stamps the state. Returns `OK | NOT_AVAILABLE` (vendor 404 →
+  `SWIFTPOS PROMOTIONS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD — UPDATE
+  SWIFTDOSNET (CONTRACT §5.13)`) `| AUTH_FAILED` (identity AUTH_REQUIRED or
+  vendor 401/403 → `AUTH FAILED — CHECK THE SWIFTPOS TOKEN`) `| FAILED | BUSY`.
+  No vendor writes.
+- **Route `GET/POST /api/admin/swiftpos/promotions`.** GET (guard
+  `ops.menus.view`, `resolveScopedVenueId`) is local DB only — definitions
+  with lifecycle computed from the venue timezone, per-section counts, sync
+  state, `canEdit`, and a local-only `connected`/`sourceError` (no vendor
+  call). POST (guard `ops.menus.edit`, strict `requireScopedVenueId` so a
+  single-venue MANAGER is locked and ALL VENUES without a venue is refused
+  `VENUE_REQUIRED`) triggers `syncVenuePromotions({ trigger: 'MANUAL' })`;
+  states map to `OK` 200, `NOT_AVAILABLE` 200, `BUSY` 409, `AUTH_FAILED` 502,
+  `FAILED` 502.
+- **UI — Settings → SWIFT POS → PROMOTIONS** (`SwiftPosPromotions`, after GIFT
+  CARDS). Last sync / last error line, REFRESH (disabled when read-only or not
+  connected), six section tabs with counts, a table per section (name + raw
+  id + DISABLED tag, kind/rule, items/groups, window, locations,
+  ACTIVE/UPCOMING/ENDED chip) and honest empty/never-synced/NOT AVAILABLE
+  copy. Under ALL VENUES the panel is read-only and makes no requests.
+- **Applied-discount reporting (`?discounts=true`, §5.2, SwiftDOSnet #107/#108).**
+  `GET /api/admin/swiftpos/sales/report` now sends `discounts=true` and
+  parses the additive blocks: `discounts: [{ kind: promotion | discount |
+  mixmatch, id, lines, receipts, amount }]` (empty array when requested and
+  nothing matched; omitted on older builds) and nullable `promotionPricing:
+  { lines, actualGross, standardGross, discount }` (GST-inclusive
+  actual-vs-standard over counted `Promotion = true` lines only; omitted when
+  no promo line matched). Multi-location fan-out merges discounts by
+  `kind+id` and sums `promotionPricing` (an omitted block counts as zero; null
+  only when every call omitted it). Both blocks are returned `null` when a
+  configured-location subset recomputes totals from kept rows (envelope-level
+  blocks cannot be attributed to the subset) or when an older build omits
+  them. The `/admin/sales` report shows a **DISCOUNTS & PROMOTION PRICING**
+  block (per-bucket lines/receipts/amount + promo pricing stats), the
+  `HOW THESE NUMBERS WORK` explainer adds a DISCOUNTS item, and the sales
+  report payload gains `discounts` + `promotionPricing`. **Existing totals,
+  reconciliation and stock consumption are unchanged**: sales figures already
+  report the actual rung amounts (discounts are negative child lines already
+  inside gross, not the header `adjustments` residual; Kids Eat Free is inside
+  product gross) and discount rows **never draw stock** (stock still moves by
+  the items sold). Join `kind + id` to Settings → SWIFT POS → PROMOTIONS for
+  names — historical ids may have no current definition row and stay unknown.
+  Line classification (raw lines, §5.6): discount/correction = `discountId !=
+  null` **or** (`mixMatchId != null` AND `quantity = 0` AND `salesInc < 0`);
+  `MMID` alone is not a discount marker; receipt lines also carry additive
+  `promotion`, `promotionId`, `discountId`, `mixMatchId`, `promoValue`,
+  `comboId`, `instruction`, `parentInventoryCode`, `parentLineCounter`.
+- **Smoke test:** `GET {base}/api/promotions` → six arrays (press REFRESH in
+  Settings → SWIFT POS → PROMOTIONS on SwiftPOS_Dev); `GET
+  /api/admin/swiftpos/sales/report?from=&to=` → `discounts: []` or buckets
+  plus optional `promotionPricing`; a 404 build shows the NOT AVAILABLE copy
+  and stops without deleting local definitions.
 
 ---
 
