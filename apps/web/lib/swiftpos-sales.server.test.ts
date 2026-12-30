@@ -307,6 +307,67 @@ describe('buildSalesReportPayload - composition rollup (#461)', () => {
     })
   })
 
+  it('matches a serve code and reports only the matched serve summary (#666 Phase 5)', async () => {
+    mocks.prisma.menuItem.findMany.mockResolvedValue([
+      {
+        id: 'wine',
+        name: 'FICKLE MISTRESS',
+        swiftPosId: 'WINE',
+        ledgerCategory: null,
+        serves: [
+          {
+            id: 's-glass',
+            method: 'WINE',
+            label: 'GLASS',
+            swiftPosId: 'WINE GLASS',
+            qty: 150,
+            uom: { name: 'ML' },
+            recipe: null,
+            inventoryItem: { name: 'SAUV BLANC' },
+          },
+          {
+            id: 's-bottle',
+            method: 'WINE',
+            label: 'BOTTLE',
+            swiftPosId: 'WINE BOTTLE',
+            qty: 750,
+            uom: { name: 'ML' },
+            recipe: null,
+            inventoryItem: { name: 'SAUV BLANC' },
+          },
+        ],
+        optionGroups: [],
+      },
+    ])
+    const payload = await buildSalesReportPayload({
+      venueId: 'v1',
+      from: '2026-12-01',
+      to: '2026-12-01',
+      report: reportSuccess({ sales: [sale('WINE BOTTLE', 2)] }),
+    })
+
+    expect(mocks.prisma.menuItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          serves: expect.objectContaining({
+            select: expect.objectContaining({ id: true, swiftPosId: true }),
+          }),
+        }),
+      }),
+    )
+    expect(payload.matchedQty).toBe(2)
+    expect(payload.matched).toEqual([
+      {
+        ...sale('WINE BOTTLE', 2),
+        itemId: 'wine',
+        itemName: 'FICKLE MISTRESS',
+        serveId: 's-bottle',
+        serveLabel: 'BOTTLE',
+        serveSummary: 'BOTTLE · 750 ML',
+      },
+    ])
+  })
+
   it('returns empty groups when products have no composition targets', async () => {
     mocks.prisma.menuItem.findMany.mockResolvedValue([
       { id: 'm1', name: 'PLAIN', swiftPosId: 'PLAIN', ledgerCategory: null, serves: [] },

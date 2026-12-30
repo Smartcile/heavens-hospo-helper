@@ -3,9 +3,9 @@
 // SwiftPOS sales + stock drawdown, pulled from SwiftDOSnet.
 //
 // Configures the venue's SwiftDOSnet base URL, then runs the sales pull for a
-// date range: what the POS sold (matched to products), the mapping gaps, and how
-// that would draw down stock through each product's serves. Read-only — nothing
-// is deducted. See MENUS.md §8.
+// date range: what the POS sold (matched to products or serving options), the
+// mapping gaps, and how that would draw down stock (the matched serve, or every
+// serve for a product-code match). Read-only — nothing is deducted. See MENUS.md §8.
 //
 // Multi-location (PR 3 of #221): the SALES tab can select several locations
 // and/or terminals. SwiftDOSnet takes one of each per call, so the report is one
@@ -2323,7 +2323,7 @@ export function SwiftPosSalesClient({
           </Section>
 
           {/* Sold + how it maps */}
-          <Section title={`SOLD — MATCHED (${report.matched.length})`} hint="Each sale and the product + serves it maps to.">
+          <Section title={`SOLD — MATCHED (${report.matched.length})`} hint="Each sale and the product + serve(s) it maps to.">
             {report.matched.length === 0 ? (
               <p className="font-mono text-xs text-grey-light px-3 py-2">NOTHING MATCHED FOR THIS RANGE.</p>
             ) : (

@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   menuItemFindMany: vi.fn(),
   inventoryFindUnique: vi.fn(),
   loadChoiceDrawdowns: vi.fn(),
+  explodeRecipe: vi.fn(),
+  explodeRecipeForDrawdown: vi.fn(),
 }))
 
 vi.mock('@hospo-ops/db', () => ({
@@ -18,13 +20,20 @@ vi.mock('@/lib/order-drawdown.server', () => ({
   loadChoiceDrawdowns: mocks.loadChoiceDrawdowns,
 }))
 
+vi.mock('@/lib/inventory-engine', () => ({
+  explodeRecipe: mocks.explodeRecipe,
+  explodeRecipeForDrawdown: mocks.explodeRecipeForDrawdown,
+}))
+
 import { computeSwiftPosConsumption } from './swiftpos-consumption.server'
 
 const EA = { id: 'u-ea', name: 'EA', baseUnit: 'ea', conversionRatio: 1, kind: 'COUNT' }
+const ML = { id: 'u-ml', name: 'ML', baseUnit: 'mL', conversionRatio: 1, kind: 'VOLUME' }
 
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.loadChoiceDrawdowns.mockResolvedValue(new Map())
+  mocks.explodeRecipeForDrawdown.mockResolvedValue({ quantities: new Map(), warnings: [] })
   mocks.inventoryFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) => ({
     name: where.id.toUpperCase(),
     totalQty: 100,
@@ -51,6 +60,299 @@ describe('computeSwiftPosConsumption ambiguous codes', () => {
     expect(result.drawdown).toEqual([])
     expect(result.unmatched).toEqual([])
     expect(mocks.inventoryFindUnique).not.toHaveBeenCalled()
+  })
+})
+
+describe('computeSwiftPosConsumption serve-code matching (#666 Phase 5)', () => {
+  const wineServes = [
+    {
+      id: 's-glass',
+      label: 'GLASS',
+      swiftPosId: 'WINE GLASS',
+      recipeId: null,
+      inventoryItemId: 'i-wine',
+      qty: 150,
+      uom: ML,
+      inventoryItem: { id: 'i-wine', densityGramsPerMl: null, weightPerUnitGrams: null },
+    },
+    {
+      id: 's-bottle',
+      label: 'BOTTLE',
+      swiftPosId: 'WINE BOTTLE',
+      recipeId: null,
+      inventoryItemId: 'i-wine',
+      qty: 750,
+      uom: ML,
+      inventoryItem: { id: 'i-wine', densityGramsPerMl: null, weightPerUnitGrams: null },
+    },
+  ]
+
+  it('draws only the matched serve when the sale code is a serve code', async () => {
+    mocks.menuItemFindMany.mockResolvedValue([
+      {
+        id: 'wine',
+        name: 'FICKLE MISTRESS',
+        swiftPosId: 'WINE',
+        serves: wineServes,
+        optionGroups: [],
+      },
+    ])
+
+    const result = await computeSwiftPosConsumption('v1', [
+      { inventoryCode: 'WINE BOTTLE', label: 'Fickle Mistress BTL', qty: 2, gross: 80, net: 69.57 },
+    ])
+
+    expect(result.errors).toEqual([])
+    expect(result.matchedQty).toBe(2)
+    expect(result.drawdown).toEqual([
+      {
+        inventoryItemId: 'i-wine',
+        name: 'I-WINE',
+        qty: 1500,
+        unit: 'BASE',
+        currentQty: 100,
+        variance: -1400,
+      },
+    ])
+  })
+
+  it('draws every serve when the sale code is the product code', async () => {
+    mocks.menuItemFindMany.mockResolvedValue([
+      {
+        id: 'wine',
+        name: 'FICKLE MISTRESS',
+        swiftPosId: 'WINE',
+        serves: wineServes,
+        optionGroups: [],
+      },
+    ])
+
+    const result = await computeSwiftPosConsumption('v1', [
+      { inventoryCode: 'WINE', label: 'Fickle Mistress', qty: 1, gross: 45, net: 39.13 },
+    ])
+
+    expect(result.errors).toEqual([])
+    expect(result.drawdown).toEqual([
+      {
+        inventoryItemId: 'i-wine',
+        name: 'I-WINE',
+        qty: 900,
+        unit: 'BASE',
+        currentQty: 100,
+        variance: -800,
+      },
+    ])
+  })
+
+  it('reports a product/serve duplicate code and draws neither', async () => {
+    mocks.menuItemFindMany.mockResolvedValue([
+      {
+        id: 'wine',
+        name: 'FICKLE MISTRESS',
+        swiftPosId: 'SHARED',
+        serves: [
+          {
+            id: 's-glass',
+            label: 'GLASS',
+            swiftPosId: null,
+            recipeId: null,
+            inventoryItemId: 'i-wine',
+            qty: 150,
+            uom: ML,
+            inventoryItem: { id: 'i-wine', densityGramsPerMl: null, weightPerUnitGrams: null },
+          },
+        ],
+        optionGroups: [],
+      },
+      {
+        id: 'other',
+        name: 'HOUSE WHITE',
+        swiftPosId: null,
+        serves: [
+          {
+            id: 's-other',
+            label: 'GLASS',
+            swiftPosId: 'shared',
+            recipeId: null,
+            inventoryItemId: 'i-other',
+            qty: 150,
+            uom: ML,
+            inventoryItem: { id: 'i-other', densityGramsPerMl: null, weightPerUnitGrams: null },
+          },
+        ],
+        optionGroups: [],
+      },
+    ])
+
+    const result = await computeSwiftPosConsumption('v1', [
+      { inventoryCode: 'SHARED', label: 'Shared', qty: 2, gross: 30, net: 0 },
+    ])
+
+    expect(result.errors).toContain(
+      'SHARED — 1 PRODUCT AND 1 SERVE SHARE THIS SWIFTPOS CODE (NOT DRAWN DOWN)',
+    )
+    expect(result.matchedQty).toBe(0)
+    expect(result.drawdown).toEqual([])
+    expect(result.unmatched).toEqual([])
+    expect(mocks.inventoryFindUnique).not.toHaveBeenCalled()
+  })
+
+  it('reports duplicate serve codes and draws neither serve', async () => {
+    mocks.menuItemFindMany.mockResolvedValue([
+      {
+        id: 'wine',
+        name: 'FICKLE MISTRESS',
+        swiftPosId: null,
+        serves: [
+          {
+            id: 's-glass',
+            label: 'GLASS',
+            swiftPosId: 'DUP SERVE',
+            recipeId: null,
+            inventoryItemId: 'i-wine',
+            qty: 150,
+            uom: ML,
+            inventoryItem: { id: 'i-wine', densityGramsPerMl: null, weightPerUnitGrams: null },
+          },
+          {
+            id: 's-carafe',
+            label: 'CARAFE',
+            swiftPosId: 'dup serve',
+            recipeId: null,
+            inventoryItemId: 'i-wine',
+            qty: 500,
+            uom: ML,
+            inventoryItem: { id: 'i-wine', densityGramsPerMl: null, weightPerUnitGrams: null },
+          },
+        ],
+        optionGroups: [],
+      },
+    ])
+
+    const result = await computeSwiftPosConsumption('v1', [
+      { inventoryCode: 'DUP SERVE', label: 'Dup serve', qty: 1, gross: 20, net: 0 },
+    ])
+
+    expect(result.errors).toContain(
+      'DUP SERVE — 2 SERVES SHARE THIS SWIFTPOS CODE (NOT DRAWN DOWN)',
+    )
+    expect(result.drawdown).toEqual([])
+    expect(mocks.inventoryFindUnique).not.toHaveBeenCalled()
+  })
+})
+
+describe('computeSwiftPosConsumption made-stock drawdown (#666 Phase 2a/5)', () => {
+  it('uses explodeRecipeForDrawdown and reports made-stock warnings', async () => {
+    mocks.menuItemFindMany.mockResolvedValue([
+      {
+        id: 'burger',
+        name: 'BURGER',
+        swiftPosId: 'BURGER',
+        serves: [
+          {
+            id: 's-burger',
+            label: null,
+            swiftPosId: null,
+            recipeId: 'r-burger',
+            inventoryItemId: null,
+            qty: 1,
+            uom: null,
+            inventoryItem: null,
+          },
+        ],
+        optionGroups: [],
+      },
+    ])
+    mocks.explodeRecipeForDrawdown.mockResolvedValue({
+      quantities: new Map([['i-aioli', 60]]),
+      warnings: [
+        {
+          kind: 'STOCKED_RECIPE_SHORT',
+          recipeId: 'r-aioli',
+          recipeName: 'AIOLI',
+          message:
+            'AIOLI — NEEDS 60 EA OF AIOLI MADE STOCK, ONLY 10 EA ON HAND (MADE STOCK SHORT — NEVER EXPLODED)',
+        },
+      ],
+    })
+
+    const result = await computeSwiftPosConsumption('v1', [
+      { inventoryCode: 'BURGER', label: 'Burger', qty: 2, gross: 30, net: 26 },
+    ])
+
+    expect(mocks.explodeRecipeForDrawdown).toHaveBeenCalledWith(
+      'r-burger',
+      2,
+      expect.anything(),
+    )
+    expect(mocks.explodeRecipe).not.toHaveBeenCalled()
+    expect(result.drawdown).toEqual([
+      {
+        inventoryItemId: 'i-aioli',
+        name: 'I-AIOLI',
+        qty: 60,
+        unit: 'BASE',
+        currentQty: 100,
+        variance: 40,
+      },
+    ])
+    expect(result.errors).toEqual([
+      'BURGER — AIOLI — NEEDS 60 EA OF AIOLI MADE STOCK, ONLY 10 EA ON HAND (MADE STOCK SHORT — NEVER EXPLODED)',
+    ])
+  })
+
+  it('draws only the matched recipe serve and scales by its qty', async () => {
+    mocks.menuItemFindMany.mockResolvedValue([
+      {
+        id: 'burger',
+        name: 'BURGER',
+        swiftPosId: 'BURGER',
+        serves: [
+          {
+            id: 's-burger',
+            label: 'BURGER',
+            swiftPosId: 'BURGER SINGLE',
+            recipeId: 'r-burger',
+            inventoryItemId: null,
+            qty: 1,
+            uom: null,
+            inventoryItem: null,
+          },
+          {
+            id: 's-combo',
+            label: 'COMBO',
+            swiftPosId: 'BURGER COMBO',
+            recipeId: 'r-combo',
+            inventoryItemId: null,
+            qty: 1,
+            uom: null,
+            inventoryItem: null,
+          },
+        ],
+        optionGroups: [],
+      },
+    ])
+    mocks.explodeRecipeForDrawdown.mockImplementation(async (recipeId: string, multiplier: number) => ({
+      quantities: new Map([[`i-${recipeId}`, multiplier]]),
+      warnings: [],
+    }))
+
+    const result = await computeSwiftPosConsumption('v1', [
+      { inventoryCode: 'BURGER COMBO', label: 'Burger combo', qty: 3, gross: 60, net: 52 },
+    ])
+
+    expect(mocks.explodeRecipeForDrawdown).toHaveBeenCalledTimes(1)
+    expect(mocks.explodeRecipeForDrawdown).toHaveBeenCalledWith('r-combo', 3, expect.anything())
+    expect(result.drawdown).toEqual([
+      {
+        inventoryItemId: 'i-r-combo',
+        name: 'I-R-COMBO',
+        qty: 3,
+        unit: 'BASE',
+        currentQty: 100,
+        variance: 97,
+      },
+    ])
   })
 })
 

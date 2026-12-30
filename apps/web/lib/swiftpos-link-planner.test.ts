@@ -342,6 +342,19 @@ describe('CSV builders', () => {
     ])
   })
 
+  it('labels serve-code orphans in the CSV (#666)', () => {
+    const csv = orphanCodesCsv([
+      {
+        code: 'OLD SERVE',
+        items: [{ id: 'w1', name: 'FICKLE MISTRESS', serveId: 's1', serveLabel: 'GLASS' }],
+      },
+    ])
+    expect(csv.split('\r\n')).toEqual([
+      'CODE,LOCAL PRODUCT',
+      'OLD SERVE,FICKLE MISTRESS — GLASS',
+    ])
+  })
+
   it('builds kind-specific dated filenames', () => {
     expect(menuLinkCsvFilename('unmatched', '2026-12-15T10:00:00Z')).toBe(
       'swiftpos-unmatched-products-2026-12-15.csv',

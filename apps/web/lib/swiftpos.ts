@@ -3,8 +3,11 @@
 // SwiftDOSnet mirrors SwiftPOS into Postgres and exposes it at
 // GET {base}/api/analytics/sales?groupBy=product&from=&to=. Each row is one
 // product: `Key` = the POS `Inventory_Code` (EJItemsTable.InventoryCode), plus
-// qty / gross / net. HOSPO OPS maps that code to a MenuItem (MenuItem.swiftPosId)
-// and expands the product's serves into stock. See MENUS.md §8.
+// qty / gross / net. HOSPO OPS maps that code to a MenuItem (`MenuItem.swiftPosId`)
+// or one of its serving options (`MenuItemServe.swiftPosId`, #666 Phase 5):
+// a product-code match expands the product's serves, while a serve-code match
+// draws only that serve. A code claimed by more than one product/serve is
+// ambiguous and reported, never guessed. See MENUS.md §8.
 //
 // This file is pure (no DB, no network) so parsing + matching can be unit-tested;
 // lib/swiftpos.server.ts does the actual fetch.
@@ -123,29 +126,44 @@ function one(raw: unknown): SwiftPosSale[] {
   ]
 }
 
+export interface MatchableServe {
+  id: string
+  /** "GLASS", "400ML" — descriptive only; the code is the match key. */
+  label?: string | null
+  swiftPosId: string | null
+}
+
 export interface MatchableItem {
   id: string
   name: string
   swiftPosId: string | null
+  /** Serving options that can carry their own SwiftPOS code (#666 Phase 5). */
+  serves?: readonly MatchableServe[]
 }
 
 export interface MatchedSale extends SwiftPosSale {
   itemId: string | null
   itemName: string | null
+  /** The matched serving option when the code matched a serve, else null. */
+  serveId?: string | null
+  serveLabel?: string | null
 }
 
 export interface SaleMatchItemRef {
   id: string
   name: string
+  /** Present when the code belongs to a serving option rather than the product. */
+  serveId?: string
+  serveLabel?: string | null
 }
 
-/** One SwiftPOS code carried by more than one local product. */
+/** One SwiftPOS code carried by more than one local product/serve. */
 export interface DuplicateSwiftPosCode {
   code: string
   items: SaleMatchItemRef[]
 }
 
-/** A sale whose code maps to several products — never resolved by picking one. */
+/** A sale whose code maps to several products/serves — never resolved by picking one. */
 export interface AmbiguousSale {
   sale: SwiftPosSale
   candidates: SaleMatchItemRef[]
@@ -153,52 +171,87 @@ export interface AmbiguousSale {
 
 export interface SalesMatch {
   sales: SwiftPosSale[]
-  /** Sales whose code matched exactly one product, in POS order. */
+  /** Sales whose code matched exactly one product/serve, in POS order. */
   matched: MatchedSale[]
-  /** Sales with no matching product — the mapping gap to fix. */
+  /** Sales with no matching product/serve — the mapping gap to fix. */
   unmatched: SwiftPosSale[]
   /** Sales whose code is duplicated locally — reported, never silently mapped. */
   ambiguous: AmbiguousSale[]
-  /** Every local code carried by more than one product (the MENU LINKS rule). */
+  /** Every local code carried by more than one product/serve (the MENU LINKS rule). */
   duplicates: DuplicateSwiftPosCode[]
   totalQty: number
   matchedQty: number
 }
 
-/**
- * Local products sharing a SwiftPOS code (case-insensitive). `swiftPosId` has
- * no unique index, so this is the ambiguity a sale must never resolve silently.
- */
-export function findDuplicateSwiftPosCodes(items: MatchableItem[]): DuplicateSwiftPosCode[] {
-  const byCode = new Map<string, DuplicateSwiftPosCode>()
-  for (const it of items) {
-    const code = it.swiftPosId?.trim()
-    if (!code) continue
-    const key = code.toUpperCase()
-    const entry = byCode.get(key) ?? { code, items: [] }
-    entry.items.push({ id: it.id, name: it.name })
-    byCode.set(key, entry)
+interface SwiftPosCodeOwner {
+  item: MatchableItem
+  serve: MatchableServe | null
+  ref: SaleMatchItemRef
+}
+
+function serveLabelOf(serve: MatchableServe): string | null {
+  const label = serve.label?.trim()
+  return label ? label : null
+}
+
+function collectCodeOwners(items: MatchableItem[]): Map<string, SwiftPosCodeOwner[]> {
+  const byCode = new Map<string, SwiftPosCodeOwner[]>()
+  const add = (rawCode: string | null | undefined, owner: SwiftPosCodeOwner) => {
+    const key = rawCode?.trim().toUpperCase()
+    if (!key) return
+    const list = byCode.get(key) ?? []
+    list.push(owner)
+    byCode.set(key, list)
   }
-  return [...byCode.values()]
-    .filter((entry) => entry.items.length > 1)
-    .sort((a, b) => a.code.localeCompare(b.code))
+  for (const item of items) {
+    add(item.swiftPosId, {
+      item,
+      serve: null,
+      ref: { id: item.id, name: item.name },
+    })
+    for (const serve of item.serves ?? []) {
+      add(serve.swiftPosId, {
+        item,
+        serve,
+        ref: {
+          id: item.id,
+          name: item.name,
+          serveId: serve.id,
+          serveLabel: serveLabelOf(serve),
+        },
+      })
+    }
+  }
+  return byCode
 }
 
 /**
- * Match POS sales to products by `swiftPosId`. Exact, case-insensitive code
- * match. A code carried by several products is **ambiguous**: the sale is
- * reported (not matched) so it cannot silently pick one product; a product
- * with no code maps only itself until one is set.
+ * Local products and serving options sharing a SwiftPOS code (case-insensitive).
+ * Neither code column is unique, so this is the ambiguity a sale must never
+ * resolve silently.
+ */
+export function findDuplicateSwiftPosCodes(items: MatchableItem[]): DuplicateSwiftPosCode[] {
+  const byCode = new Map<string, DuplicateSwiftPosCode>()
+  for (const [key, owners] of collectCodeOwners(items)) {
+    if (owners.length < 2) continue
+    const code = owners[0].serve
+      ? owners[0].serve.swiftPosId?.trim() ?? key
+      : owners[0].item.swiftPosId?.trim() ?? key
+    byCode.set(key, { code, items: owners.map((owner) => owner.ref) })
+  }
+  return [...byCode.values()].sort((a, b) => a.code.localeCompare(b.code))
+}
+
+/**
+ * Match POS sales to products by `MenuItem.swiftPosId` **and**
+ * `MenuItemServe.swiftPosId` (#666 Phase 5). Exact, case-insensitive code
+ * match. Exactly one owner wins; a code carried by several products/serves is
+ * **ambiguous** — reported and never guessed. A serve match carries
+ * `serveId`/`serveLabel` so consumption draws only that serve; a product match
+ * leaves `serveId` null and consumes every serve.
  */
 export function matchSalesToItems(sales: SwiftPosSale[], items: MatchableItem[]): SalesMatch {
-  const byCode = new Map<string, MatchableItem[]>()
-  for (const it of items) {
-    if (!it.swiftPosId) continue
-    const key = it.swiftPosId.trim().toUpperCase()
-    const list = byCode.get(key) ?? []
-    list.push(it)
-    byCode.set(key, list)
-  }
+  const byCode = collectCodeOwners(items)
 
   const matched: MatchedSale[] = []
   const unmatched: SwiftPosSale[] = []
@@ -206,15 +259,21 @@ export function matchSalesToItems(sales: SwiftPosSale[], items: MatchableItem[])
   let matchedQty = 0
 
   for (const s of sales) {
-    const candidates = byCode.get(s.inventoryCode.trim().toUpperCase()) ?? []
-    if (candidates.length === 1) {
-      const item = candidates[0]
-      matched.push({ ...s, itemId: item.id, itemName: item.name })
+    const owners = byCode.get(s.inventoryCode.trim().toUpperCase()) ?? []
+    if (owners.length === 1) {
+      const owner = owners[0]
+      matched.push({
+        ...s,
+        itemId: owner.item.id,
+        itemName: owner.item.name,
+        serveId: owner.serve ? owner.serve.id : null,
+        serveLabel: owner.serve ? serveLabelOf(owner.serve) : null,
+      })
       matchedQty += s.qty
-    } else if (candidates.length > 1) {
+    } else if (owners.length > 1) {
       ambiguous.push({
         sale: s,
-        candidates: candidates.map((c) => ({ id: c.id, name: c.name })),
+        candidates: owners.map((owner) => owner.ref),
       })
     } else {
       unmatched.push(s)
