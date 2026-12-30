@@ -2,7 +2,8 @@
 
 // The serve spec editor — how a product is consumed (the app's POS item link).
 // One product can have several serves (tap beer 400ML / 1.4L, wine GLASS /
-// CARAFE / BOTTLE). Each points at a recipe or a stock item + qty + unit.
+// CARAFE / BOTTLE). Each points at a recipe or a stock item + qty + unit, and
+// can carry its own POS code, price and time-based price periods (#666).
 // Opened from the Menus page. See MENUS.md.
 
 import { useEffect, useState } from 'react'
@@ -12,9 +13,20 @@ import { SearchSelect } from '@/components/ui/SearchSelect'
 import { Select } from '@/components/ui/Select'
 import { pushToast } from '@/components/ui/Toast'
 import { SERVE_METHODS, SERVE_METHOD_LABELS, type ServeMethod } from '@/lib/menu-serves'
+import { PRICE_PERIOD_DAYS } from '@/lib/serve-pricing'
+
+interface DraftPricePeriod {
+  key: string
+  label: string
+  price: string
+  dayOfWeek: number
+  fromTime: string
+  toTime: string
+}
 
 interface DraftServe {
   key: string
+  id: string | null
   label: string
   method: ServeMethod
   targetType: 'RECIPE' | 'STOCK'
@@ -22,14 +34,29 @@ interface DraftServe {
   inventoryItemId: string
   qty: string
   uomId: string
+  swiftPosId: string
+  price: string
+  pricePeriods: DraftPricePeriod[]
 }
 
 interface Option { id: string; name: string }
 interface UomOption { id: string; name: string; kind: string | null }
 
+function emptyPeriod(): DraftPricePeriod {
+  return {
+    key: crypto.randomUUID(),
+    label: '',
+    price: '',
+    dayOfWeek: 1,
+    fromTime: '17:00',
+    toTime: '18:00',
+  }
+}
+
 function emptyServe(): DraftServe {
   return {
     key: crypto.randomUUID(),
+    id: null,
     label: '',
     method: 'POURED',
     targetType: 'STOCK',
@@ -37,6 +64,9 @@ function emptyServe(): DraftServe {
     inventoryItemId: '',
     qty: '1',
     uomId: '',
+    swiftPosId: '',
+    price: '',
+    pricePeriods: [],
   }
 }
 
@@ -73,16 +103,27 @@ export function MenuItemServesEditor({
       if (cancelled) return
       if (sRes.ok) {
         const data = (await sRes.json()) as {
+          id: string
           label: string | null
           method: string
           qty: number
           uomId: string | null
           recipeId: string | null
           inventoryItemId: string | null
+          swiftPosId?: string | null
+          price?: number | null
+          pricePeriods?: {
+            label: string | null
+            price: number
+            dayOfWeek: number
+            fromTime: string
+            toTime: string | null
+          }[]
         }[]
         setServes(
           data.map((s) => ({
             key: crypto.randomUUID(),
+            id: s.id,
             label: s.label ?? '',
             method: (s.method as ServeMethod) ?? 'OTHER',
             targetType: s.recipeId ? 'RECIPE' : 'STOCK',
@@ -90,6 +131,16 @@ export function MenuItemServesEditor({
             inventoryItemId: s.inventoryItemId ?? '',
             qty: String(s.qty ?? 1),
             uomId: s.uomId ?? '',
+            swiftPosId: s.swiftPosId ?? '',
+            price: s.price != null ? String(s.price) : '',
+            pricePeriods: (s.pricePeriods ?? []).map((p) => ({
+              key: crypto.randomUUID(),
+              label: p.label ?? '',
+              price: String(p.price),
+              dayOfWeek: p.dayOfWeek,
+              fromTime: p.fromTime,
+              toTime: p.toTime ?? '',
+            })),
           })),
         )
       }
@@ -106,16 +157,57 @@ export function MenuItemServesEditor({
     setServes((prev) => prev.map((s, idx) => (idx === i ? { ...s, ...p } : s)))
   }
 
+  function patchPeriod(serveIdx: number, periodIdx: number, p: Partial<DraftPricePeriod>) {
+    setServes((prev) =>
+      prev.map((s, idx) =>
+        idx === serveIdx
+          ? {
+              ...s,
+              pricePeriods: s.pricePeriods.map((row, j) => (j === periodIdx ? { ...row, ...p } : row)),
+            }
+          : s,
+      ),
+    )
+  }
+
+  function addPeriod(serveIdx: number) {
+    setServes((prev) =>
+      prev.map((s, idx) =>
+        idx === serveIdx ? { ...s, pricePeriods: [...s.pricePeriods, emptyPeriod()] } : s,
+      ),
+    )
+  }
+
+  function removePeriod(serveIdx: number, periodIdx: number) {
+    setServes((prev) =>
+      prev.map((s, idx) =>
+        idx === serveIdx
+          ? { ...s, pricePeriods: s.pricePeriods.filter((_, j) => j !== periodIdx) }
+          : s,
+      ),
+    )
+  }
+
   async function save() {
     setSaving(true)
     const payload = {
       serves: serves.map((s) => ({
+        id: s.id,
         label: s.label || null,
         method: s.method,
         recipeId: s.targetType === 'RECIPE' ? s.recipeId || null : null,
         inventoryItemId: s.targetType === 'STOCK' ? s.inventoryItemId || null : null,
         qty: parseFloat(s.qty) || 1,
         uomId: s.targetType === 'STOCK' ? s.uomId || null : null,
+        swiftPosId: s.swiftPosId.trim() || null,
+        price: s.price.trim() === '' ? null : Number(s.price),
+        pricePeriods: s.pricePeriods.map((p) => ({
+          label: p.label.trim() || null,
+          price: Number(p.price),
+          dayOfWeek: p.dayOfWeek,
+          fromTime: p.fromTime,
+          toTime: p.toTime.trim() || null,
+        })),
       })),
     }
     const res = await fetch(`/api/admin/menu-items/${menuItemId}/serves`, {
@@ -141,7 +233,8 @@ export function MenuItemServesEditor({
     <div className="space-y-4">
       <p className="font-mono text-xs text-grey-light uppercase leading-tight">
         HOW SELLING ONE {menuItemName.toUpperCase()} DRAWS STOCK — A POURED/BOTTLED SERVE POINTS AT A STOCK ITEM + UNIT; A
-        MADE DRINK POINTS AT A RECIPE. THE UNIT MUST MATCH THE STOCK ITEM&apos;S TYPE (VOLUME/WEIGHT/COUNT).
+        MADE DRINK POINTS AT A RECIPE. THE UNIT MUST MATCH THE STOCK ITEM&apos;S TYPE (VOLUME/WEIGHT/COUNT). EACH SERVE
+        CAN CARRY ITS OWN POS CODE, PRICE AND PRICE PERIODS (E.G. HAPPY HOUR).
       </p>
 
       {serves.length === 0 && (
@@ -221,6 +314,95 @@ export function MenuItemServesEditor({
               />
             </div>
           )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              label="POS CODE"
+              aria-label="SERVE POS CODE"
+              value={s.swiftPosId}
+              onChange={(e) => patch(i, { swiftPosId: e.target.value })}
+              placeholder="OPTIONAL SWIFTPOS CODE"
+            />
+            <Input
+              label="PRICE"
+              aria-label="SERVE PRICE"
+              type="number"
+              step="0.01"
+              min="0"
+              value={s.price}
+              onChange={(e) => patch(i, { price: e.target.value })}
+              placeholder="PRODUCT PRICE"
+            />
+          </div>
+
+          <div className="border-t border-grey-mid pt-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-xs uppercase text-grey-light tracking-wider">
+                PRICE PERIODS (HAPPY HOUR)
+              </span>
+              <Button size="sm" variant="ghost" onClick={() => addPeriod(i)}>
+                + ADD PRICE PERIOD
+              </Button>
+            </div>
+            {s.pricePeriods.length === 0 ? (
+              <p className="font-mono text-xs text-grey-light">
+                NO PRICE PERIODS — THE SERVE PRICE OR PRODUCT PRICE APPLIES.
+              </p>
+            ) : (
+              s.pricePeriods.map((p, pi) => (
+                <div
+                  key={p.key}
+                  className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end border border-grey-mid p-2"
+                >
+                  <Select
+                    label="DAY"
+                    aria-label={`PRICE PERIOD DAY ${pi + 1}`}
+                    value={String(p.dayOfWeek)}
+                    onChange={(e) => patchPeriod(i, pi, { dayOfWeek: Number(e.target.value) })}
+                    options={PRICE_PERIOD_DAYS.map((d) => ({ value: String(d.value), label: d.label }))}
+                  />
+                  <Input
+                    label="FROM"
+                    aria-label={`PRICE PERIOD FROM ${pi + 1}`}
+                    type="time"
+                    value={p.fromTime}
+                    onChange={(e) => patchPeriod(i, pi, { fromTime: e.target.value })}
+                  />
+                  <Input
+                    label="TO"
+                    aria-label={`PRICE PERIOD TO ${pi + 1}`}
+                    type="time"
+                    value={p.toTime}
+                    onChange={(e) => patchPeriod(i, pi, { toTime: e.target.value })}
+                  />
+                  <Input
+                    label="PRICE"
+                    aria-label={`PRICE PERIOD PRICE ${pi + 1}`}
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={p.price}
+                    onChange={(e) => patchPeriod(i, pi, { price: e.target.value })}
+                  />
+                  <Input
+                    label="LABEL"
+                    aria-label={`PRICE PERIOD LABEL ${pi + 1}`}
+                    value={p.label}
+                    onChange={(e) => patchPeriod(i, pi, { label: e.target.value.toUpperCase() })}
+                    placeholder="HAPPY HOUR"
+                  />
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    aria-label={`REMOVE PRICE PERIOD ${pi + 1}`}
+                    onClick={() => removePeriod(i, pi)}
+                  >
+                    ✕
+                  </Button>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       ))}
 

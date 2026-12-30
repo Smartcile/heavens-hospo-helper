@@ -31,6 +31,47 @@ export interface ServingWindowsValidation {
   error?: string
 }
 
+/** One validated weekly window row, shared by menu windows and serve price periods. */
+export interface WindowRowValidation {
+  ok: boolean
+  row?: CleanMenuServingWindow
+  error?: string
+}
+
+/**
+ * Validate one weekly window row (day 0–6, venue-local "HH:mm" from/to, no
+ * overnight wrap; blank toTime = end of day). `noun` prefixes the UPPERCASE
+ * error messages — "SERVING" preserves the #470 menu-window messages.
+ */
+export function validateWindowRow(raw: unknown, noun = 'SERVING'): WindowRowValidation {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: `INVALID ${noun} ROW` }
+  }
+  const row = raw as { dayOfWeek?: unknown; fromTime?: unknown; toTime?: unknown }
+  if (
+    typeof row.dayOfWeek !== 'number' ||
+    !Number.isInteger(row.dayOfWeek) ||
+    row.dayOfWeek < 0 ||
+    row.dayOfWeek > 6
+  ) {
+    return { ok: false, error: `${noun} DAY MUST BE 0–6 (SUN–SAT)` }
+  }
+  if (!isValidHHmm(row.fromTime)) {
+    return { ok: false, error: `${noun} FROM TIME MUST BE HH:MM` }
+  }
+  let toTime: string | null = null
+  if (row.toTime !== undefined && row.toTime !== null && row.toTime !== '') {
+    if (!isValidHHmm(row.toTime)) {
+      return { ok: false, error: `${noun} TO TIME MUST BE HH:MM` }
+    }
+    toTime = row.toTime
+  }
+  if (toTime != null && toTime <= row.fromTime) {
+    return { ok: false, error: `${noun} TO TIME MUST BE AFTER FROM TIME` }
+  }
+  return { ok: true, row: { dayOfWeek: row.dayOfWeek, fromTime: row.fromTime, toTime } }
+}
+
 const DAY_NAMES = [
   'SUNDAY',
   'MONDAY',
@@ -58,37 +99,17 @@ export function validateServingWindows(input: unknown): ServingWindowsValidation
   const windows: CleanMenuServingWindow[] = []
   const seen = new Set<string>()
   for (const raw of input) {
-    if (!raw || typeof raw !== 'object') {
-      return { ok: false, windows: [], error: 'INVALID SERVING WINDOW ROW' }
+    const validated = validateWindowRow(raw, 'SERVING')
+    if (!validated.ok || !validated.row) {
+      return { ok: false, windows: [], error: validated.error ?? 'INVALID SERVING WINDOW ROW' }
     }
-    const row = raw as { dayOfWeek?: unknown; fromTime?: unknown; toTime?: unknown }
-    if (
-      typeof row.dayOfWeek !== 'number' ||
-      !Number.isInteger(row.dayOfWeek) ||
-      row.dayOfWeek < 0 ||
-      row.dayOfWeek > 6
-    ) {
-      return { ok: false, windows: [], error: 'SERVING DAY MUST BE 0–6 (SUN–SAT)' }
-    }
-    if (!isValidHHmm(row.fromTime)) {
-      return { ok: false, windows: [], error: 'SERVING FROM TIME MUST BE HH:MM' }
-    }
-    let toTime: string | null = null
-    if (row.toTime !== undefined && row.toTime !== null && row.toTime !== '') {
-      if (!isValidHHmm(row.toTime)) {
-        return { ok: false, windows: [], error: 'SERVING TO TIME MUST BE HH:MM' }
-      }
-      toTime = row.toTime
-    }
-    if (toTime != null && toTime <= row.fromTime) {
-      return { ok: false, windows: [], error: 'SERVING TO TIME MUST BE AFTER FROM TIME' }
-    }
+    const row = validated.row
     const key = `${row.dayOfWeek}:${row.fromTime}`
     if (seen.has(key)) {
       return { ok: false, windows: [], error: 'DUPLICATE SERVING WINDOW' }
     }
     seen.add(key)
-    windows.push({ dayOfWeek: row.dayOfWeek, fromTime: row.fromTime, toTime })
+    windows.push(row)
   }
 
   windows.sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.fromTime.localeCompare(b.fromTime))

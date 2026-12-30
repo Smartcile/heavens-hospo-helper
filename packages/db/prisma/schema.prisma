@@ -5381,21 +5381,49 @@ model MenuItemServe {
   inventoryItemId String?
   qty             Float       @default(1)
   uomId           String?
+  // Own SwiftPOS code for this serving option (#666). Null = falls back to
+  // the product's `MenuItem.swiftPosId` / existing behaviour.
+  swiftPosId      String?
+  // GST-inclusive price for this serve; null = fall back to MenuItem.price.
+  price           Float?
   sortOrder       Int         @default(0)
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
   deletedAt       DateTime?
 
-  menuItem      MenuItem       @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
-  venue         Venue          @relation(fields: [venueId], references: [id])
-  recipe        Recipe?        @relation(fields: [recipeId], references: [id])
-  inventoryItem InventoryItem? @relation(fields: [inventoryItemId], references: [id])
-  uom           UnitOfMeasure? @relation(fields: [uomId], references: [id])
+  menuItem      MenuItem                   @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  venue         Venue                      @relation(fields: [venueId], references: [id])
+  recipe        Recipe?                    @relation(fields: [recipeId], references: [id])
+  inventoryItem InventoryItem?             @relation(fields: [inventoryItemId], references: [id])
+  uom           UnitOfMeasure?             @relation(fields: [uomId], references: [id])
+  pricePeriods  MenuItemServePricePeriod[]
 
   @@index([menuItemId])
   @@index([venueId])
   @@index([recipeId])
   @@index([inventoryItemId])
+}
+
+// A weekly time-based price period for one serving option (#666), e.g. a
+// happy-hour price. dayOfWeek 0=Sun..6=Sat, times are venue-local wall clock;
+// null toTime = open to end of day. Rows are replaced wholesale on save (a
+// deliberate no-deletedAt exception, like MenuServingWindow).
+model MenuItemServePricePeriod {
+  id              String   @id @default(uuid())
+  menuItemServeId String
+  label           String?
+  price           Float
+  dayOfWeek       Int      // 0 = Sunday .. 6 = Saturday
+  fromTime        String   // "HH:mm" venue-local
+  toTime          String?  // "HH:mm" venue-local; null = open to end of day
+  sortOrder       Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  menuItemServe MenuItemServe @relation(fields: [menuItemServeId], references: [id], onDelete: Cascade)
+
+  @@unique([menuItemServeId, dayOfWeek, fromTime])
+  @@index([menuItemServeId])
 }
 
 // A customer-facing choice group on a product — "SIDE: FRIES / SALAD /

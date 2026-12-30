@@ -84,7 +84,7 @@ decrements stock when sold, and (c) maps a POS sale back to a product. Doing it
 in three places invites drift.
 
 **Unified into one serve spec, owned by the product and authored on the Menus
-page (built — `MenuItemServe`, §5):**
+page (built — `MenuItemServe`, §5; per-serve pricing #666 Phase 1):**
 
 ```
 Menu ── groups ──► MenuItem (the product)
@@ -94,8 +94,25 @@ Menu ── groups ──► MenuItem (the product)
                              • qty + UOM            (e.g. 400 mL, or 1 EA)
                              • method               MADE | DRAUGHT | POURED | BOTTLED | WINE | …
                              • recipe link          (when MADE)
-                             • POS item id          (so exported sales map in)
+                             • POS item id          (product-level, so exported sales map in)
+                             • own POS code         optional `MenuItemServe.swiftPosId`
+                             • own price            optional GST-incl `MenuItemServe.price` (null → MenuItem.price)
+                             • price periods        weekly time-based prices (`MenuItemServePricePeriod`)
 ```
+
+Each serving option can now carry its own SwiftPOS code and price, so one
+product can model GLASS / CARAFE / BOTTLE or 400ML / 1.4L without duplicate menu
+items, all drawing from the same base stock. **Price periods**
+(`MenuItemServePricePeriod`: `dayOfWeek` 0=Sun..6=Sat, venue-local `fromTime`
+"HH:mm", optional `toTime` null = end of day, `price`, optional `label`) are a
+weekly happy-hour schedule. They are replaced wholesale with the serve on save
+(no soft delete, like `MenuServingWindow`), validated by the shared window rules
+in `lib/serve-pricing.ts` (`cleanServePricePeriods`), and resolved by
+`effectiveServePrice(serve, periods, dayOfWeek, timeHHmm)` — precedence
+`PERIOD → SERVE → PRODUCT`; the caller supplies venue-local day/time (no clock
+read inside). They are currently **display/reference metadata only** (the
+SwiftPOS feed rings its own prices; importing SwiftPOS promotion/happy-hour
+rules from `/api/promotions` is a follow-up, #671).
 
 ### Consumption vs serve — the terminology
 
@@ -234,6 +251,14 @@ Seen in the Loaded knowledge-base screens:
   **resolved** — one **PRICE BY SIZE** column reading `MenuItem.variations`
   live (one line per size), because size labels differ per product and would
   leave per-size columns blank on most rows.
+- **Happy-hour / time-based prices:** modelled per serve as
+  `MenuItemServePricePeriod` with a serve-level `price` fallback (#666 Phase 1).
+  The schedule is authored on the serve (and can be shown in the reference
+  table's SERVE column); it does **not** drive checkout/POS/receipts. SwiftPOS
+  is the source of truth for its happy-hour rules — syncing
+  `/api/promotions` price rules into the periods (raw vendor ids/days/prices)
+  is the planned follow-up (#671) rather than making the local schedule the
+  source of truth.
 
 ## 7 · Worked example — Akarana Beverage Menu
 
