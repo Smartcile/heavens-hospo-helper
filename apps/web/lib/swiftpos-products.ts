@@ -3,7 +3,9 @@
 // detection can be unit-tested; lib/swiftpos.server.ts does the fetch.
 //
 // A product row is one POS stock item (`Inventory_Code`). HOSPO OPS maps it to a
-// local product via `MenuItem.swiftPosId`. See MENUS.md §8.
+// local product via `MenuItem.swiftPosId` or one of its serving options
+// (`MenuItemServe.swiftPosId`, #666 Phase 5); duplicates/orphans cover both.
+// See MENUS.md §8.
 
 export interface SwiftPosProduct {
   /** SwiftPOS `Inventory_Code`. */
@@ -29,10 +31,18 @@ export interface ProductPage {
   total: number
 }
 
+export interface MenuItemServeRef {
+  id: string
+  label?: string | null
+  swiftPosId: string | null
+}
+
 export interface MenuItemRef {
   id: string
   name: string
   swiftPosId: string | null
+  /** Serving options with their own SwiftPOS codes (#666 Phase 5). */
+  serves?: MenuItemServeRef[]
   /** Financial ledger classification (#465); optional for older payloads. */
   ledgerCategory?: string | null
 }
@@ -40,6 +50,16 @@ export interface MenuItemRef {
 export interface LinkedMenuItem {
   id: string
   name: string
+  /** Present when this link is a serving option's code, not the product's own. */
+  serveId?: string
+  serveLabel?: string | null
+}
+
+/** Display label for a linked product or serve-code entry. */
+export function linkedMenuItemLabel(item: LinkedMenuItem): string {
+  if (!item.serveId) return item.name
+  const label = item.serveLabel?.trim()
+  return label ? `${item.name} — ${label}` : `${item.name} — SERVE`
 }
 
 export interface ProductLinkRow extends SwiftPosProduct {
@@ -147,10 +167,11 @@ export function parseProducts(raw: unknown): ProductPage {
 }
 
 /**
- * Classify each SwiftPOS product against the local products that carry a
- * `swiftPosId`. Codes are matched case-insensitively (the same rule as
- * `matchSalesToItems`). Duplicates are surfaced, never resolved: a sale would
- * silently pick one of them.
+ * Classify each SwiftPOS product against the local products (and their serving
+ * options) that carry a `swiftPosId`. Codes are matched case-insensitively (the
+ * same rule as `matchSalesToItems`). Duplicates and orphans include serve
+ * codes; duplicates are surfaced, never resolved: a sale would silently pick
+ * one of them.
  */
 export function buildProductLinks(
   products: SwiftPosProduct[],
@@ -161,12 +182,25 @@ export function buildProductLinks(
   const productCodes = new Set(products.map((p) => codeKey(p.inventoryCode)))
 
   const byCode = new Map<string, LinkedMenuItem[]>()
+  const addLink = (key: string, entry: LinkedMenuItem) => {
+    if (!key) return
+    const list = byCode.get(key) ?? []
+    list.push(entry)
+    byCode.set(key, list)
+  }
   for (const item of menuItems) {
     const key = item.swiftPosId ? codeKey(item.swiftPosId) : ''
-    if (!key) continue
-    const list = byCode.get(key) ?? []
-    list.push({ id: item.id, name: item.name })
-    byCode.set(key, list)
+    addLink(key, { id: item.id, name: item.name })
+    for (const serve of item.serves ?? []) {
+      const serveKey = serve.swiftPosId ? codeKey(serve.swiftPosId) : ''
+      const label = serve.label?.trim()
+      addLink(serveKey, {
+        id: item.id,
+        name: item.name,
+        serveId: serve.id,
+        serveLabel: label ? label : null,
+      })
+    }
   }
 
   const rows: ProductLinkRow[] = products.map((product) => ({

@@ -1,23 +1,31 @@
 // Stock drawdown from SwiftPOS sales — the consumption step.
 //
-// For each matched sale, expand the product's serves: a MADE serve explodes its
-// recipe (lib/inventory-engine.ts `explodeRecipe`); a POURED / DRAUGHT / BOTTLED
-// / WINE serve draws `qty × serve.qty` of its stock item. Everything is
+// A sale code matches either the product (`MenuItem.swiftPosId`) or one of its
+// serving options (`MenuItemServe.swiftPosId`, #666 Phase 5). A product-code
+// match expands every serve of the product; a serve-code match draws **only
+// that serve**. A code claimed by more than one product/serve is reported and
+// never drawn.
+//
+// Each matched serve is drawn as: a MADE serve explodes its recipe via the
+// made-stock-aware `explodeRecipeForDrawdown` (lib/inventory-engine.ts — a
+// stocked recipe draws its backing stock item in yield units and reports
+// short/unknown on-hand warnings instead of exploding); a POURED / DRAUGHT /
+// BOTTLED / WINE serve draws `qty × serve.qty` of its stock item. Everything is
 // canonicalised the same way explodeRecipe is (grams when the item has density /
 // unit weight, else base units) so the totals agree with recipe costing.
 //
 // Modifier / instruction rows (#667): an unmatched sale code owned by exactly
 // one live option choice draws that choice through the shared
 // `loadChoiceDrawdowns` + `choiceDrawdownMap` helpers (stock, recipe and
-// child-product targets coherently with local orders). A code claimed by more
-// than one choice or colliding with a product code is reported, never guessed.
-// A product-code match always keeps the serves path; a parent sale never
-// expands its option groups (no double draw).
+// child-product targets coherently with local orders, including signed REMOVE
+// choices). A code claimed by more than one choice or colliding with a product
+// code is reported, never guessed. A parent sale never expands its option
+// groups (no double draw).
 //
 // Prisma-backed — never import from a client component. See MENUS.md §8.
 
 import { prisma } from '@hospo-ops/db'
-import { explodeRecipe } from '@/lib/inventory-engine'
+import { explodeRecipeForDrawdown } from '@/lib/inventory-engine'
 import { canonicalQty, type ItemLike, type UomLike } from '@/lib/unit-convert'
 import { matchSalesToItems, type SwiftPosSale } from '@/lib/swiftpos'
 import {
@@ -66,6 +74,9 @@ export async function computeSwiftPosConsumption(
       serves: {
         where: { deletedAt: null },
         select: {
+          id: true,
+          label: true,
+          swiftPosId: true,
           recipeId: true,
           inventoryItemId: true,
           qty: true,
@@ -113,19 +124,27 @@ export async function computeSwiftPosConsumption(
   const errors: string[] = []
   const reportedCollisions = new Set<string>()
 
-  // A code carried by several products is never guessed: the sale stays out of
-  // the drawdown and is reported so the mapping can be fixed.
+  // A code carried by several products/serves is never guessed: the sale stays
+  // out of the drawdown and is reported so the mapping can be fixed.
   for (const ambiguous of match.ambiguous) {
-    errors.push(
-      `${ambiguous.sale.inventoryCode} — ${ambiguous.candidates.length} PRODUCTS SHARE THIS SWIFTPOS CODE (NOT DRAWN DOWN)`,
-    )
+    const serveCount = ambiguous.candidates.filter((candidate) => candidate.serveId).length
+    const productCount = ambiguous.candidates.length - serveCount
+    const message =
+      productCount > 0 && serveCount > 0
+        ? `${productCount} PRODUCT${productCount === 1 ? '' : 'S'} AND ${serveCount} SERVE${
+            serveCount === 1 ? '' : 'S'
+          } SHARE THIS SWIFTPOS CODE`
+        : serveCount > 0
+          ? `${serveCount} SERVES SHARE THIS SWIFTPOS CODE`
+          : `${productCount} PRODUCTS SHARE THIS SWIFTPOS CODE`
+    errors.push(`${ambiguous.sale.inventoryCode} — ${message} (NOT DRAWN DOWN)`)
   }
 
   for (const sale of match.matched) {
     const item = sale.itemId ? byId.get(sale.itemId) : null
     if (!item) continue
-    // Exact product-code match keeps the serves path. If an option choice also
-    // claims the same code, report the collision (the option is never drawn).
+    // An exact product/serve match keeps its drawdown path. If an option choice
+    // also claims the same code, report the collision (the option is never drawn).
     const owners = ownershipByCode.get(normaliseCode(sale.inventoryCode))
     if (owners && owners.owners.some((owner) => owner.kind === 'CHOICE')) {
       const key = normaliseCode(sale.inventoryCode)
@@ -136,19 +155,32 @@ export async function computeSwiftPosConsumption(
         )
       }
     }
-    if (item.serves.length === 0) {
+    const allServes = item.serves ?? []
+    if (allServes.length === 0) {
       errors.push(`${item.name} — NO SERVES (nothing to consume)`)
       continue
     }
-    for (const s of item.serves) {
+    // A serve-code match draws only that serve; a product-code match expands
+    // every serve (the pre-Phase-5 behaviour).
+    let serves = allServes
+    if (sale.serveId) {
+      const matchedServe = allServes.filter((s) => s.id === sale.serveId)
+      if (matchedServe.length === 0) {
+        errors.push(`${item.name} — MATCHED SERVE NOT FOUND (NOTHING TO CONSUME)`)
+        continue
+      }
+      serves = matchedServe
+    }
+    for (const s of serves) {
       const draws = sale.qty * (s.qty || 1)
       if (s.inventoryItemId && s.uom) {
         const add = canonicalQty(draws, s.uom as unknown as UomLike, s.inventoryItem as ItemLike | null)
         tally.set(s.inventoryItemId, (tally.get(s.inventoryItemId) ?? 0) + add)
       } else if (s.recipeId) {
         try {
-          const sub = await explodeRecipe(s.recipeId, draws, prisma)
-          for (const [id, q] of sub) tally.set(id, (tally.get(id) ?? 0) + q)
+          const sub = await explodeRecipeForDrawdown(s.recipeId, draws, prisma)
+          for (const [id, q] of sub.quantities) tally.set(id, (tally.get(id) ?? 0) + q)
+          for (const warning of sub.warnings) errors.push(`${item.name} — ${warning.message}`)
         } catch (e) {
           errors.push(`${item.name} — ${(e as Error).message}`)
         }

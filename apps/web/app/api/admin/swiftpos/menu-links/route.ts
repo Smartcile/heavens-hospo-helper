@@ -69,7 +69,18 @@ export async function GET(req: NextRequest) {
 
   const menuItems = await prisma.menuItem.findMany({
     where: { venueId, deletedAt: null },
-    select: { id: true, name: true, swiftPosId: true, ledgerCategory: true },
+    select: {
+      id: true,
+      name: true,
+      swiftPosId: true,
+      ledgerCategory: true,
+      // Serve codes are reported alongside product codes (#666 Phase 5).
+      serves: {
+        where: { deletedAt: null },
+        orderBy: { sortOrder: 'asc' },
+        select: { id: true, label: true, swiftPosId: true },
+      },
+    },
     orderBy: { name: 'asc' },
   })
 

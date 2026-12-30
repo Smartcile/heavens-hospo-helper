@@ -601,8 +601,12 @@ Code ownership is computed from local products + choices (#667): a choice whose
 code is claimed by more than one choice/product or collides with a product
 `swiftPosId` is `ambiguous` and claims no attributed qty (rung + caveat shown);
 `parentInventoryCode` on a sales row uses the exact parent's rung when present.
-**SwiftPOS consumption (#667)** keeps each product's matched sale on its own
-serves (a parent sale never expands its option groups), and also draws an
+**SwiftPOS consumption** matches a sale code against `MenuItem.swiftPosId` or
+`MenuItemServe.swiftPosId` (#666 Phase 5): a serve-code match draws only that
+serve, a product-code match expands all its serves (a parent sale never expands
+its option groups), and a code shared across products/serves is reported in
+`errors` and not drawn. A matched recipe serve uses `explodeRecipeForDrawdown`
+(made-stock rule, warnings in `errors`). Since #667 it also draws an
 **unmatched** sale row whose code resolves to exactly one live option choice via
 the shared `loadChoiceDrawdowns` + `choiceDrawdownMap` helpers (stock, recipe
 and child-product targets, signed ADD/REMOVE); a multi-owner code or product
