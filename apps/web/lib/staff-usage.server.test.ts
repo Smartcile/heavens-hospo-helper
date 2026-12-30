@@ -4,6 +4,7 @@ const modelNames = [
   'staffPermission',
   'staffAccessRole',
   'staffWorkerProfile',
+  'staffCall',
   'shift',
   'shiftNote',
   'openShiftClaim',
@@ -59,6 +60,7 @@ const { prisma } = vi.hoisted(() => {
     'staffPermission',
     'staffAccessRole',
     'staffWorkerProfile',
+    'staffCall',
     'shift',
     'shiftNote',
     'openShiftClaim',
@@ -141,6 +143,7 @@ describe('findStaffBlockers (#485)', () => {
   it('reports each blocker kind with a label, count and management page', async () => {
     const cases: { model: ModelName; kind: string; label: string }[] = [
       { model: 'staffPermission', kind: 'ACCESS', label: 'Has 1 access record' },
+      { model: 'staffCall', kind: 'CALLS', label: 'Has 1 staff call record' },
       { model: 'shift', kind: 'SHIFTS', label: 'Has 2 shift records' },
       { model: 'staffAvailability', kind: 'AVAILABILITY', label: 'Has 1 availability record' },
       { model: 'timeClock', kind: 'CLOCKS', label: 'Has 1 clock session' },
@@ -175,6 +178,7 @@ describe('findStaffBlockers (#485)', () => {
     model('staffPermission').count.mockResolvedValue(1)
     model('staffAccessRole').count.mockResolvedValue(2)
     model('staffWorkerProfile').count.mockResolvedValue(3)
+    model('staffCall').count.mockResolvedValue(2)
     model('taskCompletion').count.mockResolvedValue(2)
     model('taskComment').count.mockResolvedValue(1)
 
@@ -182,6 +186,7 @@ describe('findStaffBlockers (#485)', () => {
 
     expect(blockers.map((b) => [b.kind, b.count])).toEqual([
       ['ACCESS', 6],
+      ['CALLS', 2],
       ['TASKS', 3],
     ])
   })
@@ -189,6 +194,9 @@ describe('findStaffBlockers (#485)', () => {
   it('ORs models with two or more Staff FKs and counts physical rows with no deletedAt filter', async () => {
     await findStaffBlockers('s1')
 
+    expect(model('staffCall').count).toHaveBeenCalledWith({
+      where: { OR: [{ staffId: 's1' }, { calledById: 's1' }] },
+    })
     expect(model('taskCompletion').count).toHaveBeenCalledWith({
       where: { OR: [{ staffId: 's1' }, { undoneById: 's1' }] },
     })

@@ -5,6 +5,7 @@ import {
   breachesBoxContent,
   buildStaffDirectoryGroups,
   buildStaffSummary,
+  contactBoxContent,
   licencesBoxContent,
   parkingBoxContent,
   shiftsBoxContent,
@@ -69,6 +70,7 @@ describe('summaryBoxPermissions', () => {
       'performance.reports.view',
       'team.staffbreaches.view',
       'team.licences.view',
+      'team.staff.contacts',
       'performance.tips.view',
       'settings.integrations.manage',
     ],
@@ -93,12 +95,35 @@ describe('summaryBoxPermissions', () => {
     expect(perms.breaches.allowed).toBe(false)
     expect(perms.parking.allowed).toBe(false)
     expect(perms.access.allowed).toBe(false)
+    expect(perms.contact.allowed).toBe(false)
   })
 
   it('access box needs team.staff.view', () => {
     const perms = summaryBoxPermissions(ctx({ viewerGrants: ['team.staff.view'] }))
     expect(perms.access.allowed).toBe(true)
     expect(summaryBoxPermissions(ctx({ viewerGrants: [] })).access.allowed).toBe(false)
+  })
+
+  it('contact box needs admin team.staff.contacts or worker.team.contacts', () => {
+    // team.staff.view alone must never expose contact details.
+    expect(summaryBoxPermissions(ctx({ viewerGrants: ['team.staff.view'] })).contact).toEqual({
+      allowed: false,
+      reason: 'NO ACCESS',
+    })
+    expect(summaryBoxPermissions(ctx({ viewerGrants: ['team.staff.contacts'] })).contact.allowed).toBe(
+      true,
+    )
+    expect(
+      summaryBoxPermissions(
+        ctx({ viewerGrants: [], viewerWorkerKeys: ['worker.team.view', 'worker.team.contacts'] }),
+      ).contact.allowed,
+    ).toBe(true)
+    // worker.team.call alone (call-only worker) does not expose contacts.
+    expect(
+      summaryBoxPermissions(
+        ctx({ viewerGrants: [], viewerWorkerKeys: ['worker.team.view', 'worker.team.call'] }),
+      ).contact.allowed,
+    ).toBe(false)
   })
 
   it('parking is gated on the integrations key, staff parking enabled and a broken share fails closed', () => {
@@ -200,6 +225,31 @@ describe('box content builders', () => {
         items: [],
       }).headline,
     ).toBe('1 NEED ATTENTION')
+    expect(
+      contactBoxContent({
+        phone: '021 555 0100',
+        contactEmail: 'staff@example.com',
+        address: '12 TEST ST',
+        emergencyContactName: null,
+        emergencyContactPhone: null,
+        emergencyContactRelationship: null,
+        calls: [],
+      }),
+    ).toMatchObject({
+      headline: '021 555 0100',
+      tone: 'neutral',
+    })
+    expect(
+      contactBoxContent({
+        phone: null,
+        contactEmail: null,
+        address: null,
+        emergencyContactName: null,
+        emergencyContactPhone: null,
+        emergencyContactRelationship: null,
+        calls: [],
+      }).headline,
+    ).toBe('NO CONTACT DETAILS')
   })
 })
 
@@ -337,6 +387,50 @@ describe('buildStaffSummary', () => {
     expect(shifts.allowed).toBe(true)
     expect(shifts.headline).toBe('NO SHIFTS')
     expect(summary.boxes.map((b) => b.key)).toEqual([...STAFF_SUMMARY_BOX_KEYS])
+  })
+
+  const contactData = {
+    phone: '021 555 0100',
+    contactEmail: 'staff@example.com',
+    address: '12 TEST ST',
+    emergencyContactName: 'SAM PLACEHOLDER',
+    emergencyContactPhone: '021 555 0101',
+    emergencyContactRelationship: 'PARTNER',
+    calls: [
+      {
+        id: 'c1',
+        staffId: 's1',
+        calledById: 's2',
+        calledByName: 'CALLER ONE',
+        calledAt: '2026-12-18T09:30:00.000Z',
+        note: 'Rang about shift',
+      },
+    ],
+  }
+
+  it('strips contact data when the contact box is denied and carries canLogCall', () => {
+    const summary = buildStaffSummary(draft({ contact: contactData, canLogCall: true }))
+    expect(summary.contact).toBeUndefined()
+    expect(summary.boxes.find((b) => b.key === 'contact')).toMatchObject({
+      allowed: false,
+      headline: 'NO ACCESS',
+    })
+    expect(summary.canLogCall).toBe(true)
+  })
+
+  it('keeps contact data when the contact box is allowed', () => {
+    const summary = buildStaffSummary(
+      draft({
+        permissions: summaryBoxPermissions({
+          viewerGrants: ['team.staff.contacts'],
+          staffParkingEnabled: true,
+        }),
+        contact: contactData,
+      }),
+    )
+    expect(summary.contact).toEqual(contactData)
+    expect(summary.boxes.find((b) => b.key === 'contact')?.allowed).toBe(true)
+    expect(summary.canLogCall).toBe(false)
   })
 
   it('keeps allowed box data and builds its headline', () => {

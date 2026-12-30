@@ -96,6 +96,14 @@ export function WorkerStaffDirectoryClient() {
     setSummaryLoading(false)
   }
 
+  async function refreshSummary() {
+    if (!selected) return
+    const r = await fetch(`/api/worker/staff-directory/${selected.id}`).catch(() => null)
+    if (!r || !r.ok) return
+    const data = (await r.json()) as StaffSummary
+    setSummary(data)
+  }
+
   function backToList() {
     setSelected(null)
     setSummary(null)
@@ -146,7 +154,7 @@ export function WorkerStaffDirectoryClient() {
         ) : summaryError ? (
           <p className="font-mono text-xs uppercase text-danger">{summaryError}</p>
         ) : summary ? (
-          <StaffSummaryPanel summary={summary} mode="worker" />
+          <StaffSummaryPanel summary={summary} mode="worker" onRefresh={refreshSummary} />
         ) : null}
       </div>
     )

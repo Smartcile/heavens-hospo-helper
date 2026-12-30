@@ -23,6 +23,7 @@ import {
   PERMISSION_TREE,
   areaKeyOfPermissionKey,
 } from '@/lib/permissions/registry'
+import type { StaffCallView } from '@/lib/staff-calls'
 
 export const STAFF_DIRECTORY_MAX_STAFF = 500
 export const SHIFT_SUMMARY_WINDOW_DAYS = 14
@@ -89,6 +90,7 @@ export const STAFF_SUMMARY_BOX_KEYS = [
   'parking',
   'licences',
   'access',
+  'contact',
 ] as const
 
 export type StaffSummaryBoxKey = (typeof STAFF_SUMMARY_BOX_KEYS)[number]
@@ -102,6 +104,7 @@ export const STAFF_SUMMARY_BOX_LABELS: Record<StaffSummaryBoxKey, string> = {
   parking: 'PARKING',
   licences: 'LICENCES',
   access: 'PERMISSIONS & ACCESS',
+  contact: 'CONTACT DETAILS',
 }
 
 export type StaffSummaryTone = 'neutral' | 'good' | 'warn' | 'bad'
@@ -279,6 +282,17 @@ export interface StaffAccessSummaryInput {
   venues: StaffAccessVenueInput[]
 }
 
+export interface ContactSummaryData {
+  phone: string | null
+  contactEmail: string | null
+  address: string | null
+  emergencyContactName: string | null
+  emergencyContactPhone: string | null
+  emergencyContactRelationship: string | null
+  /** Recent venue-scoped calls about this person, newest first. */
+  calls: StaffCallView[]
+}
+
 /** Distinct admin permission AREA labels for a set of granted keys. */
 export function adminAreaLabelsFromKeys(keys: readonly string[]): string[] {
   const areaKeys = new Set<string>()
@@ -349,6 +363,8 @@ export function summariseStaffAccess(input: StaffAccessSummaryInput): AccessSumm
 
 export interface StaffSummaryAccessContext {
   viewerGrants: string[]
+  /** Resolved worker-profile keys at the venue (worker route only). */
+  viewerWorkerKeys?: string[]
   staffParkingEnabled: boolean
   ftpShareBroken?: boolean
 }
@@ -400,6 +416,11 @@ export function summaryBoxPermissions(
     access: viewerCan(ctx, 'team.staff.view')
       ? { allowed: true, reason: null }
       : { allowed: false, reason: SUMMARY_NO_ACCESS },
+    contact:
+      viewerCan(ctx, 'team.staff.contacts') ||
+      (ctx.viewerWorkerKeys ?? []).includes('worker.team.contacts')
+        ? { allowed: true, reason: null }
+        : { allowed: false, reason: SUMMARY_NO_ACCESS },
   }
 }
 
@@ -614,6 +635,32 @@ export function accessBoxContent(d?: AccessSummaryData): BoxContent {
   return { headline: headline.toUpperCase(), lines, tone: 'neutral' }
 }
 
+export function contactBoxContent(d?: ContactSummaryData): BoxContent {
+  if (!d) return EMPTY_BOX
+  const lines: string[] = []
+  if (d.phone) lines.push(d.phone)
+  if (d.contactEmail) lines.push(d.contactEmail)
+  if (d.address) lines.push(d.address)
+  if (d.emergencyContactName) {
+    lines.push(
+      `EMERGENCY: ${d.emergencyContactName}${
+        d.emergencyContactPhone ? ` · ${d.emergencyContactPhone}` : ''
+      }${d.emergencyContactRelationship ? ` (${d.emergencyContactRelationship})` : ''}`,
+    )
+  }
+  if (d.calls.length > 0) lines.push(`${plural(d.calls.length, 'CALL', 'CALLS')} LOGGED`)
+  const headline = d.phone
+    ? d.phone
+    : d.contactEmail
+      ? d.contactEmail
+      : d.address
+        ? 'ADDRESS ON FILE'
+        : d.emergencyContactName
+          ? `EMERGENCY: ${d.emergencyContactName}`
+          : 'NO CONTACT DETAILS'
+  return { headline, lines: lines.length > 0 ? lines : ['NO CONTACT DETAILS'], tone: 'neutral' }
+}
+
 // ── Summary payload ────────────────────────────────────────────────────────
 
 export interface StaffSummaryPerson {
@@ -639,6 +686,8 @@ export interface StaffSummary {
   generatedAt: string
   person: StaffSummaryPerson
   boxes: StaffSummaryBox[]
+  /** True only for a worker viewer whose profile grants worker.team.call. */
+  canLogCall: boolean
   training?: TrainingSummaryData
   shifts?: ShiftsSummaryData
   availability?: AvailabilitySummaryData
@@ -647,6 +696,7 @@ export interface StaffSummary {
   parking?: ParkingSummaryData
   licences?: LicencesSummaryData
   access?: AccessSummaryData
+  contact?: ContactSummaryData
 }
 
 export interface StaffSummaryDraft {
@@ -656,6 +706,7 @@ export interface StaffSummaryDraft {
   generatedAt?: string
   person: StaffSummaryPerson
   permissions: Record<StaffSummaryBoxKey, BoxPermission>
+  canLogCall?: boolean
   training?: TrainingSummaryData
   shifts?: ShiftsSummaryData
   availability?: AvailabilitySummaryData
@@ -664,6 +715,7 @@ export interface StaffSummaryDraft {
   parking?: ParkingSummaryData
   licences?: LicencesSummaryData
   access?: AccessSummaryData
+  contact?: ContactSummaryData
 }
 
 /**
@@ -704,6 +756,7 @@ export function buildStaffSummary(draft: StaffSummaryDraft): StaffSummary {
     parking: allowed('parking') ? parkingBoxContent(draft.parking) : EMPTY_BOX,
     licences: allowed('licences') ? licencesBoxContent(draft.licences) : EMPTY_BOX,
     access: allowed('access') ? accessBoxContent(draft.access) : EMPTY_BOX,
+    contact: allowed('contact') ? contactBoxContent(draft.contact) : EMPTY_BOX,
   }
 
   return {
@@ -713,6 +766,7 @@ export function buildStaffSummary(draft: StaffSummaryDraft): StaffSummary {
     generatedAt: draft.generatedAt ?? new Date().toISOString(),
     person: draft.person,
     boxes: STAFF_SUMMARY_BOX_KEYS.map((key) => box(key, content[key])),
+    canLogCall: draft.canLogCall === true,
     ...(allowed('training') && draft.training ? { training: draft.training } : {}),
     ...(allowed('shifts') && draft.shifts ? { shifts: draft.shifts } : {}),
     ...(allowed('availability') && draft.availability ? { availability: draft.availability } : {}),
@@ -721,6 +775,7 @@ export function buildStaffSummary(draft: StaffSummaryDraft): StaffSummary {
     ...(allowed('parking') && draft.parking ? { parking: draft.parking } : {}),
     ...(allowed('licences') && draft.licences ? { licences: draft.licences } : {}),
     ...(allowed('access') && draft.access ? { access: draft.access } : {}),
+    ...(allowed('contact') && draft.contact ? { contact: draft.contact } : {}),
   }
 }
 

@@ -17,9 +17,17 @@ import {
 
 export const WORKER_DELIVERY_CONTACTS_KEY = 'worker.deliveries.contacts'
 
+/** Worker keys added after this one-off migration (#665) — not part of the
+ *  "held every pre-existing key" snapshot. */
+const LATER_WORKER_KEYS = new Set([
+  WORKER_DELIVERY_CONTACTS_KEY,
+  'worker.team.contacts',
+  'worker.team.call',
+])
+
 /** Every worker key that existed before this migration. */
 export const PRE_EXISTING_WORKER_KEYS: string[] = WORKER_PERMISSION_KEYS.filter(
-  (key) => key !== WORKER_DELIVERY_CONTACTS_KEY,
+  (key) => !LATER_WORKER_KEYS.has(key),
 )
 
 export interface WorkerDeliveryContactsProfileRow {

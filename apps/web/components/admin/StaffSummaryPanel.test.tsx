@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { StaffSummaryPanel } from './StaffSummaryPanel'
 import {
   buildStaffSummary,
@@ -116,6 +116,46 @@ function makeSummary(over: Partial<StaffSummaryDraft> = {}): StaffSummary {
   return buildStaffSummary(draft)
 }
 
+const CONTACT = {
+  phone: '021 555 0100',
+  contactEmail: 'staff@example.com',
+  address: '12 TEST ST',
+  emergencyContactName: 'SAM PLACEHOLDER',
+  emergencyContactPhone: '021 555 0101',
+  emergencyContactRelationship: 'PARTNER',
+  calls: [
+    {
+      id: 'c1',
+      staffId: 's1',
+      calledById: 's2',
+      calledByName: 'CALLER ONE',
+      calledAt: '2026-12-18T09:30:00.000Z',
+      note: 'Rang about shift',
+    },
+  ],
+}
+
+function contactSummary(opts: {
+  viewerGrants?: string[]
+  viewerWorkerKeys?: string[]
+  canLogCall?: boolean
+  contact?: typeof CONTACT
+}) {
+  return makeSummary({
+    permissions: summaryBoxPermissions({
+      viewerGrants: opts.viewerGrants ?? ['team.staff.contacts'],
+      viewerWorkerKeys: opts.viewerWorkerKeys,
+      staffParkingEnabled: true,
+    }),
+    canLogCall: opts.canLogCall,
+    contact: opts.contact,
+  })
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
 describe('StaffSummaryPanel', () => {
   it('renders every box and routes worker taps to the worker training/breach views', () => {
     const summary = makeSummary()
@@ -200,6 +240,108 @@ describe('StaffSummaryPanel', () => {
     )
     expect(screen.getByTestId('staff-summary-detail')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'OPEN ACCESS CONTROLS' })).toBeNull()
+  })
+
+  it('renders the contact detail with tel/mailto links, emergency contact and call history (admin read-only)', () => {
+    render(
+      <StaffSummaryPanel
+        summary={contactSummary({ contact: CONTACT, canLogCall: true })}
+        mode="admin"
+      />,
+    )
+    fireEvent.click(screen.getByTestId('summary-box-contact'))
+    expect(screen.getByText('EMERGENCY CONTACT')).toBeTruthy()
+    expect(screen.getByRole('link', { name: '021 555 0100' }).getAttribute('href')).toBe(
+      'tel:0215550100',
+    )
+    expect(screen.getByRole('link', { name: 'staff@example.com' }).getAttribute('href')).toBe(
+      'mailto:staff@example.com',
+    )
+    expect(screen.getByText('12 TEST ST')).toBeTruthy()
+    expect(screen.getByText('SAM PLACEHOLDER')).toBeTruthy()
+    expect(screen.getByRole('link', { name: '021 555 0101' }).getAttribute('href')).toBe(
+      'tel:0215550101',
+    )
+    expect(screen.getByText('PARTNER')).toBeTruthy()
+    expect(screen.getByText('BY CALLER ONE')).toBeTruthy()
+    expect(screen.getByText('Rang about shift')).toBeTruthy()
+    // Admin mode is read-only — no call logging even if canLogCall was set.
+    expect(screen.queryByTestId('log-call-button')).toBeNull()
+  })
+
+  it('shows LOG CALL in worker mode with canLogCall and posts the call modal then refreshes', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) })
+    vi.stubGlobal('fetch', fetchMock)
+    const onRefresh = vi.fn()
+    render(
+      <StaffSummaryPanel
+        summary={contactSummary({
+          viewerGrants: [],
+          viewerWorkerKeys: ['worker.team.view', 'worker.team.contacts', 'worker.team.call'],
+          canLogCall: true,
+          contact: CONTACT,
+        })}
+        mode="worker"
+        onRefresh={onRefresh}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('log-call-button'))
+    const modal = screen.getByTestId('log-call-modal')
+    expect(within(modal).getByText(/CALLED:/)).toBeTruthy()
+    const dateInput = modal.querySelector('input[type="datetime-local"]') as HTMLInputElement
+    expect(dateInput.value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
+    fireEvent.change(within(modal).getByPlaceholderText('OPTIONAL NOTE / OUTCOME'), {
+      target: { value: '  Left a voicemail  ' },
+    })
+    fireEvent.click(within(modal).getByRole('button', { name: 'LOG CALL' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/worker/staff-directory/s1/calls')
+    expect(init.method).toBe('POST')
+    const body = JSON.parse(String(init.body))
+    expect(body.note).toBe('Left a voicemail')
+    expect(new Date(body.calledAt).toString()).not.toBe('Invalid Date')
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByTestId('log-call-modal')).toBeNull())
+  })
+
+  it('gives a call-only worker LOG CALL without contact details or history', () => {
+    render(
+      <StaffSummaryPanel
+        summary={contactSummary({
+          viewerGrants: [],
+          viewerWorkerKeys: ['worker.team.view', 'worker.team.call'],
+          canLogCall: true,
+          contact: CONTACT,
+        })}
+        mode="worker"
+      />,
+    )
+    expect(screen.getByTestId('log-call-button')).toBeTruthy()
+    const contactBox = screen.getByTestId('summary-box-contact')
+    expect(contactBox.getAttribute('aria-disabled')).toBe('true')
+    expect(screen.queryByText('021 555 0100')).toBeNull()
+    expect(screen.queryByText('staff@example.com')).toBeNull()
+    expect(screen.queryByText('BY CALLER ONE')).toBeNull()
+  })
+
+  it('hides LOG CALL for a contacts-only worker without worker.team.call', () => {
+    render(
+      <StaffSummaryPanel
+        summary={contactSummary({
+          viewerGrants: [],
+          viewerWorkerKeys: ['worker.team.view', 'worker.team.contacts'],
+          canLogCall: false,
+          contact: CONTACT,
+        })}
+        mode="worker"
+      />,
+    )
+    expect(screen.queryByTestId('log-call-button')).toBeNull()
+    fireEvent.click(screen.getByTestId('summary-box-contact'))
+    expect(screen.getByRole('link', { name: '021 555 0100' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'LOG CALL' })).toBeNull()
   })
 
   it('renders denied boxes as NO ACCESS (never hidden) with no tap target', () => {

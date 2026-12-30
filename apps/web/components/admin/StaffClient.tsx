@@ -34,6 +34,12 @@ interface StaffMember {
   departmentId: string | null
   isActive: boolean
   profilePhotoUrl: string | null
+  phone?: string | null
+  contactEmail?: string | null
+  address?: string | null
+  emergencyContactName?: string | null
+  emergencyContactPhone?: string | null
+  emergencyContactRelationship?: string | null
   hourlyRate: number | null
   payHidden?: boolean
   canViewHiddenPay?: boolean
@@ -106,6 +112,12 @@ interface FormState {
   swiftPosId: string
   myHrId: string
   loadedReportsId: string
+  phone: string
+  contactEmail: string
+  address: string
+  emergencyContactName: string
+  emergencyContactPhone: string
+  emergencyContactRelationship: string
   sectionIds: string[]
   positionIds: string[]
   /** positionId → rate override string ('' = use the role default / base). */
@@ -136,6 +148,12 @@ const EMPTY_FORM: FormState = {
   swiftPosId: '',
   myHrId: '',
   loadedReportsId: '',
+  phone: '',
+  contactEmail: '',
+  address: '',
+  emergencyContactName: '',
+  emergencyContactPhone: '',
+  emergencyContactRelationship: '',
   sectionIds: [],
   positionIds: [],
   positionRates: {},
@@ -180,6 +198,8 @@ export function StaffClient({
   canEditLicences = false,
   canManageWorkerProfiles = false,
   canViewHiddenPay,
+  canViewContacts = false,
+  canEditContacts: canEditContactsProp = false,
 }: {
   role: string
   sessionVenueId: string
@@ -189,7 +209,13 @@ export function StaffClient({
   canManageWorkerProfiles?: boolean
   /** A viewer granted team.payroll.viewhidden (#453/#631). */
   canViewHiddenPay?: boolean
+  /** A viewer granted team.staff.contacts (#665). */
+  canViewContacts?: boolean
+  /** A viewer granted team.staff.contacts AND team.staff.edit (#665). */
+  canEditContacts?: boolean
 }) {
+  const canEditContacts = canViewContacts && canEditContactsProp
+  const [search, setSearch] = useState('')
   const [staff, setStaff] = useState<StaffMember[]>([])
   const [venues, setVenues] = useState<Venue[]>([])
   const [departments, setDepartments] = useState<Department[]>([])
@@ -244,8 +270,23 @@ export function StaffClient({
   const overGroupRef = useRef<string | null>(null)
 
   const isAdmin = role === 'ADMIN' || canManageWorkerProfiles === true
-  const visibleStaff = staff.filter((s) =>
-    profileFilter === 'ALL' ? true : normaliseWorkProfile(s.workProfile) === profileFilter,
+  const searchQuery = search.trim().toLowerCase()
+  const matchesSearch = (s: StaffMember) => {
+    if (!searchQuery) return true
+    const haystack = [
+      `${s.firstName} ${s.lastName}`,
+      s.email,
+      s.phone,
+      s.contactEmail,
+      s.emergencyContactName,
+      s.emergencyContactPhone,
+    ]
+    return haystack.some((value) => (value ?? '').toLowerCase().includes(searchQuery))
+  }
+  const visibleStaff = staff.filter(
+    (s) =>
+      (profileFilter === 'ALL' ? true : normaliseWorkProfile(s.workProfile) === profileFilter) &&
+      matchesSearch(s),
   )
   // Reuse GET /api/admin/positions (already ordered by sortOrder + colour); a
   // restricted manager without that payload still groups from staff rows.
@@ -573,6 +614,12 @@ export function StaffClient({
       swiftPosId: s.swiftPosId ?? '',
       myHrId: s.myHrId ?? '',
       loadedReportsId: s.loadedReportsId ?? '',
+      phone: s.phone ?? '',
+      contactEmail: s.contactEmail ?? '',
+      address: s.address ?? '',
+      emergencyContactName: s.emergencyContactName ?? '',
+      emergencyContactPhone: s.emergencyContactPhone ?? '',
+      emergencyContactRelationship: s.emergencyContactRelationship ?? '',
       hourlyRate: s.hourlyRate != null ? String(s.hourlyRate) : '',
       payHidden: s.payHidden === true,
       employmentType: s.employmentType ?? '',
@@ -691,6 +738,14 @@ export function StaffClient({
         hourlyRate: form.positionRates[positionId]?.trim() ? Number(form.positionRates[positionId]) : null,
       }))
     }
+    if (canEditContacts) {
+      body.phone = form.phone
+      body.contactEmail = form.contactEmail
+      body.address = form.address
+      body.emergencyContactName = form.emergencyContactName
+      body.emergencyContactPhone = form.emergencyContactPhone
+      body.emergencyContactRelationship = form.emergencyContactRelationship
+    }
     if (form.pin) body.pin = form.pin
     if (form.password) body.password = form.password
     if (isAdmin) {
@@ -788,6 +843,18 @@ export function StaffClient({
   function renderStaffRow(s: StaffMember) {
     const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
     const canManageRow = Boolean(activeVenueId) && !s.shared && s.venueId === activeVenueId
+    const contactLines = canViewContacts
+      ? [
+          s.phone,
+          s.contactEmail,
+          s.address,
+          s.emergencyContactName
+            ? `EMERGENCY: ${s.emergencyContactName}${
+                s.emergencyContactPhone ? ` · ${s.emergencyContactPhone}` : ''
+              }`
+            : null,
+        ].filter((line): line is string => Boolean(line))
+      : []
     return (
       <tr
         key={s.id}
@@ -842,6 +909,19 @@ export function StaffClient({
               {(s.workerProfileByVenue ?? []).map((a) => a.profileName).filter(Boolean).join(', ') || 'NO WORKER PROFILE'}
             </span>
           </div>
+        </td>
+        <td className="px-4 py-2.5">
+          {contactLines.length === 0 ? (
+            <span className="font-mono text-xs text-grey-light">—</span>
+          ) : (
+            <div className="flex flex-col gap-0.5">
+              {contactLines.map((line, index) => (
+                <span key={`${s.id}-contact-${index}`} className="font-mono text-2xs uppercase text-grey-light">
+                  {line}
+                </span>
+              ))}
+            </div>
+          )}
         </td>
         <td className="px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-1">
@@ -935,6 +1015,13 @@ export function StaffClient({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest">STAFF</h1>
         <div className="flex flex-wrap items-center gap-2">
+          <Input
+            aria-label="SEARCH STAFF"
+            placeholder="SEARCH NAME, PHONE OR EMAIL"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-56"
+          />
           <div className="flex items-center gap-1" role="group" aria-label="Work profile filter">
             {PROFILE_FILTERS.map((f) => (
               <button
@@ -998,7 +1085,7 @@ export function StaffClient({
           <table className="w-full border border-grey-mid">
             <thead>
               <tr className="border-b border-grey-mid">
-                {['NAME', 'ACCESS ROLE / WORKER PROFILE', 'POSITIONS', 'VENUE', 'DEPARTMENT', 'STATUS', 'ACTIONS'].map((h) => (
+                {['NAME', 'ACCESS ROLE / WORKER PROFILE', 'CONTACT', 'POSITIONS', 'VENUE', 'DEPARTMENT', 'STATUS', 'ACTIONS'].map((h) => (
                   <th key={h} className="px-4 py-2 font-mono text-xs uppercase text-grey-light text-left">
                     {h}
                   </th>
@@ -1009,7 +1096,7 @@ export function StaffClient({
               {groupByPosition ? (
                 visibleGroups.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-4 font-mono text-xs text-grey-light">
+                    <td colSpan={8} className="px-4 py-4 font-mono text-xs text-grey-light">
                       NO STAFF FOUND.
                     </td>
                   </tr>
@@ -1034,7 +1121,7 @@ export function StaffClient({
                               : ''
                           }`}
                         >
-                          <td colSpan={7} className="px-4 py-2">
+                          <td colSpan={8} className="px-4 py-2">
                             <div
                               aria-label={canDrag ? `DRAG TO REORDER GROUP ${label}` : undefined}
                               onPointerDown={canDrag ? (e) => onGroupPointerDown(e, g.key) : undefined}
@@ -1061,7 +1148,7 @@ export function StaffClient({
                 )
               ) : visibleStaff.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-4 font-mono text-xs text-grey-light">
+                  <td colSpan={8} className="px-4 py-4 font-mono text-xs text-grey-light">
                     NO STAFF FOUND.
                   </td>
                 </tr>
@@ -1189,6 +1276,42 @@ export function StaffClient({
               <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Work Profile</div>
               <div className="font-mono text-xs text-white uppercase">{WORK_PROFILE_LABELS[normaliseWorkProfile(form.workProfile)]}</div>
             </div>
+          )}
+          {canViewContacts && (
+            <>
+              <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
+                <p className="font-mono text-xs uppercase tracking-wider text-grey-light">CONTACT DETAILS</p>
+                {canEditContacts ? (
+                  <>
+                    <Input label="Phone" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="021 555 0100" />
+                    <Input label="Contact Email" type="email" value={form.contactEmail} onChange={(e) => setForm({ ...form, contactEmail: e.target.value })} placeholder="name@example.com" />
+                    <Input label="Address" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="STREET, CITY" />
+                  </>
+                ) : (
+                  <div className="space-y-1 font-mono text-xs uppercase text-grey-light">
+                    <div>PHONE: <span className="text-white">{form.phone || '—'}</span></div>
+                    <div>CONTACT EMAIL: <span className="text-white">{form.contactEmail || '—'}</span></div>
+                    <div>ADDRESS: <span className="text-white">{form.address || '—'}</span></div>
+                  </div>
+                )}
+              </div>
+              <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
+                <p className="font-mono text-xs uppercase tracking-wider text-grey-light">EMERGENCY CONTACT</p>
+                {canEditContacts ? (
+                  <>
+                    <Input label="Contact Name" value={form.emergencyContactName} onChange={(e) => setForm({ ...form, emergencyContactName: e.target.value })} placeholder="CONTACT NAME" />
+                    <Input label="Contact Phone" value={form.emergencyContactPhone} onChange={(e) => setForm({ ...form, emergencyContactPhone: e.target.value })} placeholder="021 555 0101" />
+                    <Input label="Relationship" value={form.emergencyContactRelationship} onChange={(e) => setForm({ ...form, emergencyContactRelationship: e.target.value })} placeholder="PARTNER" />
+                  </>
+                ) : (
+                  <div className="space-y-1 font-mono text-xs uppercase text-grey-light">
+                    <div>NAME: <span className="text-white">{form.emergencyContactName || '—'}</span></div>
+                    <div>PHONE: <span className="text-white">{form.emergencyContactPhone || '—'}</span></div>
+                    <div>RELATIONSHIP: <span className="text-white">{form.emergencyContactRelationship || '—'}</span></div>
+                  </div>
+                )}
+              </div>
+            </>
           )}
           {(isAdmin || !editing) && (
             <div>
