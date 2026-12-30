@@ -698,6 +698,155 @@ describe('hidden pay on the staff list (#453)', () => {
   })
 })
 
+describe('staff contact details (#665)', () => {
+  const contactRow = {
+    id: 's1',
+    firstName: 'JANE',
+    lastName: 'SMITH',
+    pin: null,
+    venueId: 'v1',
+    phone: '021 555 0100',
+    contactEmail: 'staff@example.com',
+    address: '12 TEST ST',
+    emergencyContactName: 'SAM PLACEHOLDER',
+    emergencyContactPhone: '021 555 0101',
+    emergencyContactRelationship: 'PARTNER',
+  }
+  const CONTACT_KEYS = [
+    'phone',
+    'contactEmail',
+    'address',
+    'emergencyContactName',
+    'emergencyContactPhone',
+    'emergencyContactRelationship',
+  ] as const
+  const createBody = {
+    firstName: 'Jane',
+    lastName: 'Smith',
+    venueId: 'v1',
+    role: 'STAFF',
+    pin: '1234',
+  }
+
+  it('GET includes contact fields only with team.staff.contacts', async () => {
+    prisma.staff.findMany.mockResolvedValue([contactRow])
+    const allowedRes = await GET(new NextRequest('http://localhost/api/admin/staff?venueId=v1'))
+    const allowedBody = await allowedRes.json()
+    expect(allowedRes.status).toBe(200)
+    expect(allowedBody[0]).toMatchObject({
+      phone: '021 555 0100',
+      contactEmail: 'staff@example.com',
+      address: '12 TEST ST',
+      emergencyContactName: 'SAM PLACEHOLDER',
+      emergencyContactPhone: '021 555 0101',
+      emergencyContactRelationship: 'PARTNER',
+    })
+
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) => key !== 'team.staff.contacts',
+    )
+    const deniedRes = await GET(new NextRequest('http://localhost/api/admin/staff?venueId=v1'))
+    const deniedBody = await deniedRes.json()
+    expect(deniedRes.status).toBe(200)
+    expect(deniedBody[0]).toMatchObject({ id: 's1', firstName: 'JANE' })
+    for (const key of CONTACT_KEYS) expect(deniedBody[0]).not.toHaveProperty(key)
+  })
+
+  it('GET gates an explicit venueId on that venue and per-row home venue otherwise', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(async (_staffId, venueId, key) =>
+      key === 'team.staff.contacts' ? venueId === 'v1' : true,
+    )
+    // Explicit venueId v1: a shared person whose home venue is v2 still gets
+    // contacts because the gate is the requested venue v1.
+    prisma.staff.findMany.mockResolvedValue([{ ...contactRow, venueId: 'v2' }])
+    const explicitRes = await GET(new NextRequest('http://localhost/api/admin/staff?venueId=v1'))
+    const explicitBody = await explicitRes.json()
+    expect(explicitBody[0]).toMatchObject({ phone: '021 555 0100' })
+
+    // No venueId: each row is gated on its own home venue.
+    prisma.staff.findMany.mockResolvedValue([
+      contactRow,
+      { ...contactRow, id: 's2', venueId: 'v2', firstName: 'BEA' },
+    ])
+    const listRes = await GET(new NextRequest('http://localhost/api/admin/staff'))
+    const listBody = await listRes.json()
+    expect(listBody[0]).toMatchObject({ id: 's1', phone: '021 555 0100' })
+    expect(listBody[1]).toMatchObject({ id: 's2' })
+    for (const key of CONTACT_KEYS) expect(listBody[1]).not.toHaveProperty(key)
+  })
+
+  it('POST stores validated contact fields with team.staff.contacts and keeps email separate', async () => {
+    const res = await POST(
+      post({
+        ...createBody,
+        email: 'Login@Example.com',
+        contactEmail: ' Staff@Example.com ',
+        phone: ' 021 555 0100 ',
+        address: ' 12 Test St ',
+        emergencyContactName: ' Sam Placeholder ',
+        emergencyContactPhone: ' 021 555 0101 ',
+        emergencyContactRelationship: ' Partner ',
+      }),
+    )
+    expect(res.status).toBe(201)
+    const data = (prisma.staff.create.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    expect(data).toMatchObject({
+      email: 'login@example.com',
+      contactEmail: 'staff@example.com',
+      phone: '021 555 0100',
+      address: '12 Test St',
+      emergencyContactName: 'Sam Placeholder',
+      emergencyContactPhone: '021 555 0101',
+      emergencyContactRelationship: 'Partner',
+    })
+  })
+
+  it('POST 403s contact fields without team.staff.contacts and creates nothing', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) => key !== 'team.staff.contacts',
+    )
+    const res = await POST(post({ ...createBody, phone: '021 555 0100' }))
+    expect(res.status).toBe(403)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+  })
+
+  it('POST 422s invalid contact fields and clears blanks to null', async () => {
+    const badPhone = await POST(post({ ...createBody, phone: 'call me' }))
+    expect(badPhone.status).toBe(422)
+    expect((await badPhone.json()).error).toBe('PHONE NUMBER IS INVALID')
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+
+    const badEmail = await POST(post({ ...createBody, contactEmail: 'not-an-email' }))
+    expect(badEmail.status).toBe(422)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+
+    const cleared = await POST(post({ ...createBody, phone: '', contactEmail: '', address: '' }))
+    expect(cleared.status).toBe(201)
+    const data = (prisma.staff.create.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    expect(data).toMatchObject({ phone: null, contactEmail: null, address: null })
+  })
+
+  it('POST strips contact fields from the response without team.staff.contacts', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) => key !== 'team.staff.contacts',
+    )
+    prisma.staff.create.mockResolvedValueOnce({
+      id: 's1',
+      pinSet: true,
+      staffVenues: [],
+      accessRoles: [],
+      workerProfileAssignments: [],
+      phone: '021 555 0100',
+      contactEmail: 'staff@example.com',
+    })
+    const res = await POST(post(createBody))
+    expect(res.status).toBe(201)
+    const body = await res.json()
+    expect(body).not.toHaveProperty('phone')
+    expect(body).not.toHaveProperty('contactEmail')
+  })
+})
+
 describe('access-role grant escalation guard', () => {
   const body = {
     firstName: 'Owner',

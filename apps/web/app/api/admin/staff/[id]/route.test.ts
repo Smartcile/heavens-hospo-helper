@@ -1082,6 +1082,160 @@ describe('hidden pay on GET/PUT staff detail (#453)', () => {
   })
 })
 
+describe('staff contact details (#665)', () => {
+  const contactTarget = {
+    ...TARGET,
+    phone: '021 555 0100',
+    contactEmail: 'staff@example.com',
+    address: '12 TEST ST',
+    emergencyContactName: 'SAM PLACEHOLDER',
+    emergencyContactPhone: '021 555 0101',
+    emergencyContactRelationship: 'PARTNER',
+  }
+  const CONTACT_KEYS = [
+    'phone',
+    'contactEmail',
+    'address',
+    'emergencyContactName',
+    'emergencyContactPhone',
+    'emergencyContactRelationship',
+  ] as const
+
+  it('GET returns contact fields and flags for a permitted viewer', async () => {
+    prisma.staff.findFirst.mockResolvedValue({
+      ...contactTarget,
+      sections: [],
+      sectionWorkReviews: [],
+      positions: [],
+      staffVenues: [],
+      accessRoles: [],
+      workerProfileAssignments: [],
+      pin: null,
+    })
+    const res = await GET(new NextRequest('http://localhost/api/admin/staff/s1'), params)
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body).toMatchObject({
+      phone: '021 555 0100',
+      contactEmail: 'staff@example.com',
+      address: '12 TEST ST',
+      emergencyContactName: 'SAM PLACEHOLDER',
+      emergencyContactPhone: '021 555 0101',
+      emergencyContactRelationship: 'PARTNER',
+      canViewContacts: true,
+      canEditContacts: true,
+    })
+  })
+
+  it('GET reports view-only contacts (no edit key) and strips fields without contacts', async () => {
+    prisma.staff.findFirst.mockResolvedValue({
+      ...contactTarget,
+      sections: [],
+      sectionWorkReviews: [],
+      positions: [],
+      staffVenues: [],
+      accessRoles: [],
+      workerProfileAssignments: [],
+      pin: null,
+    })
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) =>
+        key === 'team.staff.view' || key === 'team.staff.contacts',
+    )
+    const viewOnly = await GET(new NextRequest('http://localhost/api/admin/staff/s1'), params)
+    const viewBody = await viewOnly.json()
+    expect(viewBody).toMatchObject({
+      phone: '021 555 0100',
+      canViewContacts: true,
+      canEditContacts: false,
+    })
+
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) => key === 'team.staff.view' || key === 'team.staff.edit',
+    )
+    const denied = await GET(new NextRequest('http://localhost/api/admin/staff/s1'), params)
+    const deniedBody = await denied.json()
+    expect(denied.status).toBe(200)
+    expect(deniedBody).toMatchObject({ canViewContacts: false, canEditContacts: false })
+    for (const key of CONTACT_KEYS) expect(deniedBody).not.toHaveProperty(key)
+  })
+
+  it('PUT requires team.staff.contacts to write contact fields', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) => key === 'team.staff.edit',
+    )
+    const res = await PUT(request('PUT', { phone: '021 555 0100' }), params)
+    expect(res.status).toBe(403)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('PUT writes validated fields, clears with "", leaves omitted fields untouched and keeps email separate', async () => {
+    const res = await PUT(
+      request('PUT', {
+        phone: ' 021 555 0100 ',
+        contactEmail: ' Staff@Example.com ',
+        address: ' 12 Test St ',
+        emergencyContactName: ' Sam Placeholder ',
+        emergencyContactPhone: ' 021 555 0101 ',
+        emergencyContactRelationship: ' Partner ',
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    const data = (prisma.staff.update.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    expect(data).toMatchObject({
+      phone: '021 555 0100',
+      contactEmail: 'staff@example.com',
+      address: '12 Test St',
+      emergencyContactName: 'Sam Placeholder',
+      emergencyContactPhone: '021 555 0101',
+      emergencyContactRelationship: 'Partner',
+    })
+    // The unique login email is never touched by contactEmail.
+    expect(data).not.toHaveProperty('email')
+
+    prisma.staff.update.mockClear()
+    await PUT(request('PUT', { firstName: 'JANE' }), params)
+    const untouched = (prisma.staff.update.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    for (const key of CONTACT_KEYS) expect(untouched).not.toHaveProperty(key)
+
+    prisma.staff.update.mockClear()
+    await PUT(request('PUT', { phone: '', contactEmail: '', address: '' }), params)
+    const cleared = (prisma.staff.update.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    expect(cleared).toMatchObject({ phone: null, contactEmail: null, address: null })
+  })
+
+  it('PUT 422s invalid contact fields without writing', async () => {
+    const badPhone = await PUT(request('PUT', { phone: 'call me' }), params)
+    expect(badPhone.status).toBe(422)
+    expect((await badPhone.json()).error).toBe('PHONE NUMBER IS INVALID')
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+
+    const badEmail = await PUT(request('PUT', { contactEmail: 'nope' }), params)
+    expect(badEmail.status).toBe(422)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('PUT strips contact fields from the response without team.staff.contacts', async () => {
+    vi.mocked(staffHasPermission).mockImplementation(
+      async (_staffId, _venueId, key) => key === 'team.staff.edit',
+    )
+    prisma.staff.update.mockResolvedValue({
+      id: 's1',
+      phone: '021 555 0100',
+      contactEmail: 'staff@example.com',
+      staffVenues: [],
+      accessRoles: [],
+      workerProfileAssignments: [],
+    })
+    const res = await PUT(request('PUT', { firstName: 'JANE' }), params)
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body).not.toHaveProperty('phone')
+    expect(body).not.toHaveProperty('contactEmail')
+  })
+})
+
 describe('PUT /api/admin/staff/[id] access assignments (#631)', () => {
   it('writes per-venue access-role and worker-profile assignments', async () => {
     getServerSession.mockResolvedValue(admin())

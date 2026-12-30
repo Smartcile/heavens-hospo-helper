@@ -304,6 +304,28 @@ describe('POST /api/admin/backup/restore', () => {
     expect(body.restored).toEqual(tableOrder)
   })
 
+  it('restores calls after their venue and staff parents (#665)', async () => {
+    const res = await POST(
+      upload(
+        JSON.stringify({
+          version: 1,
+          data: {
+            StaffCall: [{ id: 'sc1', venueId: 'v1', staffId: 'st1', calledById: 'st1' }],
+            Staff: [{ id: 'st1' }],
+            Venue: [{ id: 'v1' }],
+          },
+        }),
+      ),
+    )
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    const tableOrder = executeRaw.mock.calls.map(
+      ([sql]) => String(sql).match(/INSERT INTO "([^"]+)"/)?.[1],
+    )
+    expect(tableOrder).toEqual(['Venue', 'Staff', 'StaffCall'])
+    expect(body.restored).toEqual(['Venue', 'Staff', 'StaffCall'])
+  })
+
   it('inserts a row that only has an id without an empty SET clause', async () => {
     const res = await POST(upload(JSON.stringify({ version: 1, data: { Venue: [{ id: 'v1' }] } })))
 

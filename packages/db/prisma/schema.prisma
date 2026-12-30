@@ -661,6 +661,7 @@ model Venue {
 
   departments         Department[]
   staff               Staff[]
+  staffCalls          StaffCall[]
   // Permanent staff purge audit (#485). No FK to Staff — the row is gone.
   staffPurgeEvents    StaffPurgeEvent[]
   tasks               Task[]
@@ -992,6 +993,15 @@ model Staff {
   venueId         String
   departmentId    String?
   profilePhotoUrl String?
+  // Staff directory contact details (#665). Additive, nullable and person-level
+  // (the same across venues). `contactEmail` is separate from the unique login
+  // `email` and is never used for authentication.
+  phone                        String?
+  contactEmail                 String?
+  address                      String?
+  emergencyContactName         String?
+  emergencyContactPhone        String?
+  emergencyContactRelationship String?
   isActive        Boolean   @default(true)
   // Granular access controls: when true, this admin/manager's access is the
   // granted StaffPermission set only (per venue). False = legacy full access.
@@ -1108,6 +1118,30 @@ model Staff {
   reviewRequests          ReviewRequest[] @relation("ReviewRequestCreatedBy")
   reviewRequestOptOuts    ReviewRequestOptOut[] @relation("ReviewRequestOptOutCreatedBy")
   collectionPickupsCreated CollectionPickup[] @relation("CollectionPickupCreatedBy")
+  staffCallsSubject       StaffCall[] @relation("StaffCallSubject")
+  staffCallsMade          StaffCall[] @relation("StaffCallCalledBy")
+}
+
+// A logged staff-to-staff call (#665). Venue-scoped to the venue where the
+// call was logged; `staffId` is the person called and `calledById` the caller.
+model StaffCall {
+  id         String    @id @default(uuid())
+  venueId    String
+  staffId    String
+  calledById String
+  calledAt   DateTime  @default(now())
+  note       String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  deletedAt  DateTime?
+
+  venue    Venue @relation(fields: [venueId], references: [id])
+  staff    Staff @relation("StaffCallSubject", fields: [staffId], references: [id])
+  calledBy Staff @relation("StaffCallCalledBy", fields: [calledById], references: [id])
+
+  @@index([venueId, calledAt])
+  @@index([staffId, calledAt])
+  @@index([calledById])
 }
 
 // A single granted function within the permission tree (area → sub-area →

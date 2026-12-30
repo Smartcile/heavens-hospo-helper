@@ -29,6 +29,8 @@ export async function findStaffBlockers(staffId: string): Promise<StaffBlocker[]
     prisma.staffPermission.count({ where: { staffId: id } }),
     prisma.staffAccessRole.count({ where: { staffId: id } }),
     prisma.staffWorkerProfile.count({ where: { staffId: id } }),
+    // STAFF CALLS (#665) — subject OR caller, physical rows like other blockers
+    prisma.staffCall.count({ where: { OR: [{ staffId: id }, { calledById: id }] } }),
     // SHIFTS
     prisma.shift.count({ where: { staffId: id } }),
     prisma.shiftNote.count({ where: { staffId: id } }),
@@ -118,6 +120,7 @@ export async function findStaffBlockers(staffId: string): Promise<StaffBlocker[]
     permissionCount,
     accessRoleCount,
     workerProfileCount,
+    staffCallCount,
     shiftCount,
     shiftNoteCount,
     openShiftClaimCount,
@@ -170,6 +173,7 @@ export async function findStaffBlockers(staffId: string): Promise<StaffBlocker[]
 
   const totals: Record<StaffBlockerKind, number> = {
     ACCESS: permissionCount + accessRoleCount + workerProfileCount,
+    CALLS: staffCallCount,
     SHIFTS: shiftCount + shiftNoteCount + openShiftClaimCount + openShiftFilledCount,
     AVAILABILITY: availabilityCount + commentCount + lockEventCount + timeOffCount,
     CLOCKS: timeClockCount,

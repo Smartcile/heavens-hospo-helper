@@ -35,6 +35,15 @@ describe('computeWorkerPermissionReview', () => {
     expect(computeWorkerPermissionReview(null).unreviewedKeys).toEqual(WORKER_PERMISSION_KEYS)
     expect(computeWorkerPermissionReview(undefined).allReviewed).toBe(false)
   })
+
+  it('flags the new staff-directory contacts and call keys until reviewed (#665)', () => {
+    const oldKeys = WORKER_PERMISSION_KEYS.filter(
+      (key) => key !== 'worker.team.contacts' && key !== 'worker.team.call',
+    )
+    const review = computeWorkerPermissionReview(oldKeys)
+    expect(review.unreviewedKeys).toEqual(['worker.team.contacts', 'worker.team.call'])
+    expect(review.allReviewed).toBe(false)
+  })
 })
 
 describe('unreviewedWorkerKeyGaps', () => {

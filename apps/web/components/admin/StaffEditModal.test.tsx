@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, waitFor, fireEvent } from '@testing-library/react'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
 
-function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; outcomeReasonPolicy?: string; workProfile?: string; role?: string; email?: string | null; venues?: { id: string; name: string }[]; sections?: { sectionId: string }[]; positions?: { positionId: string; hourlyRate: number | null }[]; hourlyRate?: number | null; payHidden?: boolean; canViewHiddenPay?: boolean } = {}) {
+function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; outcomeReasonPolicy?: string; workProfile?: string; role?: string; email?: string | null; venues?: { id: string; name: string }[]; sections?: { sectionId: string }[]; positions?: { positionId: string; hourlyRate: number | null }[]; hourlyRate?: number | null; payHidden?: boolean; canViewHiddenPay?: boolean; phone?: string | null; contactEmail?: string | null; address?: string | null; emergencyContactName?: string | null; emergencyContactPhone?: string | null; emergencyContactRelationship?: string | null; canViewContacts?: boolean; canEditContacts?: boolean } = {}) {
   return vi.spyOn(global, 'fetch').mockImplementation((url: string | URL | Request, init?: RequestInit) => {
     const u = String(url)
     let body: unknown = []
@@ -15,6 +15,14 @@ function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; ou
         departmentId: 'd1', isActive: true, hourlyRate: overrides.hourlyRate !== undefined ? overrides.hourlyRate : 25,
         payHidden: overrides.payHidden ?? false,
         canViewHiddenPay: overrides.canViewHiddenPay,
+        phone: overrides.phone ?? null,
+        contactEmail: overrides.contactEmail ?? null,
+        address: overrides.address ?? null,
+        emergencyContactName: overrides.emergencyContactName ?? null,
+        emergencyContactPhone: overrides.emergencyContactPhone ?? null,
+        emergencyContactRelationship: overrides.emergencyContactRelationship ?? null,
+        canViewContacts: overrides.canViewContacts ?? false,
+        canEditContacts: overrides.canEditContacts ?? false,
         employmentType: 'PART_TIME',
         outcomeReasonPolicy: overrides.outcomeReasonPolicy ?? 'INHERIT',
         swiftPosId: null, employeeNumber: 'E4102', myHrId: null, loadedReportsId: null,
@@ -276,6 +284,97 @@ describe('StaffEditModal', () => {
       expect(body.positions).toBeUndefined()
       expect(body.positionIds).toEqual(['p1'])
       expect(body.payHidden).toBeUndefined()
+    })
+  })
+
+  it('shows editable contact + emergency fields with both keys and saves them (#665)', async () => {
+    const spy = mockFetch({
+      canViewContacts: true,
+      canEditContacts: true,
+      phone: '021 555 0100',
+      contactEmail: 'staff@example.com',
+      address: '12 TEST ST',
+      emergencyContactName: 'SAM PLACEHOLDER',
+      emergencyContactPhone: '021 555 0101',
+      emergencyContactRelationship: 'PARTNER',
+    })
+    const { getByText, getByDisplayValue } = render(
+      <StaffEditModal staffId="s1" role="MANAGER" onClose={() => {}} onSaved={() => {}} />,
+    )
+
+    await waitFor(() => expect(getByDisplayValue('021 555 0100')).toBeTruthy())
+    expect(getByText('CONTACT DETAILS')).toBeTruthy()
+    expect(getByText('EMERGENCY CONTACT')).toBeTruthy()
+    fireEvent.change(getByDisplayValue('021 555 0100'), { target: { value: '021 555 0199' } })
+    fireEvent.change(getByDisplayValue('staff@example.com'), { target: { value: 'new@example.com' } })
+    fireEvent.change(getByDisplayValue('SAM PLACEHOLDER'), { target: { value: 'JO PLACEHOLDER' } })
+
+    fireEvent.click(getByText('SAVE'))
+    await waitFor(() => {
+      const put = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
+      expect(put).toBeDefined()
+      const body = JSON.parse((put![1] as RequestInit).body as string)
+      expect(body).toMatchObject({
+        phone: '021 555 0199',
+        contactEmail: 'new@example.com',
+        address: '12 TEST ST',
+        emergencyContactName: 'JO PLACEHOLDER',
+        emergencyContactPhone: '021 555 0101',
+        emergencyContactRelationship: 'PARTNER',
+      })
+    })
+  })
+
+  it('shows contact details read-only with contacts without edit and omits them on save (#665)', async () => {
+    const spy = mockFetch({
+      canViewContacts: true,
+      canEditContacts: false,
+      phone: '021 555 0100',
+      contactEmail: 'staff@example.com',
+      address: '12 TEST ST',
+      emergencyContactName: 'SAM PLACEHOLDER',
+      emergencyContactPhone: '021 555 0101',
+      emergencyContactRelationship: 'PARTNER',
+    })
+    const { getByText, queryByDisplayValue } = render(
+      <StaffEditModal staffId="s1" role="ADMIN" onClose={() => {}} onSaved={() => {}} />,
+    )
+
+    await waitFor(() => expect(getByText('CONTACT DETAILS')).toBeTruthy())
+    expect(getByText('021 555 0100')).toBeTruthy()
+    expect(getByText('staff@example.com')).toBeTruthy()
+    expect(getByText('EMERGENCY CONTACT')).toBeTruthy()
+    expect(getByText('SAM PLACEHOLDER')).toBeTruthy()
+    expect(queryByDisplayValue('021 555 0100')).toBeNull()
+
+    fireEvent.click(getByText('SAVE'))
+    await waitFor(() => {
+      const put = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
+      expect(put).toBeDefined()
+      const body = JSON.parse((put![1] as RequestInit).body as string)
+      expect(body.phone).toBeUndefined()
+      expect(body.contactEmail).toBeUndefined()
+      expect(body.emergencyContactName).toBeUndefined()
+    })
+  })
+
+  it('hides the contact blocks without team.staff.contacts (#665)', async () => {
+    const spy = mockFetch({ phone: '021 555 0100', contactEmail: 'staff@example.com' })
+    const { getByText, queryByText, queryByDisplayValue } = render(
+      <StaffEditModal staffId="s1" role="ADMIN" onClose={() => {}} onSaved={() => {}} />,
+    )
+
+    await waitFor(() => expect(getByText('EDIT STAFF')).toBeTruthy())
+    expect(queryByText('CONTACT DETAILS')).toBeNull()
+    expect(queryByText('EMERGENCY CONTACT')).toBeNull()
+    expect(queryByDisplayValue('021 555 0100')).toBeNull()
+
+    fireEvent.click(getByText('SAVE'))
+    await waitFor(() => {
+      const put = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
+      expect(put).toBeDefined()
+      const body = JSON.parse((put![1] as RequestInit).body as string)
+      expect(body.phone).toBeUndefined()
     })
   })
 

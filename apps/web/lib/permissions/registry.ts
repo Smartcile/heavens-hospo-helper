@@ -247,6 +247,10 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'delete', label: 'DELETE' },
           { key: 'purge', label: 'PERMANENTLY DELETE STAFF' },
           { key: 'access', label: 'ACCESS CONTROLS' },
+          // Dedicated staff directory contact-data key (#665). Read requires
+          // contacts; writing contact/emergency fields requires contacts AND
+          // edit. team.staff.view alone never exposes contact details.
+          { key: 'contacts', label: 'VIEW & EDIT CONTACT DETAILS' },
         ],
       },
       {

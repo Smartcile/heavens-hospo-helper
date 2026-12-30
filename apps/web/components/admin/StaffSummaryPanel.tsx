@@ -1,15 +1,21 @@
 'use client'
 
 import { useState } from 'react'
+import { Button } from '@/components/ui/Button'
+import { Modal } from '@/components/ui/Modal'
+import { Textarea } from '@/components/ui/Textarea'
 import {
   STAFF_SUMMARY_BOX_LABELS,
   availabilityStateLabel,
   type AccessSummaryData,
+  type ContactSummaryData,
   type StaffSummary,
   type StaffSummaryBox,
   type StaffSummaryBoxKey,
   type StaffSummaryTone,
 } from '@/lib/staff-directory'
+import { STAFF_CALL_NOTE_MAX, staffCallWhen, toDatetimeLocalValue } from '@/lib/staff-calls'
+import { telHref } from '@/lib/staff-contact'
 import { WORK_PROFILE_LABELS, normaliseWorkProfile, workProfileBadgeLabel } from '@/lib/staff-profile'
 
 export type StaffSummaryMode = 'worker' | 'admin'
@@ -19,6 +25,8 @@ interface StaffSummaryPanelProps {
   mode: StaffSummaryMode
   /** Access managers only: open the access editors. */
   onOpenAccessControls?: () => void
+  /** Worker mode: refetch the summary after logging a call. */
+  onRefresh?: () => void | Promise<void>
 }
 
 const TONE_BORDER: Record<StaffSummaryTone, string> = {
@@ -176,23 +184,242 @@ function AccessDetail({
   )
 }
 
+function ContactDetail({
+  contact,
+  canLogCall,
+  onLogCall,
+}: {
+  contact: ContactSummaryData
+  canLogCall: boolean
+  onLogCall: () => void
+}) {
+  const tel = telHref(contact.phone)
+  const emergencyTel = telHref(contact.emergencyContactPhone)
+  const hasContact = Boolean(contact.phone || contact.contactEmail || contact.address)
+  const hasEmergency = Boolean(
+    contact.emergencyContactName ||
+      contact.emergencyContactPhone ||
+      contact.emergencyContactRelationship,
+  )
+  return (
+    <div className="space-y-3">
+      <div className="border border-grey-mid p-3 space-y-1.5">
+        <p className="font-mono text-2xs uppercase tracking-wider text-grey-light">CONTACT DETAILS</p>
+        {!hasContact && (
+          <p className="font-mono text-xs uppercase text-grey-light">NO CONTACT DETAILS ON RECORD.</p>
+        )}
+        {contact.phone && (
+          <p className="font-mono text-xs uppercase text-grey-light">
+            PHONE:{' '}
+            {tel ? (
+              <a href={tel} className="text-white underline hover:text-grey-light">
+                {contact.phone}
+              </a>
+            ) : (
+              <span className="text-white">{contact.phone}</span>
+            )}
+          </p>
+        )}
+        {contact.contactEmail && (
+          <p className="font-mono text-xs uppercase text-grey-light">
+            EMAIL:{' '}
+            <a href={`mailto:${contact.contactEmail}`} className="text-white underline hover:text-grey-light">
+              {contact.contactEmail}
+            </a>
+          </p>
+        )}
+        {contact.address && (
+          <p className="font-mono text-xs uppercase text-grey-light">
+            ADDRESS: <span className="text-white">{contact.address}</span>
+          </p>
+        )}
+      </div>
+      <div className="border border-grey-mid p-3 space-y-1.5">
+        <p className="font-mono text-2xs uppercase tracking-wider text-grey-light">EMERGENCY CONTACT</p>
+        {!hasEmergency && (
+          <p className="font-mono text-xs uppercase text-grey-light">NO EMERGENCY CONTACT ON RECORD.</p>
+        )}
+        {contact.emergencyContactName && (
+          <p className="font-mono text-xs uppercase text-grey-light">
+            NAME: <span className="text-white">{contact.emergencyContactName}</span>
+          </p>
+        )}
+        {contact.emergencyContactPhone && (
+          <p className="font-mono text-xs uppercase text-grey-light">
+            PHONE:{' '}
+            {emergencyTel ? (
+              <a href={emergencyTel} className="text-white underline hover:text-grey-light">
+                {contact.emergencyContactPhone}
+              </a>
+            ) : (
+              <span className="text-white">{contact.emergencyContactPhone}</span>
+            )}
+          </p>
+        )}
+        {contact.emergencyContactRelationship && (
+          <p className="font-mono text-xs uppercase text-grey-light">
+            RELATIONSHIP: <span className="text-white">{contact.emergencyContactRelationship}</span>
+          </p>
+        )}
+      </div>
+      <div className="border border-grey-mid p-3 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <p className="font-mono text-2xs uppercase tracking-wider text-grey-light">CALL HISTORY</p>
+          {canLogCall && (
+            <button
+              type="button"
+              onClick={onLogCall}
+              className="font-mono text-xs uppercase border border-white text-white px-2 py-1 hover:bg-white hover:text-black transition-colors"
+            >
+              LOG CALL
+            </button>
+          )}
+        </div>
+        {contact.calls.length === 0 ? (
+          <p className="font-mono text-xs uppercase text-grey-light">NO CALLS LOGGED.</p>
+        ) : (
+          <div className="space-y-1">
+            {contact.calls.map((call) => (
+              <div key={call.id} className="border border-grey-mid p-2 space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-xs text-white">{staffCallWhen(call.calledAt)}</span>
+                  <span className="font-mono text-2xs uppercase text-grey-light">
+                    BY {call.calledByName || 'UNKNOWN'}
+                  </span>
+                </div>
+                {call.note && (
+                  <p className="font-mono text-2xs uppercase text-grey-light">{call.note}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /**
  * Shared per-person summary boxes rendered identically on the worker phone
  * page and the admin Team → Staff SUMMARY drawer. Taps navigate where a view
  * exists (worker training/breaches, admin tabs) and open an in-panel detail list
  * otherwise. Denied boxes render NO ACCESS (data is stripped server-side).
  */
-export function StaffSummaryPanel({ summary, mode, onOpenAccessControls }: StaffSummaryPanelProps) {
+export function StaffSummaryPanel({
+  summary,
+  mode,
+  onOpenAccessControls,
+  onRefresh,
+}: StaffSummaryPanelProps) {
   const [openBox, setOpenBox] = useState<StaffSummaryBoxKey | null>(null)
+  const [callOpen, setCallOpen] = useState(false)
+  const [callAt, setCallAt] = useState('')
+  const [callNote, setCallNote] = useState('')
+  const [callSaving, setCallSaving] = useState(false)
+  const [callError, setCallError] = useState('')
   const person = summary.person
   const workProfile = normaliseWorkProfile(person.workProfile)
+  const canLogCall = mode === 'worker' && summary.canLogCall === true
+
+  function openCallModal() {
+    setCallAt(toDatetimeLocalValue(new Date()))
+    setCallNote('')
+    setCallError('')
+    setCallOpen(true)
+  }
+
+  async function submitCall() {
+    if (callSaving) return
+    setCallSaving(true)
+    setCallError('')
+    try {
+      let calledAt: string | undefined
+      if (callAt) {
+        const parsed = new Date(callAt)
+        if (Number.isNaN(parsed.getTime())) {
+          setCallError('CALL TIME IS INVALID')
+          return
+        }
+        calledAt = parsed.toISOString()
+      }
+      const trimmedNote = callNote.trim()
+      const r = await fetch(`/api/worker/staff-directory/${person.id}/calls`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ calledAt, note: trimmedNote || undefined }),
+      }).catch(() => null)
+      if (!r) {
+        setCallError('COULD NOT LOG THE CALL')
+        return
+      }
+      if (!r.ok) {
+        const body = await r.json().catch(() => null)
+        setCallError(String(body?.error ?? 'COULD NOT LOG THE CALL').toUpperCase())
+        return
+      }
+      setCallOpen(false)
+      try {
+        await onRefresh?.()
+      } catch {
+        /* the call is already logged — a summary refresh failure is non-fatal */
+      }
+    } finally {
+      setCallSaving(false)
+    }
+  }
+
+  const callModal = callOpen ? (
+    <Modal isOpen onClose={() => setCallOpen(false)} title="LOG CALL" size="sm">
+      <div className="space-y-3" data-testid="log-call-modal">
+        <p className="font-mono text-xs uppercase text-grey-light">
+          CALLED: <span className="text-white">{person.name}</span>
+        </p>
+        <div className="flex flex-col gap-1">
+          <label className="label" htmlFor="log-call-at">
+            Date &amp; Time
+          </label>
+          <input
+            id="log-call-at"
+            type="datetime-local"
+            className="field"
+            value={callAt}
+            onChange={(e) => setCallAt(e.target.value)}
+          />
+        </div>
+        <Textarea
+          label="Note / Outcome (optional)"
+          value={callNote}
+          onChange={(e) => setCallNote(e.target.value)}
+          maxLength={STAFF_CALL_NOTE_MAX}
+          placeholder="OPTIONAL NOTE / OUTCOME"
+        />
+        {callError && <p className="font-mono text-xs uppercase text-danger">{callError}</p>}
+        <div className="flex gap-2 pt-2">
+          <Button type="button" onClick={() => void submitCall()} loading={callSaving}>
+            LOG CALL
+          </Button>
+          <Button type="button" variant="ghost" onClick={() => setCallOpen(false)}>
+            CANCEL
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  ) : null
 
   const open = openBox ? summary.boxes.find((b) => b.key === openBox) : undefined
   if (openBox && open && open.allowed) {
     let detail: React.ReactNode = (
       <p className="font-mono text-xs uppercase text-grey-light">NO DETAIL AVAILABLE.</p>
     )
-    if (openBox === 'access' && summary.access) {
+    if (openBox === 'contact' && summary.contact) {
+      detail = (
+        <ContactDetail
+          contact={summary.contact}
+          canLogCall={canLogCall}
+          onLogCall={openCallModal}
+        />
+      )
+    } else if (openBox === 'access' && summary.access) {
       detail = (
         <AccessDetail
           access={summary.access}
@@ -320,12 +547,15 @@ export function StaffSummaryPanel({ summary, mode, onOpenAccessControls }: Staff
     }
 
     return (
+      <>
       <DetailShell
         title={`${person.name} — ${STAFF_SUMMARY_BOX_LABELS[openBox]}`}
         onBack={() => setOpenBox(null)}
       >
         {detail}
       </DetailShell>
+      {callModal}
+      </>
     )
   }
 
@@ -383,6 +613,17 @@ export function StaffSummaryPanel({ summary, mode, onOpenAccessControls }: Staff
         )}
       </div>
 
+      {canLogCall && (
+        <button
+          type="button"
+          onClick={openCallModal}
+          data-testid="log-call-button"
+          className="font-mono text-xs uppercase border border-white text-white px-3 py-1.5 hover:bg-white hover:text-black transition-colors"
+        >
+          LOG CALL
+        </button>
+      )}
+
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
         {summary.boxes.map((box) => {
           const base = `aspect-square bg-grey-dark border-2 p-2 flex flex-col items-start justify-between text-left gap-1 ${TONE_BORDER[box.tone]}`
@@ -426,6 +667,7 @@ export function StaffSummaryPanel({ summary, mode, onOpenAccessControls }: Staff
           )
         })}
       </div>
+      {callModal}
     </div>
   )
 }

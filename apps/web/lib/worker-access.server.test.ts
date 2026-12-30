@@ -9,6 +9,7 @@ vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 
 import {
   resolveWorkerAccessForSession,
+  resolveWorkerAccessForStaff,
   workerPageAllowed,
   workerProfileAllows,
 } from './worker-access.server'
@@ -120,6 +121,42 @@ describe('resolveWorkerAccessForSession', () => {
       }),
     )
     expect((await resolveWorkerAccessForSession(session())).allowedKeys).toEqual([])
+  })
+})
+
+describe('resolveWorkerAccessForStaff', () => {
+  it('resolves the live profile at the passed staff + venue', async () => {
+    mocks.prisma.staff.findUnique.mockResolvedValue(
+      staffRow({
+        workerProfileAssignments: [
+          profileAssignment('FULL ACCESS', ['worker.team.view', 'worker.team.contacts', 'worker.team.call']),
+        ],
+      }),
+    )
+    const access = await resolveWorkerAccessForStaff('s1', 'v2')
+    expect(mocks.prisma.staff.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 's1' },
+        select: expect.objectContaining({
+          workerProfileAssignments: expect.objectContaining({
+            where: { venueId: 'v2', deletedAt: null },
+          }),
+        }),
+      }),
+    )
+    expect(access.allowedKeys).toEqual(['worker.team.view', 'worker.team.contacts', 'worker.team.call'])
+    expect(access.profileName).toBe('FULL ACCESS')
+  })
+
+  it('fails closed for missing ids, missing staff or dead profiles', async () => {
+    expect((await resolveWorkerAccessForStaff('', 'v1')).allowedKeys).toEqual([])
+    expect((await resolveWorkerAccessForStaff('s1', '')).allowedKeys).toEqual([])
+    mocks.prisma.staff.findUnique.mockResolvedValue(null)
+    expect((await resolveWorkerAccessForStaff('s1', 'v1')).allowedKeys).toEqual([])
+    mocks.prisma.staff.findUnique.mockResolvedValue(
+      staffRow({ isActive: false, workerProfileAssignments: [profileAssignment('X', ['worker.tasks.view'])] }),
+    )
+    expect((await resolveWorkerAccessForStaff('s1', 'v1')).allowedKeys).toEqual([])
   })
 })
 
