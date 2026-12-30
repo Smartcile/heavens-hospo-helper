@@ -53,6 +53,12 @@ describe('OpsClient', () => {
     expect(mocks.push).toHaveBeenCalledWith('/admin/ops?tab=menu&sub=services', { scroll: false })
   })
 
+  it('mounts PRODUCTS as an INVENTORY fine tab (#666 Phase 4)', async () => {
+    mocks.params = new URLSearchParams('tab=inventory&sub=products')
+    render(<OpsClient {...props} />)
+    expect(await screen.findByRole('heading', { name: 'PRODUCTS' })).toBeTruthy()
+  })
+
   it('mounts RECIPES and MENU ITEMS as separate INVENTORY fine tabs', async () => {
     mocks.params = new URLSearchParams('tab=inventory&sub=recipes')
     const { unmount } = render(<OpsClient {...props} />)

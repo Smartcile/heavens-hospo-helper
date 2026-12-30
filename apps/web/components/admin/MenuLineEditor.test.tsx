@@ -70,6 +70,33 @@ describe('MenuLineEditor', () => {
     expect(onPatch).toHaveBeenCalledWith('k1', expect.objectContaining({ price: 25 }))
   })
 
+  it('flags an existing stock line as a legacy stock line (#666 Phase 4)', () => {
+    const legacy: MenuLineDraft = {
+      ...LINE,
+      kind: 'STOCK',
+      menuItemId: undefined,
+      inventoryItemId: 's1',
+      name: 'COKE',
+      price: null,
+      unit: 'EA',
+      sizes: [{ label: '330ML', price: 4 }],
+      options: [],
+    }
+    render(
+      <MenuLineEditor
+        line={legacy}
+        groupOptions={[{ value: '', label: 'NO GROUP' }]}
+        cogs={null}
+        onPatch={vi.fn()}
+        onClose={() => {}}
+      />,
+    )
+    expect(screen.getByText('LEGACY STOCK LINE')).toBeTruthy()
+    expect(screen.getByText(/STOCK ITEMS CAN NO LONGER BE ADDED TO MENUS/)).toBeTruthy()
+    // Existing stock line fields stay readable/editable.
+    expect(screen.getByDisplayValue('330ML')).toBeTruthy()
+  })
+
   it('renders the product option groups and opens the options editor', () => {
     const onOpenOptions = vi.fn()
     render(

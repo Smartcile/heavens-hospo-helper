@@ -12,6 +12,7 @@ import { OrdersClient } from '@/app/admin/(protected)/orders/OrdersClient'
 import { KitchenDocketsClient } from '@/components/admin/KitchenDocketsClient'
 import { CustomersClient } from '@/app/admin/(protected)/customers/CustomersClient'
 import { InventoryClient } from '@/app/admin/(protected)/inventory/InventoryClient'
+import { ProductsClient } from '@/components/admin/ProductsClient'
 import { PantryBibleClient } from '@/components/admin/PantryBibleClient'
 import { StocktakeClient } from '@/app/admin/(protected)/stocktake/StocktakeClient'
 import { PurchaseOrdersClient } from '@/components/admin/PurchaseOrdersClient'
@@ -100,6 +101,9 @@ export function OpsClient({
         {area === 'orders' && sub !== 'dockets' && <OrdersClient {...venueProps} sub={sub} />}
         {area === 'customers' && (
           <CustomersClient {...venueProps} sub={sub} canManageFtp={canManageFtp} />
+        )}
+        {area === 'inventory' && sub === 'products' && (
+          <ProductsClient {...venueProps} venueTimezone={venueTimezone} />
         )}
         {area === 'inventory' && sub === 'inventory' && (
           <InventoryClient

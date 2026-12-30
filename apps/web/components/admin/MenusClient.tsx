@@ -11,7 +11,7 @@ import { dayOfWeekForDate } from '@/lib/service-schedule'
 import { describeMenuServing, describeNextMenuServing, isMenuServedAt } from '@/lib/menu-availability'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { MenuItemServesEditor } from '@/components/admin/MenuItemServesEditor'
-import { MenuBuilder, type MenuOptionProduct, type MenuOptionStock } from '@/components/admin/MenuBuilder'
+import { MenuBuilder, type MenuOptionProduct } from '@/components/admin/MenuBuilder'
 import { MenuImportModal } from '@/components/admin/MenuImportModal'
 import type { MenuShape } from '@/lib/menu-lines'
 
@@ -36,7 +36,6 @@ export function MenusClient({
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [menus, setMenus] = useState<MenuShape[]>([])
   const [products, setProducts] = useState<MenuOptionProduct[]>([])
-  const [inventory, setInventory] = useState<MenuOptionStock[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
@@ -54,7 +53,6 @@ export function MenusClient({
     if (oRes.ok) {
       const data = await oRes.json()
       setProducts(data.products ?? [])
-      setInventory(data.inventory ?? [])
     }
     setLoading(false)
   }
@@ -160,7 +158,6 @@ export function MenusClient({
           venueId={venueId ?? ''}
           venueTimezone={venueTimezone}
           products={products}
-          inventory={inventory}
           onClose={() => setSelectedId(null)}
           onSaved={() => { setSelectedId(null); load() }}
           onOpenServes={(line) => setServesItem(line)}
