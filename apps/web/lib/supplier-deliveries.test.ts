@@ -364,10 +364,31 @@ describe('supplier-deliveries - overlay resolution', () => {
     ])
   })
 
-  it('never auto-suppresses a delivery on a public holiday', () => {
-    // 2026-11-16 is a Monday; a holiday entry alone changes nothing.
-    const map = resolveSupplierDeliveries([supplier()], [], SUN, SAT)
-    expect(map[MON][0].status).toBe('REGULAR')
+  it('suppresses a moved-in delivery when the destination date has its own NO_DELIVERY exception', () => {
+    const moved = exception({ id: 'e-move', date: MON, kind: 'NO_DELIVERY', replacementDate: THU })
+    const closed = exception({ id: 'e-closed', date: THU, kind: 'NO_DELIVERY' })
+    const map = resolveSupplierDeliveries([supplier()], [moved, closed], SUN, SAT)
+    expect(map[THU]).toHaveLength(1)
+    expect(map[THU][0]).toMatchObject({
+      status: 'NO_DELIVERY',
+      exceptionId: 'e-closed',
+      movedFrom: null,
+    })
+  })
+
+  it('treats a public holiday only when it is stored as a NO_DELIVERY exception', () => {
+    // No exception row: the regular Monday delivery still resolves.
+    const regular = resolveSupplierDeliveries([supplier()], [], SUN, SAT)
+    expect(regular[MON][0].status).toBe('REGULAR')
+    // A stored PUBLIC_HOLIDAY NO_DELIVERY row suppresses that day's delivery.
+    const holiday = exception({ id: 'e-holiday', kind: 'NO_DELIVERY', source: 'PUBLIC_HOLIDAY' })
+    const suppressed = resolveSupplierDeliveries([supplier()], [holiday], SUN, SAT)
+    expect(suppressed[MON]).toHaveLength(1)
+    expect(suppressed[MON][0]).toMatchObject({
+      status: 'NO_DELIVERY',
+      source: 'PUBLIC_HOLIDAY',
+      exceptionId: 'e-holiday',
+    })
   })
 
   it('formats chip labels with status and window', () => {

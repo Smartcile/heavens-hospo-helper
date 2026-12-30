@@ -5,14 +5,14 @@ const {
   getServerSession,
   guardAccess,
   staffHasPermission,
-  resolveScopedVenueId,
+  requireScopedVenueId,
   updateSupplierDeliveryException,
   deleteSupplierDeliveryException,
 } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   staffHasPermission: vi.fn(),
-  resolveScopedVenueId: vi.fn(),
+  requireScopedVenueId: vi.fn(),
   updateSupplierDeliveryException: vi.fn(),
   deleteSupplierDeliveryException: vi.fn(),
 }))
@@ -20,7 +20,7 @@ const {
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess, staffHasPermission }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
+vi.mock('@/lib/venue-scope', () => ({ requireScopedVenueId }))
 vi.mock('@/lib/supplier-deliveries.server', () => ({
   updateSupplierDeliveryException,
   deleteSupplierDeliveryException,
@@ -38,13 +38,13 @@ beforeEach(() => {
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
   staffHasPermission.mockResolvedValue(true)
-  resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
+  requireScopedVenueId.mockReturnValue({ venueId: 'v1' })
   updateSupplierDeliveryException.mockResolvedValue({ ok: true, exception: { id: 'e1', kind: 'NO_DELIVERY' } })
   deleteSupplierDeliveryException.mockResolvedValue({ ok: true })
 })
 
 describe('PUT /api/admin/supplier-delivery-exceptions/[id]', () => {
-  it('requires session, edit grant and venue scope', async () => {
+  it('requires session, edit grant and strict venue scope', async () => {
     getServerSession.mockResolvedValue(null)
     expect((await PUT(putReq({}), ctx)).status).toBe(401)
     getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
@@ -58,8 +58,32 @@ describe('PUT /api/admin/supplier-delivery-exceptions/[id]', () => {
     expect((await PUT(putReq({}), ctx)).status).toBe(403)
     staffHasPermission.mockResolvedValue(true)
 
-    resolveScopedVenueId.mockReturnValue({ error: 'FORBIDDEN' })
+    requireScopedVenueId.mockReturnValue({ error: 'FORBIDDEN' })
     expect((await PUT(putReq({ venueId: 'v2' }), ctx)).status).toBe(403)
+    expect(requireScopedVenueId).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'v2')
+  })
+
+  it('refuses ALL VENUES with no venueId on PUT and DELETE (VENUE_REQUIRED 400)', async () => {
+    requireScopedVenueId.mockReturnValue({ error: 'VENUE_REQUIRED' })
+
+    const put = await PUT(putReq({ kind: 'NO_DELIVERY' }), ctx)
+    expect(put.status).toBe(400)
+    expect(await put.json()).toEqual({
+      error: 'SELECT A VENUE IN THE LEFT PANEL',
+      code: 'VENUE_REQUIRED',
+    })
+    expect(requireScopedVenueId).toHaveBeenCalledWith(expect.anything(), expect.anything(), null)
+    expect(updateSupplierDeliveryException).not.toHaveBeenCalled()
+
+    requireScopedVenueId.mockClear()
+    const del = await DELETE(delReq(), ctx)
+    expect(del.status).toBe(400)
+    expect(await del.json()).toEqual({
+      error: 'SELECT A VENUE IN THE LEFT PANEL',
+      code: 'VENUE_REQUIRED',
+    })
+    expect(requireScopedVenueId).toHaveBeenCalledWith(expect.anything(), expect.anything(), null)
+    expect(deleteSupplierDeliveryException).not.toHaveBeenCalled()
   })
 
   it('rejects invalid bodies and updates the exception', async () => {
@@ -96,9 +120,10 @@ describe('DELETE /api/admin/supplier-delivery-exceptions/[id]', () => {
     expect((await DELETE(delReq(), ctx)).status).toBe(403)
     guardAccess.mockResolvedValue(null)
 
-    resolveScopedVenueId.mockReturnValue({ error: 'FORBIDDEN' })
+    requireScopedVenueId.mockReturnValue({ error: 'FORBIDDEN' })
     expect((await DELETE(delReq('venueId=v2'), ctx)).status).toBe(403)
-    resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
+    expect(requireScopedVenueId).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'v2')
+    requireScopedVenueId.mockReturnValue({ venueId: 'v1' })
 
     const res = await DELETE(delReq('venueId=v1'), ctx)
     expect(res.status).toBe(200)

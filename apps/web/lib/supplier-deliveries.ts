@@ -572,6 +572,8 @@ export function resolveSupplierDeliveries(
 
       for (const moved of movedInByDate.get(day) ?? []) {
         if (moved.supplierId !== supplier.id) continue
+        // The destination day's own NO_DELIVERY exception suppresses the move.
+        if (bySupplierDate.get(`${supplier.id}|${day}`)?.kind === 'NO_DELIVERY') continue
         const window = supplierFallbackWindow(supplier)
         entries.push({
           ...base,

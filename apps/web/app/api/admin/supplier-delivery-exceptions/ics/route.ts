@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
-import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { parseIcs } from '@/lib/ical'
 import {
   SUPPLIER_DELIVERY_ICS_MAX_BYTES,
@@ -32,12 +33,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'INVALID REQUEST' }, { status: 400 })
   }
 
-  const scoped = resolveScopedVenueId(
+  const scoped = requireScopedVenueId(
     session,
     req,
     typeof body.venueId === 'string' ? body.venueId : null,
   )
-  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   if (!(await staffHasPermission(session.user.id, scoped.venueId, 'ops.inventory.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }

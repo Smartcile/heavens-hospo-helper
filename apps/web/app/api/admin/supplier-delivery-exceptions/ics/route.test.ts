@@ -5,14 +5,14 @@ const {
   getServerSession,
   guardAccess,
   staffHasPermission,
-  resolveScopedVenueId,
+  requireScopedVenueId,
   deliveryTodayForVenue,
   deliverySupplierContext,
 } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   staffHasPermission: vi.fn(),
-  resolveScopedVenueId: vi.fn(),
+  requireScopedVenueId: vi.fn(),
   deliveryTodayForVenue: vi.fn(),
   deliverySupplierContext: vi.fn(),
 }))
@@ -20,7 +20,7 @@ const {
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess, staffHasPermission }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
+vi.mock('@/lib/venue-scope', () => ({ requireScopedVenueId }))
 vi.mock('@/lib/supplier-deliveries.server', () => ({
   deliveryTodayForVenue,
   deliverySupplierContext,
@@ -52,7 +52,7 @@ beforeEach(() => {
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
   staffHasPermission.mockResolvedValue(true)
-  resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
+  requireScopedVenueId.mockReturnValue({ venueId: 'v1' })
   deliveryTodayForVenue.mockResolvedValue('2026-11-15')
   deliverySupplierContext.mockResolvedValue({
     supplier: { id: 's1', name: 'BIDFOOD', deliveryDays: [1, 4] },
@@ -63,7 +63,7 @@ beforeEach(() => {
 describe('POST /api/admin/supplier-delivery-exceptions/ics', () => {
   const baseBody = { venueId: 'v1', supplierId: 's1', icsText: ICS }
 
-  it('requires session, edit grant and venue scope', async () => {
+  it('requires session, edit grant and strict venue scope', async () => {
     getServerSession.mockResolvedValue(null)
     expect((await POST(postReq(baseBody))).status).toBe(401)
     getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
@@ -77,8 +77,21 @@ describe('POST /api/admin/supplier-delivery-exceptions/ics', () => {
     expect((await POST(postReq(baseBody))).status).toBe(403)
     staffHasPermission.mockResolvedValue(true)
 
-    resolveScopedVenueId.mockReturnValue({ error: 'FORBIDDEN' })
+    requireScopedVenueId.mockReturnValue({ error: 'FORBIDDEN' })
     expect((await POST(postReq(baseBody))).status).toBe(403)
+    expect(requireScopedVenueId).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'v1')
+  })
+
+  it('refuses ALL VENUES with no venueId (VENUE_REQUIRED 400)', async () => {
+    requireScopedVenueId.mockReturnValue({ error: 'VENUE_REQUIRED' })
+    const res = await POST(postReq({ supplierId: 's1', icsText: ICS }))
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({
+      error: 'SELECT A VENUE IN THE LEFT PANEL',
+      code: 'VENUE_REQUIRED',
+    })
+    expect(requireScopedVenueId).toHaveBeenCalledWith(expect.anything(), expect.anything(), null)
+    expect(deliverySupplierContext).not.toHaveBeenCalled()
   })
 
   it('rejects a body that is not an iCalendar feed', async () => {
@@ -108,6 +121,7 @@ describe('POST /api/admin/supplier-delivery-exceptions/ics', () => {
     const data = await res.json()
     expect(data.from).toBe('2026-11-15')
     expect(data.to).toBe('2027-02-12')
+    expect(requireScopedVenueId).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'v1')
     expect(deliverySupplierContext).toHaveBeenCalledWith({ venueId: 'v1', supplierId: 's1' })
     expect(data.candidates).toEqual([
       {
