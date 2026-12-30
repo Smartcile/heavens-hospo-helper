@@ -22,6 +22,7 @@ const BASE_ROW: SupplierListPdfRow = {
   repRole: 'ACCOUNT MANAGER',
   repEmail: 'jane@bidfood.co.nz',
   repPhone: '021 555',
+  groups: [{ name: 'KITCHEN' }, { name: 'BAR' }],
 }
 
 function modelWith(suppliers: SupplierListPdfRow[]) {
@@ -56,6 +57,9 @@ describe('generateSupplierListPdf', () => {
     )
     const stream = pdfStream(doc)
     expect(stream).toContain('SUPPLIER LIST')
+    expect(stream).toContain('MASTER GROUP')
+    expect(stream).toContain('KITCHEN')
+    expect(stream).toContain('BAR')
     expect(stream).toContain('BIDFOOD')
     expect(stream).toContain('OLD SUPPLIER [INACTIVE]')
     expect(stream).toContain('MON, THU')
@@ -109,5 +113,6 @@ describe('generateSupplierListPdf', () => {
       ]),
     )
     expect(bare.getNumberOfPages()).toBe(1)
+    expect(pdfStream(bare)).toContain('MASTER GROUP')
   })
 })

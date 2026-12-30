@@ -16,6 +16,7 @@ export interface SupplierListPdfRow extends SupplierTermsLike {
   repRole: string | null
   repEmail: string | null
   repPhone: string | null
+  groups?: { name: string }[]
 }
 
 export interface SupplierListPdfModel {
@@ -24,14 +25,16 @@ export interface SupplierListPdfModel {
   suppliers: SupplierListPdfRow[]
 }
 
+// Total width stays 273 mm (A4 landscape minus 12 mm margins).
 const COLUMNS: { label: string; width: number }[] = [
-  { label: 'SUPPLIER', width: 46 },
-  { label: 'CONTACT', width: 50 },
-  { label: 'DELIVERS', width: 26 },
-  { label: 'ORDERS', width: 26 },
-  { label: 'MIN SPEND', width: 22 },
-  { label: 'MIN QTY', width: 16 },
-  { label: 'FREIGHT', width: 42 },
+  { label: 'SUPPLIER', width: 38 },
+  { label: 'MASTER GROUP', width: 34 },
+  { label: 'CONTACT', width: 44 },
+  { label: 'DELIVERS', width: 20 },
+  { label: 'ORDERS', width: 20 },
+  { label: 'MIN SPEND', width: 20 },
+  { label: 'MIN QTY', width: 14 },
+  { label: 'FREIGHT', width: 38 },
   { label: 'REPRESENTATIVE', width: 45 },
 ]
 
@@ -66,8 +69,12 @@ function cellLines(row: SupplierListPdfRow): string[][] {
   }
   if (row.repPhone) rep.push(row.repPhone)
   if (row.repEmail) rep.push(row.repEmail)
+  const groupNames = (row.groups ?? [])
+    .map((group) => group.name)
+    .filter((name): name is string => Boolean(name && name.trim()))
   return [
     [row.name + (row.isActive ? '' : ' [INACTIVE]')],
+    [groupNames.length > 0 ? groupNames.join(' · ') : '-'],
     contact.length > 0 ? contact : ['-'],
     [delivery],
     [ordering],

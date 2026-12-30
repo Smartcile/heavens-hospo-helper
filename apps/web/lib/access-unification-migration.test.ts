@@ -407,8 +407,17 @@ describe('access unification migration (#631)', () => {
     expect(profile.permissionKeys).not.toContain('worker.team.view')
     expect(profile.permissionKeys).not.toContain('worker.tasks.author')
     expect(profile.permissionKeys).not.toContain('worker.breaches.view')
+    expect(profile.permissionKeys).not.toContain('worker.deliveries.contacts')
     expect(profile.permissionKeys).toContain('worker.tasks.view')
     expect(profile.permissionKeys).toContain('worker.calendar.view')
+  })
+
+  it('never grants the new delivery-contacts key to floor legacy keys, but full managers keep it', () => {
+    const floor = legacyEffectiveWorkerKeys(staffRow({ role: 'STAFF' }), 'v1')
+    const admin = legacyEffectiveWorkerKeys(staffRow({ role: 'ADMIN' }), 'v1')
+    expect(floor).not.toContain('worker.deliveries.contacts')
+    expect(admin).toContain('worker.deliveries.contacts')
+    expect(admin).toContain('worker.deliveries.view')
   })
 
   it('honours worker-facing admin grants for action keys', () => {

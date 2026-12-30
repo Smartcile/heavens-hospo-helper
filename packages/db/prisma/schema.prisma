@@ -708,6 +708,7 @@ model Venue {
   tableProfiles       TableProfile[]
   stocktakeRecords    StocktakeRecord[]
   suppliers           Supplier[]
+  supplierGroups      SupplierGroup[]
   unitsOfMeasure      UnitOfMeasure[]
   ingredientReferences IngredientReference[]
   recipes             Recipe[]
@@ -917,6 +918,44 @@ model Department {
   positions         Position[]
   pathways          Pathway[]
   positionLinks     PositionDepartment[]
+  supplierGroups    SupplierGroup[]
+}
+
+// Venue-owned supplier master groups (#663). One owning Department per group;
+// suppliers link many-to-many via SupplierGroupMember. Names are unique per
+// venue across soft deletes (recreating a deleted name revives the row).
+model SupplierGroup {
+  id           String    @id @default(uuid())
+  venueId      String
+  name         String
+  departmentId String
+  sortOrder    Int       @default(0)
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  venue      Venue                  @relation(fields: [venueId], references: [id])
+  department Department             @relation(fields: [departmentId], references: [id])
+  members    SupplierGroupMember[]
+
+  @@unique([venueId, name])
+  @@index([venueId])
+  @@index([departmentId])
+}
+
+// Hard-deleted join between a Supplier and a supplier master group (#663).
+model SupplierGroupMember {
+  id              String   @id @default(uuid())
+  supplierId      String
+  supplierGroupId String
+  createdAt       DateTime @default(now())
+
+  supplier      Supplier      @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  supplierGroup SupplierGroup @relation(fields: [supplierGroupId], references: [id], onDelete: Cascade)
+
+  @@unique([supplierId, supplierGroupId])
+  @@index([supplierGroupId])
 }
 
 model DepartmentLink {
@@ -4801,6 +4840,7 @@ model Supplier {
   supplierPriceMovements   SupplierPriceMovement[]
   certificates             SupplierCertificate[]
   foodSafetyRecords        FoodSafetyRecord[]
+  supplierGroups           SupplierGroupMember[]
 
   @@index([venueId])
   @@index([dropOffGuideId])

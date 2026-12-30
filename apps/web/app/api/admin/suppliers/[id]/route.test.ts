@@ -5,6 +5,9 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
     supplier: { findFirst: vi.fn(), update: vi.fn() },
     guide: { findFirst: vi.fn() },
+    supplierGroup: { findMany: vi.fn() },
+    supplierGroupMember: { deleteMany: vi.fn(), createMany: vi.fn() },
+    $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -19,6 +22,7 @@ vi.mock('@/lib/permissions', () => ({
   guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 
 import { PUT } from './route'
+import { DELETE } from './route'
 
 const req = (body: unknown) => ({ json: async () => body } as unknown as NextRequest)
 const params = { params: { id: 's1' } }
@@ -104,6 +108,7 @@ describe('PUT /api/admin/suppliers/[id] ordering terms', () => {
     guardAccess.mockResolvedValue(null)
     prisma.supplier.findFirst.mockResolvedValue({ id: 's1', venueId: 'v1' })
     prisma.guide.findFirst.mockResolvedValue({ id: 'g1' })
+    prisma.supplierGroup.findMany.mockResolvedValue([])
     prisma.supplier.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
       id: 's1',
       ...data,
@@ -195,6 +200,61 @@ describe('PUT /api/admin/suppliers/[id] ordering terms', () => {
     )
   })
 
+  it('replaces master-group memberships in a transaction and clears with []', async () => {
+    prisma.supplierGroup.findMany.mockResolvedValue([{ id: 'g1' }, { id: 'g2' }])
+    prisma.supplierGroupMember.deleteMany.mockResolvedValue({ count: 1 })
+    prisma.supplierGroupMember.createMany.mockResolvedValue({ count: 2 })
+    prisma.$transaction.mockImplementation(
+      async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          supplierGroupMember: {
+            deleteMany: prisma.supplierGroupMember.deleteMany,
+            createMany: prisma.supplierGroupMember.createMany,
+          },
+          supplier: { update: prisma.supplier.update },
+        }),
+    )
+
+    const res = await PUT(req({ groupIds: ['g1', 'g2', 'g1'] }), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.supplierGroup.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['g1', 'g2'] }, venueId: 'v1', deletedAt: null },
+      select: { id: true },
+    })
+    expect(prisma.supplierGroupMember.deleteMany).toHaveBeenCalledWith({
+      where: { supplierId: 's1' },
+    })
+    expect(prisma.supplierGroupMember.createMany).toHaveBeenCalledWith({
+      data: [
+        { supplierId: 's1', supplierGroupId: 'g1' },
+        { supplierId: 's1', supplierGroupId: 'g2' },
+      ],
+    })
+    expect(prisma.supplier.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 's1' } }),
+    )
+
+    prisma.supplierGroupMember.createMany.mockClear()
+    const cleared = await PUT(req({ groupIds: [] }), params)
+    expect(cleared.status).toBe(200)
+    expect(prisma.supplierGroup.findMany).toHaveBeenCalledTimes(1)
+    expect(prisma.supplierGroupMember.deleteMany).toHaveBeenCalledTimes(2)
+    expect(prisma.supplierGroupMember.createMany).not.toHaveBeenCalled()
+  })
+
+  it('leaves groups untouched on a drop-off-only save and rejects foreign/invalid groupIds', async () => {
+    await PUT(req({ dropOffGuideId: 'g1' }), params)
+    expect(prisma.supplierGroupMember.deleteMany).not.toHaveBeenCalled()
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+
+    expect((await PUT(req({ groupIds: ['g1'] }), params)).status).toBe(400)
+    prisma.supplierGroup.findMany.mockResolvedValue([{ id: 'g1' }])
+    expect((await PUT(req({ groupIds: ['g1', 'g-dead'] }), params)).status).toBe(400)
+    expect((await PUT(req({ groupIds: 'g1' }), params)).status).toBe(400)
+    expect(prisma.supplierGroupMember.deleteMany).not.toHaveBeenCalled()
+  })
+
   it('rejects invalid weekdays and money with 400 and does not update', async () => {
     const cases: Record<string, unknown>[] = [
       { deliveryDays: [9] },
@@ -212,5 +272,25 @@ describe('PUT /api/admin/suppliers/[id] ordering terms', () => {
       expect(json.error).toBeTruthy()
     }
     expect(prisma.supplier.update).not.toHaveBeenCalled()
+  })
+})
+
+describe('DELETE /api/admin/suppliers/[id]', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
+    guardAccess.mockResolvedValue(null)
+    prisma.supplier.findFirst.mockResolvedValue({ id: 's1', venueId: 'v1' })
+    prisma.supplier.update.mockResolvedValue({ id: 's1' })
+  })
+
+  it('soft-deletes a live supplier', async () => {
+    const res = await DELETE(req({}), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.supplier.update).toHaveBeenCalledWith({
+      where: { id: 's1' },
+      data: { deletedAt: expect.any(Date) },
+    })
   })
 })

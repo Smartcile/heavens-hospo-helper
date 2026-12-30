@@ -50,7 +50,7 @@ describe('WorkerDeliveriesClient', () => {
     render(<WorkerDeliveriesClient />)
 
     expect(await screen.findByText('DELIVERIES')).toBeDefined()
-    expect(screen.getByText('BIDFOOD')).toBeDefined()
+    expect(screen.getAllByText('BIDFOOD').length).toBeGreaterThan(0)
     expect(screen.getByText(/1 FAILED/)).toBeDefined()
     expect(screen.getAllByText('PASS').length).toBeGreaterThan(0)
     expect(screen.getAllByText('FAIL').length).toBeGreaterThan(0)
@@ -121,11 +121,71 @@ describe('WorkerDeliveriesClient', () => {
     const combos = screen.getAllByRole('combobox')
     fireEvent.change(combos[0], { target: { value: 's1' } })
 
-    expect(await screen.findByText('DELIVERS: MON, THU')).toBeDefined()
-    expect(screen.getByText('ORDERS: TUE')).toBeDefined()
-    expect(screen.getByText('MIN SPEND: $150.00')).toBeDefined()
-    expect(screen.getByText('MIN QTY: 5')).toBeDefined()
-    expect(screen.getByText('FREIGHT $20.00 · FREE OVER $250.00')).toBeDefined()
+    expect((await screen.findAllByText('DELIVERS: MON, THU')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('ORDERS: TUE').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('MIN SPEND: $150.00').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('MIN QTY: 5').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('FREIGHT $20.00 · FREE OVER $250.00').length).toBeGreaterThan(0)
+    expect(screen.queryByText(/SHOULD NOT SHOW/)).toBeNull()
+  })
+
+  it('renders grouped supplier cards and gates contact/rep details on the contacts permission', async () => {
+    const withGroups = {
+      ...payload,
+      canViewSupplierContacts: true,
+      suppliers: [
+        {
+          id: 's1',
+          name: 'BIDFOOD',
+          deliveryDays: [1, 4],
+          orderingDays: [2],
+          groups: [
+            { id: 'g1', name: 'KITCHEN', sortOrder: 1 },
+            { id: 'g2', name: 'BAR', sortOrder: 2 },
+          ],
+          contact: 'JO',
+          phone: '0800 123',
+          email: 'orders@bidfood.co.nz',
+          repName: 'JANE DOE',
+          repRole: 'ACCOUNT MANAGER',
+          repPhone: '021 555',
+          repEmail: 'jane@bidfood.co.nz',
+          dropOffGuide: null,
+        },
+        { id: 's2', name: 'PLAIN SUPPLIER', groups: [], dropOffGuide: null },
+      ],
+    }
+    mockRoutes({ deliveries: withGroups })
+    render(<WorkerDeliveriesClient />)
+
+    expect(await screen.findByText('SUPPLIERS (2)')).toBeDefined()
+    expect(screen.getByText('KITCHEN (1)')).toBeDefined()
+    expect(screen.getByText('BAR (1)')).toBeDefined()
+    expect(screen.getByText('UNGROUPED (1)')).toBeDefined()
+    expect(screen.getAllByText('JO').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('JANE DOE · ACCOUNT MANAGER').length).toBeGreaterThan(0)
+  })
+
+  it('hides contact/rep details on supplier cards without the permission', async () => {
+    const withoutContacts = {
+      ...payload,
+      canViewSupplierContacts: false,
+      suppliers: [
+        {
+          id: 's1',
+          name: 'BIDFOOD',
+          groups: [{ id: 'g1', name: 'KITCHEN', sortOrder: 1 }],
+          contact: 'SHOULD NOT SHOW CONTACT',
+          repName: 'SHOULD NOT SHOW REP',
+          dropOffGuide: null,
+        },
+      ],
+    }
+    mockRoutes({ deliveries: withoutContacts })
+    render(<WorkerDeliveriesClient />)
+
+    expect(await screen.findByText('SUPPLIERS (1)')).toBeDefined()
+    expect(screen.getByText('KITCHEN (1)')).toBeDefined()
     expect(screen.queryByText(/SHOULD NOT SHOW/)).toBeNull()
   })
 

@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 import { parseOptionalMoney, parseOptionalQty, parseWeekdays } from '@/lib/supplier-terms'
+import { parseGroupIds } from '@/lib/supplier-groups'
 
 function cleanText(value: unknown): string | null {
   if (value === null || value === undefined) return null
@@ -106,11 +107,54 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     }
   }
 
-  const updated = await prisma.supplier.update({
-    where: { id: params.id },
-    data,
-    include: { dropOffGuide: { select: { id: true, title: true, status: true, guideType: true } } },
-  })
+  let groupIds: string[] | undefined
+  if (body.groupIds !== undefined) {
+    const parsed = parseGroupIds(body.groupIds)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    groupIds = parsed.value
+    if (groupIds.length > 0) {
+      const liveGroups = await prisma.supplierGroup.findMany({
+        where: { id: { in: groupIds }, venueId: supplier.venueId, deletedAt: null },
+        select: { id: true },
+      })
+      if (liveGroups.length !== groupIds.length) {
+        return NextResponse.json(
+          { error: 'MASTER GROUPS MUST BE LIVE GROUPS IN THIS VENUE' },
+          { status: 400 },
+        )
+      }
+    }
+  }
+
+  const include = {
+    dropOffGuide: { select: { id: true, title: true, status: true, guideType: true } },
+  } as const
+
+  // Omitted groupIds leave memberships untouched (drop-off-only saves never
+  // wipe groups); [] clears; an array replaces in one transaction.
+  const updated =
+    groupIds === undefined
+      ? await prisma.supplier.update({
+          where: { id: params.id },
+          data,
+          include,
+        })
+      : await prisma.$transaction(async (tx) => {
+          await tx.supplierGroupMember.deleteMany({ where: { supplierId: params.id } })
+          if (groupIds.length > 0) {
+            await tx.supplierGroupMember.createMany({
+              data: groupIds.map((supplierGroupId) => ({
+                supplierId: params.id,
+                supplierGroupId,
+              })),
+            })
+          }
+          return tx.supplier.update({
+            where: { id: params.id },
+            data,
+            include,
+          })
+        })
   return NextResponse.json(updated)
 }
 

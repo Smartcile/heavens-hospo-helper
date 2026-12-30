@@ -54,6 +54,10 @@ const SUPPLIER = {
   repRole: 'ACCOUNT MANAGER',
   repEmail: 'jane@bidfood.co.nz',
   repPhone: '021 555',
+  supplierGroups: [
+    { supplierGroup: { name: 'BAR', sortOrder: 2 } },
+    { supplierGroup: { name: 'KITCHEN', sortOrder: 1 } },
+  ],
   deletedAt: null,
 }
 
@@ -100,6 +104,14 @@ describe('GET /api/admin/suppliers/pdf', () => {
     expect(prisma.supplier.findMany).toHaveBeenCalledWith({
       where: { venueId: 'v1', deletedAt: null },
       orderBy: { name: 'asc' },
+      include: {
+        supplierGroups: {
+          where: { supplierGroup: { deletedAt: null } },
+          select: {
+            supplierGroup: { select: { name: true, sortOrder: true } },
+          },
+        },
+      },
     })
     expect(prisma.venue.findUnique).toHaveBeenCalledWith({
       where: { id: 'v1' },
@@ -125,8 +137,10 @@ describe('GET /api/admin/suppliers/pdf', () => {
       repRole: 'ACCOUNT MANAGER',
       repEmail: 'jane@bidfood.co.nz',
       repPhone: '021 555',
+      groups: [{ name: 'KITCHEN' }, { name: 'BAR' }],
     })
     expect(model.suppliers[0]).not.toHaveProperty('notes')
+    expect(model.suppliers[0]).not.toHaveProperty('supplierGroups')
 
     expect(res.headers.get('Content-Type')).toBe('application/pdf')
     expect(res.headers.get('Cache-Control')).toBe('private, no-store')
@@ -144,6 +158,14 @@ describe('GET /api/admin/suppliers/pdf', () => {
     expect(prisma.supplier.findMany).toHaveBeenCalledWith({
       where: { venueId: 'v1', deletedAt: null },
       orderBy: { name: 'asc' },
+      include: {
+        supplierGroups: {
+          where: { supplierGroup: { deletedAt: null } },
+          select: {
+            supplierGroup: { select: { name: true, sortOrder: true } },
+          },
+        },
+      },
     })
     expect(generateSupplierListPdf.mock.calls[0][0].suppliers).toEqual([])
   })

@@ -9,6 +9,7 @@ import {
   supplierListPdfToBuffer,
   supplierListFileName,
 } from '@/lib/supplier-list-pdf'
+import { sortSupplierGroups } from '@/lib/supplier-groups'
 
 /**
  * GET /api/admin/suppliers/pdf?venueId=
@@ -39,6 +40,14 @@ export async function GET(req: NextRequest) {
     prisma.supplier.findMany({
       where: { venueId, deletedAt: null },
       orderBy: { name: 'asc' },
+      include: {
+        supplierGroups: {
+          where: { supplierGroup: { deletedAt: null } },
+          select: {
+            supplierGroup: { select: { name: true, sortOrder: true } },
+          },
+        },
+      },
     }),
   ])
 
@@ -62,6 +71,9 @@ export async function GET(req: NextRequest) {
       repRole: supplier.repRole,
       repEmail: supplier.repEmail,
       repPhone: supplier.repPhone,
+      groups: sortSupplierGroups(
+        (supplier.supplierGroups ?? []).map((membership) => membership.supplierGroup),
+      ).map((group) => ({ name: group.name })),
     })),
   })
   const buffer = Buffer.from(supplierListPdfToBuffer(doc))
