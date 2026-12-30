@@ -48,9 +48,9 @@ describe('TrainingClient', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders the 2 tab labels', () => {
+  it('renders the tab labels', () => {
     render(<TrainingClient {...props} />)
-    for (const label of ['PLAYBOOK', 'PATHWAYS']) {
+    for (const label of ['PLAYBOOK', 'TEMPLATES', 'PATHWAYS', 'STATUS']) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy()
     }
   })
@@ -70,6 +70,18 @@ describe('TrainingClient', () => {
     mocks.params = new URLSearchParams('tab=pathways')
     render(<TrainingClient {...props} />)
     expect((await screen.findAllByText('PATHWAYS')).length).toBeGreaterThan(0)
+  })
+
+  it('navigates to and mounts the TEMPLATES tab', async () => {
+    render(<TrainingClient {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: 'TEMPLATES' }))
+    expect(mocks.push).toHaveBeenCalledWith('/admin/training?tab=templates', { scroll: false })
+  })
+
+  it('mounts the TEMPLATES index from the URL', async () => {
+    mocks.params = new URLSearchParams('tab=templates')
+    render(<TrainingClient {...props} />)
+    expect(await screen.findByText('GUIDE TEMPLATES (0)')).toBeTruthy()
   })
 
   // REFERENCE TABLE → lands on ?menu=<id>; the shortcut is consumed once and

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, canAccess, previewGuideRetrain } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, canAccess, previewGuideRetrain, loadGuideTemplateContext } = vi.hoisted(() => ({
   prisma: {
     guide: { findUnique: vi.fn(), update: vi.fn() },
     guideStep: { findMany: vi.fn(async () => [{ id: 's1' }]) },
@@ -14,6 +14,7 @@ const { prisma, getServerSession, guardAccess, canAccess, previewGuideRetrain } 
   guardAccess: vi.fn(),
   canAccess: vi.fn(),
   previewGuideRetrain: vi.fn(),
+  loadGuideTemplateContext: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -24,6 +25,7 @@ vi.mock('@/lib/permissions', () => ({
   staffHasPermission: vi.fn(async () => true),
   guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess, canAccess }))
 vi.mock('@/lib/guide-retrain.server', () => ({ previewGuideRetrain }))
+vi.mock('@/lib/guide-templates.server', () => ({ loadGuideTemplateContext }))
 vi.mock('@/lib/guide-links.server', () => ({ resolveStepLinks: vi.fn(async () => []) }))
 vi.mock('@/lib/reference-table.server', () => ({ loadMenuItemIndex: vi.fn(async () => new Map()) }))
 vi.mock('@/lib/guides.server', () => ({
@@ -45,6 +47,7 @@ vi.mock('@/lib/guides.server', () => ({
 }))
 
 import { DELETE, GET, PUT } from './route'
+import { guideStepsWrite } from '@/lib/guides.server'
 
 const req = (body: unknown) => ({ json: async () => body } as unknown as NextRequest)
 
@@ -108,6 +111,33 @@ describe('PUT /api/admin/guides/[id] content clock + retraining prompt', () => {
     )
     const call = prisma.guide.update.mock.calls[0][0]
     expect(call.data).not.toHaveProperty('version')
+  })
+
+  it('persists template step fields and flags a template subject change as significant', async () => {
+    await PUT(
+      req({
+        steps: [{
+          id: 's1',
+          content: 'Grind the beans',
+          isTemplate: true,
+          templateSubject: '  BOOKING REQUEST  ',
+        }],
+      }),
+      { params: { id: 'g1' } },
+    )
+
+    expect(guideStepsWrite).toHaveBeenCalledWith(
+      [expect.objectContaining({ isTemplate: true, templateSubject: '  BOOKING REQUEST  ' })],
+      ['s1'],
+    )
+    const body = await (await PUT(
+      req({ steps: [{ id: 's1', content: 'Grind the beans', isTemplate: true, templateSubject: 'BOOKING REQUEST' }] }),
+      { params: { id: 'g1' } },
+    )).json()
+    expect(body.retrain).toMatchObject({
+      significant: true,
+      summaryText: 'STEP 1 TEMPLATE SUBJECT CHANGED',
+    })
   })
 
   it('does not stamp the clock or prompt on a cosmetic save', async () => {
@@ -246,6 +276,37 @@ describe('GET /api/admin/guides/[id] share metadata', () => {
     expect(body).not.toHaveProperty('shareToken')
     expect(body.shareEnabled).toBe(true)
     expect(body.shareUrl).toMatch(/\/g\/secret-share-token-123$/)
+    expect(loadGuideTemplateContext).not.toHaveBeenCalled()
+    expect(body.templateContext).toBeNull()
+  })
+
+  it('returns templateContext when the guide has a template step', async () => {
+    prisma.guide.findUnique.mockResolvedValue({
+      ...existing,
+      steps: [
+        {
+          ...existing.steps[0],
+          isTemplate: true,
+          templateSubject: 'BOOKING REQUEST',
+        },
+      ],
+      tableRows: [],
+      taskGuides: [],
+      audiences: [],
+      department: null,
+    })
+    loadGuideTemplateContext.mockResolvedValueOnce({
+      venue: { name: 'HARBOUR', address: '1 QUAY ST', email: 'hi@harbour.example', hours: null },
+      suppliers: [],
+      today: '2026-12-30',
+    })
+
+    const res = await GET({} as NextRequest, { params: { id: 'g1' } })
+    const body = await res.json()
+
+    expect(loadGuideTemplateContext).toHaveBeenCalledWith('g1', 'v1')
+    expect(body.steps[0]).toMatchObject({ isTemplate: true, templateSubject: 'BOOKING REQUEST' })
+    expect(body.templateContext.venue.name).toBe('HARBOUR')
   })
 })
 

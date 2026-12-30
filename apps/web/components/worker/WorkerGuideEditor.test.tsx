@@ -271,4 +271,53 @@ describe('WorkerGuideEditor', () => {
       expect(body).not.toHaveProperty('changeSummary')
     })
   })
+
+  it('loads and preserves template fields so a worker save never wipes them', async () => {
+    const templateGuide = {
+      ...EXISTING_GUIDE,
+      steps: [
+        {
+          ...EXISTING_GUIDE.steps[0],
+          content: 'Collect {{item_qty}} from {{venue.name}}.',
+          isTemplate: true,
+          templateSubject: 'AKARANA COLLECTION',
+        },
+      ],
+    }
+    const spy = mockFetch(templateGuide)
+    globalThis.fetch = spy
+    render(<WorkerGuideEditor guideId="g1" canPublish role="MANAGER" onClose={() => {}} onSaved={() => {}} />)
+
+    expect(await screen.findByDisplayValue('AKARANA COLLECTION')).toBeTruthy()
+    expect(screen.getByRole('checkbox', { name: 'MARK AS TEMPLATE' })).toBeTruthy()
+    expect(screen.getByText(/MANUAL FILL-INS: \{\{item_qty\}\}/)).toBeTruthy()
+
+    fireEvent.click(screen.getByText('SAVE'))
+    await waitFor(() => {
+      const body = savedBody(spy, 'PUT')
+      expect(body.steps[0]).toMatchObject({
+        isTemplate: true,
+        templateSubject: 'AKARANA COLLECTION',
+        content: 'Collect {{item_qty}} from {{venue.name}}.',
+      })
+    })
+  })
+
+  it('marks a worker-authored step as a template with a subject', async () => {
+    const spy = mockFetch()
+    globalThis.fetch = spy
+    render(<WorkerGuideEditor guideId={null} canPublish role="MANAGER" onClose={() => {}} onSaved={() => {}} />)
+    await screen.findByText('NEW GUIDE')
+
+    fireEvent.change(screen.getByPlaceholderText('FOOD SAFETY BASICS'), { target: { value: 'COLLECTION EMAIL' } })
+    fireEvent.change(screen.getByPlaceholderText('What to do...'), { target: { value: 'Body {{item}}' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'MARK AS TEMPLATE' }))
+    fireEvent.change(screen.getByPlaceholderText('EMAIL SUBJECT (OPTIONAL)'), { target: { value: '  SUBJECT  ' } })
+    fireEvent.click(screen.getByText('SAVE'))
+
+    await waitFor(() => {
+      const body = savedBody(spy, 'POST')
+      expect(body.steps[0]).toMatchObject({ isTemplate: true, templateSubject: 'SUBJECT' })
+    })
+  })
 })

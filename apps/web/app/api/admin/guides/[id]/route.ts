@@ -5,6 +5,8 @@ import { diffGuideContent, guideChangeSnapshot } from '@/lib/guide-change'
 import { previewGuideRetrain } from '@/lib/guide-retrain.server'
 import { resolveStepLinks } from '@/lib/guide-links.server'
 import { loadMenuItemIndex } from '@/lib/reference-table.server'
+import { hasTemplateSteps } from '@/lib/guide-templates'
+import { loadGuideTemplateContext } from '@/lib/guide-templates.server'
 import type { ReferenceColumn } from '@/lib/reference-table'
 import { prisma } from '@hospo-ops/db'
 import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
@@ -63,16 +65,21 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
   // One batched resolve for the whole guide rather than per step.
   const allLinks = guide.steps.flatMap((s) => s.links)
-  const [resolved, menuIndex, annotationByStep] = await Promise.all([
+  const templateContextPromise = hasTemplateSteps(guide.steps)
+    ? loadGuideTemplateContext(guide.id, guide.venueId)
+    : Promise.resolve(null)
+  const [resolved, menuIndex, annotationByStep, templateContext] = await Promise.all([
     resolveStepLinks(allLinks),
     loadMenuItemIndex(guide.tableRows.map((r) => r.menuItemId)),
     loadStepAnnotations(guide.steps.map((s) => s.id)),
+    templateContextPromise,
   ])
   const byId = new Map(resolved.map((l) => [l.id, l]))
 
   return NextResponse.json({
     ...withoutGuideShareToken(guide),
     shareUrl: guideShareLinkForRow(guide, _req),
+    templateContext,
     steps: guide.steps.map((s) => ({
       ...s,
       links: s.links.map((l) => byId.get(l.id)).filter(Boolean),

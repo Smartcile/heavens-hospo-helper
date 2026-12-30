@@ -7,12 +7,13 @@
 // "significant" are now separate ideas:
 //
 //   significant  content a person must re-read: the instructions body, a step
-//                added / removed / reworded, step photos or video, step links,
-//                or the guide-level PDF.
+//                added / removed / reworded, a template subject changed, step
+//                photos or video, step links, or the guide-level PDF.
 //   cosmetic     title, description, category, guideType, folder, audiences,
 //                task links, isTracked / requiresSignOff / isOnboarding,
-//                department, step ORDER, and PRODUCT_REFERENCE table data
-//                (prices change too often to prompt on).
+//                department, step ORDER, the isTemplate toggle alone (adds or
+//                removes the copy affordance only), and PRODUCT_REFERENCE
+//                table data (prices change too often to prompt on).
 //
 // Prisma-free so the editor, the routes and the unit tests share one answer.
 
@@ -35,6 +36,10 @@ export interface GuideChangeStepInput {
   videoUrl?: string | null
   videoPath?: string | null
   links?: readonly GuideChangeLink[] | null
+  /** Copyable template flag — toggling alone is cosmetic. */
+  isTemplate?: boolean | null
+  /** Template email subject — changing it is significant. */
+  templateSubject?: string | null
 }
 
 export interface GuideChangeStep {
@@ -46,6 +51,8 @@ export interface GuideChangeStep {
   videoUrl: string | null
   videoPath: string | null
   links: { kind: string; targetId: string; qty: number | null; note: string | null }[]
+  isTemplate: boolean
+  templateSubject: string | null
 }
 
 export interface GuideChangeSnapshotInput {
@@ -86,6 +93,7 @@ function cleanLink(l: GuideChangeLink) {
 
 /** Normalise any step shape (stored row or cleaned payload) for comparison. */
 export function guideChangeStep(input: GuideChangeStepInput): GuideChangeStep {
+  const isTemplate = !!input?.isTemplate
   return {
     id: typeof input?.id === 'string' && input.id ? input.id : null,
     heading: text(input?.heading) || null,
@@ -96,6 +104,9 @@ export function guideChangeStep(input: GuideChangeStepInput): GuideChangeStep {
     links: (input?.links ?? []).map(cleanLink).sort(
       (a, b) => `${a.kind}:${a.targetId}`.localeCompare(`${b.kind}:${b.targetId}`),
     ),
+    isTemplate,
+    // Not a template → the stored subject is cleared, matching stepFields().
+    templateSubject: isTemplate ? text(input?.templateSubject) || null : null,
   }
 }
 
@@ -127,12 +138,14 @@ function sameLinks(a: GuideChangeStep['links'], b: GuideChangeStep['links']): bo
 
 function sameStep(a: GuideChangeStep, b: GuideChangeStep): {
   content: boolean
+  templateSubject: boolean
   photos: boolean
   video: boolean
   links: boolean
 } {
   return {
     content: (a.heading ?? '') !== (b.heading ?? '') || a.content !== b.content,
+    templateSubject: (a.templateSubject ?? '') !== (b.templateSubject ?? ''),
     photos: !sameStrings(a.imageUrls, b.imageUrls),
     video: (a.videoUrl ?? '') !== (b.videoUrl ?? '') || (a.videoPath ?? '') !== (b.videoPath ?? ''),
     links: !sameLinks(a.links, b.links),
@@ -167,6 +180,7 @@ export function diffGuideContent(
     nextIds.add(step.id)
     const diff = sameStep(beforeById.get(step.id)!, step)
     if (diff.content) changes.push(`STEP ${number} CONTENT CHANGED`)
+    if (diff.templateSubject) changes.push(`STEP ${number} TEMPLATE SUBJECT CHANGED`)
     if (diff.photos) changes.push(`STEP ${number} PHOTOS CHANGED`)
     if (diff.video) changes.push(`STEP ${number} VIDEO CHANGED`)
     if (diff.links) changes.push(`STEP ${number} LINKS CHANGED`)
