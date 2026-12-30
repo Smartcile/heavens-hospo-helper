@@ -28,6 +28,16 @@ import {
 } from '@/lib/manager-changes'
 import { groupEventsByBooking, type EventGroup } from '@/lib/event-groups'
 import { WeatherDayIcon, WeatherStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
+import {
+  SupplierDeliveryExceptionModal,
+  type SupplierDeliveryExceptionRow,
+  type SupplierDeliveryModalSupplier,
+} from '@/components/admin/SupplierDeliveryExceptionModal'
+import {
+  describeDelivery,
+  type ResolvedDelivery,
+  type ResolvedDeliveryStatus,
+} from '@/lib/supplier-deliveries'
 
 interface ShiftItem { id: string; staffId: string; staffName: string; departmentName: string | null; startTime: string; endTime: string }
 interface TimeOffItem { id: string; staffId: string; staffName: string; status: string }
@@ -104,6 +114,13 @@ interface ManagerChangeItem {
 interface FloorPlanLite { slug: string; name: string }
 interface DayData { shifts: ShiftItem[]; timeOff: TimeOffItem[]; events: EventItem[]; staffEvents: StaffEventItem[]; notifications: CalendarNotificationEntry[]; meetings?: MeetingItem[]; licenceExpiries?: LicenceExpiryItem[]; managerChanges?: ManagerChangeItem[]; dutiesRequired: boolean }
 
+interface SupplierDeliveryOverlay {
+  canEdit: boolean
+  suppliers: SupplierDeliveryModalSupplier[]
+  exceptions: SupplierDeliveryExceptionRow[]
+  deliveriesByDay: Record<string, ResolvedDelivery[]>
+}
+
 interface Venue {
   id: string
   name: string
@@ -161,6 +178,7 @@ export function CalendarClient({
   canNotify = false,
   canViewMeetings = false,
   canViewLicences = false,
+  canViewSupplierDeliveries = false,
 }: {
   role: string
   sessionVenueId: string
@@ -168,6 +186,7 @@ export function CalendarClient({
   canNotify?: boolean
   canViewMeetings?: boolean
   canViewLicences?: boolean
+  canViewSupplierDeliveries?: boolean
 }) {
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
@@ -210,6 +229,121 @@ export function CalendarClient({
   const [weatherDay, setWeatherDay] = useState('')
   const { weather } = useWeatherForecast('/api/admin/weather', { venueId, days: 16 })
   const weatherDayKey = weatherDay || weather?.days[0]?.day.date || localDayKey()
+
+  // Supplier deliveries overlay (#680) — opt-in, separate fetch; the existing
+  // /api/admin/calendar payload is untouched.
+  const [showSupplierDeliveries, setShowSupplierDeliveries] = useState(() => {
+    if (typeof window === 'undefined') return false
+    try {
+      return window.localStorage.getItem('calendar-supplier-deliveries') === '1'
+    } catch {
+      return false
+    }
+  })
+  const [supplierDeliveries, setSupplierDeliveries] = useState<SupplierDeliveryOverlay | null>(null)
+  const [supplierDeliveryError, setSupplierDeliveryError] = useState('')
+  const [supplierDeliveryModal, setSupplierDeliveryModal] = useState<{
+    supplierId?: string
+    date: string
+    exception?: SupplierDeliveryExceptionRow | null
+    quick?: boolean
+  } | null>(null)
+  const supplierOverlayOn = canViewSupplierDeliveries && showSupplierDeliveries && !!venueId
+
+  function toggleSupplierDeliveries() {
+    if (!canViewSupplierDeliveries || !venueId) return
+    setShowSupplierDeliveries((current) => {
+      const next = !current
+      try {
+        window.localStorage.setItem('calendar-supplier-deliveries', next ? '1' : '0')
+      } catch {
+        // storage unavailable — keep the in-memory toggle
+      }
+      return next
+    })
+  }
+
+  async function loadSupplierDeliveries() {
+    if (!supplierOverlayOn || !venueId) {
+      setSupplierDeliveries(null)
+      setSupplierDeliveryError('')
+      return
+    }
+    setSupplierDeliveryError('')
+    try {
+      const last = new Date(year, month, 0).getDate()
+      const params = new URLSearchParams({
+        venueId,
+        from: keyOf(year, month, 1),
+        to: keyOf(year, month, last),
+      })
+      const r = await fetch(`/api/admin/supplier-delivery-exceptions?${params.toString()}`)
+      if (!r.ok) {
+        setSupplierDeliveries(null)
+        setSupplierDeliveryError('COULD NOT LOAD SUPPLIER DELIVERIES')
+        return
+      }
+      const data = await r.json()
+      if (!data || typeof data !== 'object' || !data.deliveriesByDay) {
+        setSupplierDeliveries(null)
+        return
+      }
+      setSupplierDeliveries({
+        canEdit: Boolean(data.canEdit),
+        suppliers: Array.isArray(data.suppliers) ? data.suppliers : [],
+        exceptions: Array.isArray(data.exceptions) ? data.exceptions : [],
+        deliveriesByDay: data.deliveriesByDay,
+      })
+    } catch {
+      setSupplierDeliveries(null)
+      setSupplierDeliveryError('COULD NOT LOAD SUPPLIER DELIVERIES')
+    }
+  }
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { void loadSupplierDeliveries() }, [supplierOverlayOn, venueId, year, month])
+
+  function openDeliveryChip(delivery: ResolvedDelivery, dayKey: string) {
+    if (supplierDeliveries?.canEdit === false) return
+    if (delivery.exceptionId) {
+      const exception = supplierDeliveries?.exceptions.find((row) => row.id === delivery.exceptionId)
+      if (exception) {
+        setSupplierDeliveryModal({
+          supplierId: exception.supplierId,
+          date: exception.date,
+          exception,
+        })
+        return
+      }
+    }
+    setSupplierDeliveryModal({ supplierId: delivery.supplierId, date: dayKey, quick: true })
+  }
+
+  async function removeDeliveryException(id: string) {
+    if (!venueId) return
+    if (!window.confirm('REMOVE THIS DELIVERY EXCEPTION?')) return
+    setSupplierDeliveryError('')
+    try {
+      const r = await fetch(
+        `/api/admin/supplier-delivery-exceptions/${id}?venueId=${encodeURIComponent(venueId)}`,
+        { method: 'DELETE' },
+      )
+      if (!r.ok) {
+        setSupplierDeliveryError('COULD NOT REMOVE THE DELIVERY EXCEPTION')
+        return
+      }
+      await loadSupplierDeliveries()
+    } catch {
+      setSupplierDeliveryError('COULD NOT REMOVE THE DELIVERY EXCEPTION')
+    }
+  }
+
+  function deliveryChipTone(status: ResolvedDeliveryStatus): string {
+    if (status === 'NO_DELIVERY') return 'text-danger line-through'
+    if (status === 'REGULAR') return 'text-success'
+    if (status === 'CHANGED') return 'text-warning'
+    return 'text-accent'
+  }
 
   async function load() {
     setLoading(true)
@@ -682,6 +816,22 @@ export function CalendarClient({
           {lastSyncedAt ? `IMPORTED EVENTS LAST SYNCED ${new Date(lastSyncedAt).toLocaleString('en-NZ')}` : 'IMPORTED EVENTS — NOT YET SYNCED'}
         </span>
         <div className="flex items-center gap-2">
+          {canViewSupplierDeliveries && (
+            <button
+              type="button"
+              onClick={toggleSupplierDeliveries}
+              disabled={!venueId}
+              aria-pressed={supplierOverlayOn}
+              title={!venueId ? 'SELECT A VENUE TO VIEW SUPPLIER DELIVERIES' : undefined}
+              className={`font-mono text-xs uppercase border px-3 py-1.5 transition-colors disabled:opacity-40 ${
+                supplierOverlayOn
+                  ? 'bg-white text-black border-white'
+                  : 'border-grey-mid text-white hover:border-white'
+              }`}
+            >
+              SUPPLIER DELIVERIES
+            </button>
+          )}
           {canNotify && venueId && (
             <button
               onClick={() => { setEditNotification(null); setNotificationOpen(true) }}
@@ -770,10 +920,19 @@ export function CalendarClient({
               const data = days[k]
               const dayEventGroups = groupedEventsByDay[k] ?? []
               return (
-                <button
+                <div
                   key={i}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => { setOpenDay(k); setWeatherDay(k); setError(''); setNewStaffId('') }}
-                  className="min-h-24 border-b border-r border-grey-mid p-1.5 text-left align-top hover:bg-grey-dark transition-colors flex flex-col gap-0.5"
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      setOpenDay(k); setWeatherDay(k); setError(''); setNewStaffId('')
+                    }
+                  }}
+                  className="min-h-24 border-b border-r border-grey-mid p-1.5 text-left align-top hover:bg-grey-dark transition-colors flex flex-col gap-0.5 cursor-pointer"
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-xs text-white">{day}</span>
@@ -880,7 +1039,23 @@ export function CalendarClient({
                       }`}
                     </div>
                   )}
-                </button>
+                  {supplierOverlayOn &&
+                    (supplierDeliveries?.deliveriesByDay[k] ?? []).map((delivery, index) => (
+                      <button
+                        key={`${delivery.supplierId}-${delivery.status}-${delivery.exceptionId ?? delivery.movedFrom ?? 'regular'}-${index}`}
+                        type="button"
+                        data-testid="supplier-delivery-chip"
+                        title={delivery.note ?? undefined}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          openDeliveryChip(delivery, k)
+                        }}
+                        className={`font-mono text-xs truncate leading-tight text-left hover:underline ${deliveryChipTone(delivery.status)}`}
+                      >
+                        {describeDelivery(delivery)}
+                      </button>
+                    ))}
+                </div>
               )
             })}
           </div>
@@ -905,6 +1080,9 @@ export function CalendarClient({
         >
           <span className={showNotifications ? 'text-danger' : 'text-grey-light'}>▬</span> NOTIFICATION
         </button>
+        {canViewSupplierDeliveries && (
+          <span><span className="text-success">▮</span> SUPPLIER DELIVERY</span>
+        )}
       </div>
       </>
       )}
@@ -1133,6 +1311,102 @@ export function CalendarClient({
               </div>
             )}
 
+            {supplierOverlayOn && openDay && (
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <div className="font-mono text-xs uppercase tracking-wider text-grey-light">
+                    SUPPLIER DELIVERIES
+                  </div>
+                  {supplierDeliveries?.canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => setSupplierDeliveryModal({ date: openDay })}
+                      className="font-mono text-2xs uppercase text-accent hover:text-white transition-colors"
+                    >
+                      + SPECIAL DELIVERY
+                    </button>
+                  )}
+                </div>
+                {supplierDeliveryError && (
+                  <p className="font-mono text-xs text-danger">{supplierDeliveryError}</p>
+                )}
+                {!supplierDeliveries ? (
+                  <p className="font-mono text-xs text-grey-light">LOADING SUPPLIER DELIVERIES...</p>
+                ) : (supplierDeliveries.deliveriesByDay[openDay] ?? []).length === 0 ? (
+                  <p className="font-mono text-xs text-grey-light">NO SUPPLIER DELIVERIES.</p>
+                ) : (
+                  <div className="space-y-1">
+                    {(supplierDeliveries.deliveriesByDay[openDay] ?? []).map((delivery, index) => {
+                      const exception = delivery.exceptionId
+                        ? supplierDeliveries.exceptions.find(
+                            (row) => row.id === delivery.exceptionId,
+                          ) ?? null
+                        : null
+                      return (
+                        <div
+                          key={`${delivery.supplierId}-${delivery.status}-${delivery.exceptionId ?? delivery.movedFrom ?? 'regular'}-${index}`}
+                          className="border border-grey-mid p-2 space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div
+                              className={`font-mono text-xs truncate ${
+                                delivery.status === 'NO_DELIVERY'
+                                  ? 'text-danger line-through'
+                                  : 'text-white'
+                              }`}
+                            >
+                              {describeDelivery(delivery)}
+                              {delivery.replacementDate ? ` → ${delivery.replacementDate}` : ''}
+                              {delivery.movedFrom ? ` (FROM ${delivery.movedFrom})` : ''}
+                            </div>
+                            {supplierDeliveries.canEdit && (
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSupplierDeliveryModal(
+                                      exception
+                                        ? {
+                                            supplierId: delivery.supplierId,
+                                            date: exception.date,
+                                            exception,
+                                          }
+                                        : {
+                                            supplierId: delivery.supplierId,
+                                            date: openDay,
+                                            quick: !delivery.exceptionId,
+                                          },
+                                    )
+                                  }
+                                  className="font-mono text-2xs uppercase text-grey-light hover:text-white transition-colors"
+                                >
+                                  EDIT
+                                </button>
+                                {delivery.exceptionId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void removeDeliveryException(delivery.exceptionId as string)}
+                                    className="font-mono text-2xs uppercase text-grey-light hover:text-danger transition-colors"
+                                  >
+                                    REMOVE
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          {(delivery.note || delivery.source) && (
+                            <div className="font-mono text-2xs uppercase text-grey-light">
+                              {[delivery.source, delivery.note].filter(Boolean).join(' · ')}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="border-t border-grey-mid pt-3 space-y-2">
               <div className="font-mono text-xs uppercase tracking-wider text-grey-light">ADD SHIFT</div>
               <Select value={newStaffId} onChange={(e) => setNewStaffId(e.target.value)} options={[{ value: '', label: 'SELECT STAFF' }, ...staffOptions]} />
@@ -1175,6 +1449,22 @@ export function CalendarClient({
           venueId={venueId}
           bookingId={beoBookingId}
           onClose={() => setBeoBookingId(null)}
+        />
+      )}
+
+      {supplierDeliveryModal && venueId && (
+        <SupplierDeliveryExceptionModal
+          venueId={venueId}
+          suppliers={supplierDeliveries?.suppliers ?? []}
+          supplierId={supplierDeliveryModal.supplierId}
+          date={supplierDeliveryModal.date}
+          exception={supplierDeliveryModal.exception ?? null}
+          quick={supplierDeliveryModal.quick}
+          onClose={() => setSupplierDeliveryModal(null)}
+          onSaved={() => {
+            setSupplierDeliveryModal(null)
+            void loadSupplierDeliveries()
+          }}
         />
       )}
     </div>

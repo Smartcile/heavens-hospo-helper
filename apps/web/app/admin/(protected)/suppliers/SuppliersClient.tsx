@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/Input'
 import { SupplierPurchasingPanel } from '@/components/admin/SupplierPurchasingPanel'
 import { SupplierCertificatesPanel } from '@/components/admin/SupplierCertificatesPanel'
 import { SupplierOrderingAccountsPanel } from '@/components/admin/SupplierOrderingAccountsPanel'
+import { SupplierDeliveryExceptionsPanel } from '@/components/admin/SupplierDeliveryExceptionsPanel'
 import { SupplierDirectoryTable } from '@/components/admin/SupplierDirectoryTable'
 import { SupplierGroupsPanel } from '@/components/admin/SupplierGroupsPanel'
 import type { SupplierGroupRef } from '@/lib/supplier-groups'
@@ -746,6 +747,13 @@ export function SuppliersClient() {
                 {!isCreating && selectedId && (
                   <SupplierOrderingAccountsPanel
                     key={`accounts-${selectedId}`}
+                    venueId={suppliers.find((s) => s.id === selectedId)?.venueId ?? null}
+                    supplierId={selectedId}
+                  />
+                )}
+                {!isCreating && selectedId && (
+                  <SupplierDeliveryExceptionsPanel
+                    key={`delivery-exceptions-${selectedId}`}
                     venueId={suppliers.find((s) => s.id === selectedId)?.venueId ?? null}
                     supplierId={selectedId}
                   />

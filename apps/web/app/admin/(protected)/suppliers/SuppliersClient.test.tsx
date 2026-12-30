@@ -665,3 +665,59 @@ describe('SuppliersClient views and master groups', () => {
     })
   })
 })
+
+describe('SuppliersClient delivery exceptions panel (#680)', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('mounts the delivery exceptions panel for the selected supplier', async () => {
+    const EXCEPTIONS = [
+      {
+        id: 'e1',
+        supplierId: 's1',
+        date: '2026-12-07',
+        kind: 'CHANGED_TIME',
+        timeFrom: '14:00',
+        timeTo: '15:00',
+        replacementDate: null,
+        note: 'AFTER LUNCH',
+        source: 'MANUAL',
+      },
+    ]
+    const spy = vi.fn((url: string, init?: RequestInit) => {
+      const json = (data: unknown) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(data) })
+      const u = String(url)
+      if (u === '/api/admin/suppliers/dropoff-guide-options') return json(OPTIONS)
+      if (u === '/api/admin/suppliers' && !init?.method) return json(SUPPLIERS)
+      if (u.startsWith('/api/admin/supplier-delivery-exceptions?')) {
+        return json({
+          canEdit: true,
+          suppliers: [
+            {
+              id: 's1',
+              name: 'BIDFOOD',
+              isActive: true,
+              deliveryDays: [1, 4],
+              deliveryWindowFrom: '06:00',
+              deliveryWindowTo: '12:00',
+            },
+          ],
+          exceptions: EXCEPTIONS,
+          deliveriesByDay: {},
+          holidays: [],
+        })
+      }
+      return json([])
+    }) as unknown as FetchSpy
+    globalThis.fetch = spy
+    render(<SuppliersClient />)
+
+    await screen.findByText('DROP-OFF: BIDFOOD DROP-OFF')
+    fireEvent.click(screen.getByText('BIDFOOD'))
+
+    expect(await screen.findByText('DELIVERY EXCEPTIONS')).toBeDefined()
+    expect(await screen.findByText(/CHANGED TIME/)).toBeDefined()
+    expect(screen.getByRole('button', { name: '+ ADD EXCEPTION' })).toBeDefined()
+    expect(screen.getByRole('button', { name: 'APPLY PUBLIC HOLIDAYS' })).toBeDefined()
+    expect(screen.getByRole('button', { name: 'IMPORT .ICS' })).toBeDefined()
+  })
+})
