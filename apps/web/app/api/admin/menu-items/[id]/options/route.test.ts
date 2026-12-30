@@ -65,6 +65,25 @@ describe('GET /api/admin/menu-items/[id]/options', () => {
     expect(guardAccess).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'ops.menus.view')
   })
 
+  it('returns each choice’s action (#666 Phase 3)', async () => {
+    const groups = [
+      {
+        id: 'g1',
+        name: 'FRIES',
+        choices: [
+          { id: 'c1', name: 'NO FRIES', action: 'REMOVE', priceDelta: -2 },
+          { id: 'c2', name: 'FRIES', action: null, priceDelta: 0 },
+        ],
+      },
+    ]
+    db.menuItemOptionGroup.findMany.mockResolvedValue(groups)
+    const res = await GET(req(), params)
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body[0].choices[0]).toMatchObject({ action: 'REMOVE', priceDelta: -2 })
+    expect(body[0].choices[1]).toMatchObject({ action: null })
+  })
+
   it('is venue-locked for a manager', async () => {
     getServerSession.mockResolvedValue({ user: { id: 'u2', role: 'MANAGER', venueId: 'v2' } })
 
@@ -264,6 +283,89 @@ describe('PUT /api/admin/menu-items/[id]/options', () => {
     expect(res.status).toBe(400)
     expect((await res.json()).error).toMatch(/LINKED PRODUCT IS MISSING/)
     expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('persists a REMOVE action with its component target and negative delta (#666 Phase 3)', async () => {
+    db.inventoryItem.findMany.mockResolvedValue([{ id: 'i-fries' }])
+    tx.menuItemOptionGroup.create.mockResolvedValue({ id: 'g_new' })
+    tx.menuItemOptionChoice.create.mockResolvedValue({ id: 'c_new' })
+
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'FRIES',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [
+              {
+                name: 'NO FRIES',
+                action: 'REMOVE',
+                priceDelta: -2,
+                inventoryItemId: 'i-fries',
+                qty: 1,
+              },
+            ],
+          },
+        ],
+      }),
+      params,
+    )
+
+    expect(res.status).toBe(200)
+    expect(tx.menuItemOptionChoice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        name: 'NO FRIES',
+        action: 'REMOVE',
+        priceDelta: -2,
+        inventoryItemId: 'i-fries',
+        recipeId: null,
+        menuItemId: null,
+      }),
+    })
+  })
+
+  it('rejects a REMOVE choice with no component target without writing', async () => {
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'FRIES',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [{ name: 'NO FRIES', action: 'REMOVE', priceDelta: -2 }],
+          },
+        ],
+      }),
+      params,
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/REMOVE CHOICES NEED A COMPONENT TARGET/)
+    expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('keeps legacy payloads working: omitted action = ADD, stored as null, and negative ADD delta floors to 0', async () => {
+    tx.menuItemOptionGroup.create.mockResolvedValue({ id: 'g_new' })
+    tx.menuItemOptionChoice.create.mockResolvedValue({ id: 'c_new' })
+
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'FRIES',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [{ name: 'FRIES', priceDelta: -5 }],
+          },
+        ],
+      }),
+      params,
+    )
+
+    expect(res.status).toBe(200)
+    expect(tx.menuItemOptionChoice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ name: 'FRIES', action: null, priceDelta: 0 }),
+    })
   })
 
   it('rejects more than one component target on a choice', async () => {

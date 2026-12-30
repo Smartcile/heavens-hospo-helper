@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { choiceDrawdownMap, choiceDrawdownQty, mergeDrawdown, type DrawdownChoice } from './order-drawdown'
+import {
+  choiceDrawdownMap,
+  choiceDrawdownQty,
+  mergeDrawdown,
+  type DrawdownChoice,
+  type DrawdownWarning,
+} from './order-drawdown'
 import type { UomLike } from './unit-convert'
 
 const ML: UomLike = { id: 'u-ml', name: 'ML', baseUnit: 'ml', conversionRatio: 1, kind: 'VOLUME' }
@@ -80,6 +86,104 @@ describe('mergeDrawdown', () => {
   it('handles an empty choice list', () => {
     const base = new Map([['i1', 10]])
     expect(mergeDrawdown(base, [])).toEqual(base)
+  })
+})
+
+describe('REMOVE modifiers (#666 Phase 3)', () => {
+  it('gives a REMOVE choice a negative signed drawdown map', () => {
+    const out = choiceDrawdownMap(
+      choice({ inventoryItemId: 'i1', qty: 2, uom: EA, action: 'REMOVE' }),
+      3,
+    )
+    expect(out.get('i1')).toBe(-6)
+  })
+
+  it('negates a resolved RECIPE / PRODUCT component target on REMOVE', () => {
+    const out = choiceDrawdownMap(
+      {
+        recipeId: 'r1',
+        action: 'REMOVE',
+        componentQty: 2,
+        resolved: new Map([
+          ['i1', 50],
+          ['i2', 20],
+        ]),
+      },
+      3,
+    )
+    expect(out.get('i1')).toBe(-300)
+    expect(out.get('i2')).toBe(-120)
+  })
+
+  it('subtracts a REMOVE component from the parent base build', () => {
+    const base = new Map([['i1', 100]])
+    const out = mergeDrawdown(base, [
+      choice({ inventoryItemId: 'i1', qty: 30, uom: G, action: 'REMOVE' }),
+    ])
+    expect(out.get('i1')).toBe(70)
+    expect(base.get('i1')).toBe(100)
+  })
+
+  it('clamps at 0 and warns when the parent build lacks the component', () => {
+    const warnings: DrawdownWarning[] = []
+    const out = mergeDrawdown(
+      new Map([['i1', 10]]),
+      [choice({ name: 'NO ONION', inventoryItemId: 'i2', qty: 5, uom: G, action: 'REMOVE' })],
+      1,
+      warnings,
+    )
+    expect(out.get('i2')).toBe(0)
+    expect(out.get('i1')).toBe(10)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toMatchObject({
+      kind: 'REMOVE_NOT_IN_BUILD',
+      inventoryItemId: 'i2',
+      choiceName: 'NO ONION',
+    })
+    expect(warnings[0].message).toMatch(/DOES NOT CONTAIN THIS COMPONENT/)
+  })
+
+  it('clamps at 0 and warns when the removal exceeds the build', () => {
+    const warnings: DrawdownWarning[] = []
+    const out = mergeDrawdown(
+      new Map([['i1', 10]]),
+      [choice({ name: 'NO FRIES', inventoryItemId: 'i1', qty: 25, uom: G, action: 'REMOVE' })],
+      1,
+      warnings,
+    )
+    expect(out.get('i1')).toBe(0)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0].kind).toBe('REMOVE_CLAMPED')
+    expect(warnings[0].message).toMatch(/ONLY HAS 10/)
+  })
+
+  it('does not warn when the removal exactly matches the build', () => {
+    const warnings: DrawdownWarning[] = []
+    const out = mergeDrawdown(
+      new Map([['i1', 10]]),
+      [choice({ name: 'NO FRIES', inventoryItemId: 'i1', qty: 10, uom: G, action: 'REMOVE' })],
+      1,
+      warnings,
+    )
+    expect(out.get('i1')).toBe(0)
+    expect(warnings).toEqual([])
+  })
+
+  it('merges ADD and REMOVE choices together without changing ADD behaviour', () => {
+    const warnings: DrawdownWarning[] = []
+    const out = mergeDrawdown(
+      new Map([['i1', 100]]),
+      [
+        choice({ inventoryItemId: 'i1', qty: 30, uom: G, action: 'REMOVE' }),
+        choice({ inventoryItemId: 'i1', qty: 20, uom: G }),
+        choice({ inventoryItemId: 'i2', qty: 5, uom: EA }),
+      ],
+      1,
+      warnings,
+    )
+    expect(out.get('i1')).toBe(90)
+    expect(out.get('i2')).toBe(5)
+    expect(warnings).toEqual([])
   })
 })
 

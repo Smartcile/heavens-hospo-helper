@@ -1747,10 +1747,11 @@ preview re-files/reorders a line or genuinely adds a missing option.
 
 ## 12 · Product option groups & choices (Phase 2, built 2026-11)
 
-A product can carry **option groups** with **choices and additive upcharges** —
-the Fish & Chips case: `SIDE: FRIES $0 / SALAD $0 / FRIES + SALAD +$3`. Options
-belong to the **product** (`MenuItem`), not the menu line, so every menu that
-shows the product shares the same choices (matching how sizes and serves work).
+A product can carry **option groups** with **choices** that either **ADD** or
+**REMOVE** a component — the Fish & Chips case: `SIDE: FRIES $0 / SALAD $0 /
+FRIES + SALAD +$3` alongside `NO FRIES −$2`. Options belong to the **product**
+(`MenuItem`), not the menu line, so every menu that shows the product shares the
+same choices (matching how sizes and serves work).
 
 ### Models
 
@@ -1758,13 +1759,15 @@ shows the product shares the same choices (matching how sizes and serves work).
   `maxSelect` (default 1), `quantityBasis` (`PER_ITEM` default | `PER_COVER`,
   null = `PER_ITEM`), `sortOrder`, soft delete. Unique `(menuItemId, name)`.
 - **`MenuItemOptionChoice`** — `groupId`, `name`, `priceDelta` (default 0),
+  `action` (`ADD` | `REMOVE`, null = `ADD`; free-text like `quantityBasis`),
   `isDefault` (default false), `sortOrder`, soft delete. Unique `(groupId, name)`.
   Additive component-target fields (#461/#467): **one** target per choice —
   `menuItemId` (child product, set-menu component), `recipeId` (modifier recipe)
   or `inventoryItemId` + `qty` + `uomId` (direct stock drawdown) — plus
   `componentQty` (multiplier, default 1) and `swiftPosCode` (the `$0` PLU /
   instruction key SwiftPOS rings the component through). No target = a plain
-  no-op choice, exactly as before.
+  no-op choice for ADD; **a REMOVE choice requires a target**. `#666 Phase 3`
+  adds `action` as an additive nullable column (`prisma db push` only).
 
 Selection is expressed with `minSelect`/`maxSelect`:
 
@@ -1777,30 +1780,42 @@ Selection is expressed with `minSelect`/`maxSelect`:
 
 Rules: `minSelect >= 0`, `maxSelect >= 1`, `minSelect <= maxSelect`,
 `maxSelect <= number of choices`, and at most **one** `isDefault` when
-`maxSelect === 1`. Upcharges are additive only (`priceDelta >= 0`); negative or
-invalid input is floored to 0.
+`maxSelect === 1`. ADD upcharges are `priceDelta >= 0` (negative or invalid
+input is floored to 0); REMOVE choices may carry a negative delta (e.g.
+NO FRIES −$2) and `formatPriceDelta` renders the minus sign. REMOVE requires
+one component target (product, recipe or stock item).
 
 ### Authoring
 
-- Each product menu line's **EDIT → OPTIONS** opens `MenuItemOptionsEditor`
-  (add/rename/reorder/remove groups and choices, set MIN/MAX, upcharge and the
-  default). Editing a saved group/choice also shows the **QTY BASIS** toggle
+- Each product menu line's **EDIT → OPTIONS** opens `MenuItemOptionsEditor`,
+  and **INVENTORY → MENU ITEMS** has an **OPTIONS** button on each product row
+  (plus the selected product's action bar) that opens the same editor (#666
+  Phase 3). The editor adds/renames/reorders/removes groups and choices, sets
+  MIN/MAX, the per-choice **ADD / REMOVE** toggle, the signed price delta and
+  the default. Editing a saved group/choice also shows the **QTY BASIS** toggle
   (PER ITEM / PER COVER) and, per choice, the **COMPONENT TARGET** picker
   (stock item / recipe / product, grouped and searchable), the target QTY,
   and the **$0 POS CODE** (PLU / instruction). Saving replaces the product's
-  whole option set. The editor is on the MenuBuilder line only for v1 (#461/#467).
+  whole option set.
 - `GET/PUT /api/admin/menu-items/[id]/options` (`ops.menus.view` / `ops.menus.edit`,
-  MANAGER venue-locked). The PUT is a **replace-set**: omitted groups/choices are
-  soft-deleted, and a returning group/choice is **revived by its unique key**
-  instead of failing on the unique constraint. Component targets are
-  venue-checked (missing/foreign product, recipe, stock item or unit → 400).
+  MANAGER venue-locked). The GET returns each choice's `action`. The PUT is a
+  **replace-set**: omitted groups/choices are soft-deleted, and a returning
+  group/choice is **revived by its unique key** instead of failing on the
+  unique constraint. Omitted `action` = ADD (stored `null`); REMOVE without a
+  target is a 400. Component targets are venue-checked (missing/foreign
+  product, recipe, stock item or unit → 400).
 - `GET /api/admin/menu-items/[id]/options/targets` returns the narrow picker
   lists (venue products excluding the parent, recipes, stock items, units).
 - Pure brain: `lib/menu-options.ts` (`normaliseOptionGroups`,
   `validateOptionGroups` — one target per choice, qty > 0, component qty > 0,
+  REMOVE target required, negative delta on REMOVE only,
+  `normaliseOptionAction`, `normalisePriceDelta` / `normaliseSignedPriceDelta`,
   `normaliseQuantityBasis` / `describeQuantityBasis`, `describeOptionGroup`,
   `describeOptionRule`, `formatPriceDelta`, `summariseOptionChoices`,
-  `defaultOptionChoice`).
+  `defaultOptionChoice`, and `resolveOptionCode(parent, code)` — interprets a
+  SwiftPOS code per parent product: one live choice match → `OPTION` with its
+  action/delta, several → `AMBIGUOUS`, the parent's own `swiftPosId` → `PARENT`,
+  otherwise `NONE`).
 - Menu read shapes carry `options` (`lib/menu-lines.ts` `ShapedMenuLine` /
   `lib/menu-lines.server.ts` `menuInclude`), and both `MenuLineEditor` and the
   live `MenuPreview` render the group rule + choices + deltas.
@@ -1813,9 +1828,16 @@ three targets through the shared loader `lib/order-drawdown.server.ts` +
 `lib/order-drawdown.ts`: a `MENU_ITEM` choice draws via the child product's
 recipe or single stock serve × `componentQty`, a `RECIPE` choice explodes the
 recipe × `componentQty`, and an `INVENTORY_ITEM` choice draws `qty`/`uom` as
-before. A child product with no recipe/serve, or with several serves and no
-recipe, is reported as an `UNRESOLVED_RECIPE` warning in the stock preview
-rather than silently no-oping. **SwiftPOS consumption stays serves-only** — the
+before. `loadChoiceDrawdowns` reads `action` live by choice id (no order
+snapshot schema change) and carries it into `choiceDrawdownMap` /
+`mergeDrawdown` with a sign: an ADD choice adds its component, a REMOVE choice
+subtracts it from the parent's base build (including made-stock items drawn by
+`explodeRecipeForDrawdown`), clamped at 0 with a warning when the parent build
+did not contain the component or the removal exceeds it. Signed deltas survive
+`normaliseOrderOptions` (`lib/order-options.ts`), so a REMOVE snapshot keeps its
+negative price delta. A child product with no recipe/serve, or with several
+serves and no recipe, is reported as an `UNRESOLVED_RECIPE` warning in the stock
+preview rather than silently no-oping. **SwiftPOS consumption stays serves-only** — the
 `$0` components carry their own POS codes and draw on their own matched sales
 rows, so expansion is never done here (regression-tested; that would
 double-draw). `PER_COVER` means parent sold qty for POS and line qty for local

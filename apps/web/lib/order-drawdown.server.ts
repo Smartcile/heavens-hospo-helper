@@ -1,13 +1,18 @@
-// Server half of the order drawdown (#118, extended #461/#467). Resolves each
-// selected choice's stock drawdown from the live `MenuItemOptionChoice` rows:
+// Server half of the order drawdown (#118, extended #461/#467, #666 Phase 3).
+// Resolves each selected choice's stock drawdown from the live
+// `MenuItemOptionChoice` rows:
 //   - INVENTORY_ITEM: the direct `inventoryItemId` + `qty` + `uom` target,
 //   - RECIPE: the modifier recipe exploded × componentQty,
 //   - MENU_ITEM: the child product's own recipe / single serve (component).
-// A component that has no serves/recipe is a reported warning, never guessed.
-// Read-only — nothing here mutates stock (posting a deduction belongs to #116).
+// `action` (ADD default, null = ADD | REMOVE) is read live by choice id and
+// carried into the drawdown sign, so no order snapshot schema change is
+// needed. A component that has no serves/recipe is a reported warning, never
+// guessed. Read-only — nothing here mutates stock (posting a deduction
+// belongs to #116).
 
 import { prisma } from '@hospo-ops/db'
 import { explodeRecipeForDrawdown, type RecipeDrawdownExplosion } from './inventory-engine'
+import { normaliseOptionAction } from './menu-options'
 import { canonicalQty, type ItemLike, type UomLike } from './unit-convert'
 import type { DrawdownChoice } from './order-drawdown'
 
@@ -71,6 +76,8 @@ export async function loadChoiceDrawdowns(
     where: { id: { in: ids } },
     select: {
       id: true,
+      name: true,
+      action: true,
       inventoryItemId: true,
       qty: true,
       uom: { select: UOM_SELECT },
@@ -109,6 +116,8 @@ export async function loadChoiceDrawdowns(
       item: row.inventoryItem,
     }
     if (row.componentQty != null) base.componentQty = row.componentQty
+    if (typeof row.name === 'string' && row.name.trim()) base.name = row.name
+    if (normaliseOptionAction(row.action) === 'REMOVE') base.action = 'REMOVE'
 
     if (row.menuItemId) {
       const child = row.menuItem

@@ -119,6 +119,31 @@ describe('MenuItemsClient', () => {
     expect(screen.getByText('PROPERTIES')).toBeTruthy()
   })
 
+  it('opens the product options editor from the product row OPTIONS button (#666 Phase 3)', async () => {
+    vi.mocked(global.fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/options')) return json([])
+      if (url.endsWith('/options/targets')) {
+        return json({ menuItems: [], recipes: [], inventoryItems: [], uoms: [] })
+      }
+      if (url.startsWith('/api/admin/menu-items') && init?.method === 'PUT') return json({ ...ITEM })
+      if (url.startsWith('/api/admin/menu-items')) return json([ITEM])
+      if (url.startsWith('/api/admin/recipes')) return json([{ id: 'r1', name: 'BATTER' }])
+      return json([])
+    })
+    const fetchMock = vi.mocked(global.fetch)
+    render(<MenuItemsClient sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('FISH & CHIPS')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'OPTIONS' }))
+
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => String(url) === '/api/admin/menu-items/m1/options')).toBe(true),
+    )
+    expect(await screen.findByText(/OPTIONS — FISH & CHIPS/)).toBeTruthy()
+    expect(await screen.findByText('NO OPTION GROUPS YET.')).toBeTruthy()
+  })
+
   it('clears the attached recipe back to recipeId: null', async () => {
     vi.mocked(global.fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)

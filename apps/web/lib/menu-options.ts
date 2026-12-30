@@ -3,18 +3,24 @@
 // (`MenuItemOptionGroup` → `MenuItemOptionChoice`) so every menu the product is
 // on shares the same choices. See MENUS.md.
 //
-// Upcharges are additive only: `priceDelta >= 0`. Selection is described with
-// `minSelect`/`maxSelect` (0/1 = optional single, 1/1 = required single,
-// 1/3 = choose up to three). At most one default choice is allowed when the
-// group is single-select (`maxSelect === 1`).
+// A choice ADDs a component by default (`action` omitted / 'ADD') or REMOVEs
+// one (`action: 'REMOVE'`, which requires a component target). ADD upcharges
+// are `priceDelta >= 0`; REMOVE choices may carry a negative delta (e.g. NO
+// FRIES −$2). Selection is described with `minSelect`/`maxSelect` (0/1 =
+// optional single, 1/1 = required single, 1/3 = choose up to three). At most
+// one default choice is allowed when the group is single-select
+// (`maxSelect === 1`).
 
 export type OptionQuantityBasis = 'PER_ITEM' | 'PER_COVER'
+export type OptionAction = 'ADD' | 'REMOVE'
 
 export interface MenuOptionChoice {
   id?: string
   name: string
   priceDelta: number
   isDefault: boolean
+  /** ADD (omitted = ADD) or REMOVE. */
+  action?: OptionAction
   sortOrder?: number
   // Optional component target (#461/#467): one of menuItemId / recipeId /
   // inventoryItemId (at most one). `qty` + `uomId` are the stock-item drawdown;
@@ -60,11 +66,35 @@ export function normaliseOptionName(raw: unknown): string {
   return String(raw ?? '').replace(/\s+/g, ' ').trim().toUpperCase()
 }
 
-/** A price delta is an upcharge only — negative or invalid values become 0. */
-export function normalisePriceDelta(raw: unknown): number {
+/** ADD (default) or REMOVE; null/blank/anything else falls back to ADD. */
+export function normaliseOptionAction(raw: unknown): OptionAction {
+  return String(raw ?? '').trim().toUpperCase() === 'REMOVE' ? 'REMOVE' : 'ADD'
+}
+
+function roundMoney(n: number): number {
+  const rounded = Math.round(Math.abs(n) * 100) / 100
+  if (rounded === 0) return 0
+  return n < 0 ? -rounded : rounded
+}
+
+/** Round a price delta that may legitimately be negative (REMOVE / snapshot). */
+export function normaliseSignedPriceDelta(raw: unknown): number {
   const n = toNumber(raw)
-  if (n == null || n <= 0) return 0
-  return Math.round(n * 100) / 100
+  return n == null ? 0 : roundMoney(n)
+}
+
+/**
+ * Sanitise a choice's price delta. ADD (the default) is an upcharge only —
+ * negative or invalid values become 0. REMOVE may be negative (a discount,
+ * e.g. NO FRIES −$2) or zero/positive.
+ */
+export function normalisePriceDelta(
+  raw: unknown,
+  action?: OptionAction | string | null,
+): number {
+  const rounded = normaliseSignedPriceDelta(raw)
+  if (normaliseOptionAction(action) === 'REMOVE') return rounded
+  return rounded > 0 ? rounded : 0
 }
 
 /** PER_ITEM (default) or PER_COVER; anything else falls back to PER_ITEM. */
@@ -106,6 +136,7 @@ function normaliseChoice(raw: unknown): MenuOptionChoice | null {
     priceDelta?: unknown
     delta?: unknown
     upcharge?: unknown
+    action?: unknown
     isDefault?: unknown
     menuItemId?: unknown
     recipeId?: unknown
@@ -117,6 +148,7 @@ function normaliseChoice(raw: unknown): MenuOptionChoice | null {
   }
   const name = normaliseOptionName(c.name)
   if (!name) return null
+  const action = normaliseOptionAction(c.action)
   const menuItemId = cleanId(c.menuItemId)
   const recipeId = cleanId(c.recipeId)
   const inventoryItemId = cleanId(c.inventoryItemId)
@@ -127,8 +159,10 @@ function normaliseChoice(raw: unknown): MenuOptionChoice | null {
   return {
     ...(typeof c.id === 'string' && c.id ? { id: c.id } : {}),
     name,
-    priceDelta: normalisePriceDelta(c.priceDelta ?? c.delta ?? c.upcharge),
+    priceDelta: normalisePriceDelta(c.priceDelta ?? c.delta ?? c.upcharge, action),
     isDefault: c.isDefault === true,
+    // Omit the default ADD action so legacy rows keep their exact shape.
+    ...(action === 'REMOVE' ? { action } : {}),
     ...(menuItemId ? { menuItemId } : {}),
     ...(recipeId ? { recipeId } : {}),
     ...(inventoryItemId ? { inventoryItemId } : {}),
@@ -140,9 +174,10 @@ function normaliseChoice(raw: unknown): MenuOptionChoice | null {
 }
 
 /**
- * Sanitise an incoming option-group list. Names are uppercased, price deltas
- * are clamped to non-negative money and sortOrder is the array order. Blank
- * groups/choices and duplicate names (the unique keys) are dropped.
+ * Sanitise an incoming option-group list. Names are uppercased, ADD price
+ * deltas are clamped to non-negative money (REMOVE keeps its signed delta) and
+ * sortOrder is the array order. Blank groups/choices and duplicate names (the
+ * unique keys) are dropped.
  */
 export function normaliseOptionGroups(raw: unknown): MenuOptionGroup[] {
   if (!Array.isArray(raw)) return []
@@ -222,12 +257,24 @@ export function validateOptionGroup(group: MenuOptionGroup): string[] {
   }
   for (const choice of group.choices) {
     if (!choice.name) errors.push(`${label} — EVERY CHOICE NEEDS A NAME`)
-    if (!Number.isFinite(choice.priceDelta) || choice.priceDelta < 0) {
+    const rawAction = choice.action as unknown
+    if (rawAction !== undefined && rawAction !== 'ADD' && rawAction !== 'REMOVE') {
+      errors.push(`${label} — ${choice.name || 'CHOICE'} ACTION MUST BE ADD OR REMOVE`)
+    }
+    const action = normaliseOptionAction(choice.action)
+    if (!Number.isFinite(choice.priceDelta)) {
+      errors.push(`${label} — ${choice.name || 'CHOICE'} PRICE DELTA MUST BE A NUMBER`)
+    } else if (action === 'ADD' && choice.priceDelta < 0) {
       errors.push(`${label} — UPCHARGES CANNOT BE NEGATIVE`)
     }
     const targets = [choice.menuItemId, choice.recipeId, choice.inventoryItemId].filter(Boolean)
     if (targets.length > 1) {
       errors.push(`${label} — ${choice.name} CAN ONLY HAVE ONE COMPONENT TARGET (PRODUCT, RECIPE OR STOCK ITEM)`)
+    }
+    if (action === 'REMOVE' && targets.length === 0) {
+      errors.push(
+        `${label} — ${choice.name || 'CHOICE'} — REMOVE CHOICES NEED A COMPONENT TARGET (PRODUCT, RECIPE OR STOCK ITEM)`,
+      )
     }
     if (choice.qty !== undefined && (!Number.isFinite(choice.qty) || choice.qty <= 0)) {
       errors.push(`${label} — ${choice.name} QTY MUST BE GREATER THAN 0`)
@@ -264,10 +311,11 @@ export function describeOptionGroup(group: { name: string; minSelect: number; ma
   return `${group.name || 'UNTITLED'} (${describeOptionRule(group)})`
 }
 
-/** "+$3.00" for an upcharge, "$0.00" when included. */
+/** "+$3.00" for an upcharge, "-$2.00" for a discount, "$0.00" when included. */
 export function formatPriceDelta(delta: number): string {
   const n = Number(delta)
-  const value = Number.isFinite(n) ? n : 0
+  const value = Number.isFinite(n) ? Math.round(n * 100) / 100 : 0
+  if (value < 0) return `-$${Math.abs(value).toFixed(2)}`
   const sign = value > 0 ? '+' : ''
   return `${sign}$${value.toFixed(2)}`
 }
@@ -280,4 +328,100 @@ export function summariseOptionChoices(group: { choices: MenuOptionChoice[] }): 
 /** The pre-selected choice in a group, if the author marked one. */
 export function defaultOptionChoice<T extends { choices: MenuOptionChoice[] }>(group: T): MenuOptionChoice | null {
   return group.choices.find((c) => c.isDefault) ?? null
+}
+
+// ── Parent-context option code resolution (#666 Phase 3) ─────────────────
+
+export interface OptionCodeChoiceInput {
+  id?: string | null
+  name: string
+  swiftPosCode?: string | null
+  action?: string | null
+  priceDelta?: number | null
+  deletedAt?: Date | string | null
+}
+
+export interface OptionCodeGroupInput {
+  id?: string | null
+  name: string
+  deletedAt?: Date | string | null
+  choices?: readonly OptionCodeChoiceInput[] | null
+}
+
+/** The parent product context a SwiftPOS code is interpreted against. */
+export interface OptionCodeParent {
+  id: string
+  name?: string | null
+  swiftPosId?: string | null
+  optionGroups?: readonly OptionCodeGroupInput[] | null
+}
+
+export interface OptionCodeMatch {
+  parentId: string
+  parentName?: string
+  code: string
+  groupId?: string
+  groupName: string
+  choiceId?: string
+  choiceName: string
+  action: OptionAction
+  priceDelta: number
+}
+
+export type OptionCodeResolution =
+  | { kind: 'PARENT'; parentId: string; parentName?: string; code: string }
+  | ({ kind: 'OPTION' } & OptionCodeMatch)
+  | { kind: 'AMBIGUOUS'; parentId: string; code: string; matches: OptionCodeMatch[] }
+  | { kind: 'NONE'; parentId: string; code: string }
+
+function normaliseCode(raw: unknown): string {
+  return String(raw ?? '').trim().toUpperCase()
+}
+
+/**
+ * Resolve a SwiftPOS code in the context of one parent product (#666 Phase 3).
+ *
+ * Option codes (`MenuItemOptionChoice.swiftPosCode`) and the parent's own
+ * `swiftPosId` are interpreted per parent: the same code under another
+ * product resolves independently. Precedence:
+ *  - one live choice under the parent matches → `OPTION` (carrying `action`),
+ *  - several live choices share the code → `AMBIGUOUS` (never guessed),
+ *  - the parent's own `swiftPosId` matches → `PARENT`,
+ *  - otherwise → `NONE`.
+ */
+export function resolveOptionCode(parent: OptionCodeParent, rawCode: unknown): OptionCodeResolution {
+  const code = normaliseCode(rawCode)
+  const parentId = parent.id
+  const parentName =
+    typeof parent.name === 'string' && parent.name.trim() ? normaliseOptionName(parent.name) : undefined
+  if (!code) return { kind: 'NONE', parentId, code }
+
+  const matches: OptionCodeMatch[] = []
+  for (const group of parent.optionGroups ?? []) {
+    if (group.deletedAt) continue
+    for (const choice of group.choices ?? []) {
+      if (choice.deletedAt) continue
+      if (normaliseCode(choice.swiftPosCode) !== code) continue
+      const action = normaliseOptionAction(choice.action)
+      matches.push({
+        parentId,
+        ...(parentName ? { parentName } : {}),
+        code,
+        ...(typeof group.id === 'string' && group.id ? { groupId: group.id } : {}),
+        groupName: normaliseOptionName(group.name),
+        ...(typeof choice.id === 'string' && choice.id ? { choiceId: choice.id } : {}),
+        choiceName: normaliseOptionName(choice.name),
+        action,
+        priceDelta: normalisePriceDelta(choice.priceDelta, action),
+      })
+    }
+  }
+
+  if (matches.length === 1) return { kind: 'OPTION', ...matches[0] }
+  if (matches.length > 1) return { kind: 'AMBIGUOUS', parentId, code, matches }
+
+  if (normaliseCode(parent.swiftPosId) === code) {
+    return { kind: 'PARENT', parentId, ...(parentName ? { parentName } : {}), code }
+  }
+  return { kind: 'NONE', parentId, code }
 }

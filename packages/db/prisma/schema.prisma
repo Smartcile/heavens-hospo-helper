@@ -5442,7 +5442,8 @@ model MenuItemServePricePeriod {
 // FRIES + SALAD (+$3)". Product-level, so every menu the product appears on
 // shares the same options. `minSelect`/`maxSelect` describe the selection rule
 // (0/1 = optional single choice, 1/1 = required single choice, 1/3 = choose up
-// to three). Upcharges are additive only (`priceDelta >= 0`).
+// to three). Choices ADD a component by default or REMOVE one (#666 Phase 3);
+// negative priceDelta is allowed for REMOVE only.
 model MenuItemOptionGroup {
   id            String    @id @default(uuid())
   menuItemId    String
@@ -5465,12 +5466,16 @@ model MenuItemOptionGroup {
   @@index([menuItemId])
 }
 
-// One choice inside a product option group, with its upcharge and an optional
-// single component target (#461/#467 — product XOR recipe XOR stock item):
+// One choice inside a product option group, with its price delta and an
+// optional single component target (#461/#467 — product XOR recipe XOR stock
+// item):
 //   - `menuItemId`  a child product (set-menu component — carries its own
 //                   swiftPosId / serves / recipe),
 //   - `recipeId`    a modifier recipe (exploded × componentQty),
 //   - `inventoryItemId` + `qty` + `uomId` a direct stock drawdown (as #118).
+// `action` (#666 Phase 3) is `ADD` (null = ADD) or `REMOVE`: a REMOVE choice
+// subtracts its target component from the parent build (requires a target,
+// and is the only action that may carry a negative priceDelta).
 // `componentQty` is the multiplier (default 1); `swiftPosCode` is the $0 PLU /
 // instruction key SwiftPOS rings the component through. A choice with no
 // target is a no-op for stock. Computed only; nothing posts a deduction yet (#116).
@@ -5479,6 +5484,8 @@ model MenuItemOptionChoice {
   groupId         String
   name            String
   priceDelta      Float    @default(0)
+  // Modifier direction: ADD (null = ADD) | REMOVE. Free text like quantityBasis.
+  action          String?
   isDefault       Boolean  @default(false)
   sortOrder       Int      @default(0)
   menuItemId      String?

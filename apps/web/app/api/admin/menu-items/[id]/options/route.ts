@@ -169,6 +169,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
         const choiceData = {
           name: choice.name,
           priceDelta: choice.priceDelta,
+          // ADD is the default (stored null); REMOVE subtracts its target.
+          action: choice.action ?? null,
           isDefault: choice.isDefault,
           menuItemId: choice.menuItemId ?? null,
           recipeId: choice.recipeId ?? null,

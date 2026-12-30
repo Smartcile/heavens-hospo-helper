@@ -59,7 +59,7 @@ export function OrderOptionPicker({
                     }`}
                   >
                     {choice.name}
-                    {choice.priceDelta > 0 && (
+                    {choice.priceDelta !== 0 && (
                       <span className={active ? 'text-black ml-1' : 'text-grey-light ml-1'}>
                         {formatPriceDelta(choice.priceDelta)}
                       </span>
@@ -74,7 +74,7 @@ export function OrderOptionPicker({
       {summary && (
         <div className="flex items-center justify-between gap-2 font-mono text-xs text-grey-light uppercase">
           <span className="truncate">{summary}</span>
-          {delta > 0 && <span className="text-white shrink-0">{formatPriceDelta(delta)}</span>}
+          {delta !== 0 && <span className="text-white shrink-0">{formatPriceDelta(delta)}</span>}
         </div>
       )}
     </div>
