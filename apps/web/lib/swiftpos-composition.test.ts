@@ -257,6 +257,125 @@ describe('rollupSalesComposition', () => {
     expect(rollup.caveats.join(' ')).toMatch(/TRUNCATED/)
     const steak = rollup.groups[0].groups[0].choices[0]
     expect(steak.ambiguous).toBe(true)
+    expect(steak.attributedQty).toBe(0)
+    expect(steak.standalone).toBe(false)
     expect(rollup.groups[0].caveats.join(' ')).toMatch(/AMBIGUOUS/)
+  })
+
+  it('flags both parents ambiguous with no attribution when they share an option code (#667)', () => {
+    const makeParent = (id: string, name: string, code: string): CompositionProductInput => ({
+      id,
+      name,
+      swiftPosId: code,
+      optionGroups: [
+        {
+          id: `g-${id}`,
+          name: 'SIDE',
+          minSelect: 0,
+          maxSelect: 1,
+          quantityBasis: 'PER_COVER',
+          choices: [
+            { id: `ch-${id}`, name: 'FRIES', menuItemId: null, swiftPosCode: 'SHARED SIDE', componentQty: 1 },
+          ],
+        },
+      ],
+    })
+    const parentA = makeParent('a', 'PARENT A', 'PA')
+    const parentB = makeParent('b', 'PARENT B', 'PB')
+    const rollup = rollupSalesComposition(
+      [
+        sale('PA', 2, 40, 'a', 'PARENT A'),
+        sale('PB', 1, 20, 'b', 'PARENT B'),
+        sale('SHARED SIDE', 3, 0, null, null),
+      ],
+      [parentA, parentB],
+    )
+
+    expect(rollup.groups).toHaveLength(2)
+    for (const group of rollup.groups) {
+      const choice = group.groups[0].choices[0]
+      expect(choice.ambiguous).toBe(true)
+      expect(choice.rungQty).toBe(3)
+      expect(choice.attributedQty).toBe(0)
+      expect(choice.standaloneQty).toBe(0)
+      expect(choice.standalone).toBe(false)
+      expect(group.caveats.join(' ')).toMatch(/AMBIGUOUS/)
+    }
+  })
+
+  it('flags a choice code colliding with a product swiftPosId as ambiguous (#667)', () => {
+    const product: CompositionProductInput = {
+      id: 'fries',
+      name: 'FRIES',
+      swiftPosId: 'FRIES',
+      optionGroups: [],
+    }
+    const burger: CompositionProductInput = {
+      id: 'burger',
+      name: 'BURGER',
+      swiftPosId: 'BURGER',
+      optionGroups: [
+        {
+          id: 'g-side',
+          name: 'SIDE',
+          minSelect: 0,
+          maxSelect: 1,
+          quantityBasis: 'PER_COVER',
+          choices: [
+            { id: 'ch-fries', name: 'FRIES', menuItemId: null, swiftPosCode: 'FRIES', componentQty: 1 },
+          ],
+        },
+      ],
+    }
+    const rollup = rollupSalesComposition(
+      [sale('BURGER', 2, 20, 'burger', 'BURGER'), sale('FRIES', 2, 10, 'fries', 'FRIES')],
+      [burger, product],
+    )
+
+    const choice = rollup.groups[0].groups[0].choices[0]
+    expect(choice.ambiguous).toBe(true)
+    expect(choice.attributedQty).toBe(0)
+    expect(rollup.groups[0].caveats.join(' ')).toMatch(/COLLIDES WITH A PRODUCT SWIFTPOS CODE/)
+  })
+
+  it('uses the exact parent line when sales rows carry parentInventoryCode (#667)', () => {
+    const parent = (id: string, name: string, code: string, optionCode: string): CompositionProductInput => ({
+      id,
+      name,
+      swiftPosId: code,
+      optionGroups: [
+        {
+          id: `g-${id}`,
+          name: 'SIDE',
+          minSelect: 0,
+          maxSelect: 1,
+          quantityBasis: 'PER_COVER',
+          choices: [
+            { id: `ch-${id}`, name: 'SIDE', menuItemId: null, swiftPosCode: optionCode, componentQty: 1 },
+          ],
+        },
+      ],
+    })
+    const rollup = rollupSalesComposition(
+      [
+        sale('PA', 2, 40, 'a', 'PARENT A'),
+        sale('PB', 1, 20, 'b', 'PARENT B'),
+        {
+          ...sale('SIDE A', 4, 0, null, null),
+          parentInventoryCode: 'PA',
+        },
+      ],
+      [
+        parent('a', 'PARENT A', 'PA', 'SIDE A'),
+        parent('b', 'PARENT B', 'PB', 'SIDE B'),
+      ],
+    )
+
+    const a = rollup.groups.find((group) => group.parentItemId === 'a')!.groups[0].choices[0]
+    const b = rollup.groups.find((group) => group.parentItemId === 'b')!.groups[0].choices[0]
+    expect(a.rungQty).toBe(4)
+    expect(a.attributedQty).toBe(2)
+    expect(b.rungQty).toBe(0)
+    expect(b.attributedQty).toBe(0)
   })
 })

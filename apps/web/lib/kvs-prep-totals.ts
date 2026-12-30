@@ -2,14 +2,19 @@
 //
 // A venue models build-your-own / modifier dishes as product option groups
 // whose choices target a component (child product, recipe, stock item, or a
-// $0 POS PLU / instruction). SwiftPOS dockets carry no vendor parent-line link
-// and ring the $0 components as instruction / PLU text, so attribution here is
-// an HHH-local heuristic:
+// $0 POS PLU / instruction). SwiftPOS rings the $0 components as instruction
+// / PLU text; #667 keeps ALL owners per key and resolves the correct parent:
 //   - the dockets route adds a `composition` map built from local option groups
-//     (normalised inventory code / PLU text -> PARENT | COMPONENT entry);
-//   - an instruction or component line attaches to the nearest preceding dish
-//     in the same print group (blank instruction print group follows the dish
-//     above, mirroring #464 `docketCourseSections`);
+//     (normalised inventory code / PLU text -> PARENT | COMPONENT entry, or a
+//     list of owners when several choices/products share the key);
+//   - SwiftDOSnet #109 line context (`parentDetailId` on kitchen dockets,
+//     `parentLineCounter` / `parentInventoryCode` on paid lines) is preferred
+//     when present; otherwise an instruction or component line attaches to the
+//     nearest preceding dish in the same print group (blank instruction print
+//     group follows the dish above, mirroring #464 `docketCourseSections`);
+//   - a shared modifier key resolves against the dish's parent product id;
+//     with no matching single owner it is listed as an AMBIGUOUS unmatched
+//     modifier instead of guessed;
 //   - a component contributes `parent line qty × componentQty` (the same
 //     documented rule as the SwiftPOS composition rollup: PER_COVER = parent
 //     sold qty, PER_ITEM = one per set sale);
@@ -49,9 +54,13 @@ export interface KvsCompositionEntry {
   quantityBasis?: KvsComponentBasis
   /** Choice id (COMPONENT only). */
   choiceId?: string | null
+  /** Local product id (PARENT only) — resolves a shared modifier key against the preceding dish. */
+  itemId?: string
 }
 
-export type KvsCompositionMap = Record<string, KvsCompositionEntry>
+/** A key can be owned by several choices/products; a single owner stays a bare entry. */
+export type KvsCompositionSlot = KvsCompositionEntry | KvsCompositionEntry[]
+export type KvsCompositionMap = Record<string, KvsCompositionSlot>
 
 export interface KvsCompositionChoiceRow {
   id?: string | null
@@ -117,15 +126,26 @@ function nonDeleted<T extends { deletedAt?: Date | string | null }>(rows: readon
  * Build the `composition` map served alongside the dockets payload from local
  * venue products + option groups. Keys are the normalised parent `swiftPosId`,
  * each choice's `swiftPosCode` ($0 PLU / instruction text) and each child
- * product's `swiftPosId`. A component entry wins when it shares a key with a
- * parent (the line is still usable as a standalone dish without a preceding
- * dish). Tolerates partial rows — missing `optionGroups` simply skips them.
+ * product's `swiftPosId`. Every owner is kept for a shared key (a single owner
+ * stays a bare entry; several owners become an array). A component entry wins
+ * when it shares a key with a parent (the line is still usable as a standalone
+ * dish without a preceding dish). Tolerates partial rows — missing
+ * `optionGroups` simply skips them.
  */
 export function buildKvsCompositionMap(
   rows: readonly KvsCompositionProductRow[],
 ): KvsCompositionMap {
-  const parentEntries: KvsCompositionMap = {}
-  const componentEntries = new Map<string, KvsCompositionEntry>()
+  const parentEntries = new Map<string, KvsCompositionEntry[]>()
+  const componentEntries = new Map<string, KvsCompositionEntry[]>()
+  const pushOwner = (
+    target: Map<string, KvsCompositionEntry[]>,
+    key: string,
+    entry: KvsCompositionEntry,
+  ) => {
+    const list = target.get(key) ?? []
+    list.push(entry)
+    target.set(key, list)
+  }
 
   for (const product of rows) {
     if (product.deletedAt) continue
@@ -139,12 +159,13 @@ export function buildKvsCompositionMap(
     const parentInfo: KvsCompositionParent = { itemId: parentId, productName: parentName }
     const parentKey = normaliseCompositionKey(product.swiftPosId)
     if (parentKey) {
-      parentEntries[parentKey] = {
+      pushOwner(parentEntries, parentKey, {
         role: 'PARENT',
         productName: parentName,
         choiceName: null,
         parent: null,
-      }
+        ...(parentId ? { itemId: parentId } : {}),
+      })
     }
 
     for (const group of groups) {
@@ -173,15 +194,14 @@ export function buildKvsCompositionMap(
           quantityBasis,
           choiceId: typeof choice.id === 'string' ? choice.id : null,
         }
-        for (const key of keys) {
-          if (!componentEntries.has(key)) componentEntries.set(key, entry)
-        }
+        for (const key of keys) pushOwner(componentEntries, key, entry)
       }
     }
   }
 
-  const out: KvsCompositionMap = { ...parentEntries }
-  for (const [key, entry] of componentEntries) out[key] = entry
+  const out: KvsCompositionMap = {}
+  for (const [key, list] of parentEntries) out[key] = list.length === 1 ? list[0] : list
+  for (const [key, list] of componentEntries) out[key] = list.length === 1 ? list[0] : list
   return out
 }
 
@@ -200,6 +220,8 @@ export interface KvsUnmatchedModifier {
   label: string
   count: number
   ticketCount: number
+  /** True when the instruction key has several owners with no matching dish parent (#667). */
+  ambiguous?: boolean
 }
 
 export interface KvsCookTotals {
@@ -221,6 +243,7 @@ interface ParentDish {
   station: string
   quantity: number
   served: boolean
+  itemId: string | null
 }
 
 interface RowAccumulator {
@@ -235,6 +258,7 @@ interface UnmatchedAccumulator {
   label: string
   count: number
   tickets: Set<number>
+  ambiguous: boolean
 }
 
 function lineQuantity(line: Pick<DocketLine, 'quantity'>): number {
@@ -251,12 +275,12 @@ function fallbackLabel(line: Pick<DocketLine, 'description' | 'pluText' | 'inven
   )
 }
 
-function lookupCompositionEntry(
+function lookupCompositionEntries(
   composition: KvsCompositionMap | null | undefined,
   line: Pick<DocketLine, 'inventoryCode' | 'pluText' | 'description'>,
   instruction: boolean,
-): KvsCompositionEntry | null {
-  if (!composition) return null
+): KvsCompositionEntry[] {
+  if (!composition) return []
   const rawKeys = instruction
     ? // Owner answer: the choice's swiftPosCode is rung as a $0 PLU /
     // instruction text — match the line's PLU text, description or code.
@@ -264,9 +288,67 @@ function lookupCompositionEntry(
     : [line.inventoryCode, line.pluText, line.description]
   for (const raw of rawKeys) {
     const key = normaliseCompositionKey(raw)
-    if (key && composition[key]) return composition[key]
+    if (!key) continue
+    const slot = composition[key]
+    if (!slot) continue
+    const entries = Array.isArray(slot) ? slot : [slot]
+    if (entries.length > 0) return entries
   }
-  return null
+  return []
+}
+
+function entryLabel(
+  entry: KvsCompositionEntry | undefined,
+  line: Pick<DocketLine, 'description' | 'pluText' | 'inventoryCode'>,
+): string {
+  if (!entry) return fallbackLabel(line)
+  if (entry.role === 'PARENT') return entry.productName || fallbackLabel(line)
+  return entry.productName || entry.choiceName || fallbackLabel(line)
+}
+
+/** Resolve a shared modifier/instruction key against a parent product id; never guess. */
+function pickComponentOwner(
+  entries: readonly KvsCompositionEntry[],
+  parentItemId: string | null,
+): KvsCompositionEntry | null {
+  if (entries.length === 1) return entries[0]
+  if (!parentItemId) return null
+  const matches = entries.filter(
+    (entry) => entry.role === 'COMPONENT' && entry.parent?.itemId === parentItemId,
+  )
+  return matches.length === 1 ? matches[0] : null
+}
+
+function parentItemIdFromInventoryCode(
+  composition: KvsCompositionMap | null | undefined,
+  rawCode: string | null | undefined,
+): string | null {
+  if (!composition) return null
+  const key = normaliseCompositionKey(rawCode)
+  if (!key) return null
+  const slot = composition[key]
+  if (!slot) return null
+  const entries = Array.isArray(slot) ? slot : [slot]
+  if (entries.length !== 1) return null
+  const entry = entries[0]
+  if (entry.role !== 'PARENT' || typeof entry.itemId !== 'string' || !entry.itemId) return null
+  return entry.itemId
+}
+
+function dishContextForLine(
+  line: DocketLine,
+  entries: readonly KvsCompositionEntry[],
+): ParentDish {
+  const station = docketLineStation(line)
+  const quantity = lineQuantity(line)
+  const served = line.status === 'SERVED'
+  const single = entries.length === 1 ? entries[0] : undefined
+  const label = single ? entryLabel(single, line) : fallbackLabel(line)
+  const itemId =
+    single && single.role === 'PARENT' && typeof single.itemId === 'string' && single.itemId
+      ? single.itemId
+      : null
+  return { label, station, quantity, served, itemId }
 }
 
 /**
@@ -311,52 +393,132 @@ export function buildKvsCookTotals(
     contributingTickets.add(ticketIndex)
   }
 
-  const addUnmatched = (label: string, count: number, ticketIndex: number) => {
+  const addUnmatched = (
+    label: string,
+    count: number,
+    ticketIndex: number,
+    ambiguous = false,
+  ) => {
     if (!(count > 0)) return
-    const existing = unmatched.get(label)
+    const key = `${ambiguous ? 'AMBIGUOUS' : 'UNMATCHED'}:${label}`
+    const existing = unmatched.get(key)
     if (existing) {
       existing.count = round3(existing.count + count)
       existing.tickets.add(ticketIndex)
     } else {
-      unmatched.set(label, { label, count: round3(count), tickets: new Set([ticketIndex]) })
+      unmatched.set(key, {
+        label,
+        count: round3(count),
+        tickets: new Set([ticketIndex]),
+        ambiguous,
+      })
     }
   }
 
   for (let ticketIndex = 0; ticketIndex < tickets.length; ticketIndex += 1) {
     const lines = tickets[ticketIndex].lines ?? []
     let lastParent: ParentDish | null = null
+    const seenDishByItemId = new Map<string, ParentDish>()
 
-    for (const line of lines) {
+    // Dish contexts + explicit parent-line lookups (#667): SwiftDOSnet #109
+    // carries `parentDetailId` / `parentLineCounter` on modifier/component lines.
+    const contexts: (ParentDish | null)[] = lines.map((line) => {
+      if (line.system || !isDocketDishLine(line)) return null
+      const entries = lookupCompositionEntries(composition, line, false)
+      return dishContextForLine(line, entries)
+    })
+    const byDetailId = new Map<number, ParentDish>()
+    const byLineKey = new Map<string, ParentDish>()
+    for (let index = 0; index < lines.length; index += 1) {
+      const context = contexts[index]
+      if (!context) continue
+      const line = lines[index]
+      if (typeof line.detailId === 'number' && Number.isFinite(line.detailId)) {
+        byDetailId.set(line.detailId, context)
+      }
+      const lineKey = typeof line.lineKey === 'string' ? line.lineKey.trim() : ''
+      if (lineKey) byLineKey.set(lineKey, context)
+      if (typeof line.detailId === 'number' && Number.isFinite(line.detailId)) {
+        const key = String(line.detailId)
+        if (!byLineKey.has(key)) byLineKey.set(key, context)
+      }
+    }
+    const linkedParent = (line: DocketLine): ParentDish | null | undefined => {
+      const detail = line.parentDetailId
+      const counter = line.parentLineCounter
+      const hasDetail = typeof detail === 'number' && Number.isFinite(detail) && detail > 0
+      const hasCounter = typeof counter === 'number' && Number.isFinite(counter) && counter > 0
+      if (!hasDetail && !hasCounter) return undefined
+      if (hasDetail) {
+        const target = Math.trunc(detail as number)
+        const context = byDetailId.get(target) ?? byLineKey.get(String(target))
+        if (context) return context
+      }
+      if (hasCounter) {
+        const target = Math.trunc(counter as number)
+        const context = byLineKey.get(String(target)) ?? byDetailId.get(target)
+        if (context) return context
+      }
+      return null
+    }
+
+    for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+      const line = lines[lineIndex]
       if (line.system) continue
       const station = docketLineStation(line)
 
       if (isDocketDishLine(line)) {
         const served = line.status === 'SERVED'
-        const entry = lookupCompositionEntry(composition, line, false)
+        const entries = lookupCompositionEntries(composition, line, false)
 
-        if (entry?.role === 'COMPONENT') {
-          // A child-product / $0 component line belongs to the preceding dish
-          // in the same print group; otherwise it is a standalone dish (e.g. a
-          // component product sold on its own).
-          const attaches =
-            lastParent !== null && (!station || station === lastParent.station)
-          if (attaches && lastParent) {
-            if (lastParent.served || served) continue
-            if (!docketStationMatches(lastParent.station, stationFilter)) continue
-            const multiplier = lastParent.quantity > 0 ? lastParent.quantity : 1
-            const componentQty = positiveScale(entry.componentQty)
-            addRow(
-              'COMPONENT',
-              entry.productName || entry.choiceName || fallbackLabel(line),
-              multiplier * componentQty,
-              ticketIndex,
-              lastParent.label,
-            )
+        if (entries.length > 0 && entries[0].role === 'COMPONENT') {
+          // A child-product / $0 component line belongs to its explicit parent
+          // when linked, else to the preceding dish in the same print group;
+          // otherwise it is a standalone dish (e.g. a component product sold on
+          // its own). A shared key with no matching parent is not guessed.
+          const explicit = linkedParent(line)
+          const inventoryParentItemId = parentItemIdFromInventoryCode(
+            composition,
+            line.parentInventoryCode,
+          )
+          let parentContext: ParentDish | null = null
+          if (explicit !== undefined) {
+            parentContext = explicit
+          } else if (inventoryParentItemId && seenDishByItemId.has(inventoryParentItemId)) {
+            parentContext = seenDishByItemId.get(inventoryParentItemId) ?? null
+          } else if (lastParent !== null && (!station || station === lastParent.station)) {
+            parentContext = lastParent
+          }
+          const contextItemId = parentContext?.itemId ?? inventoryParentItemId
+          const owner = pickComponentOwner(entries, contextItemId)
+          if (owner) {
+            if (parentContext) {
+              if (parentContext.served || served) continue
+              if (!docketStationMatches(parentContext.station, stationFilter)) continue
+              const multiplier = parentContext.quantity > 0 ? parentContext.quantity : 1
+              const componentQty = positiveScale(owner.componentQty)
+              addRow(
+                'COMPONENT',
+                owner.productName || owner.choiceName || fallbackLabel(line),
+                multiplier * componentQty,
+                ticketIndex,
+                parentContext.label,
+              )
+              continue
+            }
+            const label = owner.productName || owner.choiceName || fallbackLabel(line)
+            const quantity = lineQuantity(line)
+            lastParent = { label, station, quantity, served, itemId: null }
+            if (served || quantity <= 0 || !docketStationMatches(station, stationFilter)) {
+              continue
+            }
+            addRow('PARENT', label, quantity, ticketIndex, null)
             continue
           }
-          const label = entry.productName || entry.choiceName || fallbackLabel(line)
+          // Several owners, no single matching parent — do not guess a product.
+          const label = fallbackLabel(line)
           const quantity = lineQuantity(line)
-          lastParent = { label, station, quantity, served }
+          lastParent = { label, station, quantity, served, itemId: null }
           if (served || quantity <= 0 || !docketStationMatches(station, stationFilter)) {
             continue
           }
@@ -364,29 +526,44 @@ export function buildKvsCookTotals(
           continue
         }
 
-        const label =
-          entry?.role === 'PARENT' && entry.productName
-            ? entry.productName
-            : fallbackLabel(line)
-        const quantity = lineQuantity(line)
-        lastParent = { label, station, quantity, served }
-        if (served || quantity <= 0 || !docketStationMatches(station, stationFilter)) {
+        const context = contexts[lineIndex] ?? dishContextForLine(line, entries)
+        lastParent = context
+        if (context.itemId) seenDishByItemId.set(context.itemId, context)
+        if (
+          context.served ||
+          context.quantity <= 0 ||
+          !docketStationMatches(station, stationFilter)
+        ) {
           continue
         }
-        addRow('PARENT', label, quantity, ticketIndex, null)
+        addRow('PARENT', context.label, context.quantity, ticketIndex, null)
         continue
       }
 
       if (!line.instruction) continue
 
-      // Instruction / $0 modifier line. Mirrors #464: a blank print group (or
-      // one matching the dish above) attaches to the nearest preceding dish;
-      // a different print group crosses the station boundary and does not.
-      const entry = lookupCompositionEntry(composition, line, true)
-      const parent =
-        lastParent !== null && (!station || station === lastParent.station)
-          ? lastParent
-          : null
+      // Instruction / $0 modifier line. An explicit parent link
+      // (`parentDetailId` / `parentLineCounter`) or `parentInventoryCode`
+      // prefers the linked dish; otherwise mirrors #464: a blank print group
+      // (or one matching the dish above) attaches to the nearest preceding
+      // dish; a different print group crosses the station boundary and does not.
+      const entries = lookupCompositionEntries(composition, line, true)
+      const explicit = linkedParent(line)
+      const inventoryParentItemId = parentItemIdFromInventoryCode(
+        composition,
+        line.parentInventoryCode,
+      )
+      let parent: ParentDish | null
+      if (explicit !== undefined) {
+        parent = explicit
+      } else if (inventoryParentItemId && seenDishByItemId.has(inventoryParentItemId)) {
+        parent = seenDishByItemId.get(inventoryParentItemId) ?? null
+      } else {
+        parent =
+          lastParent !== null && (!station || station === lastParent.station)
+            ? lastParent
+            : null
+      }
       if (parent?.served) continue
       if (line.status === 'SERVED') continue
       const effectiveStation = parent ? parent.station : station
@@ -399,15 +576,23 @@ export function buildKvsCookTotals(
           ? lineQuantity(line)
           : 1
 
-      if (entry?.role === 'COMPONENT') {
-        addRow(
-          'COMPONENT',
-          entry.productName || entry.choiceName || fallbackLabel(line),
-          multiplier * positiveScale(entry.componentQty),
-          ticketIndex,
-          parent?.label ?? null,
-        )
-        continue
+      if (entries.length > 0) {
+        const contextItemId = inventoryParentItemId ?? parent?.itemId ?? null
+        const owner = pickComponentOwner(entries, contextItemId)
+        if (owner?.role === 'COMPONENT') {
+          addRow(
+            'COMPONENT',
+            owner.productName || owner.choiceName || fallbackLabel(line),
+            multiplier * positiveScale(owner.componentQty),
+            ticketIndex,
+            parent?.label ?? null,
+          )
+          continue
+        }
+        if (entries.length > 1) {
+          addUnmatched(fallbackLabel(line), multiplier, ticketIndex, true)
+          continue
+        }
       }
 
       addUnmatched(fallbackLabel(line), multiplier, ticketIndex)
@@ -434,6 +619,7 @@ export function buildKvsCookTotals(
       label: row.label,
       count: round3(row.count),
       ticketCount: row.tickets.size,
+      ...(row.ambiguous ? { ambiguous: true } : {}),
     }))
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
 

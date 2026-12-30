@@ -253,6 +253,21 @@ export function describeReportTarget(target: {
  * Failed calls contribute nothing and set `partial`, so the caller can never
  * mistake the totals for the whole picture.
  */
+function saleMergeKey(sale: SwiftPosSale): string {
+  const code = sale.inventoryCode.trim().toUpperCase()
+  const hasLineContext =
+    sale.instruction !== undefined ||
+    !!sale.parentInventoryCode ||
+    sale.parentLineCounter !== undefined
+  if (!hasLineContext) return code
+  return [
+    code,
+    sale.parentInventoryCode?.trim().toUpperCase() ?? '',
+    sale.parentLineCounter ?? '',
+    sale.instruction === undefined ? '' : sale.instruction ? '1' : '0',
+  ].join('|')
+}
+
 export function mergeSalesReport(
   results: readonly SwiftPosGroupOutcome[],
   options: SwiftPosLookupOptions = EMPTY_LOOKUP_OPTIONS,
@@ -267,7 +282,7 @@ export function mergeSalesReport(
     if (ok) {
       for (const sale of sales) {
         totalQty += sale.qty
-        const key = sale.inventoryCode.trim().toUpperCase()
+        const key = saleMergeKey(sale)
         const existing = byCode.get(key)
         if (!existing) {
           byCode.set(key, { ...sale })

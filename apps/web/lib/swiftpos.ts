@@ -17,11 +17,36 @@ export interface SwiftPosSale {
   qty: number
   gross: number
   net: number
+  /**
+   * Additive SwiftDOSnet #109 line-level context. Present only when the feed
+   * returns it; the aggregated product feed normally omits these fields.
+   */
+  instruction?: boolean
+  parentInventoryCode?: string
+  parentLineCounter?: number
 }
 
 function num(v: unknown): number {
   const n = typeof v === 'number' ? v : parseFloat(String(v))
   return Number.isFinite(n) ? n : 0
+}
+
+function optionalBool(v: unknown): boolean | undefined {
+  if (v === undefined || v === null || v === '') return undefined
+  if (typeof v === 'boolean') return v
+  if (typeof v === 'number') return v !== 0
+  const s = String(v).trim().toLowerCase()
+  if (s === 'true' || s === '1') return true
+  if (s === 'false' || s === '0') return false
+  return undefined
+}
+
+function optionalPositiveInt(v: unknown): number | undefined {
+  if (v === undefined || v === null || v === '') return undefined
+  const n = typeof v === 'number' ? v : parseFloat(String(v))
+  if (!Number.isFinite(n)) return undefined
+  const t = Math.trunc(n)
+  return t > 0 ? t : undefined
 }
 
 /** Read a field that may arrive camelCase or PascalCase (ASP.NET JSON). */
@@ -79,6 +104,11 @@ function one(raw: unknown): SwiftPosSale[] {
   const r = raw as Record<string, unknown>
   const inventoryCode = String(pick(r, 'key', 'Key') ?? '').trim()
   if (!inventoryCode) return []
+  const instruction = optionalBool(pick(r, 'instruction', 'Instruction'))
+  const parentInventoryRaw = pick(r, 'parentInventoryCode', 'ParentInventoryCode')
+  const parentInventoryCode =
+    parentInventoryRaw === undefined ? undefined : String(parentInventoryRaw).trim() || undefined
+  const parentLineCounter = optionalPositiveInt(pick(r, 'parentLineCounter', 'ParentLineCounter'))
   return [
     {
       inventoryCode,
@@ -86,6 +116,9 @@ function one(raw: unknown): SwiftPosSale[] {
       qty: num(pick(r, 'qty', 'Qty')),
       gross: num(pick(r, 'gross', 'Gross')),
       net: num(pick(r, 'net', 'Net')),
+      ...(instruction !== undefined ? { instruction } : {}),
+      ...(parentInventoryCode ? { parentInventoryCode } : {}),
+      ...(parentLineCounter !== undefined ? { parentLineCounter } : {}),
     },
   ]
 }

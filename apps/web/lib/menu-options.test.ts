@@ -15,6 +15,8 @@ import {
   summariseOptionChoices,
   defaultOptionChoice,
   resolveOptionCode,
+  buildOptionCodeOwnership,
+  validateOptionSwiftPosCodes,
   type MenuOptionGroup,
 } from './menu-options'
 
@@ -437,5 +439,125 @@ describe('resolveOptionCode', () => {
     if (result.kind === 'AMBIGUOUS') {
       expect(result.matches.map((m) => m.choiceId)).toEqual(['c1', 'c2'])
     }
+  })
+})
+
+describe('option POS code ownership + validation (#667)', () => {
+  const group = (choices: Array<{ name: string; swiftPosCode?: string }>, name = 'SIDE'): MenuOptionGroup => ({
+    name,
+    minSelect: 0,
+    maxSelect: 1,
+    choices: choices.map((choice) => ({
+      name: choice.name,
+      priceDelta: 0,
+      isDefault: false,
+      ...(choice.swiftPosCode ? { swiftPosCode: choice.swiftPosCode } : {}),
+    })),
+  })
+
+  it('builds ownership and flags a code claimed by more than one choice/product', () => {
+    const parents = [
+      {
+        id: 'p1',
+        name: 'BURGER',
+        swiftPosId: 'BURGER',
+        optionGroups: [{ id: 'g1', name: 'SIDE', choices: [{ id: 'c1', name: 'FRIES', swiftPosCode: 'PLU FRIES' }] }],
+      },
+      {
+        id: 'p2',
+        name: 'WRAP',
+        swiftPosId: 'WRAP',
+        optionGroups: [{ id: 'g2', name: 'SIDE', choices: [{ id: 'c2', name: 'FRIES', swiftPosCode: 'plu fries' }] }],
+      },
+      {
+        id: 'p3',
+        name: 'DELETED',
+        swiftPosId: 'PLU FRIES',
+        deletedAt: new Date('2026-01-01'),
+        optionGroups: [],
+      },
+    ]
+    const ownership = buildOptionCodeOwnership(parents)
+    expect(ownership.get('PLU FRIES')?.ambiguous).toBe(true)
+    expect(ownership.get('PLU FRIES')?.owners.map((o) => `${o.kind}:${o.parentId}`)).toEqual([
+      'CHOICE:p1',
+      'CHOICE:p2',
+    ])
+    expect(ownership.get('BURGER')?.ambiguous).toBe(false)
+    expect(ownership.get('WRAP')?.ambiguous).toBe(false)
+  })
+
+  it('rejects duplicate codes within the product, across venue products and against product codes', () => {
+    const duplicateWithin = validateOptionSwiftPosCodes({
+      parent: { id: 'p1', name: 'BURGER', swiftPosId: null },
+      groups: [group([{ name: 'FRIES', swiftPosCode: 'PLU' }, { name: 'SALAD', swiftPosCode: ' plu ' }])],
+    })
+    expect(duplicateWithin.join(' ')).toMatch(/MORE THAN ONE CHOICE IN THIS PRODUCT/)
+
+    const acrossProducts = validateOptionSwiftPosCodes({
+      parent: { id: 'p1', name: 'BURGER', swiftPosId: null },
+      groups: [group([{ name: 'FRIES', swiftPosCode: 'PLU FRIES' }])],
+      otherChoices: [
+        {
+          id: 'c2',
+          name: 'FRIES',
+          swiftPosCode: 'plu fries',
+          groupName: 'SIDE',
+          productId: 'p2',
+          productName: 'WRAP',
+        },
+      ],
+    })
+    expect(acrossProducts.join(' ')).toMatch(/ALREADY USED BY CHOICE/)
+    expect(acrossProducts.join(' ')).toContain('WRAP')
+
+    const productCollision = validateOptionSwiftPosCodes({
+      parent: { id: 'p1', name: 'BURGER', swiftPosId: null },
+      groups: [group([{ name: 'FRIES', swiftPosCode: 'FRIES' }])],
+      products: [{ id: 'p2', name: 'FRIES', swiftPosId: 'FRIES' }],
+    })
+    expect(productCollision.join(' ')).toMatch(/MATCHES THE SWIFTPOS CODE OF PRODUCT FRIES/)
+
+    const selfCollision = validateOptionSwiftPosCodes({
+      parent: { id: 'p1', name: 'BURGER', swiftPosId: 'BURGER' },
+      groups: [group([{ name: 'BURGER', swiftPosCode: 'burger' }])],
+    })
+    expect(selfCollision.join(' ')).toMatch(/MATCHES THIS PRODUCT'S SWIFTPOS CODE/)
+  })
+
+  it('ignores soft-deleted other choices/products and passes distinct codes', () => {
+    const softDeleted = validateOptionSwiftPosCodes({
+      parent: { id: 'p1', name: 'BURGER', swiftPosId: null },
+      groups: [group([{ name: 'FRIES', swiftPosCode: 'PLU' }])],
+      otherChoices: [
+        {
+          id: 'c2',
+          name: 'OLD',
+          swiftPosCode: 'PLU',
+          productName: 'OLD PRODUCT',
+          deletedAt: new Date('2026-01-01'),
+        },
+      ],
+      products: [
+        { id: 'p2', name: 'OLD PRODUCT', swiftPosId: 'PLU', deletedAt: new Date('2026-01-01') },
+      ],
+    })
+    expect(softDeleted).toEqual([])
+
+    const distinct = validateOptionSwiftPosCodes({
+      parent: { id: 'p1', name: 'BURGER', swiftPosId: 'BURGER' },
+      groups: [
+        group([
+          { name: 'FRIES', swiftPosCode: 'PLU FRIES' },
+          { name: 'SALAD', swiftPosCode: 'PLU SALAD' },
+        ]),
+      ],
+      otherChoices: [{ id: 'c2', name: 'FRIES', swiftPosCode: 'OTHER CODE', productName: 'WRAP' }],
+      products: [
+        { id: 'p1', name: 'BURGER', swiftPosId: 'BURGER' },
+        { id: 'p2', name: 'WRAP', swiftPosId: 'WRAP' },
+      ],
+    })
+    expect(distinct).toEqual([])
   })
 })

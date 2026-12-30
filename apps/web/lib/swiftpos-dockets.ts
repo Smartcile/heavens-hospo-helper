@@ -71,6 +71,15 @@ export interface DocketLine {
   system: boolean
   /** A modifier / instruction ("No ice", "Large") — nested under the item above. */
   instruction: boolean
+  /**
+   * Additive SwiftDOSnet #109 parent-line linkage: stored ParentGUID→DetailGUID
+   * on kitchen dockets, parent Line_Counter on paid/receipt lines, derived
+   * parent product code and the vendor instruction flag. Absent on older
+   * builds; attribution falls back to the preceding dish.
+   */
+  parentDetailId?: number | null
+  parentLineCounter?: number | null
+  parentInventoryCode?: string | null
   /** HHH-local KVS state, merged after the vendor read (#396). */
   status?: KitchenStatusValue
   /** ISO instant of the last KVS change. */
@@ -340,6 +349,9 @@ function parseLine(raw: unknown): DocketLine | null {
     typeof rawPrintGroupId === 'string' && rawPrintGroupId.trim()
       ? rawPrintGroupId.trim()
       : null
+  const parentDetailId = nullableInt(pick(r, 'parentDetailId', 'ParentDetailId', 'ParentDetailID'))
+  const parentLineCounter = nullableInt(pick(r, 'parentLineCounter', 'ParentLineCounter'))
+  const parentInventoryCode = str(pick(r, 'parentInventoryCode', 'ParentInventoryCode'))
   return {
     detailId,
     lineKey: String(detailId),
@@ -356,6 +368,9 @@ function parseLine(raw: unknown): DocketLine | null {
     pluText: str(pick(r, 'pluText', 'PluText')),
     system: bool(pick(r, 'system', 'System')),
     instruction: bool(pick(r, 'instruction', 'Instruction')),
+    ...(parentDetailId !== null ? { parentDetailId } : {}),
+    ...(parentLineCounter !== null ? { parentLineCounter } : {}),
+    ...(parentInventoryCode ? { parentInventoryCode } : {}),
   }
 }
 
@@ -505,12 +520,19 @@ function classifyPaidLine(
 
   // Modifier / instruction rows: print group 0 or explicit null per
   // DocketBuilder.IsModifier, plus print group 20 (Global Instructions). A
-  // legacy fixture with no print group field at all stays a dish.
+  // legacy fixture with no print group field at all stays a dish. SwiftDOSnet
+  // #109 also sends a derived `instruction` flag from the product master —
+  // prefer it when present and fall back to the print-group rule.
   const printGroupKey = findOwnKey(r, ['printGroupNumber', 'PrintGroupNumber'])
   const printGroupValue = printGroupKey ? rawNumber(r[printGroupKey]) : null
-  const instruction =
+  const printGroupInstruction =
     printGroupKey !== null &&
     (printGroupValue === null || printGroupValue === 0 || printGroupValue === 20)
+  const instructionKey = findOwnKey(r, ['instruction', 'Instruction'])
+  const instruction = instructionKey !== null ? bool(r[instructionKey]) : printGroupInstruction
+  const parentDetailId = nullableInt(pick(r, 'parentDetailId', 'ParentDetailId', 'ParentDetailID'))
+  const parentLineCounter = nullableInt(pick(r, 'parentLineCounter', 'ParentLineCounter'))
+  const parentInventoryCode = str(pick(r, 'parentInventoryCode', 'ParentInventoryCode'))
 
   return {
     kind: 'keep',
@@ -533,6 +555,9 @@ function classifyPaidLine(
       pluText: stringValue || stringPlu,
       system: false,
       instruction,
+      ...(parentDetailId !== null ? { parentDetailId } : {}),
+      ...(parentLineCounter !== null ? { parentLineCounter } : {}),
+      ...(parentInventoryCode ? { parentInventoryCode } : {}),
     },
   }
 }

@@ -226,6 +226,26 @@ describe('mergeSalesReport', () => {
     expect(merged.complete).toBe(true)
   })
 
+  it('keeps distinct parent/instruction line context separate when present (#667)', () => {
+    const merged = mergeSalesReport([
+      {
+        target: target(1),
+        sales: [
+          { ...sale('SIDE', 2), parentInventoryCode: 'PARENT A', instruction: true },
+          { ...sale('SIDE', 1), parentInventoryCode: 'PARENT B', instruction: true },
+          sale('SIDE', 3),
+        ],
+      },
+    ])
+
+    expect(merged.sales).toHaveLength(3)
+    expect(merged.sales.map((row) => [row.qty, row.parentInventoryCode ?? null, row.instruction ?? null])).toEqual([
+      [2, 'PARENT A', true],
+      [1, 'PARENT B', true],
+      [3, null, null],
+    ])
+  })
+
   it('keeps one row per call with names, totals and row counts', () => {
     const merged = mergeSalesReport(
       [

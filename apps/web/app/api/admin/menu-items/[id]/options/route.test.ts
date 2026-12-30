@@ -9,6 +9,7 @@ const { db, tx, getServerSession, guardAccess } = vi.hoisted(() => {
   return {
     db: {
       menuItem: { findFirst: vi.fn(), findMany: vi.fn() },
+      menuItemOptionChoice: { findMany: vi.fn() },
       recipe: { findMany: vi.fn() },
       inventoryItem: { findMany: vi.fn() },
       unitOfMeasure: { findMany: vi.fn() },
@@ -41,8 +42,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
-  db.menuItem.findFirst.mockResolvedValue({ id: 'p1', venueId: 'v1' })
+  db.menuItem.findFirst.mockResolvedValue({ id: 'p1', venueId: 'v1', name: 'BURGER', swiftPosId: null })
   db.menuItem.findMany.mockResolvedValue([])
+  db.menuItemOptionChoice.findMany.mockResolvedValue([])
   db.recipe.findMany.mockResolvedValue([])
   db.inventoryItem.findMany.mockResolvedValue([])
   db.unitOfMeasure.findMany.mockResolvedValue([])
@@ -385,5 +387,115 @@ describe('PUT /api/admin/menu-items/[id]/options', () => {
     expect(res.status).toBe(400)
     expect((await res.json()).error).toMatch(/ONE COMPONENT TARGET/)
     expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('rejects a duplicate swiftPosCode within the product without writing (#667)', async () => {
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'SIDE',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [
+              { name: 'FRIES', swiftPosCode: 'plu fries' },
+              { name: 'SALAD', swiftPosCode: 'PLU FRIES' },
+            ],
+          },
+        ],
+      }),
+      params,
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/MORE THAN ONE CHOICE IN THIS PRODUCT/)
+    expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('rejects a swiftPosCode already used by a live choice on another venue product (#667)', async () => {
+    db.menuItemOptionChoice.findMany.mockResolvedValue([
+      {
+        id: 'c-other',
+        name: 'FRIES',
+        swiftPosCode: 'PLU FRIES',
+        group: { name: 'SIDE', menuItem: { id: 'p2', name: 'WRAP' } },
+      },
+    ])
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'SIDE',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [{ name: 'SMALL FRIES', swiftPosCode: 'plu fries' }],
+          },
+        ],
+      }),
+      params,
+    )
+    expect(res.status).toBe(400)
+    const body = await res.json()
+    expect(body.error).toMatch(/ALREADY USED BY CHOICE/)
+    expect(body.error).toContain('WRAP')
+    expect(db.menuItemOptionChoice.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          deletedAt: null,
+          group: {
+            deletedAt: null,
+            menuItem: { venueId: 'v1', deletedAt: null, id: { not: 'p1' } },
+          },
+        }),
+      }),
+    )
+    expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('rejects a swiftPosCode colliding with a live product swiftPosId (#667)', async () => {
+    db.menuItem.findMany.mockImplementation(
+      ({ where }: { where: Record<string, unknown> }) =>
+        Promise.resolve(
+          Array.isArray(where.id) ? [] : [{ id: 'p2', name: 'FRIES', swiftPosId: 'PLU FRIES' }],
+        ),
+    )
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'SIDE',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [{ name: 'FRIES', swiftPosCode: 'PLU FRIES' }],
+          },
+        ],
+      }),
+      params,
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/MATCHES THE SWIFTPOS CODE OF PRODUCT FRIES/)
+    expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('accepts distinct live option codes (#667)', async () => {
+    tx.menuItemOptionGroup.create.mockResolvedValue({ id: 'g_new' })
+    tx.menuItemOptionChoice.create.mockResolvedValue({ id: 'c_new' })
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'SIDE',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [
+              { name: 'FRIES', swiftPosCode: 'PLU FRIES' },
+              { name: 'SALAD', swiftPosCode: 'PLU SALAD' },
+            ],
+          },
+        ],
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(db.$transaction).toHaveBeenCalledTimes(1)
   })
 })
