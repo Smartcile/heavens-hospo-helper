@@ -18,7 +18,7 @@ describe('hub-tabs', () => {
     expect(OPS_SUB_TABS.bookings.map((s) => s.id)).toEqual(['diary', 'table', 'deleted'])
     expect(OPS_SUB_TABS.orders.map((s) => s.id)).toEqual(['all', 'service', 'kitchen', 'foh', 'production', 'dockets'])
     expect(OPS_SUB_TABS.orders.find((s) => s.id === 'all')?.title).toContain('EVERY SYNCED ORDER')
-    expect(OPS_SUB_TABS.inventory.map((s) => s.id)).toEqual(['inventory', 'recipes', 'menu-items', 'pantry', 'stocktake', 'purchasing', 'invoices', 'automation'])
+    expect(OPS_SUB_TABS.inventory.map((s) => s.id)).toEqual(['products', 'inventory', 'recipes', 'menu-items', 'pantry', 'stocktake', 'purchasing', 'invoices', 'automation'])
     expect(OPS_SUB_TABS.customers.map((s) => s.id)).toEqual(['bookings', 'members', 'parking'])
   })
 
@@ -58,6 +58,7 @@ describe('hub-tabs', () => {
     expect(resolveOps('bogus', null)).toEqual({ area: 'menu', sub: 'menus' })
     expect(resolveOps('orders', 'x')).toEqual({ area: 'orders', sub: 'service' })
     expect(resolveOps('menu', 'services')).toEqual({ area: 'menu', sub: 'services' })
+    expect(resolveOps('inventory', 'products')).toEqual({ area: 'inventory', sub: 'products' })
     expect(resolveOps('inventory', 'stocktake')).toEqual({ area: 'inventory', sub: 'stocktake' })
     expect(resolveOps('inventory', 'recipes')).toEqual({ area: 'inventory', sub: 'recipes' })
     expect(resolveOps('inventory', 'menu-items')).toEqual({ area: 'inventory', sub: 'menu-items' })

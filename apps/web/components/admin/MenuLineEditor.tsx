@@ -44,8 +44,20 @@ export function MenuLineEditor({ line, groupOptions, cogs, onPatch, onOpenServes
           <span className="font-mono text-xs uppercase border border-grey-mid px-1 text-grey-light">
             {line.kind === 'PRODUCT' ? 'PRODUCT' : 'STOCK'}
           </span>
+          {line.kind === 'STOCK' && (
+            <span className="font-mono text-2xs uppercase border border-warning text-warning px-1">
+              LEGACY STOCK LINE
+            </span>
+          )}
           {line.unit && <span className="font-mono text-xs uppercase text-grey-light">UNIT: {line.unit}</span>}
         </div>
+
+        {line.kind === 'STOCK' && (
+          <p className="font-mono text-2xs uppercase text-warning border border-warning/60 p-2">
+            LEGACY STOCK LINE — STOCK ITEMS CAN NO LONGER BE ADDED TO MENUS. THIS LINE STILL RENDERS AND SAVES;
+            SELL NEW DRINKS AS A MENU ITEM WITH SERVING OPTIONS INSTEAD (#666).
+          </p>
+        )}
 
         {/* COGS vs price (ex GST) */}
         <div className="border border-grey-mid p-3">

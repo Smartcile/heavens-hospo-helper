@@ -44,6 +44,7 @@ export const OPS_SUB_TABS: Record<string, TabDef[]> = {
     { id: 'dockets', label: 'DOCKETS', title: 'LIVE KITCHEN DOCKETS — SWIFTPOS' },
   ],
   inventory: [
+    { id: 'products', label: 'PRODUCTS', title: 'ONE CATALOGUE — BUILD, USED-IN, POS CODES, PRICES & STOCK' },
     { id: 'inventory', label: 'INVENTORY' },
     { id: 'recipes', label: 'RECIPES' },
     { id: 'menu-items', label: 'MENU ITEMS' },

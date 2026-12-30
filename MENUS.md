@@ -149,6 +149,43 @@ String? @unique` → `InventoryItem` (reverse relation `recipeStock`):
   `StockMovement`/`StockBalance` writes until MAKE BATCH (#116 P1, Phase 2b).
   SwiftPOS consumption adopts the made-stock rule in Phase 5.
 
+### One PRODUCTS page (#666 Phase 4, built 2026-12)
+
+`Ops → Inventory & Stocktake → PRODUCTS` is the read-only single catalogue
+across the three product kinds:
+
+- **PURCHASED** — a live stock `InventoryItem` that is not furniture/equipment
+  and not a made recipe's backing stock item.
+- **MADE** — a live `Recipe` (with its optional stocked backing item — see
+  Phase 2a above).
+- **SOLD** — a live `MenuItem`, local or shared in from another venue via
+  `MenuItemVenue` (receiving-venue price override applied; shared products
+  show `SHARED FROM <venue>` and stay read-only). Gift-card categories are
+  hidden (same rule as the menu-items list).
+
+`GET /api/admin/products` (guard `ops.inventory.view`, `resolveScopedVenueId`
+venue scope, optional `?kind=ALL|PURCHASED|MADE|SOLD`) aggregates stock items,
+recipes and menu items in a few batched queries and returns
+`{ venueId, products }`. Each `ProductCard` carries build (recipe lines one
+level + `childRecipe` sub-recipe target), used-in (recipe lines, serves,
+option choices, menus — legacy stock menu lines are flagged `legacyStockLine`
+— and products), serves (label, target, `swiftPosId`, `price`,
+`pricePeriods`), option groups (choices with `action` ADD/REMOVE, signed
+`priceDelta`, `swiftPosCode`), POS codes (product + serves + choices),
+prices/sizes, stock on hand (`StockBalance.qty` when a live row exists, else
+`totalQty`), supplier, keg/collection partner, and usage counts. The page
+filters ALL / PURCHASED / MADE / SOLD and searches name + POS codes; inline
+SERVES / OPTIONS buttons open the existing `MenuItemServesEditor` /
+`MenuItemOptionsEditor` modals and links jump to the MENU ITEMS / RECIPES /
+INVENTORY tabs. Read-only v1 — no schema change.
+
+**Menus — stock lines are legacy:** the menu builder's ADD PRODUCT search no
+longer lists stock items (`MenuBuilder`), and an existing `MenuMenuItem`
+`inventoryItemId` line stays readable and editable with a `LEGACY STOCK LINE`
+flag (`MenuBuilder`, `MenuLineEditor`). No schema drop, no data migration —
+new drinks should be a MENU ITEM with serving options (POS code + price per
+serve) instead.
+
 ### Consumption vs serve — the terminology
 
 - **Serve spec** = *how a sold item maps to stock* (the input).
@@ -1529,10 +1566,12 @@ and their size/price columns). See `components/admin/MenuBuilder.tsx` +
   presentational: it orders and labels the lines. Soft-deleted; removing one
   un-groups its lines.
 - **`MenuMenuItem` is now polymorphic** — a line is EITHER a product
-  (`menuItemId`) OR a stock item (`inventoryItemId`), never both. This is what
-  lets a beverage bottle or a can of Coke go straight onto a menu. It also
+  (`menuItemId`) OR a stock item (`inventoryItemId`), never both. It also
   carries `groupId` and, for **stock lines**, `sizeOptions` JSON
-  (`[{ label, price }]`).
+  (`[{ label, price }]`). **#666 Phase 4:** adding new stock lines is hidden
+  in the builder and existing `inventoryItemId` lines are flagged
+  `LEGACY STOCK LINE` (still readable/saved) — new drinks should be a product
+  with serving options. No schema drop or data migration.
 - **Product sizes live on the product** (`MenuItem.variations`, shared across
   every menu it is on) — authored here or in the recipe editor, and pushed to
   WooCommerce as variations. Stock-line sizes live on the line (`sizeOptions`).
