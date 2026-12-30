@@ -463,7 +463,16 @@ export function MenuItemOptionsEditor({
                         key={action}
                         type="button"
                         aria-pressed={choice.action === action}
-                        onClick={() => patchChoice(gi, ci, { action })}
+                        onClick={() => {
+                          // Switching REMOVE → ADD resets a negative discount
+                          // to 0 so saving never silently clamps it away.
+                          const parsed = parseFloat(choice.priceDelta)
+                          const resetNegative = action === 'ADD' && Number.isFinite(parsed) && parsed < 0
+                          patchChoice(gi, ci, {
+                            action,
+                            ...(resetNegative ? { priceDelta: '0' } : {}),
+                          })
+                        }}
                         className={`border px-2 py-1.5 font-mono text-2xs uppercase tracking-wider ${
                           choice.action === action
                             ? action === 'REMOVE'

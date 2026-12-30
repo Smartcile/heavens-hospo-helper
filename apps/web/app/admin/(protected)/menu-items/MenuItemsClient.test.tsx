@@ -303,9 +303,12 @@ describe('MenuItemsClient — edit-mode product sharing (#351)', () => {
     render(<MenuItemsClient sessionVenueId="v1" />)
 
     await waitFor(() => expect(screen.getByText(/SHARED FROM TWO/)).toBeTruthy())
+    // A shared-incoming product cannot edit its owner's options.
+    expect(screen.queryByRole('button', { name: 'OPTIONS' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /FISH & CHIPS/ }))
     await waitFor(() => expect(screen.getByDisplayValue('FISH & CHIPS')).toBeTruthy())
 
     expect(screen.queryByText(/SHARE TO VENUES/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'OPTIONS' })).toBeNull()
   })
 })

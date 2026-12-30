@@ -169,6 +169,19 @@ describe('REMOVE modifiers (#666 Phase 3)', () => {
     expect(warnings).toEqual([])
   })
 
+  it('applies ADDs before REMOVEs regardless of choice order', () => {
+    const add = choice({ inventoryItemId: 'i1', qty: 100, uom: G })
+    const remove = choice({ inventoryItemId: 'i1', qty: 100, uom: G, action: 'REMOVE' })
+    const warningsA: DrawdownWarning[] = []
+    const warningsB: DrawdownWarning[] = []
+    const removeFirst = mergeDrawdown(new Map([['i1', 50]]), [remove, add], 1, warningsA)
+    const addFirst = mergeDrawdown(new Map([['i1', 50]]), [add, remove], 1, warningsB)
+    expect(removeFirst.get('i1')).toBe(50)
+    expect(addFirst.get('i1')).toBe(50)
+    expect(warningsA).toEqual([])
+    expect(warningsB).toEqual([])
+  })
+
   it('merges ADD and REMOVE choices together without changing ADD behaviour', () => {
     const warnings: DrawdownWarning[] = []
     const out = mergeDrawdown(

@@ -204,6 +204,41 @@ describe('MenuItemOptionsEditor', () => {
     })
   })
 
+  it('resets a negative price delta to 0 when REMOVE is toggled back to ADD', () => {
+    const removeGroup: MenuOptionGroup[] = [
+      {
+        id: 'og1',
+        name: 'FRIES',
+        minSelect: 0,
+        maxSelect: 1,
+        choices: [
+          {
+            id: 'c1',
+            name: 'NO FRIES',
+            priceDelta: -2,
+            action: 'REMOVE',
+            isDefault: false,
+            inventoryItemId: 'i-fries',
+          },
+        ],
+      },
+    ]
+    render(
+      <MenuItemOptionsEditor menuItemId="p1" menuItemName="BEEF BURGER" initialOptions={removeGroup} />,
+    )
+
+    const delta = screen.getByLabelText('PRICE DELTA') as HTMLInputElement
+    expect(delta.value).toBe('-2')
+    const actionGroup = screen.getByRole('group', { name: 'CHOICE ACTION' })
+    const addButton = Array.from(actionGroup.querySelectorAll('button')).find(
+      (b) => b.textContent === 'ADD',
+    ) as HTMLButtonElement
+    fireEvent.click(addButton)
+
+    expect(addButton.getAttribute('aria-pressed')).toBe('true')
+    expect(delta.value).toBe('0')
+  })
+
   it('blocks a REMOVE choice without a component target and switches ADD back to default', async () => {
     render(
       <MenuItemOptionsEditor menuItemId="p1" menuItemName="BEEF BURGER" initialOptions={GROUPS} />,

@@ -102,9 +102,10 @@ export function choiceDrawdownMap(
  * Merge a base drawdown (a recipe explosion, or an empty map) with every
  * selected choice's drawdown. Returns a new map — the input is not mutated.
  *
- * ADD choices add their drawdown. REMOVE choices subtract the component from
- * the map built so far, clamped at 0; a warning is appended to `warnings` when
- * the parent build did not contain the component or the removal exceeds it.
+ * ADD choices add their drawdown first, then REMOVE choices subtract from the
+ * result, clamped at 0 — so the outcome does not depend on selection order. A
+ * warning is appended to `warnings` when the build did not contain the removed
+ * component or the removal exceeds it.
  */
 export function mergeDrawdown(
   base: ReadonlyMap<string, number>,
@@ -114,36 +115,42 @@ export function mergeDrawdown(
 ): Map<string, number> {
   const out = new Map(base)
 
+  // ADD pass first so REMOVE can never clamp before an ADD lands.
   for (const choice of choices) {
+    if (normaliseOptionAction(choice.action) === 'REMOVE') continue
+    const drawn = choiceDrawdownMap(choice, multiplier)
+    for (const [id, qty] of drawn) out.set(id, (out.get(id) ?? 0) + qty)
+  }
+
+  // REMOVE pass: subtract from the parent build (plus ADDs), clamped at 0.
+  for (const choice of choices) {
+    if (normaliseOptionAction(choice.action) !== 'REMOVE') continue
     const drawn = choiceDrawdownMap(choice, multiplier)
     const choiceName = choice.name?.trim() ? choice.name.trim().toUpperCase() : null
     for (const [id, qty] of drawn) {
-      if (qty < 0) {
-        const available = out.get(id) ?? 0
-        const need = -qty
-        if (available <= 0) {
-          out.set(id, 0)
+      if (!(qty < 0)) continue
+      const available = out.get(id) ?? 0
+      const need = -qty
+      if (available <= 0) {
+        out.set(id, 0)
+        warnings?.push({
+          kind: 'REMOVE_NOT_IN_BUILD',
+          inventoryItemId: id,
+          choiceName,
+          message: `${choiceName ?? 'REMOVE OPTION'} — THE PARENT BUILD DOES NOT CONTAIN THIS COMPONENT — CLAMPED AT 0`,
+        })
+      } else if (need >= available) {
+        out.set(id, 0)
+        if (need > available + 1e-9) {
           warnings?.push({
-            kind: 'REMOVE_NOT_IN_BUILD',
+            kind: 'REMOVE_CLAMPED',
             inventoryItemId: id,
             choiceName,
-            message: `${choiceName ?? 'REMOVE OPTION'} — THE PARENT BUILD DOES NOT CONTAIN THIS COMPONENT — CLAMPED AT 0`,
+            message: `${choiceName ?? 'REMOVE OPTION'} — REMOVES ${fmtQty(need)} BUT THE PARENT BUILD ONLY HAS ${fmtQty(available)} — CLAMPED AT 0`,
           })
-        } else if (need >= available) {
-          out.set(id, 0)
-          if (need > available + 1e-9) {
-            warnings?.push({
-              kind: 'REMOVE_CLAMPED',
-              inventoryItemId: id,
-              choiceName,
-              message: `${choiceName ?? 'REMOVE OPTION'} — REMOVES ${fmtQty(need)} BUT THE PARENT BUILD ONLY HAS ${fmtQty(available)} — CLAMPED AT 0`,
-            })
-          }
-        } else {
-          out.set(id, available - need)
         }
       } else {
-        out.set(id, (out.get(id) ?? 0) + qty)
+        out.set(id, available - need)
       }
     }
   }

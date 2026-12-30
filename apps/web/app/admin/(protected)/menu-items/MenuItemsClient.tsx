@@ -344,14 +344,16 @@ export function MenuItemsClient({
                       </span>
                     )}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setOptionsTarget({ id: m.id, name: m.name })}
-                    className="shrink-0 border-l border-grey-mid px-2 py-1 font-mono text-2xs uppercase text-grey-light hover:text-white"
-                    title="Customer choices and modifiers"
-                  >
-                    OPTIONS
-                  </button>
+                  {!m.sharedFromVenueId && (
+                    <button
+                      type="button"
+                      onClick={() => setOptionsTarget({ id: m.id, name: m.name })}
+                      className="shrink-0 border-l border-grey-mid px-2 py-1 font-mono text-2xs uppercase text-grey-light hover:text-white"
+                      title="Customer choices and modifiers"
+                    >
+                      OPTIONS
+                    </button>
+                  )}
                 </div>
               ))}
               {items.length === 0 && <p className="font-mono text-xs text-grey-light px-2 py-1">No menu items yet.</p>}
