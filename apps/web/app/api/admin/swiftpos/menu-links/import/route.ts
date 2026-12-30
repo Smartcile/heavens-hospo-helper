@@ -15,12 +15,14 @@ import {
 } from '@/lib/swiftpos-import-planner'
 import { ensureBuiltInInventoryCategories } from '@/lib/inventory-category-defaults.server'
 import { resolveYieldUnit } from '@/lib/uom-builtins.server'
+import { defaultMadeServe, defaultStockServe } from '@/lib/menu-serves'
 
 // Import SwiftPOS products as local recipes, stock items or retail products
-// (plus a MenuItem carrying the SwiftPOS code for all three; RETAIL also gets
-// a 1:1 EACH serve to the new stock item). Local-only: never calls SwiftDOSnet
-// and never pushes to WooCommerce. One transaction, all-or-nothing — any
-// conflict 409s `IMPORT CONFLICTS` with zero writes. See MENUS.md §8.
+// (plus a MenuItem carrying the SwiftPOS code for all three). RECIPE gets a
+// MADE serve to its recipe; STOCK and RETAIL each get a 1:1 EACH serve to
+// their new stock item. Local-only: never calls SwiftDOSnet and never pushes
+// to WooCommerce. One transaction, all-or-nothing — any conflict 409s
+// `IMPORT CONFLICTS` with zero writes. See MENUS.md §8.
 
 class ImportConflictError extends Error {
   readonly conflicts: ProductImportConflictRow[]
@@ -186,10 +188,9 @@ export async function POST(req: NextRequest) {
       })
       if (!plan.canApply) throw new ImportConflictError(plan.conflicts)
 
-      const needsYieldUnit = plan.rows.some(
-        (row) => row.target === 'RECIPE' || row.target === 'RETAIL',
-      )
-      const yieldUnitId = needsYieldUnit ? (await resolveYieldUnit(tx, venueId)).id : null
+      // Every target now links a serve (RECIPE yield unit / stock serve UOM),
+      // so ensure the built-in EACH unit whenever any row is applied.
+      const yieldUnitId = (await resolveYieldUnit(tx, venueId)).id
 
       const createdRows: CreatedImportRow[] = []
       let recipeCount = 0
@@ -199,7 +200,6 @@ export async function POST(req: NextRequest) {
 
       for (const row of plan.rows) {
         if (row.target === 'RECIPE') {
-          if (!yieldUnitId) throw new Error('EACH YIELD UNIT COULD NOT BE CREATED')
           const recipe = await tx.recipe.create({
             data: {
               venueId,
@@ -224,12 +224,18 @@ export async function POST(req: NextRequest) {
             },
             select: { id: true },
           })
+          const serve = await tx.menuItemServe.create({
+            data: { menuItemId: menuItem.id, venueId, ...defaultMadeServe(recipe.id) },
+            select: { id: true },
+          })
           recipeCount += 1
           menuItemCount += 1
+          serveCount += 1
           createdRows.push({
             inventoryCode: row.inventoryCode,
             menuItemId: menuItem.id,
             recipeId: recipe.id,
+            serveId: serve.id,
           })
         } else {
           const categoryId = row.categoryId
@@ -260,31 +266,20 @@ export async function POST(req: NextRequest) {
           })
           inventoryCount += 1
           menuItemCount += 1
-          let serveId: string | undefined
-          if (row.target === 'RETAIL') {
-            if (!yieldUnitId) throw new Error('EACH YIELD UNIT COULD NOT BE CREATED')
-            const serve = await tx.menuItemServe.create({
-              data: {
-                menuItemId: menuItem.id,
-                venueId,
-                label: null,
-                method: 'OTHER',
-                recipeId: null,
-                inventoryItemId: inventoryItem.id,
-                qty: 1,
-                uomId: yieldUnitId,
-                sortOrder: 0,
-              },
-              select: { id: true },
-            })
-            serveId = serve.id
-            serveCount += 1
-          }
+          const serve = await tx.menuItemServe.create({
+            data: {
+              menuItemId: menuItem.id,
+              venueId,
+              ...defaultStockServe(inventoryItem.id, yieldUnitId),
+            },
+            select: { id: true },
+          })
+          serveCount += 1
           createdRows.push({
             inventoryCode: row.inventoryCode,
             menuItemId: menuItem.id,
             inventoryItemId: inventoryItem.id,
-            ...(serveId ? { serveId } : {}),
+            serveId: serve.id,
           })
         }
       }

@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
+  defaultMadeServe,
+  defaultStockServe,
   serveTargetKind,
   validateServe,
   serveSizeLabel,
@@ -20,6 +22,34 @@ function serve(over: Partial<ServeLike> = {}): ServeLike {
     ...over,
   }
 }
+
+describe('default serves', () => {
+  it('defaultMadeServe is a MADE serve pointing at the recipe, qty 1, no unit', () => {
+    expect(defaultMadeServe('r1')).toEqual({
+      label: null,
+      method: 'MADE',
+      recipeId: 'r1',
+      inventoryItemId: null,
+      qty: 1,
+      uomId: null,
+      sortOrder: 0,
+    })
+    expect(validateServe(defaultMadeServe('r1'))).toBeNull()
+  })
+
+  it('defaultStockServe is an OTHER serve pointing at the stock item with the EACH unit', () => {
+    expect(defaultStockServe('i1', 'uom-each')).toEqual({
+      label: null,
+      method: 'OTHER',
+      recipeId: null,
+      inventoryItemId: 'i1',
+      qty: 1,
+      uomId: 'uom-each',
+      sortOrder: 0,
+    })
+    expect(validateServe(defaultStockServe('i1', 'uom-each'))).toBeNull()
+  })
+})
 
 describe('serveTargetKind', () => {
   it('is recipe, stock, or null', () => {

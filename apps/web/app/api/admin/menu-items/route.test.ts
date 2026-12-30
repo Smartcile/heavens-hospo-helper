@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server'
 const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
     menuItem: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() },
+    menuItemServe: { create: vi.fn() },
     menuItemInventoryItem: { findMany: vi.fn() },
     menuItemVenue: { findMany: vi.fn(), createMany: vi.fn(), upsert: vi.fn() },
     venue: { findMany: vi.fn(), findFirst: vi.fn() },
@@ -58,6 +59,7 @@ describe('/api/admin/menu-items POST', () => {
     })
     prisma.venueShareEvent.create.mockResolvedValue({})
     prisma.menuItem.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'm1', ...data }))
+    prisma.menuItemServe.create.mockResolvedValue({ id: 'serve-1' })
     prisma.recipe.count.mockResolvedValue(1)
     prisma.foodSafetyMethod.findMany.mockResolvedValue([])
     prisma.foodSafetyRecord.findMany.mockResolvedValue([])
@@ -281,6 +283,45 @@ describe('/api/admin/menu-items POST', () => {
         }),
       }),
     )
+    expect(prisma.menuItemServe.create).not.toHaveBeenCalled()
+  })
+
+  it('creates a MADE serve in the same transaction when swiftPosId and recipeId are supplied (#667)', async () => {
+    const res = await POST(
+      req({
+        name: 'Heineken',
+        price: 12,
+        swiftPosId: 'BTL HEINEKEN',
+        recipeId: 'r1',
+      }),
+    )
+
+    expect(res.status).toBe(201)
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1)
+    expect(prisma.recipe.count).toHaveBeenCalledWith({
+      where: { id: 'r1', venueId: 'v1', deletedAt: null },
+    })
+    expect(prisma.menuItemServe.create).toHaveBeenCalledWith({
+      data: {
+        menuItemId: 'm1',
+        venueId: 'v1',
+        label: null,
+        method: 'MADE',
+        recipeId: 'r1',
+        inventoryItemId: null,
+        qty: 1,
+        uomId: null,
+        sortOrder: 0,
+      },
+    })
+  })
+
+  it('does not create a serve for a generic recipe product without swiftPosId (#667)', async () => {
+    const res = await POST(req({ name: 'FISH & CHIPS', recipeId: 'r1', price: 18 }))
+
+    expect(res.status).toBe(201)
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+    expect(prisma.menuItemServe.create).not.toHaveBeenCalled()
   })
 
   it('treats a blank swiftPosId as absent (no link requirement, no column)', async () => {
@@ -318,6 +359,7 @@ describe('/api/admin/menu-items POST', () => {
       error: 'OTHER HEINEKEN IS ALREADY LINKED TO SWIFTPOS CODE BTL HEINEKEN',
     })
     expect(prisma.menuItem.create).not.toHaveBeenCalled()
+    expect(prisma.menuItemServe.create).not.toHaveBeenCalled()
   })
 
   it('409s with the link-it-instead hint when a local product has the same name (#420)', async () => {

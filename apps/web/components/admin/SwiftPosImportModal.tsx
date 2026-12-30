@@ -47,8 +47,9 @@ export interface SwiftPosImportContext {
   canCreateRecipe: boolean
   canCreateStock: boolean
   /**
-   * RETAIL creates a stock item + product + 1:1 serve; needs the stock create
-   * grants plus `ops.menus.edit` (same linking grant as the per-row modals).
+   * RETAIL creates a stock item + product + 1:1 EACH serve (like STOCK); needs
+   * the stock create grants plus `ops.menus.edit` (same linking grant as the
+   * per-row modals).
    */
   canCreateRetail?: boolean
   /** Whether the session has `ops.menus.create` (CREATE PRODUCT gate). */
@@ -278,9 +279,9 @@ export function SwiftPosImportModal({
       <div className="space-y-3">
         <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
           TICK UNLINKED SWIFTPOS PRODUCTS AND PICK RECIPE, STOCK ITEM OR RETAIL PER ROW. EACH IMPORT
-          CREATES THE CHOSEN RECORD PLUS A LOCAL PRODUCT CARRYING THE SWIFTPOS CODE. RETAIL ALSO
-          CREATES A 1:1 EACH SERVE SO SALES DRAW STOCK; STOCK CREATES NO SERVE. NOTHING IS WRITTEN
-          UNTIL APPLY.
+          CREATES THE CHOSEN RECORD PLUS A LOCAL PRODUCT CARRYING THE SWIFTPOS CODE. RECIPE CREATES
+          A MADE SERVE; STOCK AND RETAIL EACH CREATE A 1:1 EACH SERVE SO SALES DRAW STOCK. NOTHING
+          IS WRITTEN UNTIL APPLY.
         </p>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -336,8 +337,8 @@ export function SwiftPosImportModal({
             />
             <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
               REQUIRED FOR STOCK / RETAIL ITEMS; SETS THE DEFAULT FOR EVERY ROW (OVERRIDE PER ROW
-              BELOW). RETAIL CREATES THE STOCK ITEM, PRODUCT AND A 1:1 EACH SERVE SO SALES DRAW
-              STOCK; STOCK CREATES NO SERVE — ADD ONE FROM THE PRODUCT LATER.
+              BELOW). STOCK AND RETAIL CREATE THE STOCK ITEM, PRODUCT AND A 1:1 EACH SERVE SO SALES
+              DRAW STOCK; RECIPE CREATES A MADE SERVE.
             </p>
           </div>
         )}

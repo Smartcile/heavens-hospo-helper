@@ -21,6 +21,7 @@ import { normaliseImportKey } from '@/lib/import/similarity'
 import { codeConflictMessage, findCodeHolder } from '@/lib/swiftpos-link-planner'
 import { normaliseLedgerCategory } from '@/lib/ledger-category'
 import { loadEquipmentByMenuItem } from '@/lib/event-equipment.server'
+import { defaultMadeServe } from '@/lib/menu-serves'
 
 class MenuItemLinkConflictError extends Error {}
 
@@ -386,10 +387,18 @@ export async function POST(req: NextRequest) {
           )
         }
         const wooProductId = await nextWooProductId({ menuItem: tx.menuItem })
-        return tx.menuItem.create({
+        const created = await tx.menuItem.create({
           data: { ...baseData, swiftPosId, wooProductId },
           include: { recipe: { select: { id: true, name: true } } },
         })
+        // SwiftPOS product linked to a recipe: give it the MADE serve so a POS
+        // sale consumes the recipe (#667). Plain SwiftPOS products stay as-is.
+        if (recipeId) {
+          await tx.menuItemServe.create({
+            data: { menuItemId: created.id, venueId, ...defaultMadeServe(String(recipeId)) },
+          })
+        }
+        return created
       })
     } catch (e) {
       if (e instanceof MenuItemLinkConflictError) {

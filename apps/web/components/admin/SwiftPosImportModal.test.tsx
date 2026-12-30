@@ -80,6 +80,14 @@ describe('SwiftPosImportModal', () => {
     globalThis.fetch = mockFetch({ ok: true }) as unknown as typeof fetch
   })
 
+  it('explains the serves each target creates (MADE for RECIPE, 1:1 EACH for STOCK/RETAIL)', () => {
+    renderModal([product('HEINEKEN', 'Heineken')])
+    expect(
+      screen.getByText(/RECIPE CREATES\s+A MADE SERVE; STOCK AND RETAIL EACH CREATE A 1:1 EACH SERVE SO SALES DRAW STOCK/),
+    ).toBeTruthy()
+    expect(screen.queryByText(/STOCK CREATES NO SERVE/)).toBeNull()
+  })
+
   it('lists unlinked products, hides discontinued by default and warns on inactive ones', () => {
     renderModal([
       product('HEINEKEN', 'Heineken'),
