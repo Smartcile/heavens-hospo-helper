@@ -105,7 +105,8 @@ describe('PrintProfilesPanel', () => {
     expect(await screen.findByText('A5 VOUCHER')).toBeTruthy()
     expect(screen.getByText('A5 PRINT PROFILES')).toBeTruthy()
     expect(screen.getByText('DEFAULT')).toBeTruthy()
-    expect((screen.getByLabelText('Profile name') as HTMLInputElement).value).toBe('A5 VOUCHER')
+    const nameInput = (await screen.findByLabelText('Profile name')) as HTMLInputElement
+    expect(nameInput.value).toBe('A5 VOUCHER')
     expect((screen.getByLabelText('Stub side') as HTMLSelectElement).value).toBe('LEFT')
 
     // Initial preview renders after the 350ms debounce.

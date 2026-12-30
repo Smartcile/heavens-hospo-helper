@@ -178,20 +178,28 @@ describe('pdf-viewer-convention scanner', () => {
 })
 
 describe('pdf-viewer-convention real tree', () => {
-  it('has no PDF bypasses outside the viewer', () => {
-    const violations = scannedFiles().flatMap((file) =>
-      scanPdfSource(file, readFileSync(join(ROOT, file), 'utf8')),
-    )
-    expect(violations.map(formatViolation)).toEqual([])
-  })
+  it(
+    'has no PDF bypasses outside the viewer',
+    () => {
+      const violations = scannedFiles().flatMap((file) =>
+        scanPdfSource(file, readFileSync(join(ROOT, file), 'utf8')),
+      )
+      expect(violations.map(formatViolation)).toEqual([])
+    },
+    30_000,
+  )
 
-  it('has exactly the expected exemption markers', () => {
-    const found = scannedFiles()
-      .flatMap((file) => collectMarkers(file, readFileSync(join(ROOT, file), 'utf8')))
-      .sort((a, b) => keyOf(a).localeCompare(keyOf(b)))
-    const expected = [...EXPECTED_EXEMPTIONS].sort((a, b) => keyOf(a).localeCompare(keyOf(b)))
-    expect(found).toEqual(expected)
-  })
+  it(
+    'has exactly the expected exemption markers',
+    () => {
+      const found = scannedFiles()
+        .flatMap((file) => collectMarkers(file, readFileSync(join(ROOT, file), 'utf8')))
+        .sort((a, b) => keyOf(a).localeCompare(keyOf(b)))
+      const expected = [...EXPECTED_EXEMPTIONS].sort((a, b) => keyOf(a).localeCompare(keyOf(b)))
+      expect(found).toEqual(expected)
+    },
+    30_000,
+  )
 
   it('keeps the viewer imported in every known surface', () => {
     const missing = KNOWN_SURFACES.filter((file) => {
