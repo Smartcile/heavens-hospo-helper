@@ -222,6 +222,29 @@ describe('POST /api/admin/backup/restore', () => {
     ])
   })
 
+  it('restores supplier delivery exceptions after venues and suppliers (#680)', async () => {
+    const res = await POST(
+      upload(
+        JSON.stringify({
+          version: 1,
+          data: {
+            SupplierDeliveryException: [{ id: 'de1' }],
+            Supplier: [{ id: 's1' }],
+            Venue: [{ id: 'v1' }],
+          },
+        }),
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    const tableOrder = executeRaw.mock.calls.map(
+      ([sql]) => String(sql).match(/INSERT INTO "([^"]+)"/)?.[1],
+    )
+    expect(tableOrder).toEqual(['Venue', 'Supplier', 'SupplierDeliveryException'])
+    expect(body.restored).toEqual(['Venue', 'Supplier', 'SupplierDeliveryException'])
+  })
+
   it('inserts a row that only has an id without an empty SET clause', async () => {
     const res = await POST(upload(JSON.stringify({ version: 1, data: { Venue: [{ id: 'v1' }] } })))
 

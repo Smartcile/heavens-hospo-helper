@@ -496,6 +496,19 @@ re-enter them via an edit. Ordering accounts are never included in the supplier
 PDF, worker supplier cards, emails, logs or supplier API payloads, and deleting
 a supplier also soft-deletes its accounts.
 
+**Supplier delivery exceptions** live in the **DELIVERY EXCEPTIONS** panel on the
+selected supplier (and on the admin Calendar's optional **SUPPLIER DELIVERIES**
+overlay). Each exception is one supplier + date: **NO DELIVERY** (optionally moved
+to a replacement date), **SPECIAL DELIVERY**, or **CHANGED TIME** with a window
+(`HH:mm`–`HH:mm`). One exception per supplier per date, soft-deleted so the regular
+weekly delivery pattern resumes. Public holidays (national + venue `PublicHoliday`
+rows) can be applied explicitly per supplier as NO DELIVERY suggestions — nothing
+is auto-suppressed — and a supplier `.ics` notice can be pasted or uploaded for a
+preview before committing. On `/admin/calendar` (with `ops.inventory.view`) the
+toggle shows weekly delivery days and exceptions as clickable chips: click a
+delivery to move it, change its time or mark no delivery; click a day's
+`+ SPECIAL DELIVERY` to add one or `REVERT TO REGULAR` to delete an exception.
+
 ### UNITS OF MEASURE — VOLUME ↔ WEIGHT ↔ COUNT
 
 Every unit of measure knows its dimension (**VOLUME** / **MASS** / **COUNT**) and converts

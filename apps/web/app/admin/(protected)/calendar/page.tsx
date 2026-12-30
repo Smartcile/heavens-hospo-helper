@@ -17,6 +17,7 @@ export default async function CalendarPage() {
   const canNotify = resolveAccess(effective.grants, 'calendar.calendar.notify')
   const canViewMeetings = resolveAccess(effective.grants, 'team.meetings.view')
   const canViewLicences = resolveAccess(effective.grants, 'team.licences.view')
+  const canViewSupplierDeliveries = resolveAccess(effective.grants, 'ops.inventory.view')
 
   return (
     <CalendarClient
@@ -26,6 +27,7 @@ export default async function CalendarPage() {
       canNotify={canNotify}
       canViewMeetings={canViewMeetings}
       canViewLicences={canViewLicences}
+      canViewSupplierDeliveries={canViewSupplierDeliveries}
     />
   )
 }

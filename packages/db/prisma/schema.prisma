@@ -775,6 +775,7 @@ model Venue {
   foodSafetyRecords   FoodSafetyRecord[]
   foodSafetyMethods   FoodSafetyMethod[]
   supplierCertificates SupplierCertificate[]
+  supplierDeliveryExceptions SupplierDeliveryException[]
   weatherRules        WeatherRule[]
   weatherAlerts       WeatherAlert[]
   members             Member[]
@@ -4814,6 +4815,18 @@ enum SupplierOrderingMethod {
   PHONE
 }
 
+enum SupplierDeliveryExceptionKind {
+  NO_DELIVERY
+  SPECIAL_DELIVERY
+  CHANGED_TIME
+}
+
+enum SupplierDeliveryExceptionSource {
+  MANUAL
+  ICS
+  PUBLIC_HOLIDAY
+}
+
 model Supplier {
   id        String    @id @default(uuid())
   venueId   String
@@ -4874,9 +4887,38 @@ model Supplier {
   supplierGroups           SupplierGroupMember[]
   orderingAccounts         SupplierOrderingAccount[]
   credentialReveals        SupplierCredentialReveal[]
+  deliveryExceptions       SupplierDeliveryException[]
 
   @@index([venueId])
   @@index([dropOffGuideId])
+}
+
+// Supplier delivery schedule exception (#680) — a per-supplier, per-date
+// override of the weekly `deliveryDays` pattern: no delivery (optionally moved
+// to `replacementDate`), a special delivery, or a changed time window. One row
+// per supplier+date across soft-deleted rows (create revives in place), venue
+// scoped, additive only.
+model SupplierDeliveryException {
+  id              String                          @id @default(uuid())
+  venueId         String
+  supplierId      String
+  date            DateTime                        @db.Date
+  kind            SupplierDeliveryExceptionKind
+  timeFrom        String?
+  timeTo          String?
+  replacementDate DateTime?                       @db.Date
+  note            String?
+  source          SupplierDeliveryExceptionSource @default(MANUAL)
+  createdAt       DateTime                        @default(now())
+  updatedAt       DateTime                        @updatedAt
+  deletedAt       DateTime?
+
+  venue    Venue    @relation(fields: [venueId], references: [id])
+  supplier Supplier @relation(fields: [supplierId], references: [id])
+
+  @@unique([supplierId, date])
+  @@index([venueId, date])
+  @@index([supplierId])
 }
 
 // Supplier ordering-portal account (#679). One supplier can have several
