@@ -171,6 +171,23 @@ describe('content pack', () => {
     }
   })
 
+  it('includes every product model setup screenshot in the article (#670)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'product-model')
+    expect(article).toBeTruthy()
+    const expected = [
+      'product-model-flowchart.png',
+      'product-model-products-page.png',
+      'product-model-serving-options.png',
+      'product-model-made-stock.png',
+      'product-model-modifiers.png',
+      'product-model-swiftpos-create.png',
+    ]
+    for (const file of expected) {
+      expect(article?.bodyHtml).toContain(`<img src="/help/${file}" alt="`)
+      expect(existsSync(join(process.cwd(), 'public', 'help', file)), `missing public/help/${file}`).toBe(true)
+    }
+  })
+
   it('documents the keg collection tally and pickups (#662)', () => {
     const article = HELP_ARTICLES.find((a) => a.slug === 'inventory')
     expect(article?.bodyHtml).toContain('Kegs &amp; collections')
