@@ -81,6 +81,8 @@ jobs:
       # image is only pushed when both the build and the checks succeed, so a
       # failing test still blocks the registry tag.
       - name: Run checks and build image
+        env:
+          NODE_OPTIONS: '--max-old-space-size=8192'
         run: |
           set -euo pipefail
 
