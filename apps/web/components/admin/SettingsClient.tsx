@@ -85,6 +85,23 @@ function numericOrNull(raw: string): number | null {
   return Number.isFinite(n) ? n : null
 }
 
+function parseSkippedRows(value: unknown): { model: string; skipped: number }[] {
+  if (!Array.isArray(value)) return []
+  const rows: { model: string; skipped: number }[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    if (typeof record.model === 'string' && typeof record.skipped === 'number') {
+      rows.push({ model: record.model, skipped: record.skipped })
+    }
+  }
+  return rows
+}
+
+function parseWarnings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+}
+
 export function SettingsClient({
   staffId,
   role,
@@ -217,9 +234,13 @@ export function SettingsClient({
   const [backupError, setBackupError] = useState('')
   const [includeUploads, setIncludeUploads] = useState(false)
   const [restoreFile, setRestoreFile] = useState<File | null>(null)
+  const [restoreMode, setRestoreMode] = useState<'replace' | 'merge'>('replace')
   const [restoreLoading, setRestoreLoading] = useState(false)
   const [restoreMessage, setRestoreMessage] = useState('')
   const [restoreError, setRestoreError] = useState('')
+  const [restoreFailures, setRestoreFailures] = useState<{ model: string; error: string }[]>([])
+  const [restoreSkipped, setRestoreSkipped] = useState<{ model: string; skipped: number }[]>([])
+  const [restoreWarnings, setRestoreWarnings] = useState<string[]>([])
   const [confirmRestore, setConfirmRestore] = useState(false)
 
   useEffect(() => {
@@ -705,28 +726,47 @@ export function SettingsClient({
       } else {
         setBackupMessage('DOWNLOADED')
       }
-    } catch (err: any) {
-      setBackupError(err.message ?? 'BACKUP FAILED')
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'BACKUP FAILED')
     }
     setBackupLoading(false)
   }
 
   async function handleRestore() {
     if (!restoreFile) { setRestoreError('SELECT A FILE'); return }
-    setRestoreLoading(true); setRestoreError(''); setRestoreMessage('')
-    const form = new FormData()
-    form.append('file', restoreFile)
-    const r = await fetch('/api/admin/backup/restore', { method: 'POST', body: form })
-    if (!r.ok) { const d = await r.json(); setRestoreError(d.error ?? 'RESTORE FAILED'); setRestoreLoading(false); return }
-    const d = await r.json()
-    const failed = Array.isArray(d.failed) ? d.failed : []
-    const uploadFailures = Array.isArray(d.uploads?.failed) ? d.uploads.failed.length : 0
-    const message = failed.length > 0
-      ? `RESTORED ${d.models ?? 0} TABLES · FAILED: ${failed.map((f: { model: string }) => f.model).join(', ')}`
-      : `RESTORED · ${d.models ?? 'DATABASE'} · RE-SEEDING RECOMMENDED`
-    setRestoreMessage(uploadFailures > 0 ? `${message} · ${uploadFailures} UPLOADS FAILED` : message)
-    setConfirmRestore(false); setRestoreFile(null)
-    setRestoreLoading(false)
+    setRestoreLoading(true); setRestoreError(''); setRestoreMessage(''); setRestoreFailures([])
+    setRestoreSkipped([]); setRestoreWarnings([])
+    try {
+      const form = new FormData()
+      form.append('file', restoreFile)
+      form.append('mode', restoreMode)
+      const r = await fetch('/api/admin/backup/restore', { method: 'POST', body: form })
+      const d = await r.json().catch(() => null)
+      const skipped = parseSkippedRows(d?.skipped)
+      setRestoreSkipped(skipped)
+      setRestoreWarnings(parseWarnings(d?.warnings))
+      if (!r.ok) {
+        setRestoreError(d?.error ?? `RESTORE FAILED (HTTP ${r.status})`)
+        setRestoreFailures(Array.isArray(d?.failed) ? d.failed : [])
+        return
+      }
+      const failed = Array.isArray(d?.failed) ? d.failed : []
+      const resultMode = d?.mode === 'merge' || d?.mode === 'replace' ? d.mode : restoreMode
+      const uploadFailures = Array.isArray(d?.uploads?.failed) ? d.uploads.failed.length : 0
+      let message = failed.length > 0
+        ? `RESTORED ${d?.models ?? 0} TABLES · FAILED: ${failed.map((f: { model: string }) => f.model).join(', ')}`
+        : resultMode === 'replace'
+          ? `RESTORED ${d?.models ?? 0} TABLES`
+          : `RESTORED · ${d?.models ?? 'DATABASE'} · RE-SEEDING RECOMMENDED`
+      if (uploadFailures > 0) message += ` · ${uploadFailures} UPLOADS FAILED`
+      setRestoreMessage(message)
+      setRestoreFailures(failed)
+      setConfirmRestore(false); setRestoreFile(null)
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : 'RESTORE FAILED')
+    } finally {
+      setRestoreLoading(false)
+    }
   }
 
   const router = useRouter()
@@ -1294,7 +1334,7 @@ export function SettingsClient({
         <div className="max-w-2xl border-l-4 border-l-grey-mid pl-4">
           <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">BACKUP & RESTORE</h2>
           <p className="font-mono text-xs text-grey-light mb-3">
-            DOWNLOAD A JSON EXPORT OF THE WHOLE DATABASE (OPTIONALLY INCLUDING UPLOADED FILES) — THIS IS THE ONLY FORMAT RESTORE ACCEPTS. RESTORE ADDS MISSING ROWS BY ID (THE VENUE ROW IS UPDATED); IT DOES NOT DROP THE DATABASE. FOR A SQL DUMP/RESTORE, RUN pg_dump/psql ON THE HOST.
+            DOWNLOAD A JSON EXPORT OF THE WHOLE DATABASE (OPTIONALLY INCLUDING UPLOADED FILES) — THIS IS THE ONLY FORMAT RESTORE ACCEPTS. REPLACE (DEFAULT) ERASES ALL EXISTING DATA FIRST AND LOADS THE BACKUP IN ONE TRANSACTION; MERGE ADDS MISSING ROWS BY ID (THE VENUE ROW IS UPDATED). FOR A SQL DUMP/RESTORE, RUN pg_dump/psql ON THE HOST.
           </p>
           <div className="space-y-4">
             {/* Backup */}
@@ -1313,11 +1353,25 @@ export function SettingsClient({
             <div className="border-t border-grey-mid pt-3">
               <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider mb-2">RESTORE FROM BACKUP</h3>
               <div className="space-y-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono text-xs uppercase text-grey-light">MODE</span>
+                  {(['replace', 'merge'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={restoreMode === mode}
+                      onClick={() => { setRestoreMode(mode); setConfirmRestore(false) }}
+                      className={`font-mono text-xs uppercase border px-2 py-1 transition-colors cursor-pointer ${restoreMode === mode ? 'border-white text-white' : 'border-grey-mid text-grey-light hover:border-white hover:text-white'}`}
+                    >
+                      {mode.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
                 <div className="flex items-center gap-2">
                   <label className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-grey-light hover:border-white hover:text-white transition-colors cursor-pointer">
                     {restoreFile ? restoreFile.name : 'CHOOSE FILE'}
                     <input type="file" accept=".json" className="hidden"
-                      onChange={(e) => { const f = e.target.files?.[0]; if (f) { setRestoreFile(f); setConfirmRestore(false); setRestoreError(''); setRestoreMessage('') } }} />
+                      onChange={(e) => { const f = e.target.files?.[0]; if (f) { setRestoreFile(f); setConfirmRestore(false); setRestoreError(''); setRestoreMessage(''); setRestoreFailures([]); setRestoreSkipped([]); setRestoreWarnings([]) } }} />
                   </label>
                   {restoreFile && (
                     <span className="font-mono text-xs text-grey-light">({(restoreFile.size / 1024 / 1024).toFixed(1)} MB)</span>
@@ -1325,12 +1379,18 @@ export function SettingsClient({
                 </div>
                 {restoreFile && !confirmRestore && (
                   <div className="flex items-center gap-2">
-                    <Button size="sm" variant="danger" onClick={() => setConfirmRestore(true)}>CONFIRM RESTORE — ADDS MISSING ROWS</Button>
+                    <Button size="sm" variant="danger" onClick={() => setConfirmRestore(true)}>
+                      {restoreMode === 'replace' ? 'CONFIRM RESTORE — REPLACE ALL DATA' : 'CONFIRM RESTORE — ADDS MISSING ROWS'}
+                    </Button>
                   </div>
                 )}
                 {restoreFile && confirmRestore && (
                   <div className="space-y-2">
-                    <p className="font-mono text-xs text-danger font-bold uppercase">THIS ADDS MISSING ROWS BY ID (VENUE SETTINGS ARE UPDATED). EXISTING ROWS ARE NOT DELETED. TAKE A BACKUP FIRST.</p>
+                    <p className="font-mono text-xs text-danger font-bold uppercase">
+                      {restoreMode === 'replace'
+                        ? 'THIS ERASES ALL EXISTING DATA FIRST (EVERY TABLE IS TRUNCATED), THEN RESTORES THE BACKUP IN ONE TRANSACTION. TAKE A BACKUP FIRST.'
+                        : 'THIS ADDS MISSING ROWS BY ID (VENUE SETTINGS ARE UPDATED). EXISTING ROWS ARE NOT DELETED. TAKE A BACKUP FIRST.'}
+                    </p>
                     <div className="flex items-center gap-2">
                       <Button onClick={handleRestore} loading={restoreLoading} variant="danger">RESTORE DATABASE</Button>
                       <Button size="sm" variant="ghost" onClick={() => { setConfirmRestore(false); setRestoreFile(null) }}>CANCEL</Button>
@@ -1339,6 +1399,31 @@ export function SettingsClient({
                 )}
                 {restoreMessage && <p className="font-mono text-xs text-success">{restoreMessage}</p>}
                 {restoreError && <p className="font-mono text-xs text-danger">{restoreError}</p>}
+                {restoreFailures.length > 0 && (
+                  <ul className="max-h-40 overflow-y-auto font-mono text-xs text-danger space-y-1 border border-grey-mid p-2">
+                    {restoreFailures.map((failure, index) => (
+                      <li key={`${failure.model}-${index}`} className="break-words">
+                        {failure.model}: {failure.error}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {restoreSkipped.length > 0 && (
+                  <ul className="font-mono text-xs text-warning space-y-1 border border-grey-mid p-2">
+                    {restoreSkipped.map((item, index) => (
+                      <li key={`${item.model}-${index}`} className="break-words">
+                        {item.model}: SKIPPED {item.skipped} ROWS
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {restoreWarnings.length > 0 && (
+                  <ul className="font-mono text-xs text-warning space-y-1 border border-grey-mid p-2">
+                    {restoreWarnings.map((warning, index) => (
+                      <li key={index} className="break-words">{warning}</li>
+                    ))}
+                  </ul>
+                )}
               </div>
             </div>
 
