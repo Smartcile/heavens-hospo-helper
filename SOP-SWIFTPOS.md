@@ -2125,8 +2125,10 @@ reports area beside the dashboard widgets. It is read-only and backed by
   `lastError`, `lastTrigger`, `definitionCount`, `sectionCounts` JSON, lock
   fields `runningSince`/`runningToken`/`runningTrigger`). Consumer-venue-scoped
   (like print groups / menu links / docket states) even when SwiftPOS is
-  shared; connection resolved through `resolveSwiftPosVenue`. Added to
-  `RESTORE_ORDER` immediately after `Venue`.
+  shared; connection resolved through `resolveSwiftPosVenue`. Restored by the
+  dynamic backup restore (public tables auto-discovered, FK order derived from
+  `pg_constraint` since #653/PR #657 — there is no static `RESTORE_ORDER` list to
+  edit).
 - **Pure brain — `lib/swiftpos-promotions.ts`** (Prisma-free): tolerant
   camel/Pascal parser for all six sections (invalid envelope → `valid: false`;
   missing/non-array section → `truncated: true`, `complete: false`; malformed
