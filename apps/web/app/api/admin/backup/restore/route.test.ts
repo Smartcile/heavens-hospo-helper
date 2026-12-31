@@ -4,16 +4,23 @@ import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 import type { NextRequest } from 'next/server'
 
-const { getServerSession, transaction, executeRaw, queryRaw } = vi.hoisted(() => ({
+const { getServerSession, transaction, executeRaw, queryRaw, backupSettingsUpsert } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   transaction: vi.fn(),
   executeRaw: vi.fn(),
   queryRaw: vi.fn(),
+  backupSettingsUpsert: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@hospo-ops/db', () => ({ prisma: { $transaction: transaction, $queryRawUnsafe: queryRaw } }))
+vi.mock('@hospo-ops/db', () => ({
+  prisma: {
+    $transaction: transaction,
+    $queryRawUnsafe: queryRaw,
+    backupSettings: { upsert: backupSettingsUpsert },
+  },
+}))
 
 import { POST } from './route'
 
@@ -152,6 +159,7 @@ beforeEach(() => {
       fn({ $executeRawUnsafe: executeRaw }),
   )
   executeRaw.mockResolvedValue(1)
+  backupSettingsUpsert.mockResolvedValue({})
 })
 
 afterEach(() => {
@@ -462,6 +470,7 @@ describe('POST /api/admin/backup/restore', () => {
     expect(body.failed).toEqual([{ model: 'Task', error: 'relation "Task" does not exist' }])
     expect(body.restored).toEqual([])
     expect(body.rowsRestored).toBe(0)
+    expect(backupSettingsUpsert).not.toHaveBeenCalled()
   })
 
   it('rejects invalid table and column names instead of interpolating them', async () => {
@@ -765,6 +774,7 @@ describe('POST /api/admin/backup/restore', () => {
     expect(body.failed).toEqual([{ model: 'Task', error: 'boom on Task' }])
     expect(body.uploads).toBeUndefined()
     expect(existsSync(join(uploadRoot, 'rollback.txt'))).toBe(false)
+    expect(backupSettingsUpsert).not.toHaveBeenCalled()
   })
 
   it('falls back to per-row Venue upserts for duplicate ids in one merge batch', async () => {
@@ -1078,6 +1088,75 @@ describe('POST /api/admin/backup/restore', () => {
       .filter((model): model is string => Boolean(model))
     expect(tableOrder).toEqual(['Venue', 'Staff', 'StaffCall'])
     expect(body.restored).toEqual(['Venue', 'Staff', 'StaffCall'])
+  })
+
+  it('marks the database as restored after a successful replace restore (#655)', async () => {
+    addColumns('Venue', [
+      { column_name: 'id', is_nullable: 'NO' },
+      { column_name: 'name', is_nullable: 'NO' },
+    ])
+    const res = await POST(upload(backup({ Venue: [{ id: 'v1', name: 'TEST' }] })))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.success).toBe(true)
+    expect(backupSettingsUpsert).toHaveBeenCalledTimes(1)
+    expect(backupSettingsUpsert).toHaveBeenCalledWith({
+      where: { id: 'global' },
+      create: { id: 'global', restoredAt: expect.any(Date) },
+      update: { restoredAt: expect.any(Date) },
+    })
+    const call = backupSettingsUpsert.mock.calls[0]?.[0] as {
+      create: { restoredAt: Date }
+      update: { restoredAt: Date }
+    }
+    expect(call.create.restoredAt).toBeInstanceOf(Date)
+    expect(call.create.restoredAt).toBe(call.update.restoredAt)
+  })
+
+  it('marks the database as restored after a successful merge restore (#655)', async () => {
+    const res = await POST(
+      upload(backup({ Venue: [{ id: 'v1', name: 'TEST' }] }), 'backup.json', 'merge'),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.mode).toBe('merge')
+    expect(backupSettingsUpsert).toHaveBeenCalledTimes(1)
+    expect(backupSettingsUpsert).toHaveBeenCalledWith({
+      where: { id: 'global' },
+      create: { id: 'global', restoredAt: expect.any(Date) },
+      update: { restoredAt: expect.any(Date) },
+    })
+  })
+
+  it('keeps a committed restore successful and warns when the restore marker cannot be saved (#655)', async () => {
+    backupSettingsUpsert.mockRejectedValue(new Error('disk full'))
+    addColumns('Venue', [
+      { column_name: 'id', is_nullable: 'NO' },
+      { column_name: 'name', is_nullable: 'NO' },
+    ])
+
+    const res = await POST(upload(backup({ Venue: [{ id: 'v1', name: 'TEST' }] })))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.success).toBe(true)
+    expect(body.restored).toEqual(['Venue'])
+    expect(body.warnings).toContain(
+      'RESTORE MARKER NOT SAVED — BOOT SEED WILL RELY ON DATA CHECKS (disk full)',
+    )
+  })
+
+  it('does not mark the database as restored when a merge restore fails every table (#655)', async () => {
+    executeRaw.mockRejectedValue(new Error('relation "Task" does not exist'))
+
+    const res = await POST(upload(backup({ Task: [{ id: 't1' }] }), 'backup.json', 'merge'))
+    const body = await res.json()
+
+    expect(res.status).toBe(500)
+    expect(body.error).toBe('RESTORE FAILED — NO TABLES RESTORED')
+    expect(backupSettingsUpsert).not.toHaveBeenCalled()
   })
 
   it('restores SwiftPOS promotions and sync state after venues (#671)', async () => {

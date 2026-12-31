@@ -558,6 +558,19 @@ export async function POST(req: NextRequest) {
     )
   }
 
+  // #655: mark the boot seed as skipped from now on. A failed marker write is a
+  // warning only — the restore already committed and the seed's own data checks
+  // (real venues / seed email conflicts) still protect the next boot.
+  try {
+    await prisma.backupSettings.upsert({
+      where: { id: 'global' },
+      create: { id: 'global', restoredAt: now },
+      update: { restoredAt: now },
+    })
+  } catch (err) {
+    warnings.push(`RESTORE MARKER NOT SAVED — BOOT SEED WILL RELY ON DATA CHECKS (${errorMessage(err)})`)
+  }
+
   return NextResponse.json({
     success: true,
     type: 'json',
