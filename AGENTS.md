@@ -1325,18 +1325,41 @@ bin-packer keyed by `furnitureKey`). Admin editor at
 `GET /api/public/config` + `GET /api/public/availability` expose them to the
 Woo plugin; `POST /api/public/bookings` is the booking-only widget path.
 
-**Backup/restore (#296, built 2026-12).** `GET /api/admin/backup` returns a
-**JSON-only** export (`hospo-ops-backup-YYYY-MM-DD.json`; `?uploads=1` adds every
-file under `UPLOAD_PATH` recursively, base64, root-relative paths). There is no
+**Backup/restore (#296, built 2026-12; restore rewritten #652–#654 / PR #657).**
+`GET /api/admin/backup` returns a **JSON-only** export
+(`hospo-ops-backup-YYYY-MM-DD.json`; `?uploads=1` adds every file under
+`UPLOAD_PATH` recursively, base64, root-relative paths). There is no
 `pg_dump`/`tar`/`psql` dependency in the image — the Prisma JSON export is
 canonical, and an empty export returns a clear 500. `POST
-/api/admin/backup/restore` accepts JSON only: SQL is refused 422 (`SQL RESTORE
-NEEDS psql`); rows are added by id (the venue row updates), existing rows are not
-deleted, `String[]`/array columns restore as PostgreSQL arrays, uploads are
-written under `UPLOAD_PATH` with traversal/reserved-name guards, and
-table/upload failures are reported (`failed`/`skipped`) instead of silently
+/api/admin/backup/restore` accepts JSON only (SQL is refused 422) and a `mode`
+field (case-insensitive): **`replace` (default)** truncates every public dumpable
+table except `_prisma_migrations` and reloads all rows in one transaction
+(rollback on failure; all-or-nothing; uploads are only written after a successful
+replace, with traversal/reserved-name guards); **`merge`** adds rows by id (Venue
+updates via `ON CONFLICT (id) DO UPDATE`, per-row for duplicate ids in a batch)
+and skips any unique conflict per row with `ON CONFLICT DO NOTHING`, reporting
+per-model `skipped`. Columns/tables come from one `information_schema.columns`
+catalog query and one `pg_constraint` FK query: tables are ordered by FK metadata
+(cycles/fallback reported in `warnings`) and self-referencing FKs (Venue
+`shared*VenueId`, `Task.parentTaskId`, …) use a two-phase insert-then-UPDATE; a
+non-null self-FK falls back to dependency order with a warning. The old static
+`RESTORE_ORDER` list no longer exists — do not add future tables to a static
+order list; dynamic FK ordering and dynamic public-table discovery cover them
+automatically. `createdAt`/`updatedAt`/`deletedAt` are preserved from backup rows
+(missing NOT NULL timestamps inject `now()` and NOT NULL booleans inject `false`
+only when the column has no DB default), `String[]` columns restore as PostgreSQL
+arrays, rows are batched (200) with explicit Prisma transaction timeout,
+non-dumpable table keys are rejected, and responses include `mode`,
+`rowsRestored`, `skipped` (`{model, skipped}[]`), `warnings`, `failed` (plus the
+existing `success`/`type`/`models`/`restored`/`uploads`). Settings → GENERAL →
+BACKUP & RESTORE has a REPLACE (default) / MERGE selector with destructive
+confirm copy, renders per-model failures from error responses plus per-model
+skipped rows and warnings, and its success message is mode-aware.
+Table/upload failures are reported (`failed`/`skipped`) instead of silently
 dropped. The download sets `X-Backup-Failed-Tables` when a table could not be
 read and `Cache-Control: no-store`. `GET /api/admin/seed-export` is unchanged.
+Post-replace boot-seed collision is handled by the #655 guard
+(`BackupSettings.restoredAt`, see "SEED DATA CONVENTIONS").
 
 **Scheduled backups (#296 Phase 2, built 2026-12).** A global, ADMIN-only
 `BackupSettings` singleton (`id "global"`; disabled by default, `02:00`
@@ -4388,7 +4411,7 @@ separate from real user data and can be disabled in **Settings → DEMO VENUE** 
 | Write blocking | `middleware.ts` + `lib/demo-block.ts` (pure, tested) blocks non-GET requests to `/api/admin/*` for demo-venue managers (403 "read-only"). ADMIN bypasses. Workers (task completions etc.) are NOT blocked. |
 | Sync isolation | `woo-sync.ts`, `woo-orders-sync.ts`, `webhook/woocommerce` filter integrations by `venue: { isDemo: false }`. `external-sync.ts` excludes demo venues. `expiry-scan.ts` skips demo-venue items. Woo settings PUT is blocked for demo venues. |
 | Venue visibility | Disabled demo venues are hidden from `/api/venues` (worker picker), `/api/admin/venues` (admin switcher), and overdue tasks are filtered out (`NOT: { isDemo: true, isActive: false }`). |
-| Seed lifecycle | Fresh install: demo created **active**. Existing install with real venues: demo created **disabled**. Legacy demo entities (old `...0001` prefix UUIDs) are auto-cleaned from non-demo venues on every seed run — staff are kept if their email was changed (repurposed account), otherwise soft-deleted with `email: null` to free the `@demo.com` email. The bootstrap admin (`...0020`) is NEVER touched and its credentials are NEVER reset on re-deploy (`update: {}`). |
+| Seed lifecycle | Gate at the top of `main()` before `cleanupLegacyData()` or any write (`apps/web/lib/demo-seed-guard.ts`: `decideDemoSeed` / `findSeedEmailConflicts`, shared `SEED_STAFF` identities/emails): the whole seed skips with one `[seed] skipped: <REASON>` line and exits 0 (zero writes) when `BackupSettings.restoredAt` is set (`RESTORED`), any live non-demo venue exists (`REAL_VENUES`), or any `Staff` row (including soft-deleted) holds a seed email on another id (`SEED_EMAIL_CONFLICT`). Fresh/demo-only database: demo created **active**; demo seeding is now fresh/demo-only-DB only and legacy cleanup no longer runs on real/restored datasets. Clear `BackupSettings.restoredAt` (NULL) to allow demo seeding again on a demo-only DB. When the seed does run, legacy demo entities (old `...0001` prefix UUIDs) are auto-cleaned from non-demo venues — staff are kept if their email was changed (repurposed account), otherwise soft-deleted with `email: null` to free the `@demo.com` email. The bootstrap admin (`...0020`) is NEVER touched and its credentials are NEVER reset on re-deploy (`update: {}`). |
 
 New demo entities use UUID pattern `00000000-0000-0000-00dX-XXXXXXXXXXXX` (prefix `00dX`).
 The helper `d(id)` in seed.ts generates these: `d('000000000020')` → demo admin staff UUID.
@@ -8036,7 +8059,7 @@ Plugin v0.8.0 adds a per-product **Custom amount gift card** setting (`_hospo_cu
 - New system-only permission `ops.inventory.credentials` (`SUPPLIER ORDERING CREDENTIALS`, under `ops.inventory`, implies `ops.inventory.view` via `completeGrantSet`, excluded from `fullManagerPermissionKeys()`, OWNER-only by default) gates account CRUD, credential metadata fields (URL/username/notes) and audited reveal; list metadata stays visible to `ops.inventory.view`.
 - Routes `/api/admin/supplier-accounts` (GET/POST), `/[id]` (PUT/DELETE soft delete), `/[id]/reveal` (POST, `Cache-Control: no-store`, audit inserted before returning, fail-closed); venue-scoped, 403 without the permission, 404 cross-venue/soft-deleted. Pure `lib/supplier-accounts.ts` + `lib/supplier-accounts.server.ts`.
 - `SupplierOrderingAccountsPanel` in `SuppliersClient` (masked password, REVEAL/HIDE, COPY USERNAME/PASSWORD via reveal, OPEN PORTAL, `+ ADD ACCOUNT`, `CREDENTIALS HIDDEN — OWNER ACCESS REQUIRED` when `canManage` is false). Supplier delete soft-deletes accounts; accounts/credentials never appear in supplier list/detail/PDF, `/api/worker/deliveries`, worker cards or logs.
-- Both tables in `RESTORE_ORDER` after `Supplier` (account, then reveal). `prisma db push` only, no backfill/seed.
+- Both tables in `RESTORE_ORDER` after `Supplier` (account, then reveal). `prisma db push` only, no backfill/seed. (Superseded: `RESTORE_ORDER` was later removed by dynamic `pg_constraint` FK ordering in #653/PR #657 — this note and the later `RESTORE_ORDER` mentions below are historical; future tables need no manual order entry.)
 
 ## 2026-12-30 - SUPPLIER DELIVERY EXCEPTIONS ON THE CALENDAR (#680 - PR #684)
 
@@ -8153,3 +8176,21 @@ Plugin v0.8.0 adds a per-product **Custom amount gift card** setting (`_hospo_cu
 - New `product-model` help article in `apps/web/content/help/articles.ts`: `PRODUCT MODEL & SETUP`, category `OPS`, audience `ADMIN`, `sortOrder: 95`; documents the shipped product model (Purchased / Made / Sold, serving options + price periods, ADD/REMOVE modifiers, menus, consumption, PRODUCTS page, SwiftPOS create/link).
 - New image `/help/product-model-flowchart.png` (1800×2860, ~272 KB; exported from the PROPOSED panel of `.agent/product-flowchart-compare.html` at 2x, wording updated to shipped #666/#667/#671 behaviour; source HTML is gitignored).
 - Cross-references (plain bold title `PRODUCT MODEL & SETUP`) added in `inventory`, `ops-menu`, `menu-training` and `settings`; `lib/help.test.ts` asserts article metadata, image/alt, key terms and cross-references. No schema/API/seed/permission changes. PR B adds real UI screenshots + captions and closes #670.
+
+## 2026-12-31 - BACKUP RESTORE + BOOT SEED SAFETY (#652–#655 - PRs #657, #700)
+
+### JSON restore timestamps, FK ordering and REPLACE default (#652–#654 - PR #657)
+
+- `POST /api/admin/backup/restore` stays JSON-only (SQL refused 422) and accepts a case-insensitive `mode`: **`replace` (default)** truncates every public dumpable table except `_prisma_migrations` (including tables absent from the backup) and reloads all rows in one transaction with explicit Prisma timeout/`maxWait`; a failure rolls back and clears `restored`/`skipped`/`rowsRestored`/`warnings`; uploads are only written after a successful replace with traversal/reserved-name guards.
+- **`merge`** inserts rows by id in FK order, batched 200 rows/statement: `Venue` keeps `ON CONFLICT (id) DO UPDATE` (per-row fallback for duplicate ids in one batch), other tables use bare `ON CONFLICT DO NOTHING`; conflicts are counted per model in `skipped` instead of aborting the table; non-dumpable payload keys are rejected.
+- **Timestamps (#652):** restore preserves `createdAt`/`updatedAt`/`deletedAt` from backup rows; a missing NOT NULL timestamp injects `now()` and a missing NOT NULL boolean injects `false` only when the column has no DB default (so `@updatedAt` never becomes NULL on raw INSERTs). `String[]` columns restore as PostgreSQL arrays.
+- **FK ordering (#653):** columns/tables come from one `information_schema.columns` query and one `pg_constraint` FK query; tables are ordered from live FK metadata (`RESTORE_ORDER` is removed — cycles or FK-query failure fall back to backup order and are reported in `warnings`). Self-referencing FKs (Venue `shared*VenueId`, `Task.parentTaskId`, …) use a two-phase insert-then-UPDATE (NULL self-FKs, then UPDATE after all rows exist); a non-null self-FK falls back to dependency order with a warning. Future tables need no manual order entry.
+- **Response/UI (#654):** response keeps `success`/`type`/`models`/`restored`/`failed`/`uploads` and adds `mode`, `rowsRestored`, `skipped` (`{model, skipped}[]`), `warnings`. Settings → GENERAL → BACKUP & RESTORE has a REPLACE (default) / MERGE selector with destructive confirm copy, sends `mode`, renders per-model `failed` from error responses plus per-model `skipped` and `warnings`, uses a mode-aware success message (no `RE-SEEDING RECOMMENDED` after replace), and always clears loading (including non-JSON error bodies).
+- No schema change in PR #657. The updated paragraph is in the Backup/restore section above. A real-Postgres smoke test of `resources/backup-2026-12-29-1604.json` remains a human verification step (DB SQL catalog queries are mocked in unit tests).
+
+### Boot-seed guard after restore (#655 - PR #700)
+
+- Additive `BackupSettings.restoredAt DateTime?` on the global singleton (`id 'global'`), stamped by `POST /api/admin/backup/restore` after every successful `replace` or `merge` restore; failed/rolled-back restores never set it. A marker-write failure only appends a `warnings` entry (`RESTORE MARKER NOT SAVED — BOOT SEED WILL RELY ON DATA CHECKS (…)`) and does not fail a committed restore. `prisma db push` only, no backfill/migration.
+- Pure Prisma-free `apps/web/lib/demo-seed-guard.ts`: shared `SEED_STAFF` identities/emails (admin `…0020`, `-00d0-` boh/foh/hs/chef), `findSeedEmailConflicts` (any `Staff` row, including soft-deleted, holding a seed email on another id), `decideDemoSeed` (skip reasons `RESTORED` | `REAL_VENUES` | `SEED_EMAIL_CONFLICT`).
+- `packages/db/prisma/seed.ts` calls the guard at the top of `main()` before `cleanupLegacyData()` or any write: on skip it logs one `[seed] skipped: <REASON> — …` line and returns (exit 0) with zero writes; demo staff upserts reuse `SEED_STAFF`. `docker-entrypoint.sh` is unchanged (`db:seed` still runs every boot; `db:seed-help` still runs).
+- Skip precedence: `restoredAt` set (`RESTORED`) → any live non-demo venue (`REAL_VENUES`) → seed email conflict (`SEED_EMAIL_CONFLICT`). Clear `BackupSettings.restoredAt` (NULL) to allow demo seeding again on a demo-only DB. Demo seeding is now fresh/demo-only-DB only; `cleanupLegacyData()` no longer runs on real/restored datasets. `BackupSettings` is part of the dump, so a restored backup's old `restoredAt` is overwritten with `now`; `prisma db push --force-reset` clears the table, so the marker is gone and a fresh seed runs. README updated.
