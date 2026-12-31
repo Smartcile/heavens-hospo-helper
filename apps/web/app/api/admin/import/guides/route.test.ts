@@ -183,6 +183,113 @@ describe('POST /api/admin/import/guides', () => {
     expect(prisma.guideStep.create).toHaveBeenCalled()
   })
 
+  it('persists parsed step contentHtml on CREATE (parser → route regression)', async () => {
+    const parsed = parseGuideImportAnswer(JSON.stringify({
+      guides: [{
+        title: 'AKARANA DELIVERY',
+        description: 'Delivery steps',
+        guideType: 'SOP',
+        body: 'How deliveries work.',
+        audiences: [{ kind: 'SECTION', name: 'BAR' }],
+        steps: [{
+          heading: 'WHO TO CONTACT',
+          content: 'Konvoy Kegs — call the depot.\n\n- Ring first\n- Sign the docket',
+        }],
+      }],
+    }))
+    if ('error' in parsed) throw new Error(parsed.error)
+    // The parser emits contentHtml only — no plain `content` on the step.
+    expect('content' in parsed.rows[0].values.steps[0]).toBe(false)
+
+    const res = await POST(postReq({ rows: parsed.rows }))
+    expect(res.status).toBe(200)
+    const data = prisma.guide.create.mock.calls[0][0].data
+    expect(data.description).toBe('Delivery steps')
+    expect(data.bodyHtml).toBe('<p>How deliveries work.</p>')
+    expect(data.steps.create[0].heading).toBe('WHO TO CONTACT')
+    expect(data.steps.create[0].content).toContain('<p>Konvoy Kegs — call the depot.</p>')
+    expect(data.steps.create[0].content).toContain('<li>Ring first</li>')
+    expect(data.steps.create[0].content).toContain('<li>Sign the docket</li>')
+  })
+
+  it('replaces parsed step content and orders steps by position on UPDATE', async () => {
+    const parsed = parseGuideImportAnswer(JSON.stringify({
+      guides: [{
+        title: 'AKARANA DELIVERY',
+        guideType: 'SOP',
+        audiences: [{ kind: 'SECTION', name: 'BAR' }],
+        steps: [
+          { heading: 'WHO TO CONTACT', content: 'Konvoy Kegs' },
+          { heading: 'UNLOAD', content: 'Check the docket' },
+        ],
+      }],
+    }))
+    if ('error' in parsed) throw new Error(parsed.error)
+
+    const res = await POST(postReq({
+      rows: [{
+        ...parsed.rows[0],
+        action: 'UPDATE',
+        targetId: 'g1',
+        values: { ...parsed.rows[0].values, replaceSteps: true },
+      }],
+    }))
+
+    expect(res.status).toBe(200)
+    expect(prisma.guideStep.deleteMany).toHaveBeenCalledWith({ where: { guideId: 'g1' } })
+    expect(prisma.guideStep.create).toHaveBeenCalledTimes(2)
+    expect(prisma.guideStep.create.mock.calls[0][0].data).toMatchObject({
+      guideId: 'g1',
+      order: 0,
+      heading: 'WHO TO CONTACT',
+      content: '<p>Konvoy Kegs</p>',
+    })
+    expect(prisma.guideStep.create.mock.calls[1][0].data).toMatchObject({
+      guideId: 'g1',
+      order: 1,
+      heading: 'UNLOAD',
+      content: '<p>Check the docket</p>',
+    })
+  })
+
+  it('leaves parsed steps untouched on UPDATE without REPLACE STEPS', async () => {
+    const parsed = parseGuideImportAnswer(JSON.stringify({
+      guides: [{
+        title: 'AKARANA DELIVERY',
+        guideType: 'SOP',
+        audiences: [{ kind: 'SECTION', name: 'BAR' }],
+        steps: [{ heading: 'WHO TO CONTACT', content: 'Konvoy Kegs' }],
+      }],
+    }))
+    if ('error' in parsed) throw new Error(parsed.error)
+
+    const res = await POST(postReq({
+      rows: [{ ...parsed.rows[0], action: 'UPDATE', targetId: 'g1' }],
+    }))
+
+    expect(res.status).toBe(200)
+    expect(prisma.guide.update).toHaveBeenCalled()
+    expect(prisma.guideStep.deleteMany).not.toHaveBeenCalled()
+    expect(prisma.guideStep.create).not.toHaveBeenCalled()
+  })
+
+  it('prefers contentHtml over content and falls back to content or empty', async () => {
+    const values = {
+      ...row().values,
+      steps: [
+        { heading: 'BOTH', content: 'plain text', contentHtml: '<p>rich <strong>html</strong></p>', links: [] },
+        { heading: 'PLAIN', content: 'plain only', links: [] },
+        { heading: 'EMPTY', contentHtml: '   ', links: [] },
+      ],
+    }
+    await POST(postReq({ rows: [row({ values })] }))
+
+    const steps = prisma.guide.create.mock.calls[0][0].data.steps.create
+    expect(steps[0].content).toBe('<p>rich <strong>html</strong></p>')
+    expect(steps[1].content).toBe('plain only')
+    expect(steps[2].content).toBe('')
+  })
+
   it('requires edit permission for an UPDATE row', async () => {
     guardAccess.mockImplementation(async (_s: unknown, _r: unknown, key: string) =>
       key === 'training.playbook.edit' ? { status: 403 } : null)

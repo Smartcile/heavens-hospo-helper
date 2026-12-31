@@ -230,8 +230,10 @@ export async function buildSalesReportPayload(options: {
         where: { deletedAt: null },
         orderBy: { sortOrder: 'asc' },
         select: {
+          id: true,
           method: true,
           label: true,
+          swiftPosId: true,
           qty: true,
           uom: { select: { name: true } },
           recipe: { select: { name: true } },
@@ -267,6 +269,13 @@ export async function buildSalesReportPayload(options: {
 
   const match = matchSalesToItems(combined.sales, items)
   const servesById = new Map(items.map((i) => [i.id, summariseServes(i.serves)]))
+  // A serve-code match (#666 Phase 5) reports only the serve it draws.
+  const serveSummaryById = new Map<string, string | null>()
+  for (const item of items) {
+    for (const serve of item.serves ?? []) {
+      if (serve.id) serveSummaryById.set(serve.id, summariseServes([serve]))
+    }
+  }
   // Ledger-category rollup from the same matched sale set (#465) — no extra
   // vendor call, computed on request. Unmatched/ambiguous rows stay visible so
   // the buckets reconcile to the overall total.
@@ -342,7 +351,11 @@ export async function buildSalesReportPayload(options: {
     matchedQty: match.matchedQty,
     matched: match.matched.map((m) => ({
       ...m,
-      serveSummary: m.itemId ? servesById.get(m.itemId) ?? null : null,
+      serveSummary: m.serveId
+        ? serveSummaryById.get(m.serveId) ?? null
+        : m.itemId
+          ? servesById.get(m.itemId) ?? null
+          : null,
     })),
     unmatched: match.unmatched,
     // A SwiftPOS code carried by several local products is surfaced, never

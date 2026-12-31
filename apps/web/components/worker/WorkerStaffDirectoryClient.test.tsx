@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import {
   buildStaffSummary,
   summaryBoxPermissions,
@@ -150,5 +150,79 @@ describe('WorkerStaffDirectoryClient', () => {
     fetchMock.mockResolvedValue(json({ error: 'Unauthorized' }, 401))
     render(<WorkerStaffDirectoryClient />)
     await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/w/login'))
+  })
+
+  it('logs a call and refreshes the open person summary', async () => {
+    const contactPermissions = summaryBoxPermissions({
+      viewerGrants: [],
+      viewerWorkerKeys: ['worker.team.view', 'worker.team.contacts', 'worker.team.call'],
+      staffParkingEnabled: false,
+    })
+    const draft = {
+      venueId: 'v1',
+      venueName: 'MAIN',
+      today: '2026-12-18',
+      generatedAt: '2026-12-18T00:00:00.000Z',
+      person: summary.person,
+      permissions: contactPermissions,
+      canLogCall: true,
+      contact: {
+        phone: '021 555 0100',
+        contactEmail: 'staff@example.com',
+        address: '12 TEST ST',
+        emergencyContactName: null,
+        emergencyContactPhone: null,
+        emergencyContactRelationship: null,
+        calls: [],
+      },
+    }
+    const beforeCall = buildStaffSummary(draft)
+    const afterCall = buildStaffSummary({
+      ...draft,
+      contact: {
+        ...draft.contact,
+        calls: [
+          {
+            id: 'c1',
+            staffId: 's1',
+            calledById: 'm1',
+            calledByName: 'BEA LEE',
+            calledAt: '2026-12-18T09:30:00.000Z',
+            note: 'Rang about shift',
+          },
+        ],
+      },
+    })
+    let summaryLoads = 0
+    const postBodies: unknown[] = []
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/worker/staff-directory') return Promise.resolve(json(directory))
+      if (url === '/api/worker/staff-directory/s1') {
+        summaryLoads += 1
+        return Promise.resolve(json(summaryLoads === 1 ? beforeCall : afterCall))
+      }
+      if (url === '/api/worker/staff-directory/s1/calls' && init?.method === 'POST') {
+        postBodies.push(JSON.parse(String(init.body)))
+        return Promise.resolve(json({ id: 'c1' }, 201))
+      }
+      return Promise.resolve(json({}, 404))
+    })
+    render(<WorkerStaffDirectoryClient />)
+    fireEvent.click(await screen.findByRole('button', { name: /BEA LEE/ }))
+    await screen.findByTestId('staff-summary-panel')
+    fireEvent.click(screen.getByTestId('log-call-button'))
+    const modal = screen.getByTestId('log-call-modal')
+    fireEvent.change(within(modal).getByPlaceholderText('OPTIONAL NOTE / OUTCOME'), {
+      target: { value: 'Rang about shift' },
+    })
+    fireEvent.click(within(modal).getByRole('button', { name: 'LOG CALL' }))
+
+    await waitFor(() => expect(postBodies).toHaveLength(1))
+    expect(postBodies[0]).toMatchObject({ note: 'Rang about shift' })
+    await waitFor(() => expect(summaryLoads).toBe(2))
+    await waitFor(() => expect(screen.queryByTestId('log-call-modal')).toBeNull())
+    fireEvent.click(screen.getByTestId('summary-box-contact'))
+    expect(await screen.findByText('Rang about shift')).toBeInTheDocument()
+    expect(screen.getByText('BY BEA LEE')).toBeInTheDocument()
   })
 })

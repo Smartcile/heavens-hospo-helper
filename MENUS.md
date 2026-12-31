@@ -84,7 +84,7 @@ decrements stock when sold, and (c) maps a POS sale back to a product. Doing it
 in three places invites drift.
 
 **Unified into one serve spec, owned by the product and authored on the Menus
-page (built — `MenuItemServe`, §5):**
+page (built — `MenuItemServe`, §5; per-serve pricing #666 Phase 1):**
 
 ```
 Menu ── groups ──► MenuItem (the product)
@@ -94,8 +94,99 @@ Menu ── groups ──► MenuItem (the product)
                              • qty + UOM            (e.g. 400 mL, or 1 EA)
                              • method               MADE | DRAUGHT | POURED | BOTTLED | WINE | …
                              • recipe link          (when MADE)
-                             • POS item id          (so exported sales map in)
+                             • POS code             product `MenuItem.swiftPosId` and/or `MenuItemServe.swiftPosId`
+                             • own price            optional GST-incl `MenuItemServe.price` (null → MenuItem.price)
+                             • price periods        weekly time-based prices (`MenuItemServePricePeriod`)
 ```
+
+Each serving option can now carry its own SwiftPOS code and price, so one
+product can model GLASS / CARAFE / BOTTLE or 400ML / 1.4L without duplicate menu
+items, all drawing from the same base stock. A sale matches the product code or
+a serve code (#666 Phase 5): a serve-code match draws only that serve, a
+product-code match draws every serve. **Price periods**
+(`MenuItemServePricePeriod`: `dayOfWeek` 0=Sun..6=Sat, venue-local `fromTime`
+"HH:mm", optional `toTime` null = end of day, `price`, optional `label`) are a
+weekly happy-hour schedule. They are replaced wholesale with the serve on save
+(no soft delete, like `MenuServingWindow`), validated by the shared window rules
+in `lib/serve-pricing.ts` (`cleanServePricePeriods`), and resolved by
+`effectiveServePrice(serve, periods, dayOfWeek, timeHHmm)` — precedence
+`PERIOD → SERVE → PRODUCT`; the caller supplies venue-local day/time (no clock
+read inside). They are currently **display/reference metadata only** (the
+SwiftPOS feed rings its own prices; importing SwiftPOS promotion/happy-hour
+rules from `/api/promotions` is a follow-up, #671).
+
+### Made products can be stocked and counted (#666 Phase 2a, built 2026-12)
+
+A made recipe can become an ordinary stock item through `Recipe.stockItemId
+String? @unique` → `InventoryItem` (reverse relation `recipeStock`):
+
+- **Authoring — STOCK THIS RECIPE:** `POST /api/admin/recipes/[id]/stock-item`
+  (guards `ops.recipes.edit` + `ops.inventory.create`, strict
+  `requireScopedVenueId`). It creates or reuses a backing `InventoryItem` — name
+  from the recipe, built-in `MADE / PREP` category by default (a category picker
+  may choose a venue or built-in category), `unit` / `countingUnitId` from the
+  recipe's yield unit, opening `totalQty`, optional `costPrice` — and links
+  `Recipe.stockItemId`. v1 restricts stocked made products to **COUNT (EA)**
+  yield units (stocktake counts are whole numbers). Already linked to a live
+  item → 409 `THIS RECIPE IS ALREADY STOCKED`. Soft-deleted backing items and
+  soft-deleted same-name items are revived in place; a stale link from a
+  soft-deleted recipe is cleared before re-linking (`@unique` spans soft-deleted
+  rows). `DELETE /api/admin/recipes/[id]/stock-item` unlinks while the item is
+  unreferenced elsewhere (409 `IN USE` + blockers otherwise); `DELETE
+  /api/admin/recipes/[id]` refuses a stocked recipe (unstock first).
+- **Inventory + stocktake:** it is an ordinary `InventoryItem`, so stocktake,
+  the ledger, serves, recipe lines and option targets work unchanged.
+  `findInventoryBlockers` adds `RECIPE_STOCK` — a live recipe blocks soft-delete,
+  and a permanent purge also counts soft-deleted recipes because the FK still
+  exists. The Recipes page shows a STOCKED badge, backing-item link and on-hand
+  (`StockBalance.qty` when present, else `totalQty`).
+- **Drawdown vs COGS:** `explodeRecipeForDrawdown` (`lib/inventory-engine.ts`)
+  stops at a stocked recipe (top-level or child) and draws its backing stock
+  item in yield units, warning on a short or unknown on-hand balance and never
+  silently exploding the ingredients. The order/stock previews
+  (`lib/order-drawdown.server.ts`, `lib/stock-posting.server.ts`) use it.
+  `explodeRecipe` is unchanged for COGS (standard cost still sums ingredients;
+  `lib/menu-cogs.server.ts`). Drawdown is compute-only — no
+  `StockMovement`/`StockBalance` writes until MAKE BATCH (#116 P1, Phase 2b).
+  SwiftPOS consumption uses `explodeRecipeForDrawdown` too (#666 Phase 5), and
+  reports its made-stock warnings in `consumption.errors`.
+
+### One PRODUCTS page (#666 Phase 4, built 2026-12)
+
+`Ops → Inventory & Stocktake → PRODUCTS` is the read-only single catalogue
+across the three product kinds:
+
+- **PURCHASED** — a live stock `InventoryItem` that is not furniture/equipment
+  and not a made recipe's backing stock item.
+- **MADE** — a live `Recipe` (with its optional stocked backing item — see
+  Phase 2a above).
+- **SOLD** — a live `MenuItem`, local or shared in from another venue via
+  `MenuItemVenue` (receiving-venue price override applied; shared products
+  show `SHARED FROM <venue>` and stay read-only). Gift-card categories are
+  hidden (same rule as the menu-items list).
+
+`GET /api/admin/products` (guard `ops.inventory.view`, `resolveScopedVenueId`
+venue scope, optional `?kind=ALL|PURCHASED|MADE|SOLD`) aggregates stock items,
+recipes and menu items in a few batched queries and returns
+`{ venueId, products }`. Each `ProductCard` carries build (recipe lines one
+level + `childRecipe` sub-recipe target), used-in (recipe lines, serves,
+option choices, menus — legacy stock menu lines are flagged `legacyStockLine`
+— and products), serves (label, target, `swiftPosId`, `price`,
+`pricePeriods`), option groups (choices with `action` ADD/REMOVE, signed
+`priceDelta`, `swiftPosCode`), POS codes (product + serves + choices),
+prices/sizes, stock on hand (`StockBalance.qty` when a live row exists, else
+`totalQty`), supplier, keg/collection partner, and usage counts. The page
+filters ALL / PURCHASED / MADE / SOLD and searches name + POS codes; inline
+SERVES / OPTIONS buttons open the existing `MenuItemServesEditor` /
+`MenuItemOptionsEditor` modals and links jump to the MENU ITEMS / RECIPES /
+INVENTORY tabs. Read-only v1 — no schema change.
+
+**Menus — stock lines are legacy:** the menu builder's ADD PRODUCT search no
+longer lists stock items (`MenuBuilder`), and an existing `MenuMenuItem`
+`inventoryItemId` line stays readable and editable with a `LEGACY STOCK LINE`
+flag (`MenuBuilder`, `MenuLineEditor`). No schema drop, no data migration —
+new drinks should be a MENU ITEM with serving options (POS code + price per
+serve) instead.
 
 ### Consumption vs serve — the terminology
 
@@ -156,11 +247,13 @@ So the serve-size control must only offer UOMs **of the same kind** as the stock
 item. Related field already present: `InventoryItem.yieldPercentage` (pour loss:
 foam/head/spill a keg or bottle doesn't yield 100%).
 
-### 3.3 POS id on the product — ✅ built
+### 3.3 POS id on the product and serves — ✅ built
 
-`MenuItem.swiftPosId` (built) holds the SwiftPOS `Inventory_Code`, so a sold POS
-line maps to a product and its serves consume stock. `Venue.swiftPosBaseUrl`
-(built) holds the SwiftDOSnet base URL. See §8.
+`MenuItem.swiftPosId` holds the product's SwiftPOS `Inventory_Code`, and
+`MenuItemServe.swiftPosId` (optional, #666 Phase 1) holds a serving option's own
+code — both map a sold POS line to stock (#666 Phase 5: a serve-code match draws
+only that serve; a product-code match draws all its serves). `Venue.swiftPosBaseUrl`
+holds the SwiftDOSnet base URL. See §8.
 
 ---
 
@@ -234,6 +327,14 @@ Seen in the Loaded knowledge-base screens:
   **resolved** — one **PRICE BY SIZE** column reading `MenuItem.variations`
   live (one line per size), because size labels differ per product and would
   leave per-size columns blank on most rows.
+- **Happy-hour / time-based prices:** modelled per serve as
+  `MenuItemServePricePeriod` with a serve-level `price` fallback (#666 Phase 1).
+  The schedule is authored on the serve (and can be shown in the reference
+  table's SERVE column); it does **not** drive checkout/POS/receipts. SwiftPOS
+  is the source of truth for its happy-hour rules — syncing
+  `/api/promotions` price rules into the periods (raw vendor ids/days/prices)
+  is the planned follow-up (#671) rather than making the local schedule the
+  source of truth.
 
 ## 7 · Worked example — Akarana Beverage Menu
 
@@ -286,30 +387,48 @@ GET {SWIFTDOSNET}/api/analytics/sales?groupBy=product&from=YYYY-MM-DD&to=YYYY-MM
 ### The mapping
 
 ```
-POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serves ──► stock drawdown
+POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──────► every serve ──► stock drawdown
+                               └─► MenuItemServe.swiftPosId ──► that serve ──► stock drawdown
 ```
 
-- `MenuItem.swiftPosId` (built) holds the SwiftPOS code; `Venue.swiftPosBaseUrl`
-  (built) holds the SwiftDOSnet base URL. A sale with no matching product is the
-  **mapping gap** to fix (set its `swiftPosId`).
+- `MenuItem.swiftPosId` holds the product's SwiftPOS code and
+  `MenuItemServe.swiftPosId` (#666 Phase 1) a serve's own code; `Venue.swiftPosBaseUrl`
+  holds the SwiftDOSnet base URL. A sale with no matching product or serve is the
+  **mapping gap** to fix (set a `swiftPosId`). A code carried by more than one
+  product/serve is **ambiguous** and reported — never guessed.
 
 ### Built
 
 - `lib/swiftpos.ts` (pure): `parseSalesReport` + `matchSalesToItems`
-  (case-insensitive code match; returns matched + unmatched + totals, and
-  reports duplicate local codes as `duplicates` + `ambiguous` sales rather than
-  silently picking one product) + `salesDateRangeError` (`YYYY-MM-DD`,
-  `from <= to`).
+  (case-insensitive code match against `MenuItem.swiftPosId` **and**
+  `MenuItemServe.swiftPosId`; a serve match carries `serveId`/`serveLabel`, a
+  product match leaves `serveId` null; returns matched + unmatched + totals, and
+  reports duplicate local codes across products/serves as `duplicates` +
+  `ambiguous` sales rather than silently picking one) + `salesDateRangeError`
+  (`YYYY-MM-DD`, `from <= to`).
 - `lib/swiftpos.server.ts`: `fetchProductSales(baseUrl, from, to)`.
 - `lib/swiftpos-consumption.server.ts` `computeSwiftPosConsumption` — the
-  **stock drawdown**: expand each matched sale through the product's serves
-  (`serve.qty × soldQty`; MADE → `explodeRecipe`; POURED / DRAUGHT / BOTTLED /
-  WINE → the linked stock item, via `canonicalQty` in `lib/unit-convert.ts`, using
-  the same grams-when-bridged rule as the recipe engine) and reconcile against
-  on-hand. **Serves-only by design** (#461/#467): matched sales never expand the
-  parent product's option groups — `$0` components draw on their own matched
-  rows, so parent-option expansion here would double-draw. The set-menu rollup
-  lives in `lib/swiftpos-composition.ts` (§12) and is report-only.
+  **stock drawdown**: for each matched sale, a **serve-code match draws only
+  that serve**; a **product-code match expands every serve** (`serve.qty ×
+  soldQty`). MADE → `explodeRecipeForDrawdown` (a stocked made recipe draws its
+  backing stock item in yield units and adds short/unknown on-hand warnings to
+  `errors` instead of exploding); POURED / DRAUGHT / BOTTLED / WINE → the linked
+  stock item, via `canonicalQty` in `lib/unit-convert.ts`, using the same
+  grams-when-bridged rule as the recipe engine) and reconcile against on-hand.
+  A duplicate code across products/serves is reported in `errors` and never
+  drawn. A matched parent sale never expands the parent product's option groups
+  (no double draw). Since #667, an **unmatched** sale row whose code is owned
+  by exactly one live option choice draws that choice through the shared
+  `loadChoiceDrawdowns` + `choiceDrawdownMap` helpers (multiplier = sold qty;
+  stock, recipe and child-product targets compose with local orders, including
+  signed REMOVE choices). Precedence: an exact product/serve match keeps its
+  drawdown path; a code shared by `>1` choice or colliding with a product code
+  is reported in `errors` and never guessed/drawn. Print-group 0/20 instruction
+  rows that the aggregate feed cannot attribute are reported only. SwiftDOSnet
+  #109 line fields (`parentInventoryCode` / `parentLineCounter` / `instruction`)
+  are passed through and preferred when the feed exposes them (the
+  product-grouped aggregate feed normally omits them). The set-menu rollup lives
+  in `lib/swiftpos-composition.ts` (§12).
 - `GET /api/admin/swiftpos/sales?from=&to=` (guard `ops.inventory.view`, MANAGER
   scoped): pulls + matches; add `&drawdown=1` to also get the drawdown +
   per-item variance + any expansion errors.
@@ -369,7 +488,11 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   product grouped by its POS category (collapsible), search + category filter,
   linked/unlinked counts, and LINK/UNLINK per row. Orphan codes (local codes
   missing from the POS master) and duplicate codes (one code on several local
-  products — `swiftPosId` is not unique) are surfaced, never silently resolved.
+  products/serves — neither `swiftPosId` is unique) are surfaced, never silently
+  resolved. Reports include **serve codes** (`MenuItemServe.swiftPosId`, #666
+  Phase 5): a serve-coded row shows the serve and its label (the serve code is
+  edited on the product's serving options, not through the product LINK/UNLINK
+  control).
 - **Bulk link + reports (#309)**: `BULK LINK` opens `SwiftPosBulkLinkModal` —
   unlinked POS rows with a search, one local-product picker per row,
   `SUGGEST MATCHES` (exact code-as-name → exact description → Jaccard ≥ 0.5 /
@@ -383,8 +506,9 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   truncated).
 - `lib/swiftpos-products.ts` (pure): exported `codeKey`; `parseProducts` (paged
   envelope `{ rows, hasMore, total }`, camel/Pascal, short flags),
-  `buildProductLinks` (case-insensitive, linked/unlinked/orphans/duplicates) and
-  `groupProductsByCategory`. 7 tests.
+  `buildProductLinks` (case-insensitive, linked/unlinked/orphans/duplicates —
+  including `MenuItemServe.swiftPosId` serve codes) and `groupProductsByCategory`.
+  7 tests.
 - `lib/swiftpos-link-planner.ts` (pure, client-safe): `codeKey` (re-exported
   single source), `findCodeHolder` / `codeConflictMessage`, `planBulkLinks`
   (`READY | REPLACE | NOOP | CONFLICT` + `CODE_TAKEN` / `CODE_REPEATED` /
@@ -423,16 +547,22 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   hint when a local product already has the name), and disables APPLY while
   any row conflicts or a required inventory category is missing. A 409 lists
   the server conflicts inline; success toasts + reloads.
-- **What each row creates:**
+- **What each row creates (#667 — every target links a serve):**
   - **CREATE RECIPE** — `Recipe { venueId, name, yieldQty: 1, yieldUnitId: EACH,
     instructions: null, prepTime: null }` (no lines) + `MenuItem { venueId,
-    name, price, recipeId, swiftPosId = inventoryCode, wooProductId: null }`.
+    name, price, recipeId, swiftPosId = inventoryCode, wooProductId: null }` +
+    a MADE `MenuItemServe` (`lib/menu-serves.ts` `defaultMadeServe`: `method:
+    'MADE'`, `recipeId`, `qty: 1`, `uomId: null`, `label: null`, `sortOrder:
+    0`) so a POS sale consumes the recipe.
   - **CREATE STOCK ITEM** — `InventoryItem { venueId, name, categoryId, unit:
     'EA', defaultParLevel: 0, totalQty: 0 }` + `MenuItem { venueId, name, price,
-    recipeId: null, swiftPosId = inventoryCode, wooProductId: null }`. No
-    `MenuItemServe`, `MenuItemInventoryItem`, menu membership, Woo push or
-    notice is created; the modal notes that a serve is added from the product
-    later.
+    recipeId: null, swiftPosId = inventoryCode, wooProductId: null }` + a 1:1
+    EACH `MenuItemServe` (`defaultStockServe`: `method: 'OTHER'`,
+    `inventoryItemId`, `qty: 1`, `uomId` EACH from `resolveYieldUnit`,
+    `label: null`, `sortOrder: 0`) so a sale draws the stock item. No
+    `MenuItemInventoryItem`, menu membership, Woo push or notice is created.
+  - **RETAIL** — unchanged: `InventoryItem` + recipe-less `MenuItem` + a 1:1
+    EACH `MenuItemServe` (same shape as STOCK).
   - Names are `(description || inventoryCode)`, whitespace-collapsed and
     UPPERCASE; the POS price is copied as-is when finite and ≥ 0, else 0.
     `MenuItem` is active and on no menu.
@@ -447,9 +577,10 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   (`BUILT_IN_INVENTORY_CATEGORIES`, `ensureBuiltInInventoryCategories`) and
   `lib/uom-builtins.server.ts` (`BUILT_IN_UOMS`, `ensureBuiltInUoms`,
   `resolveYieldUnit`) — shared with the existing category/UOM GETs. The import
-  transaction ensures built-in categories and, when any RECIPE row exists,
+  transaction ensures built-in categories and, whenever any row is applied,
   resolves/ensures the `EACH` (COUNT, baseUnit `ea`) yield unit (preferring a
   venue-scoped EACH, else the global built-in, creating built-ins if missing)
+  — RECIPE uses it as the recipe yield unit, STOCK/RETAIL as the serve UOM —
   so a fresh venue works.
 - **Conflicts — blocking + skip/report (no reuse, no copy):**
   `BLANK_CODE`, `CODE_TAKEN` (a live `MenuItem` already holds the code,
@@ -472,8 +603,10 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   read of live MenuItems/Recipes/InventoryItems/Categories, re-run
   `planProductImports`; any conflict returns **409 `{ error: 'IMPORT
   CONFLICTS', conflicts }` with zero writes** (all-or-nothing), otherwise
-  creates the rows and returns `{ ok: true, created: { recipes, inventoryItems,
-  menuItems }, rows }`. Replaying the same import hits `CODE_TAKEN`. No
+  creates the rows (including the linked serve after each `MenuItem`) and
+  returns `{ ok: true, created: { recipes, inventoryItems, menuItems, serves },
+  rows }` with `serveId` on every RECIPE/STOCK/RETAIL row. Replaying the same
+  import hits `CODE_TAKEN`. No
   SwiftDOSnet call, no Woo push, no schema change (`recipe`/`inventoryItem`/
   `menuItem` names and `MenuItem.swiftPosId` stay non-unique; the transaction
   re-read narrows the race and the DUPLICATE report remains the safety net).
@@ -502,7 +635,8 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   conflict, and shows a 409 inline with a `LINK IT INSTEAD` hint. Save posts
   `POST /api/admin/menu-items` with `venueId`, `swiftPosId` and the product
   fields; success toasts `PRODUCT CREATED & LINKED TO <code>` and reloads the
-  list so the row flips to LINKED.
+  list so the row flips to LINKED. When a recipe is attached, the create also
+  writes the MADE serve in the same transaction (#667).
 - **`SwiftPosCreateRecipeModal`** — one shared name for the recipe + menu item
   (prefilled from the row, editable), PRICE, YIELD QTY (1), YIELD UNIT (EACH
   default), PREP (MIN), INSTRUCTIONS, SHORT DESCRIPTION and optional ingredient
@@ -517,6 +651,9 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   (`codeConflictMessage` holder message, or `A LOCAL PRODUCT WITH THIS NAME
   ALREADY EXISTS — LINK IT INSTEAD`). Writes `swiftPosId` on create; requests
   without `swiftPosId` are unchanged (including `wooProductId` auto-generation).
+  When `swiftPosId` **and** `recipeId` are supplied, a MADE `MenuItemServe`
+  (`defaultMadeServe`) is created in the same transaction (#667); a plain
+  SwiftPOS product with no recipe stays unchanged (no serve yet).
 - **New route `POST /api/admin/swiftpos/menu-links/create-recipe`** — 401;
   guards `ops.menus.create`, `ops.recipes.create`, `ops.menus.edit` (403 on the
   first failure); strict `requireScopedVenueId` (MANAGER active venue locked;
@@ -528,8 +665,9 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   check, resolve the yield unit (`resolveYieldUnit` ensures built-in EACH when
   blank), create the `Recipe` with nested `RecipeLineItem`s and the `MenuItem`
   (`recipeId`, `swiftPosId`, `price`, `wooProductId: null`, `isActive: true`,
-  descriptions/dietary as supplied), returning `{ ok: true, recipeId,
-  menuItemId }`. No SwiftDOSnet call, no Woo push, no schema change.
+  descriptions/dietary as supplied) and its MADE `MenuItemServe`
+  (`defaultMadeServe`, #667), returning `{ ok: true, recipeId, menuItemId,
+  serveId }`. No SwiftDOSnet call, no Woo push, no schema change.
 - **Pure `lib/swiftpos-create.ts`** (client-safe) — `prefillProductFromSwiftPosRow`,
   `prefillRecipeFromSwiftPosRow`, `parseCreatePrice`, `validateProductCreate`
   and `validateRecipeCreate` reusing `suggestLocalName`, `normaliseImportPrice`,
@@ -555,19 +693,22 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
     category, `totalQty: 0`) + a recipe-less `MenuItem` + a 1:1
     `MenuItemServe` (`method: 'OTHER'`, `inventoryItemId`, `qty: 1`, `uomId`
     EACH from `resolveYieldUnit`, `sortOrder: 0`) so a retail sale draws stock.
-    `STOCK` is unchanged (no serve). RETAIL uses the same conflict rules and
-    required category as STOCK and additionally requires `ops.menus.edit` in
-    addition to `ops.menus.create` + `ops.inventory.create`; the GET payload
-    adds `import.canCreateRetail`.
+    `STOCK` now creates the same 1:1 EACH serve (#667); RECIPE creates a MADE
+    serve. RETAIL uses the same conflict rules and required category as STOCK
+    and additionally requires `ops.menus.edit` in addition to
+    `ops.menus.create` + `ops.inventory.create`; the GET payload adds
+    `import.canCreateRetail`.
   - Per-row `localName` (trimmed/whitespace-collapsed/UPPERCASE; blank falls
     back to `suggestLocalName`), editable `price`, and a per-row inventory
     category (`categoryId`) for STOCK/RETAIL; the batch category selector is the
     fill-all default. The modal offers `RETAIL — STOCK ITEM + 1:1 SERVE` and
     `ALL RETAIL` only when `canCreateRetail`, and posts the edited name/price/
-    category. Response adds `created.serves` and row `serveId` for RETAIL rows.
+    category. Response adds `created.serves` (every target) and row `serveId`
+    for RECIPE/STOCK/RETAIL rows.
   - All-or-nothing transaction, 409 `IMPORT CONFLICTS` with zero writes, no
-    SwiftDOSnet call, no Woo push. Per-row `CREATE PRODUCT` retail stock/serve
-    stays a follow-up (batch-only for now).
+    SwiftDOSnet call, no Woo push. Per-row `CREATE PRODUCT` with a recipe
+    creates the MADE serve (#667); a plain product (no recipe) has no serve
+    picker yet (link-only).
 - **Product ledger category (`MenuItem.ledgerCategory String?`, additive
   `db push`):** free text, stored trimmed/UPPERCASE (whitespace collapsed, max
   80). Edited on the product form in MENU ITEMS and in PRODUCT INFO (datalist
@@ -1287,19 +1428,27 @@ yet**:
   `lib/kvs-prep-totals.server.ts` reading the local venue's live `MenuItem`
   option groups/choices/child products) maps normalised keys to
   `{ role: PARENT | COMPONENT, productName, choiceName, parent: { itemId,
-  productName } | null, componentQty?, quantityBasis?, choiceId? }`:
-  the parent product's `swiftPosId` -> PARENT, each choice's `swiftPosCode`
-  ($0 PLU / instruction text) and child product `swiftPosId` -> COMPONENT.
-  A component entry wins when a key is shared with a parent product code (a
-  standalone sale still counts as its own dish). Loaded **post-cache**
-  alongside `dietary` (best-effort — a local DB error degrades to `{}`), never
-  cached with the vendor read. No schema change, no SwiftPOS writes.
-- **Pure `buildKvsCookTotals`.** Attaches instruction / `$0` component lines to
-  the nearest preceding dish in the same print group (blank instruction print
-  group follows the dish above; a different print group never attaches, as in
-  #464 `docketCourseSections`); matches choices by `swiftPosCode` against the
-  line's PLU text / description / code and child products by `swiftPosId`;
-  aggregates open-table + in-window straight tickets into parent dish rows and
+  productName } | null, componentQty?, quantityBasis?, choiceId?, itemId? }`
+  (a single owner stays a bare entry; a shared key becomes an array of every
+  owner — #667, no first-wins):
+  the parent product's `swiftPosId` -> PARENT (carrying its local `itemId`),
+  each choice's `swiftPosCode` ($0 PLU / instruction text) and child product
+  `swiftPosId` -> COMPONENT. A component entry wins when a key is shared with a
+  parent product code (a standalone sale still counts as its own dish). Loaded
+  **post-cache** alongside `dietary` (best-effort — a local DB error degrades
+  to `{}`), never cached with the vendor read. No schema change, no SwiftPOS
+  writes.
+- **Pure `buildKvsCookTotals`.** An explicit SwiftDOSnet #109 parent link
+  (`parentDetailId` on kitchen dockets, `parentLineCounter` on paid lines) or
+  `parentInventoryCode` is preferred; otherwise attaches instruction / `$0`
+  component lines to the nearest preceding dish in the same print group (blank
+  instruction print group follows the dish above; a different print group
+  never attaches, as in #464 `docketCourseSections`); matches choices by
+  `swiftPosCode` against the line's PLU text / description / code and child
+  products by `swiftPosId`. A shared modifier/instruction key resolves against
+  the preceding dish's parent `itemId`; with no unique matching owner it is
+  listed as an ambiguous unmatched modifier instead of guessed. Aggregates
+  open-table + in-window straight tickets into parent dish rows and
   modifier/component portion rows (e.g. `FRIES ×12`, `HALF-FRY ×3`, set-menu
   mains/desserts/platters). A component portion contributes `parent line qty ×
   componentQty` (same documented basis rule as the sales rollup: `PER_COVER` =
@@ -1430,6 +1579,40 @@ yet**:
   note) rather than dropping them; the dashboard location filter is unchanged
   (paid receipts only) with updated wording `OPEN DOCKETS SHOW ALL LOCATIONS`.
 
+### Built (promotions / discounts / happy hours import + discount reporting, 2026-12 - #671)
+
+- **Definitions imported read-only** from SwiftDOSnet `GET /api/promotions`
+  (contract §5.13, SwiftDOSnet #107/#108/#110): six sections — `promotions`
+  (nested `items`), `happyHours` (nested `items`), `discounts`, `mixAndMatch`
+  (+ `familyProducts`), `combos` (+ `links`/`sizes`) and `priceLevels`. Raw
+  vendor values/ids/types are kept verbatim (no invented enums; blank CSV
+  locations are not "all"). Additive, consumer-scoped models
+  `SwiftPosPromotion` (`section` discriminator + `externalId`, normalised core
+  window/items/detail + `raw` full row, soft delete, unique
+  `[venueId, section, externalId]`) and `SwiftPosPromotionSyncState` (claim
+  lock + last sync outcome/counts). `prisma db push` only, no backfill; both
+  tables restore after `Venue`.
+- **Pure brain + sync.** `lib/swiftpos-promotions.ts` parses the envelope
+  tolerantly (camel/Pascal; malformed/missing sections flagged), computes
+  `ACTIVE | UPCOMING | ENDED` from unzoned venue-local wall-clock fields (no
+  `new Date()` on vendor strings) and plans create/update/unchanged/revive/
+  deactivate (deactivate only on a complete, clean fetch).
+  `lib/swiftpos-promotions.server.ts` `syncVenuePromotions` resolves the
+  source, checks identity, claims the lock, fetches `GET /api/promotions`,
+  writes in one transaction and returns `OK | NOT_AVAILABLE | AUTH_FAILED |
+  FAILED | BUSY`. Routes `GET/POST /api/admin/swiftpos/promotions`
+  (`ops.menus.view` / `ops.menus.edit`, strict venue scope on POST). Settings
+  → SWIFT POS → **PROMOTIONS** shows the six sections, counts, lifecycle chip
+  and last sync/error; ALL VENUES is read-only; an older build shows the
+  honest NOT AVAILABLE copy.
+- **Discount reporting (stock unchanged).** `GET /api/admin/swiftpos/sales/report`
+  sends `?discounts=true` and surfaces the additive `discounts`
+  (`[{ kind, id, lines, receipts, amount }]`) and nullable `promotionPricing`
+  blocks on the `/admin/sales` report + explainer; totals/reconciliation are
+  unchanged. Discount / Kids Eat Free lines are already negative child lines
+  inside product gross and **never draw stock** — consumption still expands
+  only matched product/serve lines.
+
 ### Still to do
 
 1. **Tailscale onboarding + API-only filter** documented (§8 of
@@ -1467,10 +1650,12 @@ and their size/price columns). See `components/admin/MenuBuilder.tsx` +
   presentational: it orders and labels the lines. Soft-deleted; removing one
   un-groups its lines.
 - **`MenuMenuItem` is now polymorphic** — a line is EITHER a product
-  (`menuItemId`) OR a stock item (`inventoryItemId`), never both. This is what
-  lets a beverage bottle or a can of Coke go straight onto a menu. It also
+  (`menuItemId`) OR a stock item (`inventoryItemId`), never both. It also
   carries `groupId` and, for **stock lines**, `sizeOptions` JSON
-  (`[{ label, price }]`).
+  (`[{ label, price }]`). **#666 Phase 4:** adding new stock lines is hidden
+  in the builder and existing `inventoryItemId` lines are flagged
+  `LEGACY STOCK LINE` (still readable/saved) — new drinks should be a product
+  with serving options. No schema drop or data migration.
 - **Product sizes live on the product** (`MenuItem.variations`, shared across
   every menu it is on) — authored here or in the recipe editor, and pushed to
   WooCommerce as variations. Stock-line sizes live on the line (`sizeOptions`).
@@ -1685,10 +1870,11 @@ preview re-files/reorders a line or genuinely adds a missing option.
 
 ## 12 · Product option groups & choices (Phase 2, built 2026-11)
 
-A product can carry **option groups** with **choices and additive upcharges** —
-the Fish & Chips case: `SIDE: FRIES $0 / SALAD $0 / FRIES + SALAD +$3`. Options
-belong to the **product** (`MenuItem`), not the menu line, so every menu that
-shows the product shares the same choices (matching how sizes and serves work).
+A product can carry **option groups** with **choices** that either **ADD** or
+**REMOVE** a component — the Fish & Chips case: `SIDE: FRIES $0 / SALAD $0 /
+FRIES + SALAD +$3` alongside `NO FRIES −$2`. Options belong to the **product**
+(`MenuItem`), not the menu line, so every menu that shows the product shares the
+same choices (matching how sizes and serves work).
 
 ### Models
 
@@ -1696,13 +1882,15 @@ shows the product shares the same choices (matching how sizes and serves work).
   `maxSelect` (default 1), `quantityBasis` (`PER_ITEM` default | `PER_COVER`,
   null = `PER_ITEM`), `sortOrder`, soft delete. Unique `(menuItemId, name)`.
 - **`MenuItemOptionChoice`** — `groupId`, `name`, `priceDelta` (default 0),
+  `action` (`ADD` | `REMOVE`, null = `ADD`; free-text like `quantityBasis`),
   `isDefault` (default false), `sortOrder`, soft delete. Unique `(groupId, name)`.
   Additive component-target fields (#461/#467): **one** target per choice —
   `menuItemId` (child product, set-menu component), `recipeId` (modifier recipe)
   or `inventoryItemId` + `qty` + `uomId` (direct stock drawdown) — plus
   `componentQty` (multiplier, default 1) and `swiftPosCode` (the `$0` PLU /
   instruction key SwiftPOS rings the component through). No target = a plain
-  no-op choice, exactly as before.
+  no-op choice for ADD; **a REMOVE choice requires a target**. `#666 Phase 3`
+  adds `action` as an additive nullable column (`prisma db push` only).
 
 Selection is expressed with `minSelect`/`maxSelect`:
 
@@ -1715,30 +1903,48 @@ Selection is expressed with `minSelect`/`maxSelect`:
 
 Rules: `minSelect >= 0`, `maxSelect >= 1`, `minSelect <= maxSelect`,
 `maxSelect <= number of choices`, and at most **one** `isDefault` when
-`maxSelect === 1`. Upcharges are additive only (`priceDelta >= 0`); negative or
-invalid input is floored to 0.
+`maxSelect === 1`. ADD upcharges are `priceDelta >= 0` (negative or invalid
+input is floored to 0); REMOVE choices may carry a negative delta (e.g.
+NO FRIES −$2) and `formatPriceDelta` renders the minus sign. REMOVE requires
+one component target (product, recipe or stock item).
 
 ### Authoring
 
-- Each product menu line's **EDIT → OPTIONS** opens `MenuItemOptionsEditor`
-  (add/rename/reorder/remove groups and choices, set MIN/MAX, upcharge and the
-  default). Editing a saved group/choice also shows the **QTY BASIS** toggle
+- Each product menu line's **EDIT → OPTIONS** opens `MenuItemOptionsEditor`,
+  and **INVENTORY → MENU ITEMS** has an **OPTIONS** button on each product row
+  (plus the selected product's action bar) that opens the same editor (#666
+  Phase 3). The editor adds/renames/reorders/removes groups and choices, sets
+  MIN/MAX, the per-choice **ADD / REMOVE** toggle, the signed price delta and
+  the default. Editing a saved group/choice also shows the **QTY BASIS** toggle
   (PER ITEM / PER COVER) and, per choice, the **COMPONENT TARGET** picker
   (stock item / recipe / product, grouped and searchable), the target QTY,
   and the **$0 POS CODE** (PLU / instruction). Saving replaces the product's
-  whole option set. The editor is on the MenuBuilder line only for v1 (#461/#467).
+  whole option set.
 - `GET/PUT /api/admin/menu-items/[id]/options` (`ops.menus.view` / `ops.menus.edit`,
-  MANAGER venue-locked). The PUT is a **replace-set**: omitted groups/choices are
-  soft-deleted, and a returning group/choice is **revived by its unique key**
-  instead of failing on the unique constraint. Component targets are
-  venue-checked (missing/foreign product, recipe, stock item or unit → 400).
+  MANAGER venue-locked). The GET returns each choice's `action`. The PUT is a
+  **replace-set**: omitted groups/choices are soft-deleted, and a returning
+  group/choice is **revived by its unique key** instead of failing on the
+  unique constraint. Omitted `action` = ADD (stored `null`); REMOVE without a
+  target is a 400. Component targets are venue-checked (missing/foreign
+  product, recipe, stock item or unit → 400). **Option POS codes are
+  product-owned (#667):** a `swiftPosCode` may belong to only one live choice
+  and must not collide with any live product `swiftPosId` (including its own
+  parent) — duplicates within the product, across venue products or against a
+  product code are rejected with a 400 UPPERCASE error; soft-deleted rows are
+  ignored and existing duplicates stay readable until edited. `buildOptionCodeOwnership`
+  computes the same ownership table used by the rollup and consumption.
 - `GET /api/admin/menu-items/[id]/options/targets` returns the narrow picker
   lists (venue products excluding the parent, recipes, stock items, units).
 - Pure brain: `lib/menu-options.ts` (`normaliseOptionGroups`,
   `validateOptionGroups` — one target per choice, qty > 0, component qty > 0,
+  REMOVE target required, negative delta on REMOVE only,
+  `normaliseOptionAction`, `normalisePriceDelta` / `normaliseSignedPriceDelta`,
   `normaliseQuantityBasis` / `describeQuantityBasis`, `describeOptionGroup`,
   `describeOptionRule`, `formatPriceDelta`, `summariseOptionChoices`,
-  `defaultOptionChoice`).
+  `defaultOptionChoice`, and `resolveOptionCode(parent, code)` — interprets a
+  SwiftPOS code per parent product: one live choice match → `OPTION` with its
+  action/delta, several → `AMBIGUOUS`, the parent's own `swiftPosId` → `PARENT`,
+  otherwise `NONE`).
 - Menu read shapes carry `options` (`lib/menu-lines.ts` `ShapedMenuLine` /
   `lib/menu-lines.server.ts` `menuInclude`), and both `MenuLineEditor` and the
   live `MenuPreview` render the group rule + choices + deltas.
@@ -1751,14 +1957,30 @@ three targets through the shared loader `lib/order-drawdown.server.ts` +
 `lib/order-drawdown.ts`: a `MENU_ITEM` choice draws via the child product's
 recipe or single stock serve × `componentQty`, a `RECIPE` choice explodes the
 recipe × `componentQty`, and an `INVENTORY_ITEM` choice draws `qty`/`uom` as
-before. A child product with no recipe/serve, or with several serves and no
-recipe, is reported as an `UNRESOLVED_RECIPE` warning in the stock preview
-rather than silently no-oping. **SwiftPOS consumption stays serves-only** — the
-`$0` components carry their own POS codes and draw on their own matched sales
-rows, so expansion is never done here (regression-tested; that would
-double-draw). `PER_COVER` means parent sold qty for POS and line qty for local
-orders; a shared platter "serves 6 = one per set sale" is a single `PER_ITEM`
-component quantity.
+before. `loadChoiceDrawdowns` reads `action` live by choice id (no order
+snapshot schema change) and carries it into `choiceDrawdownMap` /
+`mergeDrawdown` with a sign: an ADD choice adds its component, a REMOVE choice
+subtracts it from the parent's base build (including made-stock items drawn by
+`explodeRecipeForDrawdown`), clamped at 0 with a warning when the parent build
+did not contain the component or the removal exceeds it. Signed deltas survive
+`normaliseOrderOptions` (`lib/order-options.ts`), so a REMOVE snapshot keeps its
+negative price delta. A child product with no recipe/serve, or with several
+serves and no recipe, is reported as an `UNRESOLVED_RECIPE` warning in the stock
+preview rather than silently no-oping. **SwiftPOS consumption** matches a sale
+code against `MenuItem.swiftPosId` or `MenuItemServe.swiftPosId` (#666 Phase
+5): a serve-code match draws only that serve, a product-code match expands all
+its serves (a parent sale never expands its option groups — no double draw),
+and a code shared across products/serves is reported in `errors` and not
+drawn. A matched recipe serve uses `explodeRecipeForDrawdown` (made-stock
+rule) with its warnings in `errors`. Since #667 it additionally draws an
+**unmatched** sale row whose code resolves to exactly one live option choice
+through the same `loadChoiceDrawdowns` + `choiceDrawdownMap` helpers (stock,
+recipe and child-product targets, signed ADD/REMOVE); a code claimed by more
+than one choice or colliding with a product code is reported in `errors` and
+not drawn.
+`PER_COVER` means parent sold qty for POS and line qty for local orders; a
+shared platter "serves 6 = one per set sale" is a single `PER_ITEM` component
+quantity.
 
 ### SwiftPOS composition rollup (#461, built 2026-12)
 
@@ -1767,7 +1989,12 @@ parent set-menu product: the parent's qty/gross/net are **left unchanged**, and
 each component target (child product by `menuItemId`, or a `$0` choice matched
 by its `swiftPosCode` against a matched sales row code) is nested with rung qty,
 expected qty (`parent qty × componentQty`), attributed qty (bounded by expected)
-and standalone qty (rung beyond expected, flagged with a caveat). Shared
+and standalone qty (rung beyond expected, flagged with a caveat). Since #667
+code ownership is computed from local products + choices: a choice whose code
+is claimed by `>1` choice/product or collides with a product `swiftPosId` is
+marked `ambiguous` and never claims `attributedQty` (rung + caveat shown).
+When a sales row carries `parentInventoryCode` (SwiftDOSnet #109 line context)
+the exact parent's rung is used instead of the global code total. Shared
 components across parents, ambiguous codes, unmatched targets with no code, and
 partial/truncated reports are surfaced as caveats — nothing is summed into the
 parent total. Computed on request in `buildSalesReportPayload`

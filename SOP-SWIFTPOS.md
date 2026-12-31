@@ -71,7 +71,11 @@ an unreachable target until it is re-saved.
 | Auth errors | `401 { error: "AUTH_REQUIRED" \| "AUTH_INVALID" }`, `403 { error: "SCOPE_DENIED" }` |
 
 Endpoints HHH consumes: `/api/version`, `/api/lookups`, `/api/products`,
-`/api/analytics/sales`, `/api/analytics/covers`, `/api/table-tracking/kitchen-dockets`,
+`/api/analytics/sales` (opt-in `discounts=true` adds the **applied-discount
+breakdown + `promotionPricing` estimate**, contract §5.2, SwiftDOSnet
+#107/#108 — see the promotions subsection below), `/api/promotions` (#671,
+contract §5.13, SwiftDOSnet #107/#108/#110 — read-only promotion / happy-hour /
+discount / mix-and-match / combo / price-level definitions), `/api/analytics/covers`, `/api/table-tracking/kitchen-dockets`,
 `/api/timeclock` (#397, paired SwiftDOSnet#64 — live Touch open clocks plus
 committed main-DB clocks in a date range; the additive read-only `finished`
 list of clocked-out Touch clocks awaiting commit is paired SwiftDOSnet#81, #445)
@@ -596,11 +600,23 @@ adds an additive `compositionRollups` block computed on request from
 rows are nested (rung / expected / attributed / standalone) and never summed
 into the parent, and shared components, ambiguous codes, unmatched targets,
 standalone sales, partial and truncated reports are reported as caveats.
-Nothing is persisted (per-receipt history waits on the SmartDOSnet endpoint) and
-**SwiftPOS consumption remains serves-only** — the `$0` components draw on their
-own matched codes, so parent option groups are never expanded into stock. The
-SALES tab renders **SET MENU / COMPOSITION** under the ledger rollup and hides
-it when there are no composition groups.
+Nothing is persisted (per-receipt history waits on the SmartDOSnet endpoint).
+Code ownership is computed from local products + choices (#667): a choice whose
+code is claimed by more than one choice/product or collides with a product
+`swiftPosId` is `ambiguous` and claims no attributed qty (rung + caveat shown);
+`parentInventoryCode` on a sales row uses the exact parent's rung when present.
+**SwiftPOS consumption** matches a sale code against `MenuItem.swiftPosId` or
+`MenuItemServe.swiftPosId` (#666 Phase 5): a serve-code match draws only that
+serve, a product-code match expands all its serves (a parent sale never expands
+its option groups), and a code shared across products/serves is reported in
+`errors` and not drawn. A matched recipe serve uses `explodeRecipeForDrawdown`
+(made-stock rule, warnings in `errors`). Since #667 it also draws an
+**unmatched** sale row whose code resolves to exactly one live option choice via
+the shared `loadChoiceDrawdowns` + `choiceDrawdownMap` helpers (stock, recipe
+and child-product targets, signed ADD/REMOVE); a multi-owner code or product
+collision is reported in `errors` and not drawn. The SALES tab renders **SET
+MENU / COMPOSITION** under the ledger rollup and hides it when there are no
+composition groups.
 
 ### Trading day + scheduled pull (#123, built 2026-12)
 
@@ -930,20 +946,27 @@ shared cache keeps several browsers to roughly one vendor read per window.
 `GET /api/admin/swiftpos/dockets` adds an additive `composition` map built
 post-cache from the local venue's live `MenuItem` option groups/choices/child
 products (`lib/kvs-prep-totals.ts` pure builder + `lib/kvs-prep-totals.server.ts`
-loader). Keys are the normalised parent `swiftPosId` (`role: 'PARENT'`), each
-choice's `swiftPosCode` ($0 PLU / instruction text) and each child product's
-`swiftPosId` (`role: 'COMPONENT'`, with `productName`, `choiceName`, `parent`,
-`componentQty`, `quantityBasis`, `choiceId`). A local DB error degrades to `{}`
+loader). Keys are the normalised parent `swiftPosId` (`role: 'PARENT'`, carrying
+its local `itemId`), each choice's `swiftPosCode` ($0 PLU / instruction text)
+and each child product's `swiftPosId` (`role: 'COMPONENT'`, with `productName`,
+`choiceName`, `parent`, `componentQty`, `quantityBasis`, `choiceId`). Every
+owner is kept for a shared key (#667 — a single owner stays a bare entry, a
+shared key becomes an array; no first-wins). A local DB error degrades to `{}`
 without blanking the pass; no schema change and nothing written to SwiftPOS.
 
 `buildKvsCookTotals` (pure) computes the **COOK TOTALS** panel client-side from
 the same 5 s poll — no printing, no new route:
 
-- It attaches instruction / `$0` component lines to the nearest preceding dish
-  in the same print group (blank instruction print group follows the dish above;
-  a different print group never attaches, mirroring #464 course sections),
-  matching choices by `swiftPosCode` against the line's PLU text / description /
-  code and child products by `swiftPosId`.
+- It prefers SwiftDOSnet #109 parent linkage when present (`parentDetailId` on
+  kitchen dockets, `parentLineCounter` on paid lines, `parentInventoryCode` on
+  either); otherwise it attaches instruction / `$0` component lines to the
+  nearest preceding dish in the same print group (blank instruction print group
+  follows the dish above; a different print group never attaches, mirroring
+  #464 course sections). Choices match by `swiftPosCode` against the line's PLU
+  text / description / code and child products by `swiftPosId`.
+- A shared modifier/instruction key resolves against the preceding dish's parent
+  `itemId`; with no unique matching owner it is listed as an ambiguous
+  unmatched modifier instead of guessed.
 - It aggregates **open-table + in-window straight tickets** (with local line
   states applied) into parent dish rows and modifier/component portion rows;
   a component contributes `parent line qty × componentQty` (`PER_COVER` = parent
@@ -953,8 +976,7 @@ the same 5 s poll — no printing, no new route:
   filter is respected (attached lines ride the parent's station).
 - Unrecognised instruction text is listed separately as **UNMATCHED
   MODIFIERS** (count weighted by parent line qty); system rows are ignored.
-  Attribution is an HHH-local heuristic — SwiftPOS reports no vendor
-  parent-line id.
+  Shared codes with no matching parent dish are flagged `AMBIGUOUS`.
 
 ### Print-group scoped live dockets + local print groups (#630)
 
@@ -2065,6 +2087,118 @@ reports area beside the dashboard widgets. It is read-only and backed by
   receipt range); `media` attributes a receipt to its largest tender only, so
   split tenders are not apportioned.
 
+### Promotions, discounts, happy hours + applied-discount reporting (#671)
+
+- **Vendor contract (`GET /api/promotions`, §5.13, SwiftDOSnet #107/#108/#110).**
+  Read-only, live SQL only (no definition table in the warehouse mirror), no
+  parameters. Envelope `{ promotions, happyHours, discounts, mixAndMatch,
+  combos, priceLevels }` — every section is an array (`[]`, never null). Raw
+  vendor values, ids and section types are passed through unchanged (no
+  invented enums): `promotions` carry nested `items` (`inventoryCode`,
+  `priceLevel`, `promotionPrice`, derived `description`/`masterGroup`/
+  `masterGroupName`, `promotionType`, `enabled`, `startDate`/`endDate`,
+  `daysOfWeek` bitmask, `startTime`/`endTime`, `locations`); `happyHours`
+  (`hhid`, `active`, nested `items` with `productCode`/`happyHourPrice`/
+  `prePrice`/`postPrice`); `discounts` (`discountId`, `discountType`,
+  `discountAmount`, `locations`, `priceLevels`, `daysOfWeek`,
+  `startDate`/`endDate`, `autoApply`, eligibility fields); `mixAndMatch`
+  (`mmid`, `ruleName`, `ruleType`, `familyId`, `values`/`strings`,
+  `familyProducts{ productCode }`); `combos` (`comboId`, `comboName`,
+  `comboPrice`, `links{ inventoryCode }`, `sizes`); `priceLevels`
+  (`priceLevel` incl. `0`/`-1`, `description`, `displayName`). Blank CSV
+  `locations`/`priceLevels` is **not** "all" — consumers decide. Dates/times
+  are unqualified local wall clock or null; open-ended sentinel dates
+  (`1970-01-01`, `2050-12-31`) stay as stored. `daysOfWeek` bit semantics
+  (bit 0 = Sunday … bit 6 = Saturday) are assumed/unverified. A store failure
+  is a plain `500` (a `postgres`-only deployment with no reachable SwiftPOS
+  connection gets a `500`); an **older build without the endpoint answers
+  `404`**.
+- **Schema (additive, `prisma db push` only, no backfill).** `SwiftPosPromotion`
+  (`venueId`, `section` enum `PROMOTION | HAPPY_HOUR | DISCOUNT | MIX_MATCH |
+  COMBO | PRICE_LEVEL`, `externalId` raw vendor id as text, `name`, `kind`
+  raw type text, `active`, `startsOn`/`endsOn` unzoned strings, `daysOfWeek`,
+  `startTime`/`endTime`, `locations`/`priceLevels` CSV, `familyId`, `detail`
+  normalised section JSON, `raw` full vendor row JSON, `lastSyncedAt`,
+  timestamps, `deletedAt`; `@@unique([venueId, section, externalId])`, indexes
+  `(venueId, section)` + `(venueId, deletedAt)`) + `SwiftPosPromotionSyncState`
+  (one row per venue: `lastAttemptAt`, `lastSuccessAt`, `lastStatus`,
+  `lastError`, `lastTrigger`, `definitionCount`, `sectionCounts` JSON, lock
+  fields `runningSince`/`runningToken`/`runningTrigger`). Consumer-venue-scoped
+  (like print groups / menu links / docket states) even when SwiftPOS is
+  shared; connection resolved through `resolveSwiftPosVenue`. Added to
+  `RESTORE_ORDER` immediately after `Venue`.
+- **Pure brain — `lib/swiftpos-promotions.ts`** (Prisma-free): tolerant
+  camel/Pascal parser for all six sections (invalid envelope → `valid: false`;
+  missing/non-array section → `truncated: true`, `complete: false`; malformed
+  rows counted and skipped), venue-local `promotionClock` + `promotionLifecycle`
+  (`ACTIVE | UPCOMING | ENDED` from wall-clock dates/days/times — never
+  `new Date()` on vendor strings; before start or off today's day mask →
+  UPCOMING; past endDate/endTime → ENDED; across-midnight windows handled;
+  vendor `enabled`/`active` shown separately), and `planPromotionSync` →
+  create / update / unchanged / **revive soft-deleted in place** / deactivate
+  (deactivation only when `complete && malformedRows === 0`, so a
+  truncated/malformed fetch never deletes definitions).
+- **Fetch + sync.** `fetchPromotions(connection)` in `lib/swiftpos.server.ts`
+  uses the shared connection/auth/timeout stack (`GET /api/promotions`, 404
+  stays a typed `SwiftPosHttpError(404)`). `syncVenuePromotions({ venueId,
+  trigger })` in `lib/swiftpos-promotions.server.ts` resolves the source,
+  proves identity first, claims the per-venue lock (mirrors
+  `GiftCardPosSyncState`; 30 min stale reclaim, conditional `updateMany`,
+  released in `finally`), fetches, plans, writes everything in **one
+  transaction** (create/update/deactivate + bump `lastSyncedAt` on every live
+  row) and stamps the state. Returns `OK | NOT_AVAILABLE` (vendor 404 →
+  `SWIFTPOS PROMOTIONS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD — UPDATE
+  SWIFTDOSNET (CONTRACT §5.13)`) `| AUTH_FAILED` (identity AUTH_REQUIRED or
+  vendor 401/403 → `AUTH FAILED — CHECK THE SWIFTPOS TOKEN`) `| FAILED | BUSY`.
+  No vendor writes.
+- **Route `GET/POST /api/admin/swiftpos/promotions`.** GET (guard
+  `ops.menus.view`, `resolveScopedVenueId`) is local DB only — definitions
+  with lifecycle computed from the venue timezone, per-section counts, sync
+  state, `canEdit`, and a local-only `connected`/`sourceError` (no vendor
+  call). POST (guard `ops.menus.edit`, strict `requireScopedVenueId` so a
+  single-venue MANAGER is locked and ALL VENUES without a venue is refused
+  `VENUE_REQUIRED`) triggers `syncVenuePromotions({ trigger: 'MANUAL' })`;
+  states map to `OK` 200, `NOT_AVAILABLE` 200, `BUSY` 409, `AUTH_FAILED` 502,
+  `FAILED` 502.
+- **UI — Settings → SWIFT POS → PROMOTIONS** (`SwiftPosPromotions`, after GIFT
+  CARDS). Last sync / last error line, REFRESH (disabled when read-only or not
+  connected), six section tabs with counts, a table per section (name + raw
+  id + DISABLED tag, kind/rule, items/groups, window, locations,
+  ACTIVE/UPCOMING/ENDED chip) and honest empty/never-synced/NOT AVAILABLE
+  copy. Under ALL VENUES the panel is read-only and makes no requests.
+- **Applied-discount reporting (`?discounts=true`, §5.2, SwiftDOSnet #107/#108).**
+  `GET /api/admin/swiftpos/sales/report` now sends `discounts=true` and
+  parses the additive blocks: `discounts: [{ kind: promotion | discount |
+  mixmatch, id, lines, receipts, amount }]` (empty array when requested and
+  nothing matched; omitted on older builds) and nullable `promotionPricing:
+  { lines, actualGross, standardGross, discount }` (GST-inclusive
+  actual-vs-standard over counted `Promotion = true` lines only; omitted when
+  no promo line matched). Multi-location fan-out merges discounts by
+  `kind+id` and sums `promotionPricing` (an omitted block counts as zero; null
+  only when every call omitted it). Both blocks are returned `null` when a
+  configured-location subset recomputes totals from kept rows (envelope-level
+  blocks cannot be attributed to the subset) or when an older build omits
+  them. The `/admin/sales` report shows a **DISCOUNTS & PROMOTION PRICING**
+  block (per-bucket lines/receipts/amount + promo pricing stats), the
+  `HOW THESE NUMBERS WORK` explainer adds a DISCOUNTS item, and the sales
+  report payload gains `discounts` + `promotionPricing`. **Existing totals,
+  reconciliation and stock consumption are unchanged**: sales figures already
+  report the actual rung amounts (discounts are negative child lines already
+  inside gross, not the header `adjustments` residual; Kids Eat Free is inside
+  product gross) and discount rows **never draw stock** (stock still moves by
+  the items sold). Join `kind + id` to Settings → SWIFT POS → PROMOTIONS for
+  names — historical ids may have no current definition row and stay unknown.
+  Line classification (raw lines, §5.6): discount/correction = `discountId !=
+  null` **or** (`mixMatchId != null` AND `quantity = 0` AND `salesInc < 0`);
+  `MMID` alone is not a discount marker; receipt lines also carry additive
+  `promotion`, `promotionId`, `discountId`, `mixMatchId`, `promoValue`,
+  `comboId`, `instruction`, `parentInventoryCode`, `parentLineCounter`.
+- **Smoke test:** `GET {base}/api/promotions` → six arrays (press REFRESH in
+  Settings → SWIFT POS → PROMOTIONS on SwiftPOS_Dev); `GET
+  /api/admin/swiftpos/sales/report?from=&to=` → `discounts: []` or buckets
+  plus optional `promotionPricing`; a 404 build shows the NOT AVAILABLE copy
+  and stops without deleting local definitions.
+
 ---
 
 ## 7 · HHH setup
@@ -2366,11 +2500,13 @@ no live venue data leaves the site.
   stock drawdown is a report, never a deduction (#116). `/admin/sales` and
   `GET /api/admin/swiftpos/sales/report` (#541) use GET `/api/analytics/sales`
   only, are cached ~60 s, and expose no token/base URL.
-- **MENU LINKS → IMPORT (#379, #465)** creates local `Recipe` /
+- **MENU LINKS → IMPORT (#379, #465, #667)** creates local `Recipe` /
   `InventoryItem` + `MenuItem` rows from the product master already fetched by
-  the menu-links page; the `RETAIL` target (#465) also creates a 1:1 EACH
-  `MenuItemServe` linking the new product to its new stock item and requires
-  `ops.menus.edit` alongside the create grants. Per-row local name, price and
+  the menu-links page; `RECIPE` also creates a MADE `MenuItemServe` to its
+  recipe, and `STOCK` / `RETAIL` each create a 1:1 EACH `MenuItemServe` linking
+  the new product to its new stock item (RETAIL requires `ops.menus.edit`
+  alongside the create grants). Every applied row resolves the EACH unit and
+  `created.serves` counts all serves. Per-row local name, price and
   inventory category are editable before APPLY. The linked-product actions
   (`PRODUCT INFO`, `OPEN IN MENU ITEMS`) read/write local records only. It makes
   **no extra SwiftDOSnet call** and writes nothing to SwiftPOS or WooCommerce;

@@ -74,6 +74,7 @@ describe('GET /api/admin/staff/[id]/summary', () => {
     expect(await res.json()).toEqual(summary)
     expect(mocks.staffSummaryForVenue).toHaveBeenCalledWith('v1', 's1', {
       staffId: 'm1',
+      includeAdminOnly: true,
     })
   })
 })

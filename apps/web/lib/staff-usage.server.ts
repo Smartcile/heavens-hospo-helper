@@ -29,6 +29,8 @@ export async function findStaffBlockers(staffId: string): Promise<StaffBlocker[]
     prisma.staffPermission.count({ where: { staffId: id } }),
     prisma.staffAccessRole.count({ where: { staffId: id } }),
     prisma.staffWorkerProfile.count({ where: { staffId: id } }),
+    // STAFF CALLS (#665) — subject OR caller, physical rows like other blockers
+    prisma.staffCall.count({ where: { OR: [{ staffId: id }, { calledById: id }] } }),
     // SHIFTS
     prisma.shift.count({ where: { staffId: id } }),
     prisma.shiftNote.count({ where: { staffId: id } }),
@@ -108,6 +110,8 @@ export async function findStaffBlockers(staffId: string): Promise<StaffBlocker[]
     prisma.stocktakeRecord.count({
       where: { OR: [{ completedById: id }, { assignedStaffId: id }] },
     }),
+    // COLLECTION PICKUPS (#662)
+    prisma.collectionPickup.count({ where: { createdById: id } }),
     // TIPS
     prisma.tipsShare.count({ where: { staffId: id } }),
   ])
@@ -116,6 +120,7 @@ export async function findStaffBlockers(staffId: string): Promise<StaffBlocker[]
     permissionCount,
     accessRoleCount,
     workerProfileCount,
+    staffCallCount,
     shiftCount,
     shiftNoteCount,
     openShiftClaimCount,
@@ -162,11 +167,13 @@ export async function findStaffBlockers(staffId: string): Promise<StaffBlocker[]
     supplierCertificateCount,
     hsAlertCount,
     stocktakeRecordCount,
+    collectionPickupCount,
     tipsShareCount,
   ] = counts
 
   const totals: Record<StaffBlockerKind, number> = {
     ACCESS: permissionCount + accessRoleCount + workerProfileCount,
+    CALLS: staffCallCount,
     SHIFTS: shiftCount + shiftNoteCount + openShiftClaimCount + openShiftFilledCount,
     AVAILABILITY: availabilityCount + commentCount + lockEventCount + timeOffCount,
     CLOCKS: timeClockCount,
@@ -198,6 +205,7 @@ export async function findStaffBlockers(staffId: string): Promise<StaffBlocker[]
       supplierCertificateCount +
       hsAlertCount,
     STOCKTAKE: stocktakeRecordCount,
+    COLLECTIONS: collectionPickupCount,
     TIPS: tipsShareCount,
   }
 

@@ -20,6 +20,7 @@ import { mapAvailabilityEntry } from '@/lib/availability.server'
 import { availabilityState } from '@/lib/availability'
 import { listStaffBreaches } from '@/lib/staff-breach.server'
 import { listLicences } from '@/lib/licences.server'
+import { listStaffCallsForVenue } from '@/lib/staff-calls.server'
 import { completionReportWheres } from '@/lib/report-filters'
 import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
@@ -36,6 +37,7 @@ import {
   type AvailabilitySummaryData,
   type AvailabilitySummaryDay,
   type BreachesSummaryData,
+  type ContactSummaryData,
   type LicencesSummaryData,
   type ParkingSummaryData,
   type ShiftsSummaryData,
@@ -155,6 +157,17 @@ export async function staffDirectoryForVenue(venueId: string): Promise<StaffDire
 
 export interface StaffSummaryViewer {
   staffId: string
+  /**
+   * Resolved worker-profile keys at the venue (worker route only). Grants the
+   * worker-side contact box and LOG CALL; the admin summary route omits it so
+   * admin contact access rides on `team.staff.contacts`.
+   */
+  viewerWorkerKeys?: string[]
+  /**
+   * Admin summary path only: allow ADMIN_ONLY people in the target lookup.
+   * Worker directory/summary stays operational-only.
+   */
+  includeAdminOnly?: boolean
 }
 
 const TARGET_STAFF_SELECT = {
@@ -398,6 +411,32 @@ async function loadLicences(
   }
 }
 
+async function loadContact(venueId: string, staffId: string): Promise<ContactSummaryData> {
+  const [person, calls] = await Promise.all([
+    prisma.staff.findUnique({
+      where: { id: staffId },
+      select: {
+        phone: true,
+        contactEmail: true,
+        address: true,
+        emergencyContactName: true,
+        emergencyContactPhone: true,
+        emergencyContactRelationship: true,
+      },
+    }),
+    listStaffCallsForVenue(venueId, staffId),
+  ])
+  return {
+    phone: person?.phone ?? null,
+    contactEmail: person?.contactEmail ?? null,
+    address: person?.address ?? null,
+    emergencyContactName: person?.emergencyContactName ?? null,
+    emergencyContactPhone: person?.emergencyContactPhone ?? null,
+    emergencyContactRelationship: person?.emergencyContactRelationship ?? null,
+    calls,
+  }
+}
+
 async function loadAccess(
   staffId: string,
   viewingVenueId: string,
@@ -541,7 +580,7 @@ export async function staffSummaryForVenue(
     where: {
       id: staffId,
       deletedAt: null,
-      ...operationalStaffWhere(),
+      ...(viewer.includeAdminOnly ? {} : operationalStaffWhere()),
       ...staffVenueAccessWhere([venueId], sourceVenueIds),
     },
     select: TARGET_STAFF_SELECT,
@@ -550,6 +589,8 @@ export async function staffSummaryForVenue(
 
   // Viewer's effective grants at the session venue (#631: access-role keys only).
   const viewerGrants = (await effectiveGrants(viewer.staffId, venueId)).grants
+  const viewerWorkerKeys = viewer.viewerWorkerKeys ?? []
+  const canLogCall = viewerWorkerKeys.includes('worker.team.call')
 
   // Staff parking resolves through the FTP source venue; a broken share fails
   // closed so consumer-side leftovers never show.
@@ -574,12 +615,22 @@ export async function staffSummaryForVenue(
 
   const permissions = summaryBoxPermissions({
     viewerGrants,
+    viewerWorkerKeys,
     staffParkingEnabled,
     ftpShareBroken,
   })
 
-  const [training, shifts, availability, activity, breaches, parking, licences, access] =
-    await Promise.all([
+  const [
+    training,
+    shifts,
+    availability,
+    activity,
+    breaches,
+    parking,
+    licences,
+    access,
+    contact,
+  ] = await Promise.all([
       permissions.training.allowed ? loadTraining(venueId, staffId) : Promise.resolve(undefined),
       permissions.shifts.allowed
         ? loadShifts(venueId, staffId, today)
@@ -601,6 +652,9 @@ export async function staffSummaryForVenue(
         : Promise.resolve(undefined),
       permissions.access.allowed
         ? loadAccess(staffId, venueId, viewerGrants.includes('team.staff.access'))
+        : Promise.resolve(undefined),
+      permissions.contact.allowed
+        ? loadContact(venueId, staffId)
         : Promise.resolve(undefined),
     ])
 
@@ -628,6 +682,7 @@ export async function staffSummaryForVenue(
     generatedAt: new Date().toISOString(),
     person,
     permissions,
+    canLogCall,
     training,
     shifts,
     availability,
@@ -636,5 +691,6 @@ export async function staffSummaryForVenue(
     parking,
     licences,
     access,
+    contact,
   })
 }

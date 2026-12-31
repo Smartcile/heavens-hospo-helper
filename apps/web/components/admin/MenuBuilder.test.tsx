@@ -64,7 +64,6 @@ function renderBuilder(menu: MenuShape | null = null, over: Partial<React.Compon
       menu={menu}
       venueId="v1"
       products={[]}
-      inventory={[{ id: 's1', name: 'COKE', unit: 'EA', category: { name: 'SOFT DRINK', tab: 'BEVERAGE' } }]}
       onClose={() => {}}
       onSaved={() => {}}
       onOpenServes={() => {}}
@@ -93,11 +92,23 @@ describe('MenuBuilder', () => {
     expect(screen.getAllByPlaceholderText('GROUP NAME').length).toBe(2)
   })
 
-  it('saves a stock item line via the menu PUT', async () => {
-    renderBuilder(MENU)
+  it('adds a product line via the menu PUT', async () => {
+    renderBuilder(MENU, {
+      products: [
+        {
+          id: 'p2',
+          name: 'COLA',
+          price: 5,
+          imageUrl: null,
+          dietaryInfo: null,
+          isActive: true,
+          variations: null,
+        },
+      ],
+    })
 
-    fireEvent.change(screen.getByPlaceholderText('SEARCH PRODUCTS OR STOCK ITEMS...'), { target: { value: 'COKE' } })
-    fireEvent.click(screen.getByText('COKE'))
+    fireEvent.change(screen.getByPlaceholderText('SEARCH PRODUCTS...'), { target: { value: 'COLA' } })
+    fireEvent.click(screen.getByText('COLA'))
     fireEvent.click(screen.getByText('SAVE MENU'))
 
     await waitFor(() => {
@@ -105,8 +116,57 @@ describe('MenuBuilder', () => {
       const put = calls.find((c) => (c[1] as { method?: string } | undefined)?.method === 'PUT' && String(c[0]).includes('/api/admin/menus/m1'))
       expect(put).toBeTruthy()
       const body = JSON.parse((put![1] as { body: string }).body)
-      expect(body.items.some((i: { inventoryItemId?: string }) => i.inventoryItemId === 's1')).toBe(true)
+      expect(body.items.some((i: { menuItemId?: string }) => i.menuItemId === 'p2')).toBe(true)
       expect(body.groups[0]).toMatchObject({ id: 'g1', name: 'TAP BEER' })
+    })
+  })
+
+  // #666 Phase 4 — the "add stock item to menu" authoring path is hidden.
+  it('does not offer stock items in ADD PRODUCT search', () => {
+    renderBuilder(MENU)
+    fireEvent.change(screen.getByPlaceholderText('SEARCH PRODUCTS...'), { target: { value: 'COKE' } })
+    expect(screen.getByText('NO MATCHES')).toBeTruthy()
+    expect(screen.queryByText('STOCK ITEMS')).toBeNull()
+    expect(screen.queryByText('COKE')).toBeNull()
+  })
+
+  // #666 Phase 4 — existing stock lines stay readable, saved and flagged legacy.
+  it('flags an existing stock line as legacy and keeps it on save', async () => {
+    const legacyMenu: MenuShape = {
+      ...MENU,
+      items: [
+        ...MENU.items,
+        {
+          id: 'l2',
+          kind: 'STOCK',
+          groupId: 'g1',
+          menuItemId: null,
+          inventoryItemId: 's1',
+          name: 'COKE',
+          price: null,
+          dietaryInfo: null,
+          isActive: true,
+          imageUrl: null,
+          unit: 'EA',
+          minQty: null,
+          maxQty: null,
+          sortOrder: 1,
+          sizes: [{ label: '330ML', price: 4 }],
+          options: [],
+        },
+      ],
+    }
+    renderBuilder(legacyMenu)
+    expect(screen.getByText('LEGACY STOCK LINE')).toBeTruthy()
+    expect(screen.getAllByText('COKE').length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByText('SAVE MENU'))
+    await waitFor(() => {
+      const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      const put = calls.find((c) => (c[1] as { method?: string } | undefined)?.method === 'PUT' && String(c[0]).includes('/api/admin/menus/m1'))
+      expect(put).toBeTruthy()
+      const body = JSON.parse((put![1] as { body: string }).body)
+      expect(body.items.some((i: { inventoryItemId?: string }) => i.inventoryItemId === 's1')).toBe(true)
     })
   })
 

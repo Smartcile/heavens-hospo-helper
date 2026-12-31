@@ -66,6 +66,7 @@ describe('loadKvsCompositionMap (#467 PR4)', () => {
         productName: "TODAY'S CATCH",
         choiceName: null,
         parent: null,
+        itemId: 'catch',
       },
       FRIES: {
         role: 'COMPONENT',

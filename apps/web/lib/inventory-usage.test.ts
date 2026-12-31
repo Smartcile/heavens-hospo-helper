@@ -3,15 +3,19 @@ import {
   describeInventoryBlocker,
   sortInventoryBlockers,
   summariseInventoryBlockers,
+  unstockBlockers,
   INVENTORY_BLOCKER_HREF,
   INVENTORY_IN_USE_ERROR,
   type InventoryBlocker,
+  type InventoryBlockerKind,
 } from './inventory-usage'
 
 describe('inventory-usage', () => {
   it('describes singular and plural blockers in plain English', () => {
     expect(describeInventoryBlocker('RECIPE', 1)).toBe('Used in a recipe')
     expect(describeInventoryBlocker('RECIPE', 3)).toBe('Used in 3 recipes')
+    expect(describeInventoryBlocker('RECIPE_STOCK', 1)).toBe('Backs a stocked recipe')
+    expect(describeInventoryBlocker('RECIPE_STOCK', 2)).toBe('Backs 2 stocked recipes')
     expect(describeInventoryBlocker('FLOOR_PLAN_ELEMENT', 1)).toBe('Used on a floor plan element')
     expect(describeInventoryBlocker('STOCKTAKE', 2)).toBe('Counted in 2 stocktakes')
     expect(describeInventoryBlocker('TASK', 1)).toBe('Linked to a task')
@@ -23,6 +27,7 @@ describe('inventory-usage', () => {
   it('exposes a stable error code and a management page for every kind', () => {
     expect(INVENTORY_IN_USE_ERROR).toBe('IN USE')
     expect(INVENTORY_BLOCKER_HREF.RECIPE).toBe('/admin/ops?tab=inventory&sub=recipes')
+    expect(INVENTORY_BLOCKER_HREF.RECIPE_STOCK).toBe('/admin/ops?tab=inventory&sub=recipes')
     expect(INVENTORY_BLOCKER_HREF.STOCKTAKE).toBe('/admin/ops?tab=inventory&sub=stocktake')
     expect(INVENTORY_BLOCKER_HREF.FLOOR_PLAN_ELEMENT).toBe('/admin/events?tab=rooms')
     expect(INVENTORY_BLOCKER_HREF.MENU_OPTION).toBe('/admin/ops?tab=inventory&sub=menu-items')
@@ -50,5 +55,43 @@ describe('inventory-usage', () => {
     expect(summariseInventoryBlockers(blockers)).toBe(
       'This item is still in use (3 links). Remove it from the places below, or cancel.',
     )
+  })
+
+  it('unstockBlockers ignores historical/append-only rows including stocktakes', () => {
+    const blocker = (kind: InventoryBlockerKind, count = 1): InventoryBlocker => ({
+      kind,
+      count,
+      label: describeInventoryBlocker(kind, count),
+      href: '#',
+    })
+    const historical: InventoryBlockerKind[] = [
+      'STOCKTAKE',
+      'PURCHASE_ORDER',
+      'INVOICE',
+      'DELIVERY',
+      'PRICE_MOVEMENT',
+      'SUPPLIER_ALIAS',
+      'COLLECTION_PICKUP',
+      'TASK',
+      'RECIPE_STOCK',
+    ]
+    expect(unstockBlockers(historical.map((k) => blocker(k)))).toEqual([])
+  })
+
+  it('unstockBlockers keeps live authoring/structural references', () => {
+    const blocker = (kind: InventoryBlockerKind): InventoryBlocker => ({
+      kind,
+      count: 1,
+      label: describeInventoryBlocker(kind, 1),
+      href: '#',
+    })
+    const active: InventoryBlockerKind[] = [
+      'RECIPE',
+      'SERVE',
+      'MENU_OPTION',
+      'MENU_LINE',
+      'PRODUCT_LINK',
+    ]
+    expect(unstockBlockers(active.map(blocker)).map((b) => b.kind)).toEqual(active)
   })
 })

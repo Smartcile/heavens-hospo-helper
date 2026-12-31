@@ -20,6 +20,7 @@ import {
 import {
   UNCATEGORISED,
   groupProductsByCategory,
+  linkedMenuItemLabel,
   type CodeGroup,
   type LinkedMenuItem,
   type MenuItemRef,
@@ -399,34 +400,49 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
                                 <td className="px-3 py-2 min-w-[20rem]">
                                   {row.linked.length > 0 ? (
                                     <div className="flex flex-wrap gap-1.5">
-                                      {row.linked.map((item) => (
-                                        <div key={item.id} className="flex flex-wrap items-center gap-1.5">
-                                          <Button
-                                            size="sm"
-                                            variant="ghost"
-                                            aria-label={`OPEN PRODUCT FOR ${row.inventoryCode} — ${item.name}`}
-                                            onClick={() => setDetailsItem(item)}
-                                          >
-                                            PRODUCT INFO
-                                          </Button>
-                                          <a
-                                            href={`/admin/ops?tab=inventory&sub=menu-items&product=${encodeURIComponent(item.id)}`}
-                                            aria-label={`OPEN IN MENU ITEMS FOR ${row.inventoryCode} — ${item.name}`}
-                                            className="font-mono text-xs font-semibold uppercase tracking-wider border border-grey-mid px-3 py-1.5 text-white hover:border-white"
-                                          >
-                                            OPEN IN MENU ITEMS
-                                          </a>
-                                          <Button
-                                            size="sm"
-                                            variant="danger"
-                                            aria-label={`UNLINK ${row.inventoryCode} FROM ${item.name}`}
-                                            onClick={() => setLink(item.id, null)}
-                                            loading={busy === `UNLINK:${item.id}`}
-                                          >
-                                            UNLINK {item.name}
-                                          </Button>
-                                        </div>
-                                      ))}
+                                      {row.linked.map((item) => {
+                                        const label = linkedMenuItemLabel(item)
+                                        const key = item.serveId
+                                          ? `${item.id}:serve:${item.serveId}`
+                                          : item.id
+                                        return (
+                                          <div key={key} className="flex flex-wrap items-center gap-1.5">
+                                            <Button
+                                              size="sm"
+                                              variant="ghost"
+                                              aria-label={`OPEN PRODUCT FOR ${row.inventoryCode} — ${label}`}
+                                              onClick={() => setDetailsItem(item)}
+                                            >
+                                              PRODUCT INFO
+                                            </Button>
+                                            <a
+                                              href={`/admin/ops?tab=inventory&sub=menu-items&product=${encodeURIComponent(item.id)}`}
+                                              aria-label={`OPEN IN MENU ITEMS FOR ${row.inventoryCode} — ${label}`}
+                                              className="font-mono text-xs font-semibold uppercase tracking-wider border border-grey-mid px-3 py-1.5 text-white hover:border-white"
+                                            >
+                                              OPEN IN MENU ITEMS
+                                            </a>
+                                            {item.serveId ? (
+                                              <span
+                                                title="Serve code — edit it on the product's serving options"
+                                                className="font-mono text-2xs uppercase tracking-wider border border-grey-mid px-2 py-1 text-grey-light"
+                                              >
+                                                SERVE CODE — {label}
+                                              </span>
+                                            ) : (
+                                              <Button
+                                                size="sm"
+                                                variant="danger"
+                                                aria-label={`UNLINK ${row.inventoryCode} FROM ${label}`}
+                                                onClick={() => setLink(item.id, null)}
+                                                loading={busy === `UNLINK:${item.id}`}
+                                              >
+                                                UNLINK {label}
+                                              </Button>
+                                            )}
+                                          </div>
+                                        )
+                                      })}
                                     </div>
                                   ) : (
                                     <div className="flex flex-wrap items-center gap-1.5">
@@ -491,8 +507,9 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
 
           <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
             LINKING WRITES <span className="text-white">MENUITEM.SWIFTPOSID</span> ONLY — IT DOES NOT PUSH TO
-            WOOCOMMERCE. A CODE CAN BELONG TO ONE LOCAL PRODUCT; BULK LINK REPLACES AN ITEM&apos;S
-            EXISTING CODE EXPLICITLY.
+            WOOCOMMERCE. SERVE CODES ARE EDITED ON THE PRODUCT&apos;S SERVING OPTIONS AND ARE
+            REPORTED HERE TOO. A CODE CAN BELONG TO ONE LOCAL PRODUCT OR SERVE; BULK LINK REPLACES
+            AN ITEM&apos;S EXISTING CODE EXPLICITLY.
           </p>
         </>
       )}
@@ -582,14 +599,18 @@ function Status({ row }: { row: ProductLinkRow }) {
     return (
       <span className="uppercase text-danger">
         DUPLICATE ×{row.linked.length}
-        <span className="block text-2xs text-grey-light normal-case">{row.linked.map((l) => l.name).join(' · ')}</span>
+        <span className="block text-2xs text-grey-light normal-case">
+          {row.linked.map((l) => linkedMenuItemLabel(l)).join(' · ')}
+        </span>
       </span>
     )
   }
   return (
     <span className="uppercase text-success">
       LINKED
-      <span className="block text-2xs text-white normal-case">{row.linked[0].name}</span>
+      <span className="block text-2xs text-white normal-case">
+        {linkedMenuItemLabel(row.linked[0])}
+      </span>
     </span>
   )
 }
@@ -641,7 +662,10 @@ function IssueBox({
           {groups.map((group) => (
             <div key={group.code} className="font-mono text-xs text-danger">
               {group.code}
-              <span className="text-grey-light"> — {group.items.map((i) => i.name).join(' · ')}</span>
+              <span className="text-grey-light">
+                {' '}
+                — {group.items.map((i) => linkedMenuItemLabel(i)).join(' · ')}
+              </span>
             </div>
           ))}
         </div>

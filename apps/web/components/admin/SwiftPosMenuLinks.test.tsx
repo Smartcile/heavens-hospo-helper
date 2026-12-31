@@ -5,7 +5,12 @@ import { pushToast } from '@/components/ui/Toast'
 
 vi.mock('@/components/ui/Toast', () => ({ pushToast: vi.fn() }))
 
-const product = (inventoryCode: string, description: string, category: string, linked: { id: string; name: string }[] = []) => ({
+const product = (
+  inventoryCode: string,
+  description: string,
+  category: string,
+  linked: { id: string; name: string; serveId?: string; serveLabel?: string | null }[] = [],
+) => ({
   inventoryCode,
   description,
   category,
@@ -384,6 +389,30 @@ describe('SwiftPosMenuLinks', () => {
       expect((screen.getByLabelText('LEDGER CATEGORY') as HTMLInputElement).value).toBe('BAIT'),
     )
     expect(screen.getByRole('button', { name: 'SAVE' })).toBeTruthy()
+  })
+
+  it('shows a serve-coded link without an UNLINK product action (#666)', async () => {
+    const payload = {
+      ...PAYLOAD,
+      rows: [
+        product('TAP ASAHI', 'Asahi', 'BEER', [
+          { id: 'm1', name: 'ASAHI TAP', serveId: 's1', serveLabel: '400ML' },
+        ]),
+      ],
+      orphans: [],
+      duplicates: [],
+      linkedCount: 1,
+      unlinkedCount: 0,
+    }
+    globalThis.fetch = mockFetch(payload) as unknown as typeof fetch
+    render(<SwiftPosMenuLinks venueId="v1" />)
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('OPEN PRODUCT FOR TAP ASAHI — ASAHI TAP — 400ML')).toBeTruthy(),
+    )
+    expect(screen.getByText('SERVE CODE — ASAHI TAP — 400ML')).toBeTruthy()
+    expect(screen.queryByLabelText('UNLINK TAP ASAHI FROM ASAHI TAP — 400ML')).toBeNull()
+    expect(screen.getByText('ASAHI TAP — 400ML')).toBeTruthy()
   })
 
   it('opens the product info modal read-only when the viewer lacks ops.menus.edit (#465)', async () => {

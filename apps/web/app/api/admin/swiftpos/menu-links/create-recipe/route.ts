@@ -7,6 +7,7 @@ import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { checkRecipeLineUnits } from '@/lib/recipe-line-kinds.server'
 import { resolveYieldUnit } from '@/lib/uom-builtins.server'
+import { defaultMadeServe } from '@/lib/menu-serves'
 import { normaliseImportKey } from '@/lib/import/similarity'
 import {
   validateRecipeCreate,
@@ -14,11 +15,11 @@ import {
   type RecipeCreateLineInput,
 } from '@/lib/swiftpos-create'
 
-// Create a Recipe (with ingredient lines) AND the linked MenuItem carrying the
-// SwiftPOS code in one transaction (#420). Dedicated route because
-// POST /api/admin/recipes is deliberately prep-only and two calls would risk a
-// half-created recipe. Local-only: never calls SwiftDOSnet and never pushes to
-// WooCommerce. See MENUS.md §8.
+// Create a Recipe (with ingredient lines), the linked MenuItem carrying the
+// SwiftPOS code and its MADE serve in one transaction (#420, #667). Dedicated
+// route because POST /api/admin/recipes is deliberately prep-only and two
+// calls would risk a half-created recipe. Local-only: never calls SwiftDOSnet
+// and never pushes to WooCommerce. See MENUS.md §8.
 
 class CreateRecipeConflictError extends Error {}
 class CreateRecipeValidationError extends Error {}
@@ -215,7 +216,12 @@ export async function POST(req: NextRequest) {
         select: { id: true },
       })
 
-      return { recipeId: recipe.id, menuItemId: menuItem.id }
+      const serve = await tx.menuItemServe.create({
+        data: { menuItemId: menuItem.id, venueId, ...defaultMadeServe(recipe.id) },
+        select: { id: true },
+      })
+
+      return { recipeId: recipe.id, menuItemId: menuItem.id, serveId: serve.id }
     })
 
     return NextResponse.json({ ok: true, ...result })

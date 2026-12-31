@@ -18,6 +18,8 @@ import {
   type SwiftPosGroupedSalesReport,
   type SwiftPosGroupedSalesRow,
   type SwiftPosGroupedSalesTotals,
+  type SwiftPosPromotionPricing,
+  type SwiftPosSalesDiscount,
 } from '@/lib/swiftpos-grouped'
 import { endOfMonthKey } from '@/lib/date-nav'
 import { dateToTradingDayKey, tradingDayKeyToDate } from '@/lib/swiftpos-trading-day'
@@ -34,6 +36,10 @@ export interface SwiftPosLocationSalesSuccess {
   totalsSource: 'VENDOR' | 'ROWS'
   /** Additive header residual (#84); null when the vendor omitted it. */
   adjustments?: SwiftPosGroupedSalesAdjustments | null
+  /** Additive applied-discount breakdown (#671); null when not requested/omitted. */
+  discounts?: SwiftPosSalesDiscount[] | null
+  /** Additive promotion-pricing estimate (#671); null when omitted. */
+  promotionPricing?: SwiftPosPromotionPricing | null
   /** True when the vendor echoed `attribution: "mastergroup"` (#552). */
   attributionApplied: boolean
   truncated: boolean
@@ -64,6 +70,8 @@ export async function runSwiftPosGroupedSales(options: {
   location?: number | null
   /** Optional master-group attributed-location map (`id:loc,...`, #552). */
   attribute?: string | null
+  /** Request the additive applied-discount breakdown (#671, `?discounts=true`). */
+  discounts?: boolean
 }): Promise<SwiftPosLocationSalesResult> {
   const startedAt = Date.now()
   let parsed: SwiftPosGroupedSalesReport
@@ -75,6 +83,7 @@ export async function runSwiftPosGroupedSales(options: {
       to: options.to,
       ...(options.location != null ? { location: options.location } : {}),
       ...(attribute ? { attribute } : {}),
+      ...(options.discounts === true ? { discounts: true } : {}),
     })
   } catch (error) {
     if (isSwiftPosAuthFailure(error)) {
@@ -108,6 +117,8 @@ export async function runSwiftPosGroupedSales(options: {
     // Attributed-location mode cannot split the header residual by master
     // group (SwiftDOSnet #92 returns `adjustments: null`); never surface one.
     adjustments: attributionApplied ? null : (parsed.adjustments ?? null),
+    discounts: parsed.discounts ?? null,
+    promotionPricing: parsed.promotionPricing ?? null,
     attributionApplied,
     truncated: parsed.truncated,
     partial: summary.partial,

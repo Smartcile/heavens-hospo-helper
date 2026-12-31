@@ -89,4 +89,50 @@ describe('loadMenuItemIndex', () => {
     expect(index.size).toBe(0)
     expect(prisma.menuItem.findMany).not.toHaveBeenCalled()
   })
+
+  it('appends serve prices and happy-hour periods to the SERVE summary (#666)', async () => {
+    prisma.menuItem.findMany.mockResolvedValue([
+      {
+        ...ROW,
+        serves: [
+          {
+            method: 'WINE',
+            label: 'GLASS',
+            qty: 150,
+            price: 12.5,
+            uom: { name: 'ML' },
+            recipe: null,
+            inventoryItem: { name: 'SAUV BLANC' },
+            pricePeriods: [
+              { label: 'HAPPY HOUR', price: 9, dayOfWeek: 1, fromTime: '16:00', toTime: '18:00' },
+            ],
+          },
+          {
+            method: 'WINE',
+            label: 'BOTTLE',
+            qty: 750,
+            price: null,
+            uom: { name: 'ML' },
+            recipe: null,
+            inventoryItem: { name: 'SAUV BLANC' },
+            pricePeriods: [],
+          },
+        ],
+      },
+    ])
+
+    const index = await loadMenuItemIndex(['m1'])
+    expect(index.get('m1')).toMatchObject({
+      serveMethod: 'WINE',
+      serveSummary:
+        'GLASS · 150 ML — $12.50 · HAPPY HOUR MON 16:00–18:00 $9.00 / BOTTLE · 750 ML',
+    })
+    expect(REFERENCE_MENU_ITEM_SELECT.serves.select).toMatchObject({
+      price: true,
+      pricePeriods: {
+        orderBy: { sortOrder: 'asc' },
+        select: { label: true, price: true, dayOfWeek: true, fromTime: true, toTime: true },
+      },
+    })
+  })
 })

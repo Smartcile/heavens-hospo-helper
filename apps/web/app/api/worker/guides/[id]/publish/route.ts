@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
 import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerGuideAccess } from '@/lib/worker-guide-access'
+import { withoutGuideShareToken } from '@/lib/guide-share'
 import { prisma } from '@hospo-ops/db'
 
 interface Params {
@@ -32,5 +33,5 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   }
 
   const guide = await prisma.guide.update({ where: { id: params.id }, data: { status } })
-  return NextResponse.json(guide)
+  return NextResponse.json(withoutGuideShareToken(guide))
 }

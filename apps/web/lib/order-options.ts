@@ -7,8 +7,8 @@
 // The server re-validates a submitted choice against the product's LIVE groups
 // and folds the live `priceDelta` into the stored line price.
 
-import type { MenuOptionGroup } from './menu-options'
-import { normaliseOptionName, normalisePriceDelta } from './menu-options'
+import type { MenuOptionGroup, OptionAction } from './menu-options'
+import { normaliseOptionName, normalisePriceDelta, normaliseSignedPriceDelta } from './menu-options'
 
 export interface OrderLineOption {
   groupId: string
@@ -41,7 +41,11 @@ function optionKey(groupId: string, groupName: string, choiceId: string): string
   return `${groupId || normaliseOptionName(groupName)}:${choiceId}`
 }
 
-/** Sanitise a stored/submitted snapshot: uppercase names, clamp deltas, dedupe. */
+/**
+ * Sanitise a stored/submitted snapshot: uppercase names, preserve signed
+ * deltas, dedupe. A REMOVE modifier's discount (negative delta) must survive
+ * normalisation; ADD deltas are authored non-negative and unchanged.
+ */
 export function normaliseOrderOptions(raw: unknown): OrderLineOption[] {
   if (!Array.isArray(raw)) return []
   const out: OrderLineOption[] = []
@@ -64,7 +68,7 @@ export function normaliseOrderOptions(raw: unknown): OrderLineOption[] {
       groupName,
       choiceId,
       choiceName,
-      priceDelta: normalisePriceDelta(o.priceDelta),
+      priceDelta: normaliseSignedPriceDelta(o.priceDelta),
     })
   }
 
@@ -164,14 +168,15 @@ export function toggleOptionSelection(
 
 function toOption(
   group: MenuOptionGroup,
-  choice: { id?: string; name: string; priceDelta: number },
+  choice: { id?: string; name: string; priceDelta: number; action?: OptionAction },
 ): OrderLineOption {
   return {
     groupId: group.id as string,
     groupName: normaliseOptionName(group.name),
     choiceId: choice.id as string,
     choiceName: normaliseOptionName(choice.name),
-    priceDelta: normalisePriceDelta(choice.priceDelta),
+    // REMOVE may carry a negative delta; ADD stays an upcharge (>= 0).
+    priceDelta: normalisePriceDelta(choice.priceDelta, choice.action),
   }
 }
 

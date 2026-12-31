@@ -28,6 +28,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 
   const summary = await staffSummaryForVenue(scoped.venueId, params.id, {
     staffId: session.user.id,
+    includeAdminOnly: true,
   })
   if (!summary) {
     return NextResponse.json({ error: 'STAFF NOT FOUND' }, { status: 404, headers: NO_STORE })

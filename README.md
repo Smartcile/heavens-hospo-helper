@@ -468,6 +468,68 @@ stocktakes on their phone at **Menu → Stocktake** with a scrollable count list
 shows par level alerts for items below threshold. The **STOCK** tab in the inventory page
 shows a hierarchy tree (Section → Table → Inventory Items).
 
+**Suppliers** live under **Admin → Settings → SUPPLIERS** (and link from supplier
+pickers across purchasing, invoice import, inventory, deliveries and food-safety
+forms). Each supplier can carry ordering/delivery days, minimum spend/qty,
+freight terms, a rep, **lead time** in days (0 = same day), a **delivery window**
+(start/end time), **delivery method**, an **order cut-off** day + time, and the
+**ordering methods** used (HOSPO app, other app, email, text, portal, phone) with
+an optional non-secret ordering link/notes. Master groups group suppliers for the
+admin directory, PDF supplier list and worker cards; portal credentials are
+handled separately and are never stored on the supplier terms fields.
+
+**Supplier ordering accounts** live in the **ORDERING ACCOUNTS** panel on the
+selected supplier under **Settings → SUPPLIERS**. Each supplier can have several
+accounts (label, portal URL, username, password, notes). Passwords are
+encrypted at rest with the existing `encryptSecret` AES-256-GCM envelope and are
+write-only: leaving the password blank on edit keeps the existing one, and
+**CLEAR PASSWORD** removes it. Lists expose `hasPassword` only and never return
+the ciphertext; ordinary `ops.inventory.view` sees labels + `has*` flags only.
+URL/username/notes, account CRUD and password reveal require the dedicated
+`ops.inventory.credentials` grant (OWNER has it; other presets and full managers
+do not inherit it). **REVEAL** and **COPY PASSWORD** both call the reveal
+endpoint, which writes an append-only `SupplierCredentialReveal` audit row
+(actor, timestamp, account) before returning the password with
+`Cache-Control: no-store`. Rotating `PARKING_SECRET_KEY` (or `NEXTAUTH_SECRET`
+when that is used as the key) makes stored supplier passwords unrevealable —
+re-enter them via an edit. Ordering accounts are never included in the supplier
+PDF, worker supplier cards, emails, logs or supplier API payloads, and deleting
+a supplier also soft-deletes its accounts.
+
+**Supplier delivery exceptions** live in the **DELIVERY EXCEPTIONS** panel on the
+selected supplier (and on the admin Calendar's optional **SUPPLIER DELIVERIES**
+overlay). Each exception is one supplier + date: **NO DELIVERY** (optionally moved
+to a replacement date), **SPECIAL DELIVERY**, or **CHANGED TIME** with a window
+(`HH:mm`–`HH:mm`). One exception per supplier per date, soft-deleted so the regular
+weekly delivery pattern resumes. Public holidays (national + venue `PublicHoliday`
+rows) can be applied explicitly per supplier as NO DELIVERY suggestions — nothing
+is auto-suppressed — and a supplier `.ics` notice can be pasted or uploaded for a
+preview before committing. On `/admin/calendar` (with `ops.inventory.view`) the
+toggle shows weekly delivery days and exceptions as clickable chips: click a
+delivery to move it, change its time or mark no delivery; click a day's
+`+ SPECIAL DELIVERY` to add one or `REVERT TO REGULAR` to delete an exception.
+
+**Supplier portal link** lives in the **SUPPLIER PORTAL** panel on the selected
+supplier. **GENERATE LINK** mints a private, no-login, read-only dashboard at
+`/s/<token>`; **REGENERATE** rotates the link (the old one stops working),
+**REVOKE** disables it, and **PREVIEW** opens the same dashboard from the admin
+side at any time. Only the sha256 hash of the token is stored on the supplier
+(`portalShareTokenHash`, plus `portalShareEnabled` / `portalShareCreatedAt`), so
+the full link is shown once and must be copied (or regenerated) — admin supplier
+payloads expose only `portalEnabled` / `portalSharedAt`. The public dashboard is
+an explicit whitelist scoped to that supplier and venue: supplier contact +
+rep, ordering/delivery terms and weekly schedule, upcoming delivery exceptions
+(date/kind/time only), purchase orders in `SENT` / `PARTIALLY_RECEIVED` /
+`RECEIVED` status (lines, prices and totals), received delivery history
+(items only), and the drop-off guide card when the assigned `SUPPLIER_INFO`
+guide is published and shared. Supplier private notes, the token hash, ordering
+accounts/credentials, certificates, PO notes, delivery temperatures/verdicts/
+photos/staff and other suppliers/venues are never included. The public API
+(`GET /api/public/suppliers/[token]`) and preview
+(`GET /api/admin/suppliers/[id]/portal-preview`) are `no-store`; invalid,
+disabled, revoked, deleted or inactive links 404. Link mutations require
+`ops.inventory.edit`; preview requires `ops.inventory.view`.
+
 ### UNITS OF MEASURE — VOLUME ↔ WEIGHT ↔ COUNT
 
 Every unit of measure knows its dimension (**VOLUME** / **MASS** / **COUNT**) and converts
@@ -684,7 +746,9 @@ having a **PASS band** and a wider **critical danger band**.
   temperature check on every line. Chilled goods must arrive ≤ 5°C, frozen ≤ −18°C
   (set per product under **Inventory**); failing lines can be rejected and
   automatically raise an alert. Workers record deliveries from their phone at
-  `/w/deliveries`.
+  `/w/deliveries`; the screen also shows read-only supplier cards grouped by
+  active master group (terms, plus contact/rep details only when the Worker
+  Profile holds `worker.deliveries.contacts`; notes are never exposed).
 - **RECORDS** — every SSS record blank as a digital record type (opening/closing
   checks, fridge/freezer temperatures, manual delivery notes, cooking/reheating/
   cooling checks, rice pH, water activity, acid control, hot smoking, transport,
@@ -735,14 +799,16 @@ having a **PASS band** and a wider **critical danger band**.
   tracking (EXPIRED / EXPIRES TODAY / EXPIRING / VALID / NO EXPIRY), private PDF
   or image storage (25 MB, served only to signed-in staff), a supplier register
   summary, **MPI LOOKUP** searching the MPI Food Importer and FCP/NP public
-  registers (multi-select adds one certificate per registration; read-only —
-  each register shows its status and last success/failure diagnostics in
-  memory, a genuine empty search shows NO MATCHES while an unexpected page
-  shows a clear error and is never cached), and a
-  **PDF / CSV / JSON** export (`scope=suppliers`, one CSV row per certificate
-  with supplier contact columns). The same FOOD SAFETY CERTIFICATES panel is
-  embedded against each supplier under **Settings → SUPPLIERS** (no export
-  buttons there).
+  registers (multi-select adds one certificate per registration; importer
+  expiry comes from the results row while FCP/NP expiry is read from the parent
+  registration detail and shown as NO EXPIRY LISTED / saved without one when
+  that detail is unavailable; read-only — each register shows its status and
+  last success/failure diagnostics in memory, a genuine empty search shows NO
+  MATCHES while an unexpected page shows a clear error and is never cached),
+  and a **PDF / CSV / JSON** export (`scope=suppliers`, one CSV row per
+  certificate with supplier contact columns). The same FOOD SAFETY CERTIFICATES
+  panel is embedded against each supplier under **Settings → SUPPLIERS** (no
+  export buttons there).
 - **ALERTS** — every out-of-range reading, failed delivery line or FAIL
   food-safety record becomes an alert (WARNING or CRITICAL). CRITICAL readings
   also post an URGENT notice to the floor. Managers resolve alerts with a note.
@@ -1020,6 +1086,20 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   adjustments, and an old SwiftDOSnet build without the echo fails soft to
   POS-location numbers with a visible note. Covers, clocks, dockets, sales
   pull/runs and meeting metrics stay POS-location; budgets stay venue-wide.
+- **PROMOTIONS** — Settings → SWIFT POS → **PROMOTIONS** imports SwiftPOS
+  promotion / happy-hour / discount / mix-and-match / combo / price-level
+  definitions read-only from SwiftDOSnet `GET /api/promotions` (contract §5.13,
+  additive `SwiftPosPromotion` + `SwiftPosPromotionSyncState`, consumer-scoped,
+  `prisma db push` only). REFRESH runs one locked sync (`GET/POST
+  /api/admin/swiftpos/promotions`, `ops.menus.view`/`.edit`, strict venue scope
+  on POST); six section tabs show definitions with kind/rule, items, window,
+  locations and an ACTIVE/UPCOMING/ENDED chip; ALL VENUES is read-only and an
+  older build shows the honest NOT AVAILABLE copy. **Nothing is written to
+  SwiftPOS and a truncated fetch never deactivates definitions.** The
+  `/admin/sales` report requests `?discounts=true` and shows the additive
+  applied-discount breakdown (`discounts`) and promotion-pricing estimate
+  (`promotionPricing`) without changing totals or stock consumption — discount
+  rows sit inside gross as negative child lines and never draw stock.
 - **STAFF SYNC** — pull the POS clerks and LINK them to staff (setting
   `Staff.swiftPosId`, and the worker PIN from the clerk id when the staff has no
   PIN) or CREATE a floor profile (clerk number as the PIN). A daily 07:00
@@ -1066,9 +1146,10 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   SwiftPOS code linked in one step. A taken code or duplicate name is refused
   with a 409 and writes nothing — use the row's picker/LINK instead. The batch
   **IMPORT** modal stays available: rows can be RECIPE, STOCK ITEM or **RETAIL**
-  (stock item + product + 1:1 EACH serve so sales draw stock; RETAIL also needs
-  `ops.menus.edit`), with editable local name, price and per-row inventory
-  category. Products carry an optional **LEDGER CATEGORY** (free text, in MENU
+  — RECIPE creates a MADE serve; STOCK and RETAIL create a stock item + product
+  + 1:1 EACH serve so sales draw stock (RETAIL also needs `ops.menus.edit`) —
+  and `created.serves` counts every serve, with editable local name, price and
+  per-row inventory category. Products carry an optional **LEDGER CATEGORY** (free text, in MENU
   ITEMS / PRODUCT INFO); the SwiftPOS SALES report shows a **SALES BY LEDGER
   CATEGORY** rollup beside the overall totals (unmatched/ambiguous sales stay
   visible; nothing is stored).
@@ -1880,7 +1961,8 @@ covering the worker screens/tiles (tasks, notices, guides, schedule,
 availability, shifts, time clock, floor plan, stocktake, deliveries, kitchen,
 food safety, events, gift cards, parking, breach notices, staff breaches,
 training status, staff directory, tips, help) and key actions (e.g. task/guide/
-event authoring, notice management, delivery recording, stocktake counting,
+event authoring, notice management, delivery recording, supplier contact & rep
+details on deliveries (`worker.deliveries.contacts`), stocktake counting,
 clocking in, kitchen status, gift-card issue, tips approve/issue, staff-breach
 create/resolve, floor-plan manage). Profiles are venue-owned, created from a
 preset or the grouped checklist, and editable/archived; deleting a profile

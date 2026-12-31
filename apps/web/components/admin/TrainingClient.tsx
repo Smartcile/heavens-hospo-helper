@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { TRAINING_TABS, resolveTab, hubUrl } from '@/lib/hub-tabs'
 import { LineTabs } from '@/components/admin/LineTabs'
 import { GuidesClient } from '@/components/admin/GuidesClient'
+import { GuideTemplatesIndex } from '@/components/admin/GuideTemplatesIndex'
 import { PathwaysClient } from '@/components/admin/PathwaysClient'
 import { TrainingStatusClient } from '@/components/admin/TrainingStatusClient'
 import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
@@ -53,6 +54,7 @@ export function TrainingClient({ role, sessionVenueId, defaultVenueId, canCreate
             canCreateGuides={canCreateGuides}
           />
         )}
+        {tab === 'templates' && <GuideTemplatesIndex {...venueProps} />}
         {tab === 'pathways' && <PathwaysClient {...venueProps} />}
         {tab === 'status' && (
           <TrainingStatusClient {...venueProps} initialStaffId={initialStaffId} />

@@ -208,3 +208,177 @@ describe('InventoryClient — searchable pickers', () => {
     expect(putBody.supplierId).toBe('s-bid')
   })
 })
+
+describe('InventoryClient — KEGS tab and keg fields (#662)', () => {
+  let postBody: any = null
+  let updatedBody: any = null
+
+  const BEV_CATEGORY = {
+    id: 'c-bev',
+    name: 'BEVERAGE',
+    isBuiltIn: false,
+    venueId: null,
+    tab: 'BEVERAGE',
+    showDeepFields: true,
+    showEquipmentFields: false,
+  }
+  const KEG_ITEM = {
+    id: 'i-keg',
+    name: 'ASAHI 50L',
+    venueId: 'v1',
+    categoryId: 'c-bev',
+    unit: 'EA',
+    defaultParLevel: 0,
+    totalQty: 3,
+    placedCount: 0,
+    category: { id: 'c-bev', name: 'BEVERAGE', tab: 'BEVERAGE' },
+    kegSizeLitres: 50,
+    kegBrand: 'ASAHI',
+    collectionPartnerId: 'cp1',
+  }
+  const PARTNER = {
+    id: 'cp1',
+    name: 'KEGSTAR',
+    email: 'collections@kegstar.example',
+    phone: null,
+    portalUrl: null,
+    instructions: 'USE THE APP',
+    supplierId: null,
+    guideId: null,
+    isActive: true,
+    supplier: null,
+    guide: null,
+    pickupGuideUrl: null,
+  }
+  const TALLY = {
+    sizes: [
+      {
+        litres: 50,
+        label: '50L',
+        totalQty: 3,
+        items: [
+          {
+            id: 'i-keg',
+            name: 'ASAHI 50L',
+            brand: 'ASAHI',
+            partnerId: 'cp1',
+            partnerName: 'KEGSTAR',
+            qty: 3,
+            unit: 'EA',
+          },
+        ],
+      },
+    ],
+    grandTotal: 3,
+  }
+  const PICKUP = {
+    id: 'p1',
+    partnerId: 'cp1',
+    status: 'REQUESTED',
+    pickupDate: null,
+    reference: null,
+    notes: null,
+    partner: PARTNER,
+    lines: [],
+    createdBy: null,
+  }
+
+  beforeEach(() => {
+    postBody = null
+    updatedBody = null
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(global, 'fetch').mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const json = (data: unknown, status = 200) =>
+        Promise.resolve({ ok: status < 400, status, json: async () => data } as Response)
+      if (url.includes('/api/admin/inventory/categories')) return json([BEV_CATEGORY])
+      if (url.includes('/api/admin/inventory/') && method === 'PUT') {
+        updatedBody = JSON.parse(String(init?.body))
+        return json({})
+      }
+      if (url.includes('/api/admin/inventory') && method === 'POST') {
+        postBody = JSON.parse(String(init?.body))
+        return json({}, 201)
+      }
+      if (url.includes('/api/admin/inventory')) return json([KEG_ITEM])
+      if (url.includes('/api/admin/collection-partners')) return json([PARTNER])
+      if (url.includes('/api/admin/collection-pickups') && method === 'POST') {
+        postBody = JSON.parse(String(init?.body))
+        return json({ ...PICKUP, ...postBody }, 201)
+      }
+      if (url.includes('/api/admin/collection-pickups')) return json([PICKUP])
+      if (url.includes('/api/admin/keg-tally')) return json(TALLY)
+      if (url.includes('/api/admin/stock/hierarchy')) return json({ sections: [] })
+      return json([])
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('renders the KEGS tab panel with tally, pickups and books a pickup', async () => {
+    render(<InventoryClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'KEGS' })).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'KEGS' }))
+    expect(await screen.findByText('50L — 3 KEGS')).toBeTruthy()
+    expect(await screen.findByText('KEGSTAR')).toBeTruthy()
+    expect(screen.getByText('GRAND TOTAL — 3 KEGS')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '+ BOOK PICKUP' }))
+    fireEvent.change(screen.getByLabelText('PICKUP DATE'), { target: { value: '2026-12-31' } })
+    fireEvent.change(screen.getByLabelText('PICKUP ITEM 1'), { target: { value: 'i-keg' } })
+    fireEvent.change(screen.getByLabelText('PICKUP QTY 1'), { target: { value: '2' } })
+    await waitFor(() =>
+      expect((screen.getByLabelText('EMAIL BODY') as HTMLTextAreaElement).value).toContain(
+        '2 x 50L ASAHI KEG',
+      ),
+    )
+    expect(screen.getByText('SUBJECT: Akarana Collection')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'COPY SUBJECT' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'COPY BODY' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE PICKUP' }))
+    await waitFor(() => expect(postBody).toBeTruthy())
+    expect(postBody).toEqual({
+      venueId: 'v1',
+      partnerId: 'cp1',
+      pickupDate: '2026-12-31',
+      reference: null,
+      notes: null,
+      lines: [{ inventoryItemId: 'i-keg', qty: 2 }],
+    })
+  })
+
+  it('edits keg size, brand and collection partner from the item modal', async () => {
+    render(<InventoryClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'BEVERAGE' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'BEVERAGE' }))
+    await waitFor(() => expect(screen.getAllByText(/^ASAHI 50L/).length).toBeGreaterThan(0))
+
+    const nameEl = screen.getAllByText(/^ASAHI 50L/).find((el) => el.textContent?.includes('CUSTOM'))
+    const row = nameEl?.closest('div')?.parentElement
+    expect(row).toBeTruthy()
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: 'EDIT' }))
+
+    expect(await screen.findByText('KEG / COLLECTION')).toBeTruthy()
+    expect((screen.getByLabelText('KEG SIZE (L)') as HTMLInputElement).value).toBe('50')
+    fireEvent.click(screen.getByRole('button', { name: '30L' }))
+    expect((screen.getByLabelText('KEG SIZE (L)') as HTMLInputElement).value).toBe('30')
+    fireEvent.change(screen.getByLabelText('KEG BRAND'), { target: { value: 'lion' } })
+
+    const partnerPicker = screen.getByLabelText('COLLECTION PARTNER')
+    expect((partnerPicker as HTMLInputElement).value).toBe('KEGSTAR')
+    fireEvent.focus(partnerPicker)
+    fireEvent.change(partnerPicker, { target: { value: 'NONE' } })
+    fireEvent.click(screen.getByRole('option', { name: '— NONE —' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => expect(updatedBody).toBeTruthy())
+    expect(updatedBody.kegSizeLitres).toBe(30)
+    expect(updatedBody.kegBrand).toBe('LION')
+    expect(updatedBody.collectionPartnerId).toBeNull()
+  })
+})

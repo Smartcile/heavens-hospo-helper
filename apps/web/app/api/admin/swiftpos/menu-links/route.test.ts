@@ -317,6 +317,76 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
     )
   })
 
+  it('includes serve codes in links, duplicates and orphans (#666)', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A']))
+    mocks.fetchProducts.mockResolvedValue({
+      rows: [
+        {
+          inventoryCode: 'WINE GLASS',
+          description: 'Fickle glass',
+          category: 'WINE',
+          printGroupName: 'BAR',
+          masterGroupName: 'BEV',
+          active: true,
+          discontinued: false,
+          price: 15,
+        },
+      ],
+      total: 1,
+      truncated: false,
+    })
+    mocks.prisma.menuItem.findMany.mockResolvedValue([
+      {
+        id: 'w1',
+        name: 'FICKLE MISTRESS',
+        swiftPosId: null,
+        ledgerCategory: null,
+        serves: [
+          { id: 's-glass', label: 'GLASS', swiftPosId: 'WINE GLASS' },
+          { id: 's-old', label: 'CARAFE', swiftPosId: 'OLD SERVE' },
+        ],
+      },
+      { id: 'w2', name: 'HOUSE WHITE', swiftPosId: 'wine glass', ledgerCategory: null, serves: [] },
+    ])
+
+    const res = await GET(request('/api/admin/swiftpos/menu-links'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(mocks.prisma.menuItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          serves: expect.objectContaining({
+            where: { deletedAt: null },
+            select: { id: true, label: true, swiftPosId: true },
+          }),
+        }),
+      }),
+    )
+    expect(body.linkedCount).toBe(1)
+    expect(body.rows[0].linked).toEqual([
+      { id: 'w1', name: 'FICKLE MISTRESS', serveId: 's-glass', serveLabel: 'GLASS' },
+      { id: 'w2', name: 'HOUSE WHITE' },
+    ])
+    expect(body.duplicates).toEqual([
+      {
+        code: 'WINE GLASS',
+        items: [
+          { id: 'w1', name: 'FICKLE MISTRESS', serveId: 's-glass', serveLabel: 'GLASS' },
+          { id: 'w2', name: 'HOUSE WHITE' },
+        ],
+      },
+    ])
+    expect(body.orphans).toEqual([
+      {
+        code: 'OLD SERVE',
+        items: [
+          { id: 'w1', name: 'FICKLE MISTRESS', serveId: 's-old', serveLabel: 'CARAFE' },
+        ],
+      },
+    ])
+  })
+
   it('gates the import flags and canLink per venue grant for a restricted manager', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
     const granted = new Set([

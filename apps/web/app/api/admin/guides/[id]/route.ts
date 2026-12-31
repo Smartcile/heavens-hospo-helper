@@ -5,6 +5,8 @@ import { diffGuideContent, guideChangeSnapshot } from '@/lib/guide-change'
 import { previewGuideRetrain } from '@/lib/guide-retrain.server'
 import { resolveStepLinks } from '@/lib/guide-links.server'
 import { loadMenuItemIndex } from '@/lib/reference-table.server'
+import { hasTemplateSteps } from '@/lib/guide-templates'
+import { loadGuideTemplateContext } from '@/lib/guide-templates.server'
 import type { ReferenceColumn } from '@/lib/reference-table'
 import { prisma } from '@hospo-ops/db'
 import { canAccess, guardAccess, staffHasPermission } from '@/lib/permissions'
@@ -28,6 +30,8 @@ import {
   type GuideStepInput,
 } from '@/lib/guides.server'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
+import { cleanDeliveryLocation, withoutGuideShareToken } from '@/lib/guide-share'
+import { guideShareLinkForRow } from '@/lib/guide-share.server'
 
 interface Params {
   params: { id: string }
@@ -61,15 +65,21 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
   // One batched resolve for the whole guide rather than per step.
   const allLinks = guide.steps.flatMap((s) => s.links)
-  const [resolved, menuIndex, annotationByStep] = await Promise.all([
+  const templateContextPromise = hasTemplateSteps(guide.steps)
+    ? loadGuideTemplateContext(guide.id, guide.venueId)
+    : Promise.resolve(null)
+  const [resolved, menuIndex, annotationByStep, templateContext] = await Promise.all([
     resolveStepLinks(allLinks),
     loadMenuItemIndex(guide.tableRows.map((r) => r.menuItemId)),
     loadStepAnnotations(guide.steps.map((s) => s.id)),
+    templateContextPromise,
   ])
   const byId = new Map(resolved.map((l) => [l.id, l]))
 
   return NextResponse.json({
-    ...guide,
+    ...withoutGuideShareToken(guide),
+    shareUrl: guideShareLinkForRow(guide, _req),
+    templateContext,
     steps: guide.steps.map((s) => ({
       ...s,
       links: s.links.map((l) => byId.get(l.id)).filter(Boolean),
@@ -111,6 +121,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     updates.category = body.category ? String(body.category).toUpperCase().trim() : null
   if (body.guideType !== undefined) updates.guideType = guideTypeValue(body.guideType)
   if (body.bodyHtml !== undefined) updates.bodyHtml = cleanBodyHtml(body.bodyHtml)
+  if (body.deliveryLocation !== undefined) updates.deliveryLocation = cleanDeliveryLocation(body.deliveryLocation)
   if (body.pdfUrl !== undefined) updates.pdfUrl = body.pdfUrl ? String(body.pdfUrl).trim() : null
   if (body.pdfPath !== undefined) updates.pdfPath = body.pdfPath ? String(body.pdfPath).trim() : null
   if (body.departmentId !== undefined) updates.departmentId = body.departmentId || null
@@ -136,6 +147,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
         { status: 409 },
       )
     }
+    // Sharing is SUPPLIER_INFO-only — a public link must never survive a re-type.
+    updates.shareEnabled = false
+    updates.shareToken = null
   }
 
   // Steps are diffed by id rather than deleted and recreated, so step ids stay
@@ -231,7 +245,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   }
 
-  return NextResponse.json({ ...guide, retrain })
+  return NextResponse.json({
+    ...withoutGuideShareToken(guide),
+    shareUrl: guideShareLinkForRow(guide, req),
+    retrain,
+  })
 }
 
 export async function DELETE(_req: NextRequest, { params }: Params) {
@@ -267,7 +285,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     }),
     prisma.guide.update({
       where: { id: params.id },
-      data: { deletedAt: new Date() },
+      data: { deletedAt: new Date(), shareEnabled: false, shareToken: null },
     }),
   ])
 

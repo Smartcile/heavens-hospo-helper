@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
+  defaultMadeServe,
+  defaultStockServe,
   serveTargetKind,
   validateServe,
   serveSizeLabel,
@@ -20,6 +22,34 @@ function serve(over: Partial<ServeLike> = {}): ServeLike {
     ...over,
   }
 }
+
+describe('default serves', () => {
+  it('defaultMadeServe is a MADE serve pointing at the recipe, qty 1, no unit', () => {
+    expect(defaultMadeServe('r1')).toEqual({
+      label: null,
+      method: 'MADE',
+      recipeId: 'r1',
+      inventoryItemId: null,
+      qty: 1,
+      uomId: null,
+      sortOrder: 0,
+    })
+    expect(validateServe(defaultMadeServe('r1'))).toBeNull()
+  })
+
+  it('defaultStockServe is an OTHER serve pointing at the stock item with the EACH unit', () => {
+    expect(defaultStockServe('i1', 'uom-each')).toEqual({
+      label: null,
+      method: 'OTHER',
+      recipeId: null,
+      inventoryItemId: 'i1',
+      qty: 1,
+      uomId: 'uom-each',
+      sortOrder: 0,
+    })
+    expect(validateServe(defaultStockServe('i1', 'uom-each'))).toBeNull()
+  })
+})
 
 describe('serveTargetKind', () => {
   it('is recipe, stock, or null', () => {
@@ -74,6 +104,24 @@ describe('labels & summaries', () => {
     expect(summariseServes([])).toBeNull()
   })
 
+  it('summariseServes appends a serve price and price periods when set (#666)', () => {
+    expect(
+      summariseServes([
+        serve({
+          label: 'GLASS',
+          qty: 150,
+          price: 12.5,
+          pricePeriods: [
+            { label: 'HAPPY HOUR', price: 9, dayOfWeek: 1, fromTime: '16:00', toTime: '18:00' },
+          ],
+        }),
+        serve({ label: 'BOTTLE', qty: 750 }),
+      ]),
+    ).toBe(
+      'GLASS · 150 ML — $12.50 · HAPPY HOUR MON 16:00–18:00 $9.00 / BOTTLE · 750 ML',
+    )
+  })
+
   it('summariseMethods de-dupes and preserves order', () => {
     expect(
       summariseMethods([{ method: 'DRAUGHT' }, { method: 'DRAUGHT' }, { method: 'WINE' }]),
@@ -93,6 +141,35 @@ describe('cleanServes', () => {
     expect(cleaned).toEqual([
       { label: '30ML', method: 'POURED', recipeId: null, inventoryItemId: 'i', qty: 30, uomId: 'u' },
       { label: null, method: 'OTHER', recipeId: 'r2', inventoryItemId: null, qty: 1, uomId: null },
+    ])
+  })
+
+  it('keeps the new id / POS code / price / period fields when supplied (#666)', () => {
+    const cleaned = cleanServes([
+      {
+        id: ' s1 ',
+        recipeId: 'r1',
+        qty: 1,
+        swiftPosId: '  CODE  ',
+        price: '12.5',
+        pricePeriods: [{ price: 9, dayOfWeek: 1, fromTime: '16:00', toTime: '18:00' }],
+      },
+    ])
+    expect(cleaned).toEqual([
+      {
+        label: null,
+        method: 'OTHER',
+        recipeId: 'r1',
+        inventoryItemId: null,
+        qty: 1,
+        uomId: null,
+        id: 's1',
+        swiftPosId: 'CODE',
+        price: 12.5,
+        pricePeriods: [
+          { label: null, price: 9, dayOfWeek: 1, fromTime: '16:00', toTime: '18:00', sortOrder: 0 },
+        ],
+      },
     ])
   })
 })

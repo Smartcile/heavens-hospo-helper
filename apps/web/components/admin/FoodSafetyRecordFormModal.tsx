@@ -16,6 +16,7 @@ import {
   type RecordFieldDef,
 } from '@/lib/food-safety-records'
 import { FOOD_STANDARDS_GUIDANCE_NOTE, guidanceForRecordType } from '@/lib/food-standards-guidance'
+import { SupplierSettingsLink } from '@/components/admin/SupplierSettingsLink'
 
 export interface FoodSafetyRecordOption {
   id: string
@@ -364,6 +365,7 @@ export function FoodSafetyRecordFormModal({
             {linkSelect('LINKED MENU ITEM', menuItemId, setMenuItemId, options?.menuItems)}
             {linkSelect('LINKED INVENTORY ITEM', inventoryItemId, setInventoryItemId, options?.inventoryItems)}
           </div>
+          <SupplierSettingsLink />
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

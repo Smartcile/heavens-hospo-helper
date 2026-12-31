@@ -6,7 +6,9 @@
 // as the opening baseline), the warnings and the proposed idempotency key.
 //
 // The deduction content is computed LIVE at preview time from the product's
-// recipe (`explodeRecipe`) plus the customer's selected option drawdowns. The
+// recipe (`explodeRecipeForDrawdown`, which stops at stocked made products and
+// draws their backing stock item) plus the customer's selected option
+// drawdowns. The
 // frozen `WooOrderItem.explodedIngredients` blob is deliberately NEVER read: it
 // is only written by the dormant Woo sync, so a manual order or a BEO pre-order
 // would otherwise under-deduct.
@@ -15,9 +17,9 @@
 // (`lib/stock-ledger.server.ts`), the reversal and the ON HAND column.
 
 import { prisma } from '@hospo-ops/db'
-import { explodeRecipe } from './inventory-engine'
+import { explodeRecipeForDrawdown } from './inventory-engine'
 import { canonicalQty, type ItemLike, type UomLike } from './unit-convert'
-import { mergeDrawdown, type DrawdownChoice } from './order-drawdown'
+import { mergeDrawdown, type DrawdownChoice, type DrawdownWarning } from './order-drawdown'
 import { loadChoiceDrawdowns } from './order-drawdown.server'
 import { normaliseOrderOptions } from './order-options'
 import { computeSwiftPosConsumption } from './swiftpos-consumption.server'
@@ -168,7 +170,20 @@ async function safeExplode(
   ref?: string | null,
 ): Promise<Map<string, number>> {
   try {
-    return await explodeRecipe(recipeId, multiplier, prisma)
+    // Made-stock aware (#666 Phase 2a): a stocked child recipe is drawn as its
+    // backing stock item (never silently exploded) and its short/unknown
+    // on-hand warnings are surfaced on the preview.
+    const result = await explodeRecipeForDrawdown(recipeId, multiplier, prisma)
+    for (const warning of result.warnings) {
+      warnings.push(
+        unresolvedRecipeWarning({
+          productName,
+          reason: warning.message,
+          ref,
+        }),
+      )
+    }
+    return result.quantities
   } catch (e) {
     warnings.push(
       unresolvedRecipeWarning({
@@ -297,8 +312,20 @@ export async function previewOrderPosting({ venueId, date }: OrderPreviewArgs): 
         }
       }
 
-      const merged = mergeDrawdown(base, choices, qty)
-      if (merged.size === 0) continue
+      // REMOVE choices subtract from this line's build (clamped at 0) and
+      // report when the parent build did not contain the component.
+      const mergeWarnings: DrawdownWarning[] = []
+      const merged = mergeDrawdown(base, choices, qty, mergeWarnings)
+      for (const warning of mergeWarnings) {
+        warnings.push(
+          unresolvedRecipeWarning({
+            productName: product.name,
+            reason: `OPTION — ${warning.message}`,
+            ref,
+          }),
+        )
+      }
+      if (![...merged.values()].some((value) => Number.isFinite(value) && value !== 0)) continue
       addToTally(tally, merged)
       contributingOrders.add(order.id)
     }

@@ -7,6 +7,7 @@ import { VideoPicker } from '@/components/ui/VideoPicker'
 import { AddSelect } from '@/components/ui/AddSelect'
 import { ScheduleRetrainModal } from '@/components/guides/ScheduleRetrainModal'
 import { mergeStepImages } from '@/lib/guide-media'
+import { TEMPLATE_TOKEN_HINT, templateWarnings } from '@/lib/guide-templates'
 import { GUIDE_TYPES, GUIDE_TYPE_LABELS } from '@/lib/guide-types'
 import { moveItem } from '@/lib/array'
 import { STEP_LINK_KINDS, STEP_LINK_LABEL, type StepLinkKind } from '@/lib/guide-links'
@@ -39,6 +40,8 @@ interface GuideStep {
   videoUrl: string | null
   videoPath: string | null
   links: StepLink[]
+  isTemplate: boolean
+  templateSubject: string
 }
 
 interface TaskOption {
@@ -81,7 +84,7 @@ interface FormState {
 }
 
 function emptyStep(): GuideStep {
-  return { heading: '', content: '', imageUrls: [], videoUrl: null, videoPath: null, links: [] }
+  return { heading: '', content: '', imageUrls: [], videoUrl: null, videoPath: null, links: [], isTemplate: false, templateSubject: '' }
 }
 
 function blankForm(): FormState {
@@ -172,6 +175,8 @@ export function WorkerGuideEditor({
                 videoUrl: string | null
                 videoPath?: string | null
                 links?: StepLink[]
+                isTemplate?: boolean | null
+                templateSubject?: string | null
               }[]).map((s) => ({
                 id: s.id,
                 heading: s.heading ?? '',
@@ -185,6 +190,8 @@ export function WorkerGuideEditor({
                   qty: l.qty ?? null,
                   note: l.note ?? null,
                 })),
+                isTemplate: !!s.isTemplate,
+                templateSubject: s.templateSubject ?? '',
               }))
             : [emptyStep()],
           taskLinks: (g.taskGuides ?? []).map((t: TaskLink) => ({ taskId: t.taskId, isRequiredForCompetency: !!t.isRequiredForCompetency })),
@@ -287,6 +294,8 @@ export function WorkerGuideEditor({
           videoUrl: s.videoUrl || null,
           videoPath: s.videoPath,
           links: s.links.map((l) => ({ kind: l.kind, targetId: l.targetId, qty: l.qty, note: l.note })),
+          isTemplate: s.isTemplate,
+          templateSubject: s.isTemplate ? s.templateSubject.trim() || null : null,
         })),
       taskGuides: form.taskLinks,
       audiences: form.audiences,
@@ -482,6 +491,31 @@ export function WorkerGuideEditor({
               </div>
               <input value={s.heading} onChange={(e) => updateStep(i, { heading: e.target.value })} placeholder="STEP HEADING (OPTIONAL)" className={FIELD} />
               <textarea value={s.content} onChange={(e) => updateStep(i, { content: e.target.value })} rows={3} placeholder="What to do..." className={`${FIELD} font-sans`} />
+              <label className={CHECK}>
+                <input
+                  type="checkbox"
+                  checked={s.isTemplate}
+                  onChange={(e) => updateStep(i, { isTemplate: e.target.checked })}
+                  className="accent-white"
+                />
+                MARK AS TEMPLATE
+              </label>
+              {s.isTemplate && (
+                <div className="border border-grey-mid p-2 space-y-2">
+                  <input
+                    value={s.templateSubject}
+                    onChange={(e) => updateStep(i, { templateSubject: e.target.value })}
+                    placeholder="EMAIL SUBJECT (OPTIONAL)"
+                    className={FIELD}
+                  />
+                  <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+                    {TEMPLATE_TOKEN_HINT}
+                  </p>
+                  {templateWarnings(`${s.templateSubject}\n${s.content}`).map((warning) => (
+                    <p key={warning} className="font-mono text-2xs uppercase text-warning">{warning}</p>
+                  ))}
+                </div>
+              )}
               <MultiImagePicker value={s.imageUrls} onChange={(urls) => updateStep(i, { imageUrls: urls })} endpoint="/api/worker/upload" />
               <VideoPicker value={s.videoPath} onChange={(url) => updateStep(i, { videoPath: url })} endpoint="/api/worker/upload-video" />
               <input value={s.videoUrl ?? ''} onChange={(e) => updateStep(i, { videoUrl: e.target.value })} placeholder="VIDEO LINK (OPTIONAL)" className={FIELD} />

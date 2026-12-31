@@ -11,6 +11,7 @@ import {
 } from '@/lib/import/similarity'
 import {
   codeKey,
+  linkedMenuItemLabel,
   type CodeGroup,
   type LinkedMenuItem,
   type MenuItemRef,
@@ -376,11 +377,11 @@ export function unmatchedProductsCsv(rows: ProductLinkRow[]): string {
   return toCsv(out)
 }
 
-/** One row per local product inside the orphan code groups. */
+/** One row per local product/serve inside the orphan code groups. */
 export function orphanCodesCsv(orphans: CodeGroup[]): string {
   const out: (string | number)[][] = [['CODE', 'LOCAL PRODUCT']]
   for (const group of orphans) {
-    for (const item of group.items) out.push([group.code, item.name])
+    for (const item of group.items) out.push([group.code, linkedMenuItemLabel(item)])
   }
   return toCsv(out)
 }

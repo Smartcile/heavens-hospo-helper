@@ -33,6 +33,11 @@ import {
   validateStaffAccessAssignments,
 } from '@/lib/staff-access.server'
 import { accessTierFromRoleAssignments } from '@/lib/access-tier.server'
+import {
+  stripStaffContactFields,
+  suppliedStaffContactFields,
+  validateStaffContactFields,
+} from '@/lib/staff-contact'
 
 const STAFF_SELECT = {
   accessRoles: {
@@ -67,6 +72,12 @@ const STAFF_SELECT = {
   venueId: true,
   departmentId: true,
   profilePhotoUrl: true,
+  phone: true,
+  contactEmail: true,
+  address: true,
+  emergencyContactName: true,
+  emergencyContactPhone: true,
+  emergencyContactRelationship: true,
   isActive: true,
   outcomeReasonPolicy: true,
   hourlyRate: true,
@@ -202,6 +213,22 @@ export async function GET(req: NextRequest) {
   const viewerVenueId = 'error' in scopedVenue ? session.user.venueId : scopedVenue.venueId
   const canSeeHiddenPay = await canViewHiddenPay(session, viewerVenueId)
 
+  // Contact fields are only included for a viewer holding
+  // team.staff.contacts. An explicit ?venueId gates on that venue; without one
+  // each row is gated on its home venue.
+  const contactVenueIds = venueId
+    ? [venueId]
+    : [...new Set(staff.map((row) => row.venueId).filter((id): id is string => Boolean(id)))]
+  const contactAllowed = new Map<string, boolean>()
+  await Promise.all(
+    contactVenueIds.map(async (id) => {
+      contactAllowed.set(
+        id,
+        await staffHasPermission(session.user.id, id, 'team.staff.contacts'),
+      )
+    }),
+  )
+
   // Never return the PIN hash; the UI only needs to know whether one is set
   // (and therefore whether REVEAL can be offered). A hidden person's rate and
   // per-position overrides are stripped unless the viewer may see hidden pay.
@@ -212,8 +239,12 @@ export async function GET(req: NextRequest) {
         row,
         isPayHiddenFromViewer(payHidden, canSeeHiddenPay),
       )
+      const canViewContacts = Boolean(
+        venueId ? contactAllowed.get(venueId) : row.venueId && contactAllowed.get(row.venueId),
+      )
+      const visible = canViewContacts ? stripped : stripStaffContactFields(stripped)
       return {
-        ...stripped,
+        ...visible,
         ...shapeAccess({ accessRoles, workerProfileAssignments }),
         payHidden,
         canViewHiddenPay: canSeeHiddenPay,
@@ -319,6 +350,21 @@ export async function POST(req: NextRequest) {
   })
   if (!homeVenue) {
     return NextResponse.json({ error: 'VENUE IS UNKNOWN OR INACTIVE' }, { status: 422 })
+  }
+
+  // #665: contact/emergency fields are gated by team.staff.contacts at the
+  // create venue. Omitted fields stay untouched (null on create); '' clears.
+  const canViewContacts = await staffHasPermission(session.user.id, venueId, 'team.staff.contacts')
+  const contactFieldKeys = suppliedStaffContactFields(body)
+  if (contactFieldKeys.length > 0 && !canViewContacts) {
+    return NextResponse.json(
+      { error: 'STAFF CONTACT DETAILS PERMISSION REQUIRED' },
+      { status: 403 },
+    )
+  }
+  const contact = validateStaffContactFields(body)
+  if (!contact.ok) {
+    return NextResponse.json({ error: contact.error }, { status: 422 })
   }
 
   // #453: payHidden defaults false. Only a hidden-pay viewer may create a
@@ -481,6 +527,7 @@ export async function POST(req: NextRequest) {
         hourlyRate: hourlyRate != null ? Number(hourlyRate) : null,
         payHidden: finalPayHidden,
         employmentType: employmentType || null,
+        ...contact.values,
         outcomeReasonPolicy: outcomeReasonPolicy ?? 'INHERIT',
         minHoursPerWeek: minHours.value,
         wantedHoursPerWeek: wantedHours.value,
@@ -520,12 +567,13 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  const createdVisible = stripStaffPayFields(
+    staff,
+    isPayHiddenFromViewer(staff.payHidden === true, canSeeHiddenPay),
+  )
   return NextResponse.json(
     {
-      ...stripStaffPayFields(
-        staff,
-        isPayHiddenFromViewer(staff.payHidden === true, canSeeHiddenPay),
-      ),
+      ...(canViewContacts ? createdVisible : stripStaffContactFields(createdVisible)),
       ...shapeAccess(staff),
       canViewHiddenPay: canSeeHiddenPay,
     },

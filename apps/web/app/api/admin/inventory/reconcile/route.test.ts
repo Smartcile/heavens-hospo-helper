@@ -78,6 +78,68 @@ describe('POST /api/admin/inventory/reconcile options', () => {
     })
   })
 
+  it('isolates a REMOVE choice to its own line build and warns when it lacks the component (#666)', async () => {
+    prisma.wooOrderItem.findMany.mockResolvedValue([
+      {
+        orderId: 'o2',
+        qty: 1,
+        explodedIngredients: { ingredients: [{ inventoryItemId: 'i2', requiredBaseQty: 200 }] },
+        options: null,
+      },
+      {
+        orderId: 'o1',
+        qty: 1,
+        explodedIngredients: { ingredients: [{ inventoryItemId: 'i1', requiredBaseQty: 100 }] },
+        options: [
+          {
+            groupId: 'g-onion',
+            groupName: 'ONION',
+            choiceId: 'c-no-onion',
+            choiceName: 'NO ONION',
+            priceDelta: 0,
+          },
+        ],
+      },
+    ])
+    prisma.menuItemOptionChoice.findMany.mockResolvedValue([
+      {
+        id: 'c-no-onion',
+        name: 'NO ONION',
+        action: 'REMOVE',
+        inventoryItemId: 'i2',
+        qty: 1,
+        uom: null,
+        inventoryItem: null,
+      },
+    ])
+    prisma.inventoryItem.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+      id: where.id,
+      name: where.id === 'i1' ? 'FLOUR' : 'ONION',
+      totalQty: 1000,
+      densityGramsPerMl: null,
+      weightPerUnitGrams: null,
+    }))
+
+    const res = await POST({} as NextRequest)
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.ordersProcessed).toBe(2)
+    // o1's REMOVE must not subtract from o2's ONION requirement.
+    expect(
+      body.details.find((d: { inventoryItemId: string }) => d.inventoryItemId === 'i2'),
+    ).toMatchObject({ requiredBaseQty: 200 })
+    expect(
+      body.details.find((d: { inventoryItemId: string }) => d.inventoryItemId === 'i1'),
+    ).toMatchObject({ requiredBaseQty: 100 })
+    expect(body.warnings).toHaveLength(1)
+    expect(body.warnings[0]).toMatchObject({
+      kind: 'REMOVE_NOT_IN_BUILD',
+      inventoryItemId: 'i2',
+      choiceName: 'NO ONION',
+    })
+  })
+
   it('is read-only — it never writes a stock count or deduction', async () => {
     await POST({} as NextRequest)
 

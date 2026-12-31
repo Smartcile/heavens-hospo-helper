@@ -7,6 +7,7 @@
 
 import { useRef, useState } from 'react'
 import { GuideStepLinks } from '@/components/GuideStepLinks'
+import { CopyTextButton, GuideTemplateCopy } from '@/components/GuideTemplateCopy'
 import { ReferenceTable, type ReferenceTableRow } from '@/components/ReferenceTable'
 import { AnnotatedImage } from '@/components/ui/AnnotatedImage'
 import type { GuidePopupVariant } from '@/components/GuidePopup'
@@ -16,6 +17,7 @@ import { mergeStepImages } from '@/lib/guide-media'
 import type { ReferenceColumn } from '@/lib/reference-table'
 import { sanitiseRichText } from '@/lib/rich-text'
 import { guideTypeLabel } from '@/lib/guide-types'
+import type { GuideTemplateContext } from '@/lib/guide-templates'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
 
@@ -30,6 +32,9 @@ export interface GuideReaderStep {
   links?: ResolvedStepLink[]
   /** Per-usage annotation layers over this step's photos. */
   imageAnnotations?: ImageAnnotationLayer[] | null
+  /** Copyable template block (#664). */
+  isTemplate?: boolean | null
+  templateSubject?: string | null
 }
 
 export interface GuideReaderGuide {
@@ -44,6 +49,8 @@ export interface GuideReaderGuide {
   isTracked: boolean
   tableColumns?: ReferenceColumn[] | null
   tableRows?: ReferenceTableRow[] | null
+  /** Server-built values for template tokens (null when no template steps). */
+  templateContext?: GuideTemplateContext | null
   steps: GuideReaderStep[]
 }
 
@@ -149,7 +156,7 @@ export function GuideReaderContent({ guide, variant = 'admin' }: { guide: GuideR
         <div className="flex flex-wrap items-center gap-2 mt-2">
           {guideTypeLabel(guide.guideType) && <span className="inline-block font-mono text-xs border border-grey-mid px-2 py-0.5 text-white">{guideTypeLabel(guide.guideType)}</span>}
           {guide.category && <span className="inline-block font-mono text-xs border border-grey-mid px-2 py-0.5 text-grey-light">{guide.category}</span>}
-          {!guide.isTracked && (
+          {!guide.isTracked && variant !== 'supplier' && (
             <span className="inline-block font-mono text-xs border border-grey-mid px-2 py-0.5 text-grey-light">REFERENCE — NOT TRACKED</span>
           )}
         </div>
@@ -162,7 +169,7 @@ export function GuideReaderContent({ guide, variant = 'admin' }: { guide: GuideR
         />
       )}
 
-      {(guide.pdfPath || guide.pdfUrl) && (
+      {variant !== 'supplier' && (guide.pdfPath || guide.pdfUrl) && (
         <div className="flex flex-wrap gap-2">
           {guide.pdfPath && (
             <button
@@ -201,12 +208,32 @@ export function GuideReaderContent({ guide, variant = 'admin' }: { guide: GuideR
 
       {!(guide.tableColumns && guide.tableColumns.length > 0) && guide.steps.map((s, i) => {
         const images = mergeStepImages(s.imageUrls, s.imageUrl)
+        const isTemplate = !!s.isTemplate
         return (
           <div key={s.id} className="border-l-4 border-l-grey-mid pl-4 space-y-2">
-            <div className="font-mono text-xs text-grey-light uppercase">
-              STEP {i + 1}{s.heading ? ` — ${s.heading}` : ''}
+            <div className="font-mono text-xs text-grey-light uppercase flex flex-wrap items-center gap-2">
+              <span>STEP {i + 1}{s.heading ? ` — ${s.heading}` : ''}</span>
+              {isTemplate && (
+                <span className="inline-block border border-grey-mid px-1.5 py-0.5 text-white">TEMPLATE</span>
+              )}
             </div>
+            {isTemplate && s.templateSubject && (
+              <div className="border border-grey-mid p-2 space-y-1">
+                <div className="font-mono text-2xs uppercase text-grey-light">SUBJECT</div>
+                <p className="font-sans text-sm text-white break-words">{s.templateSubject}</p>
+              </div>
+            )}
             <p className="font-sans text-sm text-white whitespace-pre-wrap break-words">{s.content}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              {isTemplate && (
+                <GuideTemplateCopy
+                  subject={s.templateSubject}
+                  body={s.content}
+                  context={guide.templateContext ?? null}
+                />
+              )}
+              <CopyTextButton text={s.content} />
+            </div>
             <StepGallery images={images} stepNumber={i + 1} annotations={s.imageAnnotations} onOpen={setLightbox} />
             {s.videoPath && (
               <video
@@ -224,7 +251,7 @@ export function GuideReaderContent({ guide, variant = 'admin' }: { guide: GuideR
                 ▶ WATCH VIDEO
               </a>
             )}
-            {s.links && s.links.length > 0 && <GuideStepLinks links={s.links} variant={variant} />}
+            {variant !== 'supplier' && s.links && s.links.length > 0 && <GuideStepLinks links={s.links} variant={variant} />}
           </div>
         )
       })}

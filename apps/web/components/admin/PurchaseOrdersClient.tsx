@@ -8,11 +8,32 @@ import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { GST_RATE } from '@/lib/purchasing-api'
+import {
+  purchaseOrderTermWarnings,
+  type SupplierDeliveryMethod,
+  type SupplierOrderingMethod,
+} from '@/lib/supplier-terms'
 import { PriceMovementsPanel } from '@/components/admin/PriceMovementsPanel'
+import { SupplierSettingsLink } from '@/components/admin/SupplierSettingsLink'
 
 interface SupplierOption {
   id: string
   name: string
+  deliveryDays?: number[] | null
+  orderingDays?: number[] | null
+  minimumDeliverySpend?: number | null
+  minimumOrderQty?: number | null
+  freightCharge?: number | null
+  freightFreeThreshold?: number | null
+  leadTimeDays?: number | null
+  deliveryWindowFrom?: string | null
+  deliveryWindowTo?: string | null
+  deliveryMethod?: SupplierDeliveryMethod | null
+  orderCutoffDay?: number | null
+  orderCutoffTime?: string | null
+  orderingMethods?: SupplierOrderingMethod[] | null
+  orderingUrl?: string | null
+  orderingNotes?: string | null
 }
 
 interface ItemOption {
@@ -231,6 +252,27 @@ export function PurchaseOrdersClient({
     )
     return { subtotal, gst: subtotal * GST_RATE, total: subtotal * (1 + GST_RATE) }
   }, [draftLines])
+
+  const draftQty = useMemo(
+    () => draftLines.reduce((sum, line) => sum + (Number(line.qty) || 0), 0),
+    [draftLines],
+  )
+
+  const draftSupplier = useMemo(
+    () => suppliers.find((supplier) => supplier.id === draftSupplierId) ?? null,
+    [suppliers, draftSupplierId],
+  )
+
+  const draftTermWarnings = useMemo(
+    () =>
+      draftSupplier
+        ? purchaseOrderTermWarnings(draftSupplier, {
+            subtotal: draftTotals.subtotal,
+            qty: draftQty,
+          })
+        : [],
+    [draftSupplier, draftTotals.subtotal, draftQty],
+  )
 
   function openCreate() {
     setDraftSupplierId('')
@@ -599,14 +641,17 @@ export function PurchaseOrdersClient({
       >
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <SearchSelect
-              label="SUPPLIER"
-              aria-label="PO SUPPLIER"
-              value={draftSupplierId}
-              onChange={setDraftSupplierId}
-              options={suppliers.map((s) => ({ value: s.id, label: s.name }))}
-              placeholder="CHOOSE SUPPLIER"
-            />
+            <div className="space-y-1">
+              <SearchSelect
+                label="SUPPLIER"
+                aria-label="PO SUPPLIER"
+                value={draftSupplierId}
+                onChange={setDraftSupplierId}
+                options={suppliers.map((s) => ({ value: s.id, label: s.name }))}
+                placeholder="CHOOSE SUPPLIER"
+              />
+              <SupplierSettingsLink />
+            </div>
             <Input
               label="NUMBER"
               aria-label="PO NUMBER"
@@ -628,6 +673,26 @@ export function PurchaseOrdersClient({
               onChange={(e) => setDraftNotes(e.target.value)}
             />
           </div>
+
+          {draftSupplier && draftTermWarnings.length > 0 && (
+            <div className="border border-warning/60 p-2 space-y-0.5">
+              <p className="font-mono text-2xs uppercase tracking-wider text-warning">
+                SUPPLIER TERMS (NON-BLOCKING)
+              </p>
+              {draftTermWarnings.map((line, index) => (
+                <p
+                  key={`${index}-${line}`}
+                  className={`font-mono text-2xs uppercase ${
+                    line.startsWith('DELIVERS') || line.startsWith('ORDER BY')
+                      ? 'text-grey-light'
+                      : 'text-warning'
+                  }`}
+                >
+                  {line}
+                </p>
+              ))}
+            </div>
+          )}
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">

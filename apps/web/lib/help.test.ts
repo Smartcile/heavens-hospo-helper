@@ -144,6 +144,62 @@ describe('content pack', () => {
     expect(article?.bodyHtml).not.toContain('Team &amp; pay')
   })
 
+  it('documents copyable guide templates and the TEMPLATES index (#664)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'tasks-guides')
+    expect(article?.bodyHtml).toContain('MARK AS TEMPLATE')
+    expect(article?.bodyHtml).toContain('TEMPLATES')
+    expect(article?.bodyHtml).toContain('{{venue.name}}')
+    expect(article?.bodyHtml).toContain('{{item_qty}}')
+    expect(article?.bodyHtml).toContain('COPY SUBJECT')
+    expect(article?.bodyHtml).toContain('COPY BODY')
+  })
+
+  it('documents the product model, flowchart and setup flow (#670)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'product-model')
+    expect(article?.title).toBe('PRODUCT MODEL & SETUP')
+    expect(article?.category).toBe('OPS')
+    expect(article?.audience).toBe('ADMIN')
+    expect(article?.sortOrder).toBe(95)
+    const image = article?.bodyHtml.match(/<img\b[^>]*src="\/help\/product-model-flowchart\.png"[^>]*>/)?.[0] ?? ''
+    expect(image).toMatch(/\balt="[^"]+"/)
+    for (const term of ['PURCHASED', 'MADE', 'SOLD', 'SERVING OPTIONS', 'PRODUCTS']) {
+      expect(article?.bodyHtml).toContain(term)
+    }
+    for (const slug of ['inventory', 'ops-menu', 'menu-training', 'settings']) {
+      const referenced = HELP_ARTICLES.find((a) => a.slug === slug)
+      expect(referenced?.bodyHtml, `${slug} links to PRODUCT MODEL & SETUP`).toContain('PRODUCT MODEL &amp; SETUP')
+    }
+  })
+
+  it('documents the keg collection tally and pickups (#662)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'inventory')
+    expect(article?.bodyHtml).toContain('Kegs &amp; collections')
+    expect(article?.bodyHtml).toContain('KEGS')
+    expect(article?.bodyHtml).toContain('KEG TALLY')
+    expect(article?.bodyHtml).toContain('BOOK PICKUP')
+    expect(article?.bodyHtml).toContain('MANAGE PARTNERS')
+    expect(article?.bodyHtml).toContain('Akarana Collection')
+    expect(article?.bodyHtml).toContain('COPY SUBJECT')
+    expect(article?.bodyHtml).toContain('COPY BODY')
+    expect(article?.bodyHtml).toContain('OPEN IN MAIL')
+  })
+
+  it('documents the SwiftPOS import serves (#667)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'settings')
+    expect(article?.bodyHtml).toContain('RECIPE creates a MADE serve')
+    expect(article?.bodyHtml).toContain('STOCK and RETAIL create the stock item')
+    expect(article?.bodyHtml).not.toContain('STOCK creates no serve')
+  })
+
+  it('documents the supplier portal link (#681)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'settings')
+    expect(article?.bodyHtml).toContain('Supplier portal link')
+    expect(article?.bodyHtml).toContain('SUPPLIER PORTAL')
+    expect(article?.bodyHtml).toContain('/s/&lt;token&gt;')
+    expect(article?.bodyHtml).toContain('GENERATE LINK')
+    expect(article?.bodyHtml).toContain('PREVIEW')
+  })
+
   it('documents the sales report actual-vs-budget comparison (#625)', () => {
     const article = HELP_ARTICLES.find((a) => a.slug === 'sales-reports')
     expect(article?.audience).toBe('ADMIN')

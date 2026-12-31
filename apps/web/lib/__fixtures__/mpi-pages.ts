@@ -185,3 +185,112 @@ export const MPI_REGISTER_CHANGED_MARKUP_HTML = [
   '<p>Search results are unavailable right now. Please try again later.</p>',
   '</main></body></html>',
 ].join('\n')
+
+// ─── #660 FCP registration-detail chain ──────────────────────────────────────
+// Trimmed live chain captured 2026-12-30 for keyword `BidFood`: the GET page
+// has the search form plus navigation form `j_id0:j_id30`; search result rows
+// link to each site detail through jsfcljs; the site detail's Registration
+// Number link opens the registration detail with the Expiry Date.
+
+export const MPI_REGISTER_FCP_GET_WITH_NAV_HTML = [
+  '<!doctype html><html><body>',
+  '<span id="ajax-view-state-page-container" style="display: none"><span id="ajax-view-state" style="display: none">',
+  '<input type="hidden" id="com.salesforce.visualforce.ViewState" name="com.salesforce.visualforce.ViewState" value="FCP-GET-VIEWSTATE" />',
+  '<input type="hidden" id="com.salesforce.visualforce.ViewStateVersion" name="com.salesforce.visualforce.ViewStateVersion" value="202612300000000000" />',
+  '<input type="hidden" id="com.salesforce.visualforce.ViewStateMAC" name="com.salesforce.visualforce.ViewStateMAC" value="FCP-GET-VIEWSTATEMAC" />',
+  '</span></span>',
+  '<form id="j_id0:j_id2" name="j_id0:j_id2" method="post" action="/publicregister/PublicRegisterSearch" enctype="application/x-www-form-urlencoded">',
+  '<input type="hidden" name="j_id0:j_id2" value="j_id0:j_id2" />',
+  '<input type="text" name="j_id0:j_id2:searchParams:j_id7:j_id10:keyword" value="" />',
+  '<input type="submit" name="j_id0:j_id2:searchParams:j_id4:j_id5" value="Search" />',
+  '</form>',
+  '<form id="j_id0:j_id30" name="j_id0:j_id30" method="post" action="/publicregister/PublicRegisterSearch" enctype="application/x-www-form-urlencoded">',
+  '<input type="hidden" name="j_id0:j_id30" value="j_id0:j_id30" />',
+  '</form>',
+  '</body></html>',
+].join('\n')
+
+function fcpSiteLinkOnclick(rowIndex: number, siteId: string): string {
+  const component = `j_id0:j_id30:searchResults:j_id31:${rowIndex}:j_id41`
+  return `jsfcljs(document.getElementById('j_id0:j_id30'),'${component},${component},paramSiteId,${siteId}','')`
+}
+
+export const MPI_REGISTER_FCP_LINKED_RESULTS_HTML = [
+  '<div class="pbSubheader"><h3>Search Results</h3></div>',
+  '<div class="pbSubsection"><table class="detailList"><tbody><tr><td class="data2Col first">',
+  '<span id="ajax-view-state" style="display: none">',
+  '<input type="hidden" id="com.salesforce.visualforce.ViewState" name="com.salesforce.visualforce.ViewState" value="FCP-SEARCH-VIEWSTATE" />',
+  '<input type="hidden" id="com.salesforce.visualforce.ViewStateVersion" name="com.salesforce.visualforce.ViewStateVersion" value="202612300000000001" />',
+  '<input type="hidden" id="com.salesforce.visualforce.ViewStateMAC" name="com.salesforce.visualforce.ViewStateMAC" value="FCP-SEARCH-VIEWSTATEMAC" />',
+  '</span>',
+  '<table class="list" id="j_id0:j_id30:searchResults:j_id31:searchResultsTable" border="0" cellpadding="0" cellspacing="0">',
+  '<thead><tr class="headerRow">',
+  '<th class="headerRow" scope="col">Site Registration Number</th><th class="headerRow" scope="col">Registration Type</th><th class="headerRow" scope="col">FCP Template Type</th><th class="headerRow" scope="col">Status</th><th class="headerRow" scope="col">Legal Name</th><th class="headerRow" scope="col">Trading Name</th><th class="headerRow" scope="col">Physical Location</th><th class="headerRow" scope="col">Town/City</th>',
+  '</tr></thead>',
+  '<tbody id="j_id0:j_id30:searchResults:j_id31:searchResultsTable:tb">',
+  `<tr class="dataRow even first"><td class="dataCell"><a onclick="${fcpSiteLinkOnclick(0, 'a1O6F00000CRngHUAT')}">MPI000631/1</a></td><td class="dataCell">Template FCP</td><td class="dataCell">MPI Issued Template (s.39)</td><td class="dataCell">Registered</td><td class="dataCell">Bidfood New Zealand Limited</td><td class="dataCell">Bidfood Foodservice Whangarei</td><td class="dataCell">Cnr Central Ave &amp; Porowini Ave</td><td class="dataCell">Whangarei</td></tr>`,
+  `<tr class="dataRow odd"><td class="dataCell"><a onclick="${fcpSiteLinkOnclick(1, 'a1O6F00000CRngHUB')}">MPI000631/2</a></td><td class="dataCell">Template FCP</td><td class="dataCell">MPI Issued Template (s.39)</td><td class="dataCell">Registered</td><td class="dataCell">Bidfood New Zealand Limited</td><td class="dataCell">Bidfood Foodservice Auckland</td><td class="dataCell">1 Clearwater Cove</td><td class="dataCell">Auckland</td></tr>`,
+  `<tr class="dataRow even first"><td class="dataCell"><a onclick="${fcpSiteLinkOnclick(2, 'a1O6F00000CRngHUC')}">MPI000631/3</a></td><td class="dataCell">Template FCP</td><td class="dataCell">MPI Issued Template (s.39)</td><td class="dataCell">Registered</td><td class="dataCell">Bidfood New Zealand Limited</td><td class="dataCell">Bidfood Foodservice Hamilton</td><td class="dataCell">5 Kaimiro Street</td><td class="dataCell">Hamilton</td></tr>`,
+  '</tbody></table>',
+  '</td></tr></tbody></table></div>',
+].join('\n')
+
+export const MPI_REGISTER_SITE_DETAIL_HTML = [
+  '<!doctype html><html><body>',
+  '<span id="ajax-view-state-page-container" style="display: none"><span id="ajax-view-state" style="display: none">',
+  '<input type="hidden" id="com.salesforce.visualforce.ViewState" name="com.salesforce.visualforce.ViewState" value="SITE-VIEWSTATE" />',
+  '<input type="hidden" id="com.salesforce.visualforce.ViewStateVersion" name="com.salesforce.visualforce.ViewStateVersion" value="202612300000000002" />',
+  '<input type="hidden" id="com.salesforce.visualforce.ViewStateMAC" name="com.salesforce.visualforce.ViewStateMAC" value="SITE-VIEWSTATEMAC" />',
+  '</span></span>',
+  '<form id="j_id0:j_id2" name="j_id0:j_id2" method="post" action="/publicregister/PublicRegisterSiteDetails" enctype="application/x-www-form-urlencoded">',
+  '<input type="hidden" name="j_id0:j_id2" value="j_id0:j_id2" />',
+  '</form>',
+  '<div class="pbSubsection"><h3>Risk Based Measure Details</h3>',
+  '<table class="detailList"><tbody>',
+  '<tr><th class="labelCol">Site Registration Number</th><td class="dataCol">MPI000631/1</td></tr>',
+  "<tr><th class=\"labelCol\">Registration Number</th><td class=\"dataCol\"><a onclick=\"jsfcljs(document.getElementById('j_id0:j_id2'),'j_id0:j_id2:j_id32:j_id37,j_id0:j_id2:j_id32:j_id37,paramSiteId,a1O6F00000CRngHUAT','')\">MPI000631</a></td></tr>",
+  '</tbody></table></div>',
+  '</body></html>',
+].join('\n')
+
+export const MPI_REGISTER_SITE_DETAIL_MISSING_LINK_HTML = [
+  '<!doctype html><html><body>',
+  '<form id="j_id0:j_id2" name="j_id0:j_id2" method="post" action="/publicregister/PublicRegisterSiteDetails">',
+  '<input type="hidden" name="j_id0:j_id2" value="j_id0:j_id2" />',
+  '</form>',
+  '<table class="detailList"><tbody>',
+  '<tr><th class="labelCol">Site Registration Number</th><td class="dataCol">MPI000631/1</td></tr>',
+  '</tbody></table>',
+  '</body></html>',
+].join('\n')
+
+export const MPI_REGISTER_SITE_DETAIL_OFF_ORIGIN_FORM_HTML = MPI_REGISTER_SITE_DETAIL_HTML.replace(
+  'action="/publicregister/PublicRegisterSiteDetails"',
+  'action="https://evil.example/steal"',
+)
+
+export const MPI_REGISTER_REGISTRATION_DETAIL_HTML = [
+  '<!doctype html><html><body>',
+  '<div class="pbSubsection"><h3>Registration Details</h3>',
+  '<table class="detailList"><tbody>',
+  '<tr><th class="labelCol">Registration Date</th><td class="dataCol">7/08/2018</td></tr>',
+  '<tr><th class="labelCol">Expiry Date</th><td class="dataCol">7/08/2027</td></tr>',
+  '</tbody></table></div>',
+  '</body></html>',
+].join('\n')
+
+export const MPI_REGISTER_REGISTRATION_DETAIL_INVALID_EXPIRY_HTML = [
+  '<!doctype html><html><body>',
+  '<table class="detailList"><tbody>',
+  '<tr><th class="labelCol">Expiry Date</th><td class="dataCol">31/02/2027</td></tr>',
+  '</tbody></table>',
+  '</body></html>',
+].join('\n')
+
+export const MPI_REGISTER_REGISTRATION_DETAIL_MISSING_EXPIRY_HTML = [
+  '<!doctype html><html><body>',
+  '<table class="detailList"><tbody>',
+  '<tr><th class="labelCol">Registration Date</th><td class="dataCol">7/08/2018</td></tr>',
+  '</tbody></table>',
+  '</body></html>',
+].join('\n')

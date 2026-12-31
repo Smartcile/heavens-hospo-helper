@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => {
     timeClock: { findMany: vi.fn() },
     staffParkingPlate: { findMany: vi.fn() },
     staffParkingPlateRequest: { findMany: vi.fn() },
+    staffCall: { findMany: vi.fn() },
   }
   return {
     prisma,
@@ -97,6 +98,7 @@ function resetMocks() {
       'performance.reports.view',
       'team.staffbreaches.view',
       'team.licences.view',
+      'team.staff.contacts',
       'settings.integrations.manage',
     ],
   })
@@ -175,11 +177,18 @@ function resetMocks() {
   mocks.prisma.timeClock.findMany.mockResolvedValue([])
   mocks.prisma.staffParkingPlate.findMany.mockResolvedValue([])
   mocks.prisma.staffParkingPlateRequest.findMany.mockResolvedValue([])
+  mocks.prisma.staffCall.findMany.mockResolvedValue([])
   mocks.prisma.staff.findUnique.mockResolvedValue({
     role: 'STAFF',
     workProfile: 'OPERATIONAL',
     restricted: false,
     venueId: 'v1',
+    phone: '021 555 0100',
+    contactEmail: 'staff@example.com',
+    address: '12 TEST ST',
+    emergencyContactName: 'SAM PLACEHOLDER',
+    emergencyContactPhone: '021 555 0101',
+    emergencyContactRelationship: 'PARTNER',
     permissions: [],
     staffVenues: [],
     accessRoles: [],
@@ -298,6 +307,16 @@ describe('staffSummaryForVenue', () => {
       ],
       summary: {},
     })
+    mocks.prisma.staffCall.findMany.mockResolvedValue([
+      {
+        id: 'c1',
+        staffId: 's1',
+        calledById: 'caller',
+        calledAt: new Date('2026-12-18T09:30:00.000Z'),
+        note: 'Rang about shift',
+        calledBy: { firstName: 'CALLER', lastName: 'ONE' },
+      },
+    ])
 
     const summary = (await staffSummaryForVenue('v1', 's1', { staffId: 'admin' }))!
     expect(summary).not.toBeNull()
@@ -340,6 +359,28 @@ describe('staffSummaryForVenue', () => {
     // Access summary — includes role + worker areas.
     expect(summary.access?.venues[0]?.adminAccess).toBe(false)
     expect(summary.access?.venues[0]).toMatchObject({ venueName: 'MAIN', isHome: true })
+    // Contact box + recent venue-scoped call history.
+    expect(summary.contact).toMatchObject({
+      phone: '021 555 0100',
+      contactEmail: 'staff@example.com',
+      address: '12 TEST ST',
+      emergencyContactName: 'SAM PLACEHOLDER',
+      emergencyContactPhone: '021 555 0101',
+      emergencyContactRelationship: 'PARTNER',
+      calls: [
+        {
+          id: 'c1',
+          calledByName: 'CALLER ONE',
+          calledAt: '2026-12-18T09:30:00.000Z',
+          note: 'Rang about shift',
+        },
+      ],
+    })
+    expect(mocks.prisma.staffCall.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: 'v1', staffId: 's1', deletedAt: null } }),
+    )
+    // Admin summary path never reports call logging.
+    expect(summary.canLogCall).toBe(false)
   })
 
   it('strips denied boxes server-side and skips their queries for a restricted manager', async () => {
@@ -369,6 +410,63 @@ describe('staffSummaryForVenue', () => {
     expect(mocks.listLicences).not.toHaveBeenCalled()
     expect(mocks.prisma.staffParkingPlate.findMany).not.toHaveBeenCalled()
     expect(mocks.prisma.staffAvailability.findMany).toHaveBeenCalledTimes(1)
+    // Contact box denied (team.staff.view alone): data omitted + queries skipped.
+    expect(summary.contact).toBeUndefined()
+    expect(summary.boxes.find((b) => b.key === 'contact')).toMatchObject({
+      allowed: false,
+      headline: 'NO ACCESS',
+    })
+    expect(mocks.prisma.staffCall.findMany).not.toHaveBeenCalled()
+    expect(
+      mocks.prisma.staff.findUnique.mock.calls.every(
+        ([args]) => !(args?.select && 'phone' in args.select),
+      ),
+    ).toBe(true)
+  })
+
+  it('allows the contact box for worker.team.contacts, not for worker.team.call alone', async () => {
+    mocks.effectiveGrants.mockResolvedValue({ grants: [] })
+    mocks.prisma.staffCall.findMany.mockResolvedValue([])
+
+    const contactsViewer = (await staffSummaryForVenue('v1', 's1', {
+      staffId: 'w1',
+      viewerWorkerKeys: ['worker.team.view', 'worker.team.contacts'],
+    }))!
+    expect(contactsViewer.boxes.find((b) => b.key === 'contact')?.allowed).toBe(true)
+    expect(contactsViewer.contact).toMatchObject({ phone: '021 555 0100' })
+    expect(contactsViewer.canLogCall).toBe(false)
+
+    mocks.prisma.staffCall.findMany.mockClear()
+    const callOnlyViewer = (await staffSummaryForVenue('v1', 's1', {
+      staffId: 'w2',
+      viewerWorkerKeys: ['worker.team.view', 'worker.team.call'],
+    }))!
+    expect(callOnlyViewer.boxes.find((b) => b.key === 'contact')).toMatchObject({
+      allowed: false,
+      headline: 'NO ACCESS',
+    })
+    expect(callOnlyViewer.contact).toBeUndefined()
+    expect(callOnlyViewer.canLogCall).toBe(true)
+    expect(mocks.prisma.staffCall.findMany).not.toHaveBeenCalled()
+
+    const bothViewer = (await staffSummaryForVenue('v1', 's1', {
+      staffId: 'w3',
+      viewerWorkerKeys: ['worker.team.view', 'worker.team.contacts', 'worker.team.call'],
+    }))!
+    expect(bothViewer.contact).toBeDefined()
+    expect(bothViewer.canLogCall).toBe(true)
+  })
+
+  it('includes ADMIN_ONLY targets only when includeAdminOnly is passed', async () => {
+    mocks.staffVenueAccessWhere.mockReturnValue({ OR: [{ venueId: { in: ['v1'] } }] })
+    const summary = await staffSummaryForVenue('v1', 's1', {
+      staffId: 'admin',
+      includeAdminOnly: true,
+    })
+    expect(summary).not.toBeNull()
+    const where = mocks.prisma.staff.findFirst.mock.calls[0][0].where
+    expect(where).toMatchObject({ id: 's1', deletedAt: null })
+    expect(where).not.toHaveProperty('workProfile')
   })
 
   it('resolves shared FTP plates through the source venue and fails closed on a broken share', async () => {

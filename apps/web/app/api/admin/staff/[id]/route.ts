@@ -26,6 +26,11 @@ import {
   applyStaffAccessAssignments,
   validateStaffAccessAssignments,
 } from '@/lib/staff-access.server'
+import {
+  stripStaffContactFields,
+  suppliedStaffContactFields,
+  validateStaffContactFields,
+} from '@/lib/staff-contact'
 
 interface Params {
   params: { id: string }
@@ -76,6 +81,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
     select: {
       id: true, firstName: true, lastName: true, email: true, workProfile: true, venueId: true,
       departmentId: true, isActive: true, hourlyRate: true, payHidden: true, employmentType: true,
+      phone: true, contactEmail: true, address: true,
+      emergencyContactName: true, emergencyContactPhone: true, emergencyContactRelationship: true,
       outcomeReasonPolicy: true,
       minHoursPerWeek: true, wantedHoursPerWeek: true, targetHoursPerWeek: true,
       taxCode: true, kiwiSaverRate: true, studentLoan: true,
@@ -114,12 +121,19 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const viewerVenueId = isVenueLocked(session)
     ? getManagerVenueId(session, _req) ?? staff.venueId
     : staff.venueId
+  const canViewContacts = staff.venueId
+    ? await staffHasPermission(session.user.id, staff.venueId, 'team.staff.contacts')
+    : false
+  const canEditContacts =
+    canViewContacts &&
+    (await staffHasPermission(session.user.id, staff.venueId, 'team.staff.edit'))
   const canSeeHiddenPay = await canViewHiddenPay(session, viewerVenueId)
   const payHidden = rest.payHidden === true
-  const visible = stripStaffPayFields(
+  const payVisible = stripStaffPayFields(
     { ...rest, payHidden },
     isPayHiddenFromViewer(payHidden, canSeeHiddenPay),
   )
+  const visible = canViewContacts ? payVisible : stripStaffContactFields(payVisible)
   const liveRoles = (accessRoles ?? []).filter(isLiveRoleAssignment)
   const liveProfiles = (workerProfileAssignments ?? []).filter(
     (assignment) =>
@@ -140,6 +154,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
       profileName: assignment.profile?.name ?? null,
     })),
     canViewHiddenPay: canSeeHiddenPay,
+    canViewContacts,
+    canEditContacts,
     pinSet: Boolean(pinHash),
   })
 }
@@ -202,10 +218,24 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (!(await staffHasPermission(session.user.id, target.venueId, 'team.staff.edit'))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
+  // #665: viewing contact details needs team.staff.contacts; writing them also
+  // needs the edit grant above (already checked at the home venue).
+  const canViewContacts = await staffHasPermission(
+    session.user.id,
+    target.venueId,
+    'team.staff.contacts',
+  )
   // #453: hidden-pay access is graded at the venue being acted on.
   const canSeeHiddenPay = await canViewHiddenPay(session, actingVenueId)
   const targetPayHidden = target.payHidden === true
   const body = await req.json()
+  const contactFieldKeys = suppliedStaffContactFields(body)
+  if (contactFieldKeys.length > 0 && !canViewContacts) {
+    return NextResponse.json(
+      { error: 'STAFF CONTACT DETAILS PERMISSION REQUIRED' },
+      { status: 403 },
+    )
+  }
   const {
     firstName,
     lastName,
@@ -301,6 +331,17 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   const updates: Record<string, unknown> = {}
+
+  // #665: validate and stage supplied contact fields ('' clears to null;
+  // omitted fields stay untouched). A supplied field needs team.staff.contacts
+  // (checked above) in addition to the route/edit grant.
+  if (contactFieldKeys.length > 0) {
+    const contact = validateStaffContactFields(body)
+    if (!contact.ok) {
+      return NextResponse.json({ error: contact.error }, { status: 422 })
+    }
+    Object.assign(updates, contact.values)
+  }
 
   // #453: only a hidden-pay viewer may change pay visibility.
   if (payHidden !== undefined) {
@@ -598,6 +639,12 @@ export async function PUT(req: NextRequest, { params }: Params) {
         venueId: true,
         departmentId: true,
         profilePhotoUrl: true,
+        phone: true,
+        contactEmail: true,
+        address: true,
+        emergencyContactName: true,
+        emergencyContactPhone: true,
+        emergencyContactRelationship: true,
         isActive: true,
         swiftPosId: true,
         employeeNumber: true,
@@ -670,15 +717,14 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   }
 
-  return NextResponse.json(
-    {
-      ...stripStaffPayFields(
-        staff,
-        isPayHiddenFromViewer(staff.payHidden === true, canSeeHiddenPay),
-      ),
-      canViewHiddenPay: canSeeHiddenPay,
-    },
+  const updatedVisible = stripStaffPayFields(
+    staff,
+    isPayHiddenFromViewer(staff.payHidden === true, canSeeHiddenPay),
   )
+  return NextResponse.json({
+    ...(canViewContacts ? updatedVisible : stripStaffContactFields(updatedVisible)),
+    canViewHiddenPay: canSeeHiddenPay,
+  })
 }
 
 export async function DELETE(req: NextRequest, { params }: Params) {

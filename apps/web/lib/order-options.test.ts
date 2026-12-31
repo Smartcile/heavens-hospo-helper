@@ -48,7 +48,7 @@ function selected(over: Partial<OrderLineOption> = {}): OrderLineOption {
 }
 
 describe('normaliseOrderOptions', () => {
-  it('uppercases names, clamps deltas and preserves the snapshot shape', () => {
+  it('uppercases names, normalises deltas and preserves the snapshot shape', () => {
     expect(
       normaliseOrderOptions([
         { groupId: 'g1', groupName: ' side ', choiceId: 'c1', choiceName: ' fries ', priceDelta: '+$3.005' },
@@ -56,6 +56,33 @@ describe('normaliseOrderOptions', () => {
     ).toEqual([
       { groupId: 'g1', groupName: 'SIDE', choiceId: 'c1', choiceName: 'FRIES', priceDelta: 3.01 },
     ])
+  })
+
+  it('keeps a signed negative delta for a REMOVE modifier snapshot (#666)', () => {
+    expect(
+      normaliseOrderOptions([
+        {
+          groupId: 'g-fries',
+          groupName: 'fries',
+          choiceId: 'c-no-fries',
+          choiceName: 'no fries',
+          priceDelta: -2,
+        },
+      ]),
+    ).toEqual([
+      {
+        groupId: 'g-fries',
+        groupName: 'FRIES',
+        choiceId: 'c-no-fries',
+        choiceName: 'NO FRIES',
+        priceDelta: -2,
+      },
+    ])
+    expect(
+      normaliseOrderOptions([
+        { groupId: 'g1', groupName: 'SIDE', choiceId: 'c1', choiceName: 'NO FRIES', priceDelta: '-$2.50' },
+      ])[0].priceDelta,
+    ).toBe(-2.5)
   })
 
   it('drops blank choices and dedupes the same group + choice', () => {
@@ -191,6 +218,48 @@ describe('validateOptionSelection', () => {
     expect(result.resolved).toEqual([
       { groupId: 'g-side', groupName: 'SIDE', choiceId: 'c-salad', choiceName: 'SALAD', priceDelta: 3 },
     ])
+  })
+
+  it('resolves a REMOVE choice with its signed negative price delta (#666)', () => {
+    const withRemove: MenuOptionGroup[] = [
+      {
+        id: 'g-fries',
+        name: 'FRIES',
+        minSelect: 0,
+        maxSelect: 1,
+        choices: [
+          { id: 'c-no-fries', name: 'NO FRIES', action: 'REMOVE', priceDelta: -2, isDefault: false },
+        ],
+      },
+    ]
+    const result = validateOptionSelection(withRemove, [
+      { groupId: 'g-fries', groupName: 'FRIES', choiceId: 'c-no-fries', choiceName: 'NO FRIES', priceDelta: 999 },
+    ])
+    expect(result.violations).toEqual([])
+    expect(result.resolved).toEqual([
+      { groupId: 'g-fries', groupName: 'FRIES', choiceId: 'c-no-fries', choiceName: 'NO FRIES', priceDelta: -2 },
+    ])
+    expect(optionPriceDelta(result.resolved)).toBe(-2)
+  })
+
+  it('toggling a REMOVE choice stores the signed delta', () => {
+    const withRemove: MenuOptionGroup[] = [
+      {
+        id: 'g-fries',
+        name: 'FRIES',
+        minSelect: 0,
+        maxSelect: 2,
+        choices: [
+          { id: 'c-no-fries', name: 'NO FRIES', action: 'REMOVE', priceDelta: -2, isDefault: false },
+          { id: 'c-sauce', name: 'SAUCE', priceDelta: 1, isDefault: false },
+        ],
+      },
+    ]
+    const next = toggleOptionSelection(withRemove, [], 'g-fries', 'c-no-fries')
+    expect(next).toEqual([
+      { groupId: 'g-fries', groupName: 'FRIES', choiceId: 'c-no-fries', choiceName: 'NO FRIES', priceDelta: -2 },
+    ])
+    expect(optionPriceDelta(next)).toBe(-2)
   })
 
   it('reports more than one default on a single-select group', () => {

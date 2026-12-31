@@ -12,6 +12,8 @@ import { prisma } from '@hospo-ops/db'
 import { attachTargets, type LinkTarget, type ResolvedStepLink, type StepLinkRow } from '@/lib/guide-links'
 import { buildTargetIndex } from '@/lib/guide-links.server'
 import { mergeStepImages } from '@/lib/guide-media'
+import { hasTemplateSteps, type GuideTemplateContext } from '@/lib/guide-templates'
+import { loadGuideTemplateContexts } from '@/lib/guide-templates.server'
 import { loadStepAnnotations, stepAnnotationsFor } from '@/lib/guides.server'
 import type { ImageAnnotationLayer } from '@/lib/image-annotations'
 import { sanitiseColumns, type ReferenceColumn, type ReferenceMenuItem } from '@/lib/reference-table'
@@ -150,6 +152,8 @@ export interface ResolvedGuide {
     cells: Record<string, unknown>
     menuItem: ReferenceMenuItem | null
   }[]
+  /** Template token context (null when the guide has no template steps). */
+  templateContext: GuideTemplateContext | null
   steps: {
     id: string
     order: number
@@ -162,6 +166,9 @@ export interface ResolvedGuide {
     links: ResolvedStepLink[]
     /** Per-usage annotation layers over this step's photos. */
     imageAnnotations: ImageAnnotationLayer[]
+    /** Copyable template block (#664). */
+    isTemplate: boolean
+    templateSubject: string | null
   }[]
 }
 
@@ -251,6 +258,8 @@ export async function resolveStaffGuides(
     videoUrl: string | null
     videoPath: string | null
     links: StepLinkRow[]
+    isTemplate: boolean
+    templateSubject: string | null
   }
   const stepsOf = (g: unknown): StepWithLinks[] => {
     const s = (g as { steps?: unknown }).steps
@@ -277,6 +286,15 @@ export async function resolveStaffGuides(
   const annotationByStep = allStepIds.length
     ? await loadStepAnnotations(allStepIds)
     : new Map<string, ImageAnnotationLayer[]>()
+
+  // Template context is only loaded when at least one step is a template
+  // block — a guide with none costs zero extra queries.
+  const templateEntries = guides
+    .filter((g) => hasTemplateSteps(stepsOf(g)))
+    .map((g) => ({ guideId: g.id, venueId: g.venueId }))
+  const templateContexts = templateEntries.length
+    ? await loadGuideTemplateContexts(templateEntries)
+    : new Map<string, GuideTemplateContext>()
 
   const tableOf = (g: unknown) => ({
     tableColumns: sanitiseColumns((g as { tableColumns?: unknown }).tableColumns),
@@ -325,6 +343,7 @@ export async function resolveStaffGuides(
           }
         : null,
       department: g.department,
+      templateContext: templateContexts.get(g.id) ?? null,
       ...tableOf(g),
       steps: steps.map((s) => ({
         id: s.id,
@@ -337,6 +356,8 @@ export async function resolveStaffGuides(
         videoPath: s.videoPath,
         links: attachTargets(s.links, targetIndex),
         imageAnnotations: stepAnnotationsFor(annotationByStep, s.id),
+        isTemplate: !!s.isTemplate,
+        templateSubject: s.templateSubject ?? null,
       })),
     }]
   })
@@ -365,6 +386,7 @@ export async function resolveStaffGuides(
       completed: false,
       completion: null,
       department: g.department,
+      templateContext: templateContexts.get(g.id) ?? null,
       ...tableOf(g),
       steps: stepsOf(g).map((s) => ({
         id: s.id,
@@ -377,6 +399,8 @@ export async function resolveStaffGuides(
         videoPath: s.videoPath,
         links: attachTargets(s.links, targetIndex),
         imageAnnotations: stepAnnotationsFor(annotationByStep, s.id),
+        isTemplate: !!s.isTemplate,
+        templateSubject: s.templateSubject ?? null,
       })),
     }]
   })

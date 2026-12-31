@@ -7,6 +7,7 @@ export const STAFF_IN_USE_ERROR = 'IN USE'
 
 export type StaffBlockerKind =
   | 'ACCESS'
+  | 'CALLS'
   | 'SHIFTS'
   | 'AVAILABILITY'
   | 'CLOCKS'
@@ -21,6 +22,7 @@ export type StaffBlockerKind =
   | 'PARKING'
   | 'COMPLIANCE'
   | 'STOCKTAKE'
+  | 'COLLECTIONS'
   | 'TIPS'
 
 export interface StaffBlocker {
@@ -35,6 +37,7 @@ export interface StaffBlocker {
 /** Where each kind of reference is viewed in the admin app. */
 export const STAFF_BLOCKER_HREF: Record<StaffBlockerKind, string> = {
   ACCESS: '/admin/team?tab=staff',
+  CALLS: '/admin/team?tab=staff',
   SHIFTS: '/admin/team?tab=roster',
   AVAILABILITY: '/admin/team?tab=availability',
   CLOCKS: '/admin/team?tab=clocks',
@@ -49,6 +52,7 @@ export const STAFF_BLOCKER_HREF: Record<StaffBlockerKind, string> = {
   PARKING: '/admin/settings?tab=ftp',
   COMPLIANCE: '/admin/compliance?tab=deliveries',
   STOCKTAKE: '/admin/ops?tab=inventory&sub=stocktake',
+  COLLECTIONS: '/admin/ops?tab=inventory',
   TIPS: '/admin/tips',
 }
 
@@ -60,6 +64,8 @@ export function describeStaffBlocker(kind: StaffBlockerKind, count: number): str
   switch (kind) {
     case 'ACCESS':
       return `Has ${n} access ${plural(n, 'record', 'records')}`
+    case 'CALLS':
+      return `Has ${n} staff call ${plural(n, 'record', 'records')}`
     case 'SHIFTS':
       return `Has ${n} shift ${plural(n, 'record', 'records')}`
     case 'AVAILABILITY':
@@ -88,6 +94,8 @@ export function describeStaffBlocker(kind: StaffBlockerKind, count: number): str
       return `Has ${n} compliance or delivery ${plural(n, 'record', 'records')}`
     case 'STOCKTAKE':
       return `Has ${n} stocktake ${plural(n, 'record', 'records')}`
+    case 'COLLECTIONS':
+      return `Has ${n} collection pickup ${plural(n, 'record', 'records')}`
     case 'TIPS':
       return `Has ${n} tip ${plural(n, 'share', 'shares')}`
     default:
@@ -98,6 +106,7 @@ export function describeStaffBlocker(kind: StaffBlockerKind, count: number): str
 /** Fixed, human-friendly order for the blocker list. */
 export const STAFF_BLOCKER_ORDER: StaffBlockerKind[] = [
   'ACCESS',
+  'CALLS',
   'SHIFTS',
   'AVAILABILITY',
   'CLOCKS',
@@ -112,6 +121,7 @@ export const STAFF_BLOCKER_ORDER: StaffBlockerKind[] = [
   'PARKING',
   'COMPLIANCE',
   'STOCKTAKE',
+  'COLLECTIONS',
   'TIPS',
 ]
 

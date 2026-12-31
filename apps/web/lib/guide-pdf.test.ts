@@ -83,6 +83,38 @@ describe('generateGuidePdf', () => {
     const raw = pdfText(generateGuidePdf({ ...baseData, isTracked: false }))
     expect(raw).toContain('REFERENCE - NOT TRACKED')
   })
+
+  it('prints the tracking and sign-off meta on the admin variant', () => {
+    const raw = pdfText(generateGuidePdf({ ...baseData, isTracked: false, requiresSignOff: false }))
+    expect(raw).toContain('REFERENCE - NOT TRACKED')
+    expect(raw).toContain('SELF-COMPLETE')
+  })
+
+  it('supplier variant prints the delivery location and skips internal meta and link rows', () => {
+    const raw = pdfText(
+      generateGuidePdf({
+        ...baseData,
+        deliveryLocation: 'KITCHEN — UNDER THE STAIRS',
+        variant: 'supplier',
+        isTracked: false,
+        requiresSignOff: true,
+        steps: [
+          {
+            heading: 'ARRIVAL',
+            content: 'Report to reception.',
+            links: [{ kind: 'TASK', label: 'CHECK FRIDGE TEMPERATURES', note: 'FIRST JOB EVERY MORNING' }],
+          },
+        ],
+      }),
+    )
+    expect(raw).toContain('DELIVERY LOCATION - KITCHEN - UNDER THE STAIRS')
+    expect(raw).toContain('ARRIVAL')
+    expect(raw).not.toContain('REFERENCE - NOT TRACKED')
+    expect(raw).not.toContain('SELF-COMPLETE')
+    expect(raw).not.toContain('MANAGER SIGN-OFF REQUIRED')
+    expect(raw).not.toContain('CHECK FRIDGE TEMPERATURES')
+    expect(raw).not.toContain('ITEMS NEEDED')
+  })
 })
 
 describe('loadImageDataUrl', () => {

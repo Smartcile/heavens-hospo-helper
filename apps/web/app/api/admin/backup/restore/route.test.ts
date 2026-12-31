@@ -865,4 +865,251 @@ describe('POST /api/admin/backup/restore', () => {
       `VALUES ('p1', 'PARENT', 'p1'), ('c1', 'CHILD', 'p1')`,
     )
   })
+
+  it('restores supplier master groups after departments and memberships after suppliers (#663)', async () => {
+    fkRows = [
+      { source_table: 'SupplierGroup', target_table: 'Department', source_column: 'departmentId' },
+      { source_table: 'SupplierGroupMember', target_table: 'SupplierGroup', source_column: 'supplierGroupId' },
+      { source_table: 'SupplierGroupMember', target_table: 'Supplier', source_column: 'supplierId' },
+    ]
+
+    const res = await POST(
+      upload(
+        backup({
+          SupplierGroupMember: [{ id: 'm1' }],
+          Supplier: [{ id: 's1' }],
+          SupplierGroup: [{ id: 'g1' }],
+          Department: [{ id: 'd1' }],
+        }),
+        'backup.json',
+        'merge',
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    const tableOrder = executedSql()
+      .map((sql) => sql.match(/INSERT INTO "([^"]+)"/)?.[1])
+      .filter((model): model is string => Boolean(model))
+    const idx = (model: string) => tableOrder.indexOf(model)
+    expect(tableOrder).toHaveLength(4)
+    expect(idx('Department')).toBeGreaterThanOrEqual(0)
+    expect(idx('Department')).toBeLessThan(idx('SupplierGroup'))
+    expect(idx('Supplier')).toBeGreaterThanOrEqual(0)
+    expect(idx('Supplier')).toBeLessThan(idx('SupplierGroupMember'))
+    expect(idx('SupplierGroup')).toBeGreaterThanOrEqual(0)
+    expect(idx('SupplierGroup')).toBeLessThan(idx('SupplierGroupMember'))
+    expect(body.restored).toEqual(tableOrder)
+  })
+
+  it('restores ordering accounts after suppliers and reveal audit rows after accounts (#679)', async () => {
+    fkRows = [
+      { source_table: 'SupplierOrderingAccount', target_table: 'Supplier', source_column: 'supplierId' },
+      { source_table: 'SupplierCredentialReveal', target_table: 'SupplierOrderingAccount', source_column: 'accountId' },
+      { source_table: 'SupplierCredentialReveal', target_table: 'Supplier', source_column: 'supplierId' },
+    ]
+
+    const res = await POST(
+      upload(
+        backup({
+          SupplierCredentialReveal: [{ id: 'r1' }],
+          SupplierOrderingAccount: [{ id: 'a1' }],
+          Supplier: [{ id: 's1' }],
+        }),
+        'backup.json',
+        'merge',
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    const tableOrder = executedSql()
+      .map((sql) => sql.match(/INSERT INTO "([^"]+)"/)?.[1])
+      .filter((model): model is string => Boolean(model))
+    expect(tableOrder).toEqual([
+      'Supplier',
+      'SupplierOrderingAccount',
+      'SupplierCredentialReveal',
+    ])
+    expect(body.restored).toEqual([
+      'Supplier',
+      'SupplierOrderingAccount',
+      'SupplierCredentialReveal',
+    ])
+  })
+
+  it('restores supplier delivery exceptions after venues and suppliers (#680)', async () => {
+    fkRows = [
+      { source_table: 'Supplier', target_table: 'Venue', source_column: 'venueId' },
+      { source_table: 'SupplierDeliveryException', target_table: 'Venue', source_column: 'venueId' },
+      { source_table: 'SupplierDeliveryException', target_table: 'Supplier', source_column: 'supplierId' },
+    ]
+
+    const res = await POST(
+      upload(
+        backup({
+          SupplierDeliveryException: [{ id: 'de1' }],
+          Supplier: [{ id: 's1' }],
+          Venue: [{ id: 'v1' }],
+        }),
+        'backup.json',
+        'merge',
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    const tableOrder = executedSql()
+      .map((sql) => sql.match(/INSERT INTO "([^"]+)"/)?.[1])
+      .filter((model): model is string => Boolean(model))
+    expect(tableOrder).toEqual(['Venue', 'Supplier', 'SupplierDeliveryException'])
+    expect(body.restored).toEqual(['Venue', 'Supplier', 'SupplierDeliveryException'])
+  })
+
+  it('restores collection partners and pickups after their parent tables (#662)', async () => {
+    fkRows = [
+      { source_table: 'Staff', target_table: 'Venue', source_column: 'venueId' },
+      { source_table: 'Guide', target_table: 'Venue', source_column: 'venueId' },
+      { source_table: 'Supplier', target_table: 'Venue', source_column: 'venueId' },
+      { source_table: 'Supplier', target_table: 'Guide', source_column: 'dropOffGuideId' },
+      { source_table: 'CollectionPartner', target_table: 'Venue', source_column: 'venueId' },
+      { source_table: 'CollectionPartner', target_table: 'Supplier', source_column: 'supplierId' },
+      { source_table: 'CollectionPartner', target_table: 'Guide', source_column: 'guideId' },
+      { source_table: 'InventoryItem', target_table: 'Venue', source_column: 'venueId' },
+      { source_table: 'InventoryItem', target_table: 'Supplier', source_column: 'supplierId' },
+      { source_table: 'InventoryItem', target_table: 'CollectionPartner', source_column: 'collectionPartnerId' },
+      { source_table: 'SupplierItemCode', target_table: 'Supplier', source_column: 'supplierId' },
+      { source_table: 'SupplierItemCode', target_table: 'InventoryItem', source_column: 'inventoryItemId' },
+      { source_table: 'CollectionPickup', target_table: 'Venue', source_column: 'venueId' },
+      { source_table: 'CollectionPickup', target_table: 'CollectionPartner', source_column: 'partnerId' },
+      { source_table: 'CollectionPickup', target_table: 'Staff', source_column: 'createdById' },
+      { source_table: 'CollectionPickupLine', target_table: 'CollectionPickup', source_column: 'pickupId' },
+      { source_table: 'CollectionPickupLine', target_table: 'InventoryItem', source_column: 'inventoryItemId' },
+    ]
+
+    const res = await POST(
+      upload(
+        backup({
+          CollectionPickupLine: [{ id: 'l1' }],
+          CollectionPickup: [{ id: 'p1' }],
+          CollectionPartner: [{ id: 'cp1' }],
+          InventoryItem: [{ id: 'i1' }],
+          SupplierItemCode: [{ id: 'sic1' }],
+          Supplier: [{ id: 's1' }],
+          Staff: [{ id: 'st1' }],
+          Guide: [{ id: 'g1' }],
+          Venue: [{ id: 'v1' }],
+        }),
+        'backup.json',
+        'merge',
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    const tableOrder = executedSql()
+      .map((sql) => sql.match(/INSERT INTO "([^"]+)"/)?.[1])
+      .filter((model): model is string => Boolean(model))
+    const idx = (model: string) => tableOrder.indexOf(model)
+
+    expect(tableOrder).toHaveLength(9)
+    for (const model of [
+      'Venue',
+      'Staff',
+      'Guide',
+      'Supplier',
+      'CollectionPartner',
+      'InventoryItem',
+      'SupplierItemCode',
+      'CollectionPickup',
+      'CollectionPickupLine',
+    ]) {
+      expect(idx(model)).toBeGreaterThanOrEqual(0)
+    }
+    // Relative FK ordering, not just membership:
+    // Supplier.dropOffGuideId -> Guide; CollectionPartner -> Venue/Supplier/Guide;
+    // InventoryItem.collectionPartnerId -> CollectionPartner;
+    // SupplierItemCode.inventoryItemId -> InventoryItem;
+    // CollectionPickup -> Venue/CollectionPartner/Staff;
+    // CollectionPickupLine -> CollectionPickup/InventoryItem.
+    expect(idx('Venue')).toBeLessThan(idx('Staff'))
+    expect(idx('Venue')).toBeLessThan(idx('Guide'))
+    expect(idx('Venue')).toBeLessThan(idx('Supplier'))
+    expect(idx('Guide')).toBeLessThan(idx('Supplier'))
+    expect(idx('Venue')).toBeLessThan(idx('CollectionPartner'))
+    expect(idx('Supplier')).toBeLessThan(idx('CollectionPartner'))
+    expect(idx('Guide')).toBeLessThan(idx('CollectionPartner'))
+    expect(idx('Supplier')).toBeLessThan(idx('InventoryItem'))
+    expect(idx('CollectionPartner')).toBeLessThan(idx('InventoryItem'))
+    expect(idx('InventoryItem')).toBeLessThan(idx('SupplierItemCode'))
+    expect(idx('Supplier')).toBeLessThan(idx('SupplierItemCode'))
+    expect(idx('Staff')).toBeLessThan(idx('CollectionPickup'))
+    expect(idx('CollectionPartner')).toBeLessThan(idx('CollectionPickup'))
+    expect(idx('Venue')).toBeLessThan(idx('CollectionPickup'))
+    expect(idx('InventoryItem')).toBeLessThan(idx('CollectionPickupLine'))
+    expect(idx('CollectionPickup')).toBeLessThan(idx('CollectionPickupLine'))
+    expect(body.restored).toEqual(tableOrder)
+  })
+
+  it('restores calls after their venue and staff parents (#665)', async () => {
+    fkRows = [
+      { source_table: 'Staff', target_table: 'Venue', source_column: 'venueId' },
+      { source_table: 'StaffCall', target_table: 'Venue', source_column: 'venueId' },
+      { source_table: 'StaffCall', target_table: 'Staff', source_column: 'staffId' },
+      { source_table: 'StaffCall', target_table: 'Staff', source_column: 'calledById' },
+    ]
+
+    const res = await POST(
+      upload(
+        backup({
+          StaffCall: [{ id: 'sc1', venueId: 'v1', staffId: 'st1', calledById: 'st1' }],
+          Staff: [{ id: 'st1' }],
+          Venue: [{ id: 'v1' }],
+        }),
+        'backup.json',
+        'merge',
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    const tableOrder = executedSql()
+      .map((sql) => sql.match(/INSERT INTO "([^"]+)"/)?.[1])
+      .filter((model): model is string => Boolean(model))
+    expect(tableOrder).toEqual(['Venue', 'Staff', 'StaffCall'])
+    expect(body.restored).toEqual(['Venue', 'Staff', 'StaffCall'])
+  })
+
+  it('restores SwiftPOS promotions and sync state after venues (#671)', async () => {
+    fkRows = [
+      { source_table: 'SwiftPosPromotion', target_table: 'Venue', source_column: 'venueId' },
+      { source_table: 'SwiftPosPromotionSyncState', target_table: 'Venue', source_column: 'venueId' },
+    ]
+
+    const res = await POST(
+      upload(
+        backup({
+          SwiftPosPromotionSyncState: [{ id: 's1', venueId: 'v1' }],
+          SwiftPosPromotion: [{ id: 'p1', venueId: 'v1' }],
+          Venue: [{ id: 'v1' }],
+        }),
+        'backup.json',
+        'merge',
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    const tableOrder = executedSql()
+      .map((sql) => sql.match(/INSERT INTO "([^"]+)"/)?.[1])
+      .filter((model): model is string => Boolean(model))
+    const idx = (model: string) => tableOrder.indexOf(model)
+    expect(tableOrder).toHaveLength(3)
+    expect(idx('Venue')).toBeGreaterThanOrEqual(0)
+    expect(idx('SwiftPosPromotion')).toBeGreaterThanOrEqual(0)
+    expect(idx('SwiftPosPromotionSyncState')).toBeGreaterThanOrEqual(0)
+    expect(idx('Venue')).toBeLessThan(idx('SwiftPosPromotion'))
+    expect(idx('Venue')).toBeLessThan(idx('SwiftPosPromotionSyncState'))
+    expect(body.restored).toEqual(tableOrder)
+  })
 })

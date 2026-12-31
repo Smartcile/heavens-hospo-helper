@@ -31,6 +31,21 @@ const lookupResponse = {
       results: [
         {
           register: 'FOOD_CONTROL_PLAN',
+          registrationNumber: 'MPI000631/1',
+          status: 'Registered',
+          expiryDate: '7/08/2027',
+          expiresOn: '2027-08-07',
+          legalName: 'Bidfood New Zealand Limited',
+          tradingName: 'Bidfood Foodservice Whangarei',
+          nzbn: null,
+          physicalLocation: 'Cnr Central Ave & Porowini Ave',
+          townCity: 'Whangarei',
+          suspensionType: null,
+          registrationType: 'Template FCP',
+          fcpTemplateType: 'MPI Issued Template (s.39)',
+        },
+        {
+          register: 'FOOD_CONTROL_PLAN',
           registrationNumber: 'AKC001793/1',
           status: 'Registered',
           expiryDate: null,
@@ -89,8 +104,11 @@ describe('MpiRegisterLookupModal', () => {
 
     const importerBox = await screen.findByLabelText('SELECT FIMP000345')
     const fcpBox = await screen.findByLabelText('SELECT AKC001793/1')
+    expect(screen.getByLabelText('SELECT MPI000631/1')).toBeDefined()
     expect(screen.getByText(/Tasti Products Limited/)).toBeDefined()
-    expect(screen.getByText(/Template FCP/)).toBeDefined()
+    expect(screen.getAllByText(/Template FCP/).length).toBeGreaterThan(0)
+    expect(screen.getByText(/EXPIRES 7\/08\/2027/)).toBeDefined()
+    expect(screen.getByText(/NO EXPIRY LISTED/)).toBeDefined()
 
     fireEvent.click(importerBox)
     fireEvent.click(fcpBox)
@@ -118,6 +136,49 @@ describe('MpiRegisterLookupModal', () => {
         title: 'MPI FOOD CONTROL PLAN / NATIONAL PROGRAMME REGISTRATION',
         reference: 'AKC001793/1',
         expiresOn: null,
+        sourceUrl: 'https://mpi.my.salesforce-sites.com/publicregister/',
+      })
+    })
+    expect(onAdded).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+
+  it('shows a resolved FCP expiry and saves it on the certificate', async () => {
+    const fetchMock = mockFetch()
+    const onAdded = vi.fn()
+    const onClose = vi.fn()
+    render(
+      <MpiRegisterLookupModal
+        venueId="v1"
+        supplierId="s1"
+        supplierName="Bidfood"
+        onClose={onClose}
+        onAdded={onAdded}
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText('SEARCH MPI REGISTERS'), { target: { value: 'Bidfood' } })
+    fireEvent.click(screen.getByText('SEARCH'))
+
+    const fcpBox = await screen.findByLabelText('SELECT MPI000631/1')
+    expect(screen.getByText(/EXPIRES 7\/08\/2027/)).toBeDefined()
+    expect(screen.queryByText(/NO EXPIRY LISTED/)).not.toBeNull()
+    fireEvent.click(fcpBox)
+    fireEvent.click(screen.getByText('ADD SELECTED CERTIFICATES (1)'))
+
+    await waitFor(() => {
+      const posts = fetchMock.mock.calls.filter(
+        (call) => String(call[0]) === '/api/admin/supplier-certificates' && call[1]?.method === 'POST',
+      )
+      expect(posts).toHaveLength(1)
+      const body = JSON.parse(posts[0][1]!.body as string)
+      expect(body).toMatchObject({
+        venueId: 'v1',
+        supplierId: 's1',
+        kind: 'FOOD_REGISTRATION',
+        title: 'MPI FOOD CONTROL PLAN / NATIONAL PROGRAMME REGISTRATION',
+        reference: 'MPI000631/1',
+        expiresOn: '2027-08-07',
         sourceUrl: 'https://mpi.my.salesforce-sites.com/publicregister/',
       })
     })

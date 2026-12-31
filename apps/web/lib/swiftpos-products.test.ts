@@ -3,6 +3,7 @@ import {
   UNCATEGORISED,
   buildProductLinks,
   groupProductsByCategory,
+  linkedMenuItemLabel,
   parseProducts,
   type MenuItemRef,
   type SwiftPosProduct,
@@ -159,6 +160,65 @@ describe('buildProductLinks', () => {
     expect(report.orphansSuppressed).toBe(true)
     // Duplicates come from the local list, so they stay reliable.
     expect(report.duplicates).toHaveLength(1)
+  })
+
+  it('links and reports serve codes alongside product codes (#666)', () => {
+    const serveProducts = [
+      product({ inventoryCode: 'WINE GLASS', description: 'Fickle glass' }),
+      product({ inventoryCode: 'DUP', description: 'Dup product' }),
+    ]
+    const serveMenuItems: MenuItemRef[] = [
+      {
+        id: 'w1',
+        name: 'FICKLE MISTRESS',
+        swiftPosId: null,
+        serves: [
+          { id: 's-glass', label: 'GLASS', swiftPosId: 'WINE GLASS' },
+          { id: 's-old', label: 'CARAFE', swiftPosId: 'OLD SERVE' },
+          { id: 's-dup', label: 'BOTTLE', swiftPosId: 'DUP' },
+        ],
+      },
+      { id: 'm2', name: 'DUP PRODUCT', swiftPosId: 'dup' },
+    ]
+    const report = buildProductLinks(serveProducts, serveMenuItems)
+
+    expect(report.rows.find((r) => r.inventoryCode === 'WINE GLASS')?.linked).toEqual([
+      { id: 'w1', name: 'FICKLE MISTRESS', serveId: 's-glass', serveLabel: 'GLASS' },
+    ])
+    expect(report.linkedCount).toBe(2)
+    expect(report.unlinkedCount).toBe(0)
+    expect(report.orphans).toEqual([
+      {
+        code: 'OLD SERVE',
+        items: [
+          { id: 'w1', name: 'FICKLE MISTRESS', serveId: 's-old', serveLabel: 'CARAFE' },
+        ],
+      },
+    ])
+    expect(report.duplicates).toEqual([
+      {
+        code: 'DUP',
+        items: [
+          { id: 'w1', name: 'FICKLE MISTRESS', serveId: 's-dup', serveLabel: 'BOTTLE' },
+          { id: 'm2', name: 'DUP PRODUCT' },
+        ],
+      },
+    ])
+  })
+
+  it('labels linked product and serve entries for display', () => {
+    expect(linkedMenuItemLabel({ id: 'm1', name: 'ASAHI' })).toBe('ASAHI')
+    expect(
+      linkedMenuItemLabel({
+        id: 'w1',
+        name: 'FICKLE MISTRESS',
+        serveId: 's1',
+        serveLabel: 'GLASS',
+      }),
+    ).toBe('FICKLE MISTRESS — GLASS')
+    expect(
+      linkedMenuItemLabel({ id: 'w1', name: 'FICKLE MISTRESS', serveId: 's1', serveLabel: null }),
+    ).toBe('FICKLE MISTRESS — SERVE')
   })
 })
 

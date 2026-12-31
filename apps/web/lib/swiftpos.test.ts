@@ -71,6 +71,32 @@ describe('parseSalesReport', () => {
     expect(parseSalesReport({ rows: [{ label: 'no code' }, null, 'nope'] })).toEqual([])
     expect(parseSalesReport(null)).toEqual([])
   })
+
+  it('passes through additive parent/instruction fields only when present (#667)', () => {
+    const rows = parseSalesReport([
+      {
+        key: 'PLU CHEESE',
+        qty: 1,
+        Instruction: true,
+        ParentInventoryCode: 'BURGER',
+        ParentLineCounter: '3',
+      },
+    ])
+    expect(rows[0]).toEqual({
+      inventoryCode: 'PLU CHEESE',
+      label: '',
+      qty: 1,
+      gross: 0,
+      net: 0,
+      instruction: true,
+      parentInventoryCode: 'BURGER',
+      parentLineCounter: 3,
+    })
+    const plain = parseSalesReport([{ key: 'X' }])[0]
+    expect(plain).not.toHaveProperty('instruction')
+    expect(plain).not.toHaveProperty('parentInventoryCode')
+    expect(plain).not.toHaveProperty('parentLineCounter')
+  })
 })
 
 describe('matchSalesToItems', () => {
@@ -134,6 +160,102 @@ describe('matchSalesToItems', () => {
       },
     ])
   })
+
+  it('matches a sale code against a serve swiftPosId and carries the serve id (#666)', () => {
+    const items: MatchableItem[] = [
+      {
+        id: 'w1',
+        name: 'FICKLE MISTRESS',
+        swiftPosId: 'WINE',
+        serves: [
+          { id: 's-glass', label: 'GLASS', swiftPosId: 'WINE GLASS' },
+          { id: 's-bottle', label: 'BOTTLE', swiftPosId: 'WINE BOTTLE' },
+        ],
+      },
+    ]
+    const sales = parseSalesReport({
+      rows: [
+        { key: 'WINE BOTTLE', qty: 2, gross: 90 },
+        { key: 'WINE', qty: 1, gross: 40 },
+      ],
+    })
+
+    const m = matchSalesToItems(sales, items)
+    expect(m.matched).toEqual([
+      {
+        ...sales[0],
+        itemId: 'w1',
+        itemName: 'FICKLE MISTRESS',
+        serveId: 's-bottle',
+        serveLabel: 'BOTTLE',
+      },
+      {
+        ...sales[1],
+        itemId: 'w1',
+        itemName: 'FICKLE MISTRESS',
+        serveId: null,
+        serveLabel: null,
+      },
+    ])
+    expect(m.ambiguous).toEqual([])
+    expect(m.unmatched).toEqual([])
+    expect(m.matchedQty).toBe(3)
+  })
+
+  it('keeps a code shared by a product and a serve ambiguous and reports both (#666)', () => {
+    const items: MatchableItem[] = [
+      { id: 'm1', name: 'ASAHI', swiftPosId: 'DUP' },
+      {
+        id: 'm2',
+        name: 'WINE',
+        swiftPosId: null,
+        serves: [{ id: 's1', label: 'GLASS', swiftPosId: 'dup' }],
+      },
+    ]
+    const m = matchSalesToItems(
+      [{ inventoryCode: 'DUP', label: '', qty: 2, gross: 0, net: 0 }],
+      items,
+    )
+    expect(m.matched).toEqual([])
+    expect(m.unmatched).toEqual([])
+    expect(m.ambiguous).toHaveLength(1)
+    expect(m.ambiguous[0].candidates).toEqual([
+      { id: 'm1', name: 'ASAHI' },
+      { id: 'm2', name: 'WINE', serveId: 's1', serveLabel: 'GLASS' },
+    ])
+    expect(m.duplicates).toEqual([
+      {
+        code: 'DUP',
+        items: [
+          { id: 'm1', name: 'ASAHI' },
+          { id: 'm2', name: 'WINE', serveId: 's1', serveLabel: 'GLASS' },
+        ],
+      },
+    ])
+  })
+
+  it('keeps two serves with the same code ambiguous (#666)', () => {
+    const items: MatchableItem[] = [
+      {
+        id: 'w1',
+        name: 'WINE',
+        swiftPosId: null,
+        serves: [
+          { id: 's1', label: 'GLASS', swiftPosId: 'SAME' },
+          { id: 's2', label: 'CARAFE', swiftPosId: 'same' },
+        ],
+      },
+    ]
+    const m = matchSalesToItems(
+      [{ inventoryCode: 'SAME', label: '', qty: 1, gross: 0, net: 0 }],
+      items,
+    )
+    expect(m.matched).toEqual([])
+    expect(m.ambiguous[0].candidates).toEqual([
+      { id: 'w1', name: 'WINE', serveId: 's1', serveLabel: 'GLASS' },
+      { id: 'w1', name: 'WINE', serveId: 's2', serveLabel: 'CARAFE' },
+    ])
+  })
 })
 
 describe('findDuplicateSwiftPosCodes', () => {
@@ -146,6 +268,27 @@ describe('findDuplicateSwiftPosCodes', () => {
     ])
     expect(duplicates).toHaveLength(1)
     expect(duplicates[0].items.map((i) => i.id)).toEqual(['a', 'b'])
+  })
+
+  it('includes serve codes across products and serves (#666)', () => {
+    const duplicates = findDuplicateSwiftPosCodes([
+      {
+        id: 'm1',
+        name: 'A',
+        swiftPosId: null,
+        serves: [{ id: 's1', label: 'GLASS', swiftPosId: 'Code 1' }],
+      },
+      { id: 'm2', name: 'B', swiftPosId: 'code 1' },
+    ])
+    expect(duplicates).toEqual([
+      {
+        code: 'Code 1',
+        items: [
+          { id: 'm1', name: 'A', serveId: 's1', serveLabel: 'GLASS' },
+          { id: 'm2', name: 'B' },
+        ],
+      },
+    ])
   })
 })
 

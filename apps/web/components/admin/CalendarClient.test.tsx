@@ -443,3 +443,298 @@ describe('CalendarClient - duty manager changes (#438)', () => {
     expect(screen.queryByText('DUTY MANAGER DUE')).not.toBeInTheDocument()
   })
 })
+
+describe('CalendarClient - supplier deliveries overlay (#680)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-15T12:00:00.000Z'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  const OVERLAY = {
+    canEdit: true,
+    from: '2026-11-01',
+    to: '2026-11-30',
+    suppliers: [
+      {
+        id: 's1',
+        name: 'BIDFOOD',
+        isActive: true,
+        deliveryDays: [1, 4],
+        deliveryWindowFrom: '06:00',
+        deliveryWindowTo: '12:00',
+      },
+    ],
+    exceptions: [
+      {
+        id: 'e1',
+        venueId: 'v1',
+        supplierId: 's1',
+        date: '2026-11-19',
+        kind: 'NO_DELIVERY',
+        timeFrom: null,
+        timeTo: null,
+        replacementDate: '2026-11-20',
+        note: 'HOLIDAY',
+        source: 'PUBLIC_HOLIDAY',
+      },
+      {
+        id: 'e2',
+        venueId: 'v1',
+        supplierId: 's1',
+        date: '2026-11-12',
+        kind: 'SPECIAL_DELIVERY',
+        timeFrom: '06:00',
+        timeTo: '07:00',
+        replacementDate: null,
+        note: 'EARLY DROP',
+        source: 'MANUAL',
+      },
+    ],
+    deliveriesByDay: {
+      '2026-11-16': [
+        {
+          supplierId: 's1',
+          supplierName: 'BIDFOOD',
+          supplierActive: true,
+          status: 'REGULAR',
+          kind: null,
+          date: '2026-11-16',
+          timeFrom: '06:00',
+          timeTo: '12:00',
+          replacementDate: null,
+          note: null,
+          source: null,
+          exceptionId: null,
+          movedFrom: null,
+        },
+      ],
+      '2026-11-19': [
+        {
+          supplierId: 's1',
+          supplierName: 'BIDFOOD',
+          supplierActive: true,
+          status: 'NO_DELIVERY',
+          kind: 'NO_DELIVERY',
+          date: '2026-11-19',
+          timeFrom: null,
+          timeTo: null,
+          replacementDate: '2026-11-20',
+          note: 'HOLIDAY',
+          source: 'PUBLIC_HOLIDAY',
+          exceptionId: 'e1',
+          movedFrom: null,
+        },
+      ],
+      '2026-11-20': [
+        {
+          supplierId: 's1',
+          supplierName: 'BIDFOOD',
+          supplierActive: true,
+          status: 'MOVED_IN',
+          kind: 'NO_DELIVERY',
+          date: '2026-11-20',
+          timeFrom: '06:00',
+          timeTo: '12:00',
+          replacementDate: null,
+          note: 'HOLIDAY',
+          source: 'PUBLIC_HOLIDAY',
+          exceptionId: 'e1',
+          movedFrom: '2026-11-19',
+        },
+      ],
+      '2026-11-12': [
+        {
+          supplierId: 's1',
+          supplierName: 'BIDFOOD',
+          supplierActive: true,
+          status: 'SPECIAL',
+          kind: 'SPECIAL_DELIVERY',
+          date: '2026-11-12',
+          timeFrom: '06:00',
+          timeTo: '07:00',
+          replacementDate: null,
+          note: 'EARLY DROP',
+          source: 'MANUAL',
+          exceptionId: 'e2',
+          movedFrom: null,
+        },
+      ],
+    },
+    holidays: [],
+  }
+
+  function mockOverlay(overlay: unknown = OVERLAY, notifications: unknown[] = []) {
+    return vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/supplier-delivery-exceptions')) {
+        return { ok: true, status: 200, json: async () => overlay } as Response
+      }
+      if (url.includes('/api/admin/calendar') && !url.includes('sync')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            days: {
+              '2026-11-12': {
+                shifts: [],
+                timeOff: [],
+                events: [],
+                staffEvents: [],
+                notifications,
+                meetings: [],
+                licenceExpiries: [],
+                managerChanges: [],
+                dutiesRequired: false,
+              },
+            },
+            pendingCount: 0,
+            lastSyncedAt: null,
+          }),
+        } as Response
+      }
+      return { ok: true, status: 200, json: async () => [] } as Response
+    })
+  }
+
+  it('hides the toggle without ops.inventory.view and never fetches the overlay', async () => {
+    const spy = mockOverlay()
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('SUN')
+    expect(screen.queryByRole('button', { name: 'SUPPLIER DELIVERIES' })).not.toBeInTheDocument()
+    expect(
+      spy.mock.calls.some((call) => String(call[0]).includes('supplier-delivery-exceptions')),
+    ).toBe(false)
+  })
+
+  it('disables the toggle in ALL VENUES view', async () => {
+    const spy = mockOverlay()
+    render(<CalendarClient role="ADMIN" sessionVenueId="" canViewSupplierDeliveries />)
+    const toggle = await screen.findByRole('button', { name: 'SUPPLIER DELIVERIES' })
+    expect(toggle).toBeDisabled()
+    fireEvent.click(toggle)
+    expect(
+      spy.mock.calls.some((call) => String(call[0]).includes('supplier-delivery-exceptions')),
+    ).toBe(false)
+  })
+
+  it('clicking the toggle fetches the month overlay and renders chips + legend', async () => {
+    const spy = mockOverlay()
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewSupplierDeliveries />)
+    await screen.findByText('SUN')
+    expect(
+      spy.mock.calls.some((call) => String(call[0]).includes('supplier-delivery-exceptions')),
+    ).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'SUPPLIER DELIVERIES' }))
+    expect(await screen.findByText('BIDFOOD · REGULAR · 06:00–12:00')).toBeInTheDocument()
+    expect(screen.getByText('BIDFOOD · NO DELIVERY')).toBeInTheDocument()
+    expect(screen.getByText('BIDFOOD · MOVED · 06:00–12:00')).toBeInTheDocument()
+    expect(screen.getByText(/SUPPLIER DELIVERY$/)).toBeInTheDocument()
+
+    const overlayCall = spy.mock.calls.find((call) =>
+      String(call[0]).includes('supplier-delivery-exceptions'),
+    )
+    expect(String(overlayCall?.[0])).toContain('venueId=v1')
+    expect(String(overlayCall?.[0])).toContain('from=2026-11-01')
+    expect(String(overlayCall?.[0])).toContain('to=2026-11-30')
+    expect(window.localStorage.getItem('calendar-supplier-deliveries')).toBe('1')
+
+    const noDeliveryChip = screen.getByText('BIDFOOD · NO DELIVERY').closest('button')
+    expect(noDeliveryChip?.className).toContain('line-through')
+  })
+
+  it('clicking a regular chip opens the quick reschedule modal and an exception chip opens edit', async () => {
+    mockOverlay()
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewSupplierDeliveries />)
+    await screen.findByText('SUN')
+    fireEvent.click(screen.getByRole('button', { name: 'SUPPLIER DELIVERIES' }))
+
+    const regularChip = await screen.findByText('BIDFOOD · REGULAR · 06:00–12:00')
+    fireEvent.click(regularChip)
+    expect(await screen.findByRole('button', { name: 'MOVE TO DATE' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'CHANGE TIME' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'NO DELIVERY' })).toBeInTheDocument()
+    expect(screen.getByText('BIDFOOD · MON 2026-11-16')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
+
+    fireEvent.click(screen.getByText('BIDFOOD · NO DELIVERY'))
+    expect(await screen.findByText('EDIT DELIVERY EXCEPTION')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'REVERT TO REGULAR' })).toBeInTheDocument()
+  })
+
+  const NOTIFICATION = {
+    id: 'cal-1',
+    noticeId: 'notice-1',
+    kind: 'ACCESS_CLOSURE',
+    title: 'ROAD CLOSURE',
+    body: 'USE THE SIDE ENTRANCE',
+    time: '09:00',
+    allDay: false,
+    location: 'ACCESS ROAD',
+    visibility: 'EVERYONE',
+    priority: 'IMPORTANT',
+    pinned: false,
+    requiresAck: true,
+    recurrenceRule: null,
+    repeats: false,
+    audiences: [],
+    recipientIds: [],
+    startsAt: '2026-11-12T09:00:00.000Z',
+    endsAt: '2026-11-12T17:00:00.000Z',
+  }
+
+  it('shows the day-modal supplier section and opens + SPECIAL DELIVERY prefilled with the day', async () => {
+    mockOverlay(OVERLAY, [NOTIFICATION])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewSupplierDeliveries />)
+    await screen.findByText('SUN')
+    fireEvent.click(screen.getByRole('button', { name: 'SUPPLIER DELIVERIES' }))
+    expect(await screen.findByText('BIDFOOD · REGULAR · 06:00–12:00')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText(/09:00 ROAD CLOSURE/))
+    expect((await screen.findAllByText('BIDFOOD · SPECIAL · 06:00–07:00')).length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText(/EARLY DROP/).length).toBeGreaterThanOrEqual(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '+ SPECIAL DELIVERY' }))
+    expect(await screen.findByText('ADD DELIVERY EXCEPTION')).toBeInTheDocument()
+    expect(screen.getByLabelText('SUPPLIER')).toBeInTheDocument()
+    expect(screen.getByLabelText('DATE')).toHaveValue('2026-11-12')
+  })
+
+  it('removes an exception from the day modal and refetches the overlay', async () => {
+    const spy = mockOverlay(OVERLAY, [NOTIFICATION])
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewSupplierDeliveries />)
+    await screen.findByText('SUN')
+    fireEvent.click(screen.getByRole('button', { name: 'SUPPLIER DELIVERIES' }))
+    expect(await screen.findByText('BIDFOOD · REGULAR · 06:00–12:00')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText(/09:00 ROAD CLOSURE/))
+    await screen.findAllByText('BIDFOOD · SPECIAL · 06:00–07:00')
+    fireEvent.click(screen.getByRole('button', { name: 'REMOVE' }))
+
+    await waitFor(() =>
+      expect(
+        spy.mock.calls.some(
+          (call) =>
+            String(call[0]) === '/api/admin/supplier-delivery-exceptions/e2?venueId=v1' &&
+            (call[1] as RequestInit | undefined)?.method === 'DELETE',
+        ),
+      ).toBe(true),
+    )
+    await waitFor(() =>
+      expect(
+        spy.mock.calls.filter((call) =>
+          String(call[0]).startsWith('/api/admin/supplier-delivery-exceptions?'),
+        ).length,
+      ).toBeGreaterThanOrEqual(2),
+    )
+  })
+})

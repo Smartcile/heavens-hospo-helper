@@ -23,7 +23,7 @@ const DRAFT_NOTE = 'IMPORTED GUIDES ARE DRAFT - PUBLISH THEM WHEN THEY ARE READY
 type Tx = Omit<typeof prisma, '$connect' | '$disconnect' | '$on' | '$transaction' | '$use' | '$extends'>
 
 interface RawLink { kind?: unknown; name?: unknown; qty?: unknown; note?: unknown }
-interface RawStep { heading?: unknown; content?: unknown; videoUrl?: unknown; links?: unknown }
+interface RawStep { heading?: unknown; content?: unknown; contentHtml?: unknown; videoUrl?: unknown; links?: unknown }
 interface RawAudience { kind?: unknown; name?: unknown }
 interface RawValues {
   title?: unknown
@@ -274,9 +274,17 @@ export async function POST(req: NextRequest) {
             })
           }
           if (linkError) break
+          // The parser emits sanitised HTML as `contentHtml`; direct callers may
+          // still send plain `content`. Prefer a non-empty `contentHtml`.
+          const content =
+            typeof s.contentHtml === 'string' && s.contentHtml.trim()
+              ? s.contentHtml
+              : typeof s.content === 'string'
+                ? s.content
+                : ''
           steps.push({
             heading: typeof s.heading === 'string' && s.heading.trim() ? s.heading.trim() : null,
-            content: typeof s.content === 'string' ? s.content : '',
+            content,
             videoUrl: typeof s.videoUrl === 'string' && s.videoUrl.trim() ? s.videoUrl.trim() : null,
             links,
           })
@@ -332,8 +340,10 @@ export async function POST(req: NextRequest) {
           })
           if (values.replaceSteps === true) {
             await tx.guideStep.deleteMany({ where: { guideId: target.id } })
-            for (const step of cleanSteps) {
-              await tx.guideStep.create({ data: { guideId: target.id, ...guideStepsCreate([step])[0] } })
+            // Build all step rows together so `order` follows array position (0..n-1).
+            const stepRows = guideStepsCreate(cleanSteps)
+            for (const step of stepRows) {
+              await tx.guideStep.create({ data: { guideId: target.id, ...step } })
             }
           }
           if (action === 'REVIVE') out.revived++

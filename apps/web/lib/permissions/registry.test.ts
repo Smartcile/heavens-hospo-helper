@@ -96,6 +96,41 @@ describe('review request permissions (#537)', () => {
   })
 })
 
+describe('staff contacts permission (#665)', () => {
+  it('adds team.staff.contacts for OWNER only and implies team.staff.view', () => {
+    expect(allPermissionKeys()).toContain('team.staff.contacts')
+    expect(areaKeyOfPermissionKey('team.staff.contacts')).toBe('team')
+    expect(completeGrantSet(['team.staff.contacts'])).toEqual(
+      expect.arrayContaining(['team.staff.view', 'team.staff.contacts']),
+    )
+    // Viewing staff alone must never grant the contact key.
+    expect(completeGrantSet(['team.staff.view'])).not.toContain('team.staff.contacts')
+
+    const owner = PERMISSION_PRESETS.find((preset) => preset.key === 'owner')
+    expect(owner?.keys).toContain('team.staff.contacts')
+    for (const preset of PERMISSION_PRESETS.filter((p) => p.key !== 'owner')) {
+      expect(preset.keys).not.toContain('team.staff.contacts')
+    }
+    expect(registryErrors()).toEqual([])
+  })
+})
+
+describe('supplier ordering credentials (#679)', () => {
+  it('adds ops.inventory.credentials for OWNER only and implies inventory view', () => {
+    expect(allPermissionKeys()).toContain('ops.inventory.credentials')
+    expect(areaKeyOfPermissionKey('ops.inventory.credentials')).toBe('ops')
+    const owner = PERMISSION_PRESETS.find((p) => p.key === 'owner')
+    expect(owner?.keys).toContain('ops.inventory.credentials')
+    for (const preset of PERMISSION_PRESETS.filter((p) => p.key !== 'owner')) {
+      expect(preset.keys).not.toContain('ops.inventory.credentials')
+    }
+    expect(completeGrantSet(['ops.inventory.credentials'])).toEqual(
+      expect.arrayContaining(['ops.inventory.view', 'ops.inventory.credentials']),
+    )
+    expect(registryErrors()).toEqual([])
+  })
+})
+
 describe('hidden pay (#453)', () => {
   it('adds team.payroll.viewhidden and keeps it out of the automatic presets', () => {
     expect(allPermissionKeys()).toContain('team.payroll.viewhidden')

@@ -10,7 +10,7 @@ import { GuideReaderContent, type GuideReaderGuide } from '@/components/GuideRea
 import { Modal } from '@/components/ui/Modal'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 
-export type GuidePopupVariant = 'admin' | 'worker'
+export type GuidePopupVariant = 'admin' | 'worker' | 'supplier'
 
 export function GuidePopup({
   guideId,

@@ -42,13 +42,6 @@ export interface MenuOptionProduct {
   optionGroups?: MenuOptionGroup[]
 }
 
-export interface MenuOptionStock {
-  id: string
-  name: string
-  unit: string
-  category: { name: string; tab: string | null } | null
-}
-
 const uid = () => (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `k${Math.random().toString(36).slice(2)}`)
 
 function toDraftLine(l: ShapedMenuLine, key: string): MenuLineDraft {
@@ -104,7 +97,6 @@ export function MenuBuilder({
   venueTimezone,
   venueName,
   products,
-  inventory,
   onClose,
   onSaved,
   onOpenServes,
@@ -118,7 +110,6 @@ export function MenuBuilder({
   venueTimezone?: string | null
   venueName?: string | null
   products: MenuOptionProduct[]
-  inventory: MenuOptionStock[]
   onClose: () => void
   onSaved: () => void
   onOpenServes: (line: { id: string; name: string }) => void
@@ -172,14 +163,12 @@ export function MenuBuilder({
 
   const results = useMemo(() => {
     const q = search.trim().toLowerCase()
-    if (!q) return { products: [] as MenuOptionProduct[], inventory: [] as MenuOptionStock[] }
+    if (!q) return [] as MenuOptionProduct[]
     const addedProduct = new Set(lines.map((l) => l.menuItemId).filter(Boolean))
-    const addedStock = new Set(lines.map((l) => l.inventoryItemId).filter(Boolean))
-    return {
-      products: products.filter((p) => !addedProduct.has(p.id) && p.name.toLowerCase().includes(q)).slice(0, 6),
-      inventory: inventory.filter((i) => !addedStock.has(i.id) && i.name.toLowerCase().includes(q)).slice(0, 6),
-    }
-  }, [search, products, inventory, lines])
+    // #666 Phase 4: stock items can no longer be added to menus — existing
+    // MenuMenuItem.inventoryItemId lines stay readable as legacy stock lines.
+    return products.filter((p) => !addedProduct.has(p.id) && p.name.toLowerCase().includes(q)).slice(0, 6)
+  }, [search, products, lines])
 
   // COGS is fetched lazily for the distinct products in the draft — only when
   // that set changes, not on every keystroke.
@@ -262,29 +251,6 @@ export function MenuBuilder({
         sizes: variationSizes(p.variations),
         sizesDirty: false,
         options: normaliseOptionGroups(p.optionGroups),
-        minQty: '',
-        maxQty: '',
-      },
-    ])
-    setSearch('')
-  }
-
-  function addStock(s: MenuOptionStock) {
-    setLines((l) => [
-      ...l,
-      {
-        key: uid(),
-        kind: 'STOCK',
-        inventoryItemId: s.id,
-        groupKey: addGroupKey,
-        name: s.name,
-        price: null,
-        dietaryInfo: null,
-        isActive: true,
-        unit: s.unit,
-        sizes: [],
-        sizesDirty: false,
-        options: [],
         minQty: '',
         maxQty: '',
       },
@@ -503,6 +469,14 @@ export function MenuBuilder({
         <div className="min-w-0 flex-1">
           <div className="font-mono text-sm uppercase text-white truncate">
             {l.name}
+            {l.kind === 'STOCK' && (
+              <span
+                className="ml-1 font-mono text-2xs uppercase border border-warning text-warning px-1 align-middle"
+                title="Legacy stock line — stock items can no longer be added to menus; sell a product with serving options instead"
+              >
+                LEGACY STOCK LINE
+              </span>
+            )}
             {!l.isActive && <span className="text-grey-light"> · OFF</span>}
           </div>
           <div className="font-mono text-xs text-grey-light truncate">
@@ -705,40 +679,25 @@ export function MenuBuilder({
           <div className="flex flex-col sm:flex-row gap-2">
             <div className="relative flex-1">
               <Input
-                label="ADD ITEM"
+                label="ADD PRODUCT"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="SEARCH PRODUCTS OR STOCK ITEMS..."
+                placeholder="SEARCH PRODUCTS..."
               />
               {search && (
                 <div className="absolute z-20 mt-1 w-full border border-grey-mid bg-grey-dark max-h-72 overflow-y-auto divide-y divide-grey-mid shadow-lg">
-                  {results.products.length === 0 && results.inventory.length === 0 ? (
+                  {results.length === 0 ? (
                     <p className="font-mono text-xs text-grey-light p-2 uppercase">NO MATCHES</p>
                   ) : (
-                    <>
-                      {results.products.length > 0 && (
-                        <div>
-                          <div className="px-2 py-1 font-mono text-2xs uppercase text-gold bg-grey-dark border-b border-grey-mid">PRODUCTS</div>
-                          {results.products.map((p) => (
-                            <button key={p.id} onClick={() => addProduct(p)} className="w-full text-left px-2 py-1.5 hover:bg-grey-mid/20 font-mono text-xs text-white uppercase flex justify-between gap-2">
-                              <span className="truncate">{p.name}</span>
-                              <span className="text-grey-light shrink-0">${p.price.toFixed(2)}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      {results.inventory.length > 0 && (
-                        <div>
-                          <div className="px-2 py-1 font-mono text-2xs uppercase text-info bg-grey-dark border-b border-grey-mid">STOCK ITEMS</div>
-                          {results.inventory.map((i) => (
-                            <button key={i.id} onClick={() => addStock(i)} className="w-full text-left px-2 py-1.5 hover:bg-grey-mid/20 font-mono text-xs text-white uppercase flex justify-between gap-2">
-                              <span className="truncate">{i.name}</span>
-                              <span className="text-grey-light shrink-0">{i.category?.name ?? i.unit}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </>
+                    <div>
+                      <div className="px-2 py-1 font-mono text-2xs uppercase text-gold bg-grey-dark border-b border-grey-mid">PRODUCTS</div>
+                      {results.map((p) => (
+                        <button key={p.id} onClick={() => addProduct(p)} className="w-full text-left px-2 py-1.5 hover:bg-grey-mid/20 font-mono text-xs text-white uppercase flex justify-between gap-2">
+                          <span className="truncate">{p.name}</span>
+                          <span className="text-grey-light shrink-0">${p.price.toFixed(2)}</span>
+                        </button>
+                      ))}
+                    </div>
                   )}
                 </div>
               )}
@@ -757,7 +716,7 @@ export function MenuBuilder({
           </div>
 
           {lines.length === 0 && groups.length === 0 && (
-            <p className="font-mono text-xs text-grey-light">NO ITEMS YET — SEARCH ABOVE TO ADD A PRODUCT OR STOCK ITEM.</p>
+            <p className="font-mono text-xs text-grey-light">NO ITEMS YET — SEARCH ABOVE TO ADD A PRODUCT.</p>
           )}
 
           {groups.map((g, i) => {

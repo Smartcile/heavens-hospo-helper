@@ -21,6 +21,7 @@ import { downloadFile } from '@/lib/download-file'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
 import { mergeStepImages } from '@/lib/guide-media'
+import { TEMPLATE_TOKEN_HINT, templateWarnings } from '@/lib/guide-templates'
 import { guideStepUsageKey } from '@/lib/image-annotations'
 import { groupGuidesByFolder } from '@/lib/guide-folders'
 import { GUIDE_TYPES, GUIDE_TYPE_LABELS, guideTypeLabel } from '@/lib/guide-types'
@@ -83,6 +84,8 @@ interface Step {
   videoUrl: string
   videoPath: string | null
   links: StepLink[]
+  isTemplate: boolean
+  templateSubject: string
 }
 
 interface TaskGuide {
@@ -98,6 +101,9 @@ interface Guide {
   category: string | null
   guideType: string | null
   bodyHtml: string | null
+  deliveryLocation?: string | null
+  shareEnabled?: boolean
+  shareUrl?: string | null
   pdfPath?: string | null
   pdfUrl?: string | null
   venueId: string
@@ -118,6 +124,8 @@ interface Guide {
     videoUrl: string | null
     videoPath?: string | null
     links?: StepLink[]
+    isTemplate?: boolean | null
+    templateSubject?: string | null
   }[]
   taskGuides?: TaskGuide[]
   audiences?: Audience[]
@@ -141,7 +149,7 @@ interface Position { id: string; name: string; venueId: string }
 function emptyStep(): Step {
   // Client-generated id so the step's photo annotations have a stable usage key
   // before the guide is first saved; the server persists it verbatim.
-  return { id: crypto.randomUUID(), heading: '', content: '', imageUrls: [], videoUrl: '', videoPath: null, links: [] }
+  return { id: crypto.randomUUID(), heading: '', content: '', imageUrls: [], videoUrl: '', videoPath: null, links: [], isTemplate: false, templateSubject: '' }
 }
 
 export function GuidesClient({
@@ -182,6 +190,11 @@ export function GuidesClient({
   const [category, setCategory] = useState('')
   const [guideType, setGuideType] = useState('HOW_TO')
   const [bodyHtml, setBodyHtml] = useState('')
+  const [deliveryLocation, setDeliveryLocation] = useState('')
+  const [shareEnabled, setShareEnabled] = useState(false)
+  const [shareUrl, setShareUrl] = useState('')
+  const [shareBusy, setShareBusy] = useState(false)
+  const [shareMsg, setShareMsg] = useState('')
   const [pdfPath, setPdfPath] = useState<string | null>(null)
   const [pdfUrl, setPdfUrl] = useState('')
   const [pdfUploading, setPdfUploading] = useState(false)
@@ -399,7 +412,8 @@ export function GuidesClient({
     if (!getActiveVenueId(role, sessionVenueId, defaultVenueId)) { setError('SELECT A VENUE IN THE LEFT PANEL'); return }
     setEditing(null)
     setTitle(''); setDescription(''); setCategory('')
-    setGuideType('HOW_TO'); setBodyHtml('')
+    setGuideType('HOW_TO'); setBodyHtml(''); setDeliveryLocation('')
+    setShareEnabled(false); setShareUrl(''); setShareMsg('')
     setPdfPath(null); setPdfUrl('')
     setFolderId(''); setIsTracked(true); setRequiresSignOff(false)
     setLinkedTaskIds([]); setCompetencyTaskIds([])
@@ -439,6 +453,8 @@ export function GuidesClient({
     setEditing(g)
     setTitle(g.title); setDescription(g.description ?? ''); setCategory(g.category ?? '')
     setGuideType(g.guideType ?? ''); setBodyHtml(g.bodyHtml ?? '')
+    setDeliveryLocation(g.deliveryLocation ?? '')
+    setShareEnabled(!!g.shareEnabled); setShareUrl(g.shareUrl ?? ''); setShareMsg('')
     setPdfPath(g.pdfPath ?? null); setPdfUrl(g.pdfUrl ?? '')
     setFolderId(g.folderId ?? ''); setSourceMenuId(g.sourceMenuId ?? '')
     setIsTracked(g.isTracked); setRequiresSignOff(g.requiresSignOff)
@@ -458,6 +474,8 @@ export function GuidesClient({
             videoUrl: s.videoUrl ?? '',
             videoPath: s.videoPath ?? null,
             links: s.links ?? [],
+            isTemplate: !!s.isTemplate,
+            templateSubject: s.templateSubject ?? '',
           }))
         : [emptyStep()]
     )
@@ -515,6 +533,7 @@ export function GuidesClient({
       title, description, category,
       guideType: guideType || null,
       bodyHtml: bodyHtml || null,
+      deliveryLocation: guideType === 'SUPPLIER_INFO' ? deliveryLocation.trim() || null : null,
       pdfPath: pdfPath || null,
       pdfUrl: pdfUrl || null,
       venueId: role === 'ADMIN' ? venueId : undefined,
@@ -530,6 +549,8 @@ export function GuidesClient({
         links: s.links.map((l) => ({
           kind: l.kind, targetId: l.targetId, qty: l.qty, note: l.note,
         })),
+        isTemplate: s.isTemplate,
+        templateSubject: s.isTemplate ? s.templateSubject.trim() || null : null,
       })),
       taskGuides,
       audiences,
@@ -586,6 +607,45 @@ export function GuidesClient({
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: newStatus }),
     })
     load()
+  }
+
+  async function generateShareLink(g: Guide) {
+    if (shareEnabled && shareUrl && !confirm('REGENERATE THE SHARE LINK? THE OLD LINK AND ANY PRINTED QR CODES STOP WORKING.')) return
+    setShareBusy(true); setShareMsg('')
+    const r = await fetch(`/api/admin/guides/${g.id}/share`, { method: 'POST' })
+    setShareBusy(false)
+    if (!r.ok) {
+      const d = await r.json().catch(() => null)
+      setShareMsg(d?.error ?? 'COULD NOT CREATE SHARE LINK')
+      return
+    }
+    const d = await r.json()
+    setShareEnabled(!!d.shareEnabled)
+    setShareUrl(d.shareUrl ?? '')
+    setShareMsg('LINK ACTIVE — COPY AND SEND IT TO THE SUPPLIER')
+    load()
+  }
+
+  async function revokeShareLink(g: Guide) {
+    if (!confirm('REVOKE THE SHARE LINK? ANYONE WITH THE LINK WILL LOSE ACCESS.')) return
+    setShareBusy(true); setShareMsg('')
+    const r = await fetch(`/api/admin/guides/${g.id}/share`, { method: 'DELETE' })
+    setShareBusy(false)
+    if (!r.ok) {
+      const d = await r.json().catch(() => null)
+      setShareMsg(d?.error ?? 'COULD NOT REVOKE SHARE LINK')
+      return
+    }
+    setShareEnabled(false)
+    setShareUrl('')
+    setShareMsg('LINK REVOKED')
+    load()
+  }
+
+  function copyShareLink() {
+    if (!shareUrl) return
+    navigator.clipboard?.writeText(shareUrl)
+    setShareMsg('LINK COPIED')
   }
 
   // The reference table image is shared with the product — save it there and
@@ -856,6 +916,21 @@ export function GuidesClient({
             <Input label="Category (optional)" value={category} onChange={(e) => setCategory(e.target.value)} placeholder="BAR" />
           </div>
 
+          {guideType === 'SUPPLIER_INFO' && (
+            <div className="border border-grey-mid p-3 space-y-2">
+              <Input
+                label="Delivery location"
+                aria-label="DELIVERY LOCATION"
+                value={deliveryLocation}
+                onChange={(e) => setDeliveryLocation(e.target.value)}
+                placeholder="BOAT SHED / KITCHEN — UNDER THE STAIRS"
+              />
+              <p className="font-mono text-xs uppercase text-grey-light leading-tight">
+                OPTIONAL — SHOWN ON THE SUPPLIER SHARE PAGE AND SUPPLIER PDF (E.G. BOAT SHED, KITCHEN — UNDER THE STAIRS, KEG PICKUP).
+              </p>
+            </div>
+          )}
+
           <div className="border border-grey-mid p-3 space-y-2">
             <div className="flex items-baseline justify-between gap-2">
               <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Applies to</label>
@@ -955,6 +1030,38 @@ export function GuidesClient({
               A WORKER SEES A PUBLISHED GUIDE WHEN IT IS TAGGED (SECTION / POSITION / DEPARTMENT) OR DIRECTLY ASSIGNED.
             </p>
           </div>
+
+          {editing && editing.status === 'PUBLISHED' && guideType === 'SUPPLIER_INFO' && (
+            <div className="border border-grey-mid p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="font-mono text-xs uppercase text-grey-light tracking-wider">SHARE LINK</label>
+                <span className={`font-mono text-xs uppercase ${shareEnabled && shareUrl ? 'text-success' : 'text-grey-light'}`}>
+                  {shareEnabled && shareUrl ? 'SHARED — LINK ACTIVE' : 'NOT SHARED'}
+                </span>
+              </div>
+              <p className="font-mono text-xs uppercase text-grey-light leading-tight">
+                A NO-LOGIN PAGE FOR THE SUPPLIER WITH THE STEPS, PHOTOS AND A SUPPLIER-SAFE PDF. UNPUBLISHING PAUSES THE LINK; REPUBLISHING RESTORES IT.
+              </p>
+              {shareEnabled && shareUrl ? (
+                <>
+                  <p className="font-mono text-xs text-white break-all">{shareUrl}</p>
+                  <div className="flex flex-wrap gap-3">
+                    <Button size="sm" variant="ghost" onClick={copyShareLink}>COPY LINK</Button>
+                    <Button size="sm" variant="ghost" onClick={() => generateShareLink(editing)} disabled={shareBusy}>REGENERATE</Button>
+                    <Button size="sm" variant="ghost" onClick={() => revokeShareLink(editing)} disabled={shareBusy}>REVOKE</Button>
+                  </div>
+                  <p className="font-mono text-xs uppercase text-warning leading-tight">
+                    REGENERATING INVALIDATES THE OLD LINK AND ANY PRINTED QR CODES.
+                  </p>
+                </>
+              ) : (
+                <Button size="sm" variant="ghost" onClick={() => generateShareLink(editing)} disabled={shareBusy}>
+                  GENERATE LINK
+                </Button>
+              )}
+              {shareMsg && <p className="font-mono text-xs uppercase text-accent">{shareMsg}</p>}
+            </div>
+          )}
 
           <div className="space-y-2">
             <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Instructions (rich text)</label>
@@ -1086,6 +1193,30 @@ export function GuidesClient({
                 </div>
                 <Input value={s.heading} onChange={(e) => updateStep(i, { heading: e.target.value })} placeholder="STEP HEADING (OPTIONAL)" />
                 <Textarea value={s.content} onChange={(e) => updateStep(i, { content: e.target.value })} placeholder="What to do in this step..." />
+                <label className="flex items-center gap-2 font-mono text-xs uppercase text-grey-light">
+                  <input
+                    type="checkbox"
+                    checked={s.isTemplate}
+                    onChange={(e) => updateStep(i, { isTemplate: e.target.checked })}
+                    className="accent-white"
+                  />
+                  MARK AS TEMPLATE
+                </label>
+                {s.isTemplate && (
+                  <div className="border border-grey-mid p-2 space-y-2">
+                    <Input
+                      value={s.templateSubject}
+                      onChange={(e) => updateStep(i, { templateSubject: e.target.value })}
+                      placeholder="EMAIL SUBJECT (OPTIONAL)"
+                    />
+                    <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+                      {TEMPLATE_TOKEN_HINT}
+                    </p>
+                    {templateWarnings(`${s.templateSubject}\n${s.content}`).map((warning) => (
+                      <p key={warning} className="font-mono text-2xs uppercase text-warning">{warning}</p>
+                    ))}
+                  </div>
+                )}
                 <MultiImagePicker
                   label="Photos"
                   value={s.imageUrls}

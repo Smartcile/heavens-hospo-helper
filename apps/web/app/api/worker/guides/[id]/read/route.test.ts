@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () => null) }))
 
-const { db, getWorkerSession, workerGuideAccess, resolveStepLinks, loadMenuItemIndex } = vi.hoisted(() => ({
+const { db, getWorkerSession, workerGuideAccess, resolveStepLinks, loadMenuItemIndex, loadGuideTemplateContext } = vi.hoisted(() => ({
   db: {
     guide: { findUnique: vi.fn() },
     imageAnnotation: { findMany: vi.fn() },
@@ -10,6 +10,7 @@ const { db, getWorkerSession, workerGuideAccess, resolveStepLinks, loadMenuItemI
   workerGuideAccess: vi.fn(),
   resolveStepLinks: vi.fn(),
   loadMenuItemIndex: vi.fn(),
+  loadGuideTemplateContext: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
 }))
 
 vi.mock('@hospo-ops/db', () => ({ prisma: db }))
@@ -17,6 +18,7 @@ vi.mock('@/lib/worker-session', () => ({ getWorkerSession }))
 vi.mock('@/lib/worker-guide-access', () => ({ workerGuideAccess }))
 vi.mock('@/lib/guide-links.server', () => ({ resolveStepLinks }))
 vi.mock('@/lib/reference-table.server', () => ({ loadMenuItemIndex }))
+vi.mock('@/lib/guide-templates.server', () => ({ loadGuideTemplateContext }))
 
 import { GET } from '@/app/api/worker/guides/[id]/read/route'
 
@@ -85,6 +87,20 @@ describe('GET /api/worker/guides/[id]/read', () => {
     )
   })
 
+  it('never returns the raw share token in the reader payload', async () => {
+    db.guide.findUnique.mockResolvedValue({
+      ...guide,
+      shareEnabled: true,
+      shareToken: 'secret-share-token-123',
+    })
+    const res = await GET(request(), { params: { id: 'g1' } })
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body).not.toHaveProperty('shareToken')
+    expect(body.shareEnabled).toBe(true)
+  })
+
   it('keeps drafts hidden from workers without edit access', async () => {
     db.guide.findUnique.mockResolvedValue({ ...guide, status: 'DRAFT' })
 
@@ -104,5 +120,30 @@ describe('GET /api/worker/guides/[id]/read', () => {
     expect(body.guideType).toBe('SUPPLIER_INFO')
     expect(body.title).toBe('BIDFOOD DROP-OFF')
     expect(body.steps).toHaveLength(1)
+    expect(body.templateContext).toBeNull()
+    expect(loadGuideTemplateContext).not.toHaveBeenCalled()
+  })
+
+  it('returns templateContext when a step is a template block', async () => {
+    db.guide.findUnique.mockResolvedValue({
+      ...guide,
+      steps: [{
+        ...guide.steps[0],
+        isTemplate: true,
+        templateSubject: 'COLLECTION REQUEST',
+      }],
+    })
+    loadGuideTemplateContext.mockResolvedValueOnce({
+      venue: { name: 'HARBOUR', address: '1 QUAY ST', email: 'hi@harbour.example', hours: null },
+      suppliers: [],
+      today: '2026-12-30',
+    })
+
+    const res = await GET(request(), { params: { id: 'g1' } })
+    const body = await res.json()
+
+    expect(loadGuideTemplateContext).toHaveBeenCalledWith('g1', 'venue1')
+    expect(body.steps[0]).toMatchObject({ isTemplate: true, templateSubject: 'COLLECTION REQUEST' })
+    expect(body.templateContext.venue.name).toBe('HARBOUR')
   })
 })

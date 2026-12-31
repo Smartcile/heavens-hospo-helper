@@ -87,6 +87,9 @@ const NEW_WORKER_KEYS = new Set([
   'worker.breaches.create',
   'worker.breaches.resolve',
   'worker.floorplan.manage',
+  'worker.deliveries.contacts',
+  'worker.team.contacts',
+  'worker.team.call',
 ])
 
 const OLD_WORKER_KEYS = WORKER_PERMISSION_KEYS.filter((key) => !NEW_WORKER_KEYS.has(key))
@@ -97,7 +100,8 @@ export const NEW_SYSTEM_ONLY_PERMISSION_KEYS: string[] = allPermissionKeys().fil
     key.startsWith('settings.') ||
     key === 'bookings.bookings.override' ||
     key === 'team.staff.purge' ||
-    key === 'team.payroll.viewhidden',
+    key === 'team.payroll.viewhidden' ||
+    key === 'ops.inventory.credentials',
 )
 
 /** All keys except the new system-only ones (legacy full manager). */

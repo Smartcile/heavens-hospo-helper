@@ -64,6 +64,7 @@ describe('worker permission registry', () => {
       'worker.guides.author',
       'worker.events.manage',
       'worker.deliveries.record',
+      'worker.deliveries.contacts',
       'worker.food-safety.record',
       'worker.stocktake.count',
       'worker.timeclock.punch',
@@ -98,9 +99,56 @@ describe('worker permission registry', () => {
     expect(floor?.keys).not.toContain('worker.breaches.view')
     expect(floor?.keys).not.toContain('worker.breaches.create')
     expect(floor?.keys).not.toContain('worker.breaches.resolve')
+    // Supplier contact/rep details are permission-gated, not in floor/kitchen presets.
+    const kitchen = WORKER_PROFILE_PRESETS.find((preset) => preset.key === 'kitchen-crew')
+    const full = WORKER_PROFILE_PRESETS.find((preset) => preset.key === 'full')
+    expect(full?.keys).toContain('worker.deliveries.contacts')
+    expect(floor?.keys).not.toContain('worker.deliveries.contacts')
+    expect(kitchen?.keys).not.toContain('worker.deliveries.contacts')
+    expect(normaliseWorkerPermissionKeys(['worker.deliveries.contacts'])).toEqual([
+      'worker.deliveries.view',
+      'worker.deliveries.contacts',
+    ])
+    expect(workerPermissionLabel('worker.deliveries.contacts')).toContain(
+      'VIEW SUPPLIER CONTACT & REP DETAILS',
+    )
     expect(describeWorkerProfileKeys([])).toBe('NO ACCESS')
     expect(describeWorkerProfileKeys(['worker.tasks.view', 'worker.kitchen.view'])).toBe(
       '2 PERMISSIONS: TASKS + KITCHEN',
     )
+  })
+
+  it('adds split staff-directory contacts and call keys (#665)', () => {
+    expect(isWorkerPermissionKey('worker.team.contacts')).toBe(true)
+    expect(isWorkerPermissionKey('worker.team.call')).toBe(true)
+    expect(workerPermissionLabel('worker.team.view')).toContain(
+      'VIEW THE STAFF DIRECTORY & PERSON SUMMARIES',
+    )
+    expect(workerPermissionLabel('worker.team.contacts')).toContain(
+      'VIEW STAFF CONTACT DETAILS, EMERGENCY CONTACTS & CALL HISTORY',
+    )
+    expect(workerPermissionLabel('worker.team.call')).toContain('LOG STAFF CALLS')
+
+    // Each implies the area view, but neither implies the other.
+    expect(normaliseWorkerPermissionKeys(['worker.team.contacts'])).toEqual([
+      'worker.team.view',
+      'worker.team.contacts',
+    ])
+    expect(normaliseWorkerPermissionKeys(['worker.team.call'])).toEqual([
+      'worker.team.view',
+      'worker.team.call',
+    ])
+    expect(normaliseWorkerPermissionKeys(['worker.team.view'])).toEqual(['worker.team.view'])
+
+    const floor = WORKER_PROFILE_PRESETS.find((preset) => preset.key === 'floor-essentials')
+    const kitchen = WORKER_PROFILE_PRESETS.find((preset) => preset.key === 'kitchen-crew')
+    const full = WORKER_PROFILE_PRESETS.find((preset) => preset.key === 'full')
+    for (const preset of [floor, kitchen]) {
+      expect(preset?.keys).not.toContain('worker.team.contacts')
+      expect(preset?.keys).not.toContain('worker.team.call')
+    }
+    expect(full?.keys).toContain('worker.team.contacts')
+    expect(full?.keys).toContain('worker.team.call')
+    expect(workerRegistryErrors()).toEqual([])
   })
 })

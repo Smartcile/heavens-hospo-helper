@@ -35,11 +35,14 @@ import {
   formatSalesReportMoney,
   formatSalesReportShare,
   formatSalesReportSignedMoney,
+  normaliseSalesReportDiscounts,
   normaliseSalesReportLocationScope,
   normaliseSalesReportOutsideRange,
+  normaliseSalesReportPromotionPricing,
   reconciledHeaderGross,
   salesDatePresetRange,
   salesReportAverage,
+  salesReportDiscountKindLabel,
   salesReportGroupLabel,
   salesReportRowLabel,
   salesReportScopeLocationIds,
@@ -136,6 +139,8 @@ function normaliseView(raw: Record<string, unknown>): SalesReportView {
           gst: Number(view.adjustments.gst) || 0,
         }
       : null,
+    discounts: normaliseSalesReportDiscounts(raw.discounts),
+    promotionPricing: normaliseSalesReportPromotionPricing(raw.promotionPricing),
   }
   if (locationScope) next.locationScope = locationScope
   else delete next.locationScope
@@ -568,6 +573,99 @@ function AdjustmentsBlock({ view }: { view: SalesReportView }) {
   )
 }
 
+function DiscountsBlock({ view }: { view: SalesReportView }) {
+  const discounts = view.discounts ?? null
+  const pricing = view.promotionPricing ?? null
+  if (discounts === null && pricing === null) {
+    return (
+      <div className="border border-grey-mid p-3 space-y-1">
+        <h3 className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+          DISCOUNTS &amp; PROMOTION PRICING
+        </h3>
+        <p className="font-mono text-2xs uppercase text-warning">
+          DISCOUNTS / PROMOTION PRICING NOT REPORTED — THIS SWIFTDOSNET BUILD DOES NOT RETURN THE
+          ADDITIVE DISCOUNT BLOCKS (OR A RESTRICTED LOCATION SUBSET CANNOT ATTRIBUTE THEM). TOTALS
+          ARE UNCHANGED; DISCOUNT LINES ARE ALREADY INSIDE GROSS.
+        </p>
+      </div>
+    )
+  }
+  return (
+    <div className="border border-grey-mid p-3 space-y-2">
+      <h3 className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+        DISCOUNTS &amp; PROMOTION PRICING
+      </h3>
+      {pricing && (
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <Stat label="PROMO LINES" value={formatSalesReportCount(pricing.lines)} />
+            <Stat label="PROMO ACTUAL GROSS" value={formatSalesReportMoney(pricing.actualGross)} />
+            <Stat
+              label="PROMO STANDARD GROSS"
+              value={formatSalesReportMoney(pricing.standardGross)}
+            />
+            <Stat
+              label="PROMOTION DISCOUNT (EST.)"
+              value={formatSalesReportMoney(pricing.discount)}
+            />
+          </div>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            ACTUAL-VS-STANDARD ESTIMATE FOR PROMOTED LINES ONLY (GST-INCLUSIVE). TOTALS ALREADY
+            REPORT THE ACTUAL RUNG AMOUNTS — THIS IS NOT SUBTRACTED AGAIN. STOCK CONSUMPTION IS
+            UNCHANGED: DISCOUNT ROWS DO NOT DRAW STOCK.
+          </p>
+        </>
+      )}
+      {discounts === null ? (
+        <p role="status" className="font-mono text-2xs uppercase text-warning">
+          APPLIED-DISCOUNT BREAKDOWN NOT REPORTED — OLDER SWIFTDOSNET BUILD OR RESTRICTED LOCATION
+          SUBSET.
+        </p>
+      ) : discounts.length === 0 ? (
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          NO APPLIED DISCOUNTS / MIX-AND-MATCH LINES IN THIS RANGE.
+        </p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left font-mono text-2xs uppercase">
+            <thead className="text-grey-light">
+              <tr className="border-b border-grey-mid">
+                <th className="py-1 pr-2">KIND / ID</th>
+                <th className="py-1 pr-2">LINES</th>
+                <th className="py-1 pr-2">RECEIPTS</th>
+                <th className="py-1">AMOUNT</th>
+              </tr>
+            </thead>
+            <tbody>
+              {discounts.map((entry) => (
+                <tr key={`${entry.kind}:${entry.id}`} className="border-b border-grey-mid/40">
+                  <td className="py-1 pr-2 text-white">
+                    {salesReportDiscountKindLabel(entry.kind)} #{entry.id}
+                  </td>
+                  <td className="py-1 pr-2 text-grey-light">
+                    {formatSalesReportCount(entry.lines)}
+                  </td>
+                  <td className="py-1 pr-2 text-grey-light">
+                    {formatSalesReportCount(entry.receipts)}
+                  </td>
+                  <td className="py-1 text-grey-light">
+                    {formatSalesReportSignedMoney(entry.amount)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="font-mono text-2xs uppercase text-grey-light">
+        DISCOUNTS ARE ALREADY INSIDE GROSS AS NEGATIVE CHILD LINES — NOT SUBTRACTED AGAIN. STOCK
+        STILL MOVES BY ITEMS SOLD; DISCOUNT ROWS DO NOT DRAW STOCK. NAMES: JOIN KIND + ID TO
+        SETTINGS → SWIFT POS → PROMOTIONS.
+      </p>
+    </div>
+  )
+}
+
 function Warnings({ view }: { view: SalesReportView }) {
   const status = salesReportStatus(view)
   return (
@@ -658,6 +756,8 @@ function ReportViewPanel({ view }: { view: SalesReportView }) {
       </div>
 
       <AdjustmentsBlock view={view} />
+
+      <DiscountsBlock view={view} />
 
       {chartRows.length > 0 && (
         <div className="border border-grey-mid p-3 space-y-2">

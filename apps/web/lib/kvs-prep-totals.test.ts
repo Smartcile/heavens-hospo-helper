@@ -3,6 +3,7 @@ import {
   buildKvsCompositionMap,
   buildKvsCookTotals,
   normaliseCompositionKey,
+  type KvsCompositionEntry,
   type KvsCompositionMap,
   type KvsCompositionProductRow,
 } from './kvs-prep-totals'
@@ -72,6 +73,7 @@ describe('buildKvsCompositionMap (#467 PR4)', () => {
       productName: "TODAY'S CATCH",
       choiceName: null,
       parent: null,
+      itemId: 'catch',
     })
     expect(map['HALF-FRY']).toEqual({
       role: 'COMPONENT',
@@ -165,9 +167,41 @@ describe('buildKvsCompositionMap (#467 PR4)', () => {
         ],
       },
     ])
-    expect(map.BURGER.role).toBe('PARENT')
-    expect(map.FRIES.role).toBe('COMPONENT')
-    expect(map.FRIES.parent).toEqual({ itemId: 'burger', productName: 'BURGER' })
+    const burger = map.BURGER as KvsCompositionEntry
+    const fries = map.FRIES as KvsCompositionEntry
+    expect(burger.role).toBe('PARENT')
+    expect(fries.role).toBe('COMPONENT')
+    expect(fries.parent).toEqual({ itemId: 'burger', productName: 'BURGER' })
+  })
+
+  it('keeps every owner for a shared modifier code instead of first-wins (#667)', () => {
+    const map = buildKvsCompositionMap([
+      {
+        id: 'burger',
+        name: 'BURGER',
+        swiftPosId: 'BURGER',
+        optionGroups: [
+          {
+            choices: [{ id: 'ch-b', name: 'NO ONION', swiftPosCode: 'SHARED', componentQty: 1 }],
+          },
+        ],
+      },
+      {
+        id: 'wrap',
+        name: 'WRAP',
+        swiftPosId: 'WRAP',
+        optionGroups: [
+          {
+            choices: [{ id: 'ch-w', name: 'NO ONION', swiftPosCode: 'SHARED', componentQty: 2 }],
+          },
+        ],
+      },
+    ])
+    const shared = map.SHARED
+    expect(Array.isArray(shared)).toBe(true)
+    const owners = shared as KvsCompositionEntry[]
+    expect(owners).toHaveLength(2)
+    expect(owners.map((entry) => entry.parent?.itemId)).toEqual(['burger', 'wrap'])
   })
 })
 
@@ -486,6 +520,179 @@ describe('buildKvsCookTotals (#467 PR4)', () => {
       { label: 'NO SAUCE', count: 3, ticketCount: 2 },
     ])
     expect(totals.ticketCount).toBe(2)
+  })
+
+  it('resolves a shared modifier key against the preceding dish parent id (#667)', () => {
+    const composition: KvsCompositionMap = {
+      BURGER: { role: 'PARENT', productName: 'BURGER', choiceName: null, parent: null, itemId: 'burger' },
+      WRAP: { role: 'PARENT', productName: 'WRAP', choiceName: null, parent: null, itemId: 'wrap' },
+      SHARED: [
+        {
+          role: 'COMPONENT',
+          productName: 'ONION',
+          choiceName: 'NO ONION',
+          parent: { itemId: 'burger', productName: 'BURGER' },
+          componentQty: 2,
+          quantityBasis: 'PER_COVER',
+        },
+        {
+          role: 'COMPONENT',
+          productName: 'ONION',
+          choiceName: 'NO ONION',
+          parent: { itemId: 'wrap', productName: 'WRAP' },
+          componentQty: 1,
+          quantityBasis: 'PER_COVER',
+        },
+      ],
+    }
+    const tickets = [
+      {
+        lines: [
+          line({ detailId: 1, description: 'BURGER', inventoryCode: 'BURGER', quantity: 2 }),
+          line({
+            detailId: 2,
+            description: 'NO ONION',
+            pluText: 'SHARED',
+            quantity: 0,
+            instruction: true,
+          }),
+        ],
+      },
+      {
+        lines: [
+          line({ detailId: 3, description: 'WRAP', inventoryCode: 'WRAP', quantity: 3 }),
+          line({
+            detailId: 4,
+            description: 'NO ONION',
+            pluText: 'SHARED',
+            quantity: 0,
+            instruction: true,
+          }),
+        ],
+      },
+    ]
+
+    const totals = buildKvsCookTotals(tickets, composition)
+
+    expect(totals.rows).toEqual([
+      { key: 'PARENT:WRAP', label: 'WRAP', role: 'PARENT', quantity: 3, parents: [], ticketCount: 1 },
+      { key: 'PARENT:BURGER', label: 'BURGER', role: 'PARENT', quantity: 2, parents: [], ticketCount: 1 },
+      {
+        key: 'COMPONENT:ONION',
+        label: 'ONION',
+        role: 'COMPONENT',
+        // Burger: 2 × 2, wrap: 3 × 1 — each resolved to its own parent.
+        quantity: 7,
+        parents: ['BURGER', 'WRAP'],
+        ticketCount: 2,
+      },
+    ])
+    expect(totals.unmatched).toEqual([])
+  })
+
+  it('surfaces a shared modifier with no matching parent as an ambiguous unmatched modifier (#667)', () => {
+    const composition: KvsCompositionMap = {
+      SHARED: [
+        {
+          role: 'COMPONENT',
+          productName: 'ONION',
+          choiceName: 'NO ONION',
+          parent: { itemId: 'burger', productName: 'BURGER' },
+          componentQty: 1,
+          quantityBasis: 'PER_COVER',
+        },
+        {
+          role: 'COMPONENT',
+          productName: 'ONION',
+          choiceName: 'NO ONION',
+          parent: { itemId: 'wrap', productName: 'WRAP' },
+          componentQty: 1,
+          quantityBasis: 'PER_COVER',
+        },
+      ],
+    }
+    const tickets = [
+      {
+        lines: [
+          line({ detailId: 1, description: 'MYSTERY DISH', quantity: 2 }),
+          line({
+            detailId: 2,
+            description: 'NO ONION',
+            pluText: 'SHARED',
+            quantity: 0,
+            instruction: true,
+          }),
+        ],
+      },
+    ]
+
+    const totals = buildKvsCookTotals(tickets, composition)
+
+    expect(totals.rows).toEqual([
+      {
+        key: 'PARENT:MYSTERY DISH',
+        label: 'MYSTERY DISH',
+        role: 'PARENT',
+        quantity: 2,
+        parents: [],
+        ticketCount: 1,
+      },
+    ])
+    expect(totals.unmatched).toEqual([
+      { label: 'NO ONION', count: 2, ticketCount: 1, ambiguous: true },
+    ])
+  })
+
+  it('prefers parentDetailId / parentLineCounter over the preceding dish (#667)', () => {
+    const composition: KvsCompositionMap = {
+      DISH_A: { role: 'PARENT', productName: 'DISH A', choiceName: null, parent: null, itemId: 'a' },
+      DISH_B: { role: 'PARENT', productName: 'DISH B', choiceName: null, parent: null, itemId: 'b' },
+      'SIDE X': {
+        role: 'COMPONENT',
+        productName: 'SIDE X',
+        choiceName: 'SIDE X',
+        parent: { itemId: 'a', productName: 'DISH A' },
+        componentQty: 1,
+        quantityBasis: 'PER_COVER',
+      },
+    }
+    const tickets = [
+      {
+        lines: [
+          line({ detailId: 1, lineKey: '1', description: 'DISH A', inventoryCode: 'DISH_A', quantity: 2 }),
+          line({ detailId: 5, lineKey: '5', description: 'DISH B', inventoryCode: 'DISH_B', quantity: 4 }),
+          line({
+            detailId: 6,
+            lineKey: '6',
+            description: 'SIDE X',
+            quantity: 0,
+            instruction: true,
+            parentLineCounter: 1,
+          }),
+        ],
+      },
+      {
+        lines: [
+          line({ detailId: 1, lineKey: '1', description: 'DISH A', inventoryCode: 'DISH_A', quantity: 3 }),
+          line({ detailId: 2, lineKey: '2', description: 'DISH B', inventoryCode: 'DISH_B', quantity: 5 }),
+          line({
+            detailId: 3,
+            lineKey: '3',
+            description: 'SIDE X',
+            quantity: 0,
+            instruction: true,
+            parentDetailId: 1,
+          }),
+        ],
+      },
+    ]
+
+    const totals = buildKvsCookTotals(tickets, composition)
+
+    const side = totals.rows.find((row) => row.label === 'SIDE X')!
+    // Ticket 1: DISH A ×2; ticket 2: DISH A ×3 (not DISH B ×5).
+    expect(side.quantity).toBe(5)
+    expect(side.parents).toEqual(['DISH A'])
   })
 
   it('returns empty totals when there are no tickets', () => {

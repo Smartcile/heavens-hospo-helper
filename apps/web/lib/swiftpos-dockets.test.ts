@@ -1226,6 +1226,92 @@ describe('paid receipt locationNumber (#443)', () => {
   })
 })
 
+describe('SwiftDOSnet #109 parent-linkage + instruction passthrough (#667)', () => {
+  it('reads parentDetailId, parentLineCounter and parentInventoryCode on paid lines', () => {
+    const receipt = parsePaidReceipt({
+      transactionNumber: 601,
+      saleCompleted: '2026-12-30 12:00:00',
+      lines: [
+        {
+          lineCounter: 1,
+          inventoryCode: 'BURGER',
+          description: 'Burger',
+          quantity: 2,
+          salesInc: 30,
+          printGroupNumber: 4,
+        },
+        {
+          lineCounter: 2,
+          inventoryCode: 'PLU CHEESE',
+          description: 'Cheese',
+          quantity: 1,
+          salesInc: 0,
+          // Vendor instruction flag overrides the print-group fallback.
+          printGroupNumber: 4,
+          instruction: true,
+          parentLineCounter: 1,
+          parentInventoryCode: 'BURGER',
+        },
+      ],
+    })
+
+    expect(receipt?.lines[0].instruction).toBe(false)
+    expect(receipt?.lines[1]).toMatchObject({
+      inventoryCode: 'PLU CHEESE',
+      instruction: true,
+      parentLineCounter: 1,
+      parentInventoryCode: 'BURGER',
+    })
+    // Zero parent counters become absent/null rather than a phantom link.
+    const zero = parsePaidReceipt({
+      transactionNumber: 602,
+      lines: [
+        {
+          lineCounter: 1,
+          inventoryCode: 'BURGER',
+          description: 'Burger',
+          quantity: 1,
+          salesInc: 15,
+          printGroupNumber: 4,
+          parentLineCounter: 0,
+          parentDetailId: 0,
+          parentInventoryCode: '',
+        },
+      ],
+    })
+    expect(zero?.lines[0].parentLineCounter).toBeUndefined()
+    expect(zero?.lines[0].parentDetailId).toBeUndefined()
+    expect(zero?.lines[0].parentInventoryCode).toBeUndefined()
+  })
+
+  it('reads parentDetailId on open kitchen docket lines', () => {
+    const dockets = parseKitchenDockets([
+      {
+        transactionId: 901,
+        tableNumber: 4,
+        lines: [
+          { detailId: 1, description: 'BURGER', quantity: 1, value: 15, printGroup: 'GRILL' },
+          {
+            detailId: 2,
+            description: 'Cheese',
+            quantity: 0,
+            value: 0,
+            printGroup: 'GRILL',
+            instruction: true,
+            parentDetailId: 1,
+            parentInventoryCode: 'BURGER',
+          },
+        ],
+      },
+    ])
+    expect(dockets[0].lines[1]).toMatchObject({
+      instruction: true,
+      parentDetailId: 1,
+      parentInventoryCode: 'BURGER',
+    })
+  })
+})
+
 describe('KVS course sections, station filter, instructions, splits and holds (#464)', () => {
   function line(overrides: Partial<DocketLine> = {}): DocketLine {
     return {

@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     staff: { findUnique: vi.fn() },
     staffPermission: { findUnique: vi.fn() },
     menuItem: { findMany: vi.fn(), create: vi.fn() },
+    menuItemServe: { create: vi.fn() },
     recipe: { findMany: vi.fn(), create: vi.fn() },
     unitOfMeasure: { findMany: vi.fn() },
     $transaction: vi.fn(),
@@ -85,6 +86,7 @@ beforeEach(() => {
   mocks.prisma.unitOfMeasure.findMany.mockResolvedValue(LIVE_UOMS)
   mocks.prisma.recipe.create.mockImplementation(async () => ({ id: nextId('recipe') }))
   mocks.prisma.menuItem.create.mockImplementation(async () => ({ id: nextId('menu-item') }))
+  mocks.prisma.menuItemServe.create.mockImplementation(async () => ({ id: nextId('serve') }))
   mocks.prisma.$transaction.mockImplementation(
     async (fn: (tx: typeof mocks.prisma) => unknown) => fn(mocks.prisma),
   )
@@ -235,7 +237,7 @@ describe('POST /api/admin/swiftpos/menu-links/create-recipe validation', () => {
 })
 
 describe('POST /api/admin/swiftpos/menu-links/create-recipe creates records', () => {
-  it('creates the recipe (with lines) and the linked menu item in one transaction', async () => {
+  it('creates the recipe (with lines), the linked menu item and MADE serve in one transaction', async () => {
     mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A']))
     const res = await POST(
       request({
@@ -254,7 +256,12 @@ describe('POST /api/admin/swiftpos/menu-links/create-recipe creates records', ()
     const body = await res.json()
 
     expect(res.status).toBe(200)
-    expect(body).toEqual({ ok: true, recipeId: 'recipe-1', menuItemId: 'menu-item-2' })
+    expect(body).toEqual({
+      ok: true,
+      recipeId: 'recipe-1',
+      menuItemId: 'menu-item-2',
+      serveId: 'serve-3',
+    })
     expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(1)
     expect(mocks.prisma.menuItem.findMany).toHaveBeenCalledWith({
       where: { venueId: 'A', deletedAt: null },
@@ -313,6 +320,20 @@ describe('POST /api/admin/swiftpos/menu-links/create-recipe creates records', ()
       },
       select: { id: true },
     })
+    expect(mocks.prisma.menuItemServe.create).toHaveBeenCalledWith({
+      data: {
+        menuItemId: 'menu-item-2',
+        venueId: 'A',
+        label: null,
+        method: 'MADE',
+        recipeId: 'recipe-1',
+        inventoryItemId: null,
+        qty: 1,
+        uomId: null,
+        sortOrder: 0,
+      },
+      select: { id: true },
+    })
   })
 
   it('falls back to the EACH yield unit when yieldUnitId is blank', async () => {
@@ -353,6 +374,7 @@ describe('POST /api/admin/swiftpos/menu-links/create-recipe conflicts (zero writ
     )
     expect(mocks.prisma.recipe.create).not.toHaveBeenCalled()
     expect(mocks.prisma.menuItem.create).not.toHaveBeenCalled()
+    expect(mocks.prisma.menuItemServe.create).not.toHaveBeenCalled()
   })
 
   it('409s duplicate menu-item and recipe names with zero writes', async () => {
@@ -366,6 +388,7 @@ describe('POST /api/admin/swiftpos/menu-links/create-recipe conflicts (zero writ
     )
     expect(mocks.prisma.recipe.create).not.toHaveBeenCalled()
     expect(mocks.prisma.menuItem.create).not.toHaveBeenCalled()
+    expect(mocks.prisma.menuItemServe.create).not.toHaveBeenCalled()
 
     mocks.prisma.menuItem.findMany.mockResolvedValue([])
     mocks.prisma.recipe.findMany.mockResolvedValue([{ id: 'r1', name: ' asahi ' }])
@@ -376,5 +399,6 @@ describe('POST /api/admin/swiftpos/menu-links/create-recipe conflicts (zero writ
     )
     expect(mocks.prisma.recipe.create).not.toHaveBeenCalled()
     expect(mocks.prisma.menuItem.create).not.toHaveBeenCalled()
+    expect(mocks.prisma.menuItemServe.create).not.toHaveBeenCalled()
   })
 })

@@ -5,6 +5,7 @@ const models = [
   'setupItem',
   'stocktakeLineItem',
   'recipeLineItem',
+  'recipe',
   'task',
   'menuItemInventoryItem',
   'menuItemServe',
@@ -17,6 +18,7 @@ const models = [
   'furnitureBomItem',
   'supplierItemAlias',
   'supplierPriceMovement',
+  'collectionPickupLine',
 ] as const
 
 const { prisma } = vi.hoisted(() => {
@@ -25,6 +27,7 @@ const { prisma } = vi.hoisted(() => {
     'setupItem',
     'stocktakeLineItem',
     'recipeLineItem',
+    'recipe',
     'task',
     'menuItemInventoryItem',
     'menuItemServe',
@@ -37,6 +40,7 @@ const { prisma } = vi.hoisted(() => {
     'furnitureBomItem',
     'supplierItemAlias',
     'supplierPriceMovement',
+    'collectionPickupLine',
   ]
   return {
     prisma: Object.fromEntries(names.map((name) => [name, { count: vi.fn() }])),
@@ -69,6 +73,7 @@ describe('findInventoryBlockers', () => {
       { model: 'setupItem', kind: 'FLOOR_PLAN_SETUP', label: 'Placed in a floor plan setup' },
       { model: 'stocktakeLineItem', kind: 'STOCKTAKE', label: 'Counted in a stocktake' },
       { model: 'recipeLineItem', kind: 'RECIPE', label: 'Used in a recipe' },
+      { model: 'recipe', kind: 'RECIPE_STOCK', label: 'Backs a stocked recipe' },
       { model: 'task', kind: 'TASK', label: 'Linked to a task' },
       { model: 'menuItemInventoryItem', kind: 'PRODUCT_LINK', label: 'Linked to a menu product' },
       { model: 'menuItemServe', kind: 'SERVE', label: 'Used as a serve on a menu product' },
@@ -81,6 +86,7 @@ describe('findInventoryBlockers', () => {
       { model: 'furnitureBomItem', kind: 'FURNITURE_BOM', label: 'Used on a furniture bill of materials' },
       { model: 'supplierItemAlias', kind: 'SUPPLIER_ALIAS', label: 'Remembered as a supplier item name' },
       { model: 'supplierPriceMovement', kind: 'PRICE_MOVEMENT', label: 'Has a price history entry' },
+      { model: 'collectionPickupLine', kind: 'COLLECTION_PICKUP', label: 'On a collection pickup' },
     ]
 
     for (const testCase of cases) {
@@ -103,6 +109,9 @@ describe('findInventoryBlockers', () => {
     })
     expect(prisma.recipeLineItem.count).toHaveBeenCalledWith({
       where: { inventoryItemId: 'i1', recipe: { deletedAt: null } },
+    })
+    expect(prisma.recipe.count).toHaveBeenCalledWith({
+      where: { stockItemId: 'i1', deletedAt: null },
     })
     expect(prisma.task.count).toHaveBeenCalledWith({
       where: { linkedItemId: 'i1', deletedAt: null },
@@ -129,6 +138,9 @@ describe('findInventoryBlockers', () => {
     // parent (or the link row itself) was soft-deleted.
     expect(prisma.stocktakeLineItem.count).toHaveBeenCalledWith({
       where: { itemId: 'i1' },
+    })
+    expect(prisma.recipe.count).toHaveBeenCalledWith({
+      where: { stockItemId: 'i1' },
     })
     expect(prisma.supplierItemCode.count).toHaveBeenCalledWith({
       where: { inventoryItemId: 'i1' },

@@ -52,7 +52,7 @@ export const REFERENCE_MENU_ITEM_SELECT = {
     where: { deletedAt: null },
     select: { qty: true, inventoryItem: { select: { name: true } } },
   },
-  // Serves drive the derived METHOD / SERVE columns.
+  // Serves drive the derived METHOD / SERVE columns (price + price periods too).
   serves: {
     where: { deletedAt: null },
     orderBy: { sortOrder: 'asc' },
@@ -60,9 +60,14 @@ export const REFERENCE_MENU_ITEM_SELECT = {
       method: true,
       label: true,
       qty: true,
+      price: true,
       uom: { select: { name: true } },
       recipe: { select: { name: true } },
       inventoryItem: { select: { name: true } },
+      pricePeriods: {
+        orderBy: { sortOrder: 'asc' },
+        select: { label: true, price: true, dayOfWeek: true, fromTime: true, toTime: true },
+      },
     },
   },
 } satisfies Prisma.MenuItemSelect

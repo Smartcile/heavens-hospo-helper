@@ -798,4 +798,21 @@ describe('WorkerDashboardClient compact layout and theme (#500)', () => {
     await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
     expect(screen.queryByText('STAFF DIRECTORY')).toBeNull()
   })
+
+  it('keeps the Staff Directory tile gated on worker.team.view alone (#665)', async () => {
+    vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/access') {
+        return json({
+          allowedKeys: ['worker.tasks.view', 'worker.team.contacts', 'worker.team.call'],
+          firstName: 'ALEX',
+        })
+      }
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      return json({})
+    })
+    render(<WorkerDashboardClient />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+    expect(screen.queryByText('STAFF DIRECTORY')).toBeNull()
+  })
 })

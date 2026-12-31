@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { PurchaseOrdersClient } from './PurchaseOrdersClient'
 
 const SUPPLIERS = [{ id: 's1', name: 'ACME FOODS' }]
+let supplierRows: Record<string, unknown>[] = SUPPLIERS
 const ITEMS = [{ id: 'i1', name: 'FLOUR', unit: 'KG', costPrice: 5 }]
 
 const ORDER = {
@@ -61,7 +62,7 @@ function mockFetch() {
       }
       return json(orders)
     }
-    if (href.startsWith('/api/admin/suppliers')) return json(SUPPLIERS)
+    if (href.startsWith('/api/admin/suppliers')) return json(supplierRows)
     if (href.startsWith('/api/admin/inventory')) return json(ITEMS)
     if (href.startsWith('/api/admin/price-movements')) return json({ movements: [], count: 0 })
     return json(null)
@@ -81,6 +82,7 @@ describe('PurchaseOrdersClient', () => {
     orders = []
     saves = []
     receipts = []
+    supplierRows = SUPPLIERS
     globalThis.fetch = mockFetch()
   })
 
@@ -131,5 +133,77 @@ describe('PurchaseOrdersClient', () => {
     const lines = receipts[0].lines as Record<string, unknown>[]
     expect(lines).toHaveLength(1)
     expect(lines[0]).toMatchObject({ lineId: 'l1', qty: 3, unitPrice: 2 })
+  })
+
+  it('shows non-blocking supplier term warnings that update with the draft and still saves', async () => {
+    supplierRows = [
+      {
+        id: 's1',
+        name: 'ACME FOODS',
+        deliveryDays: [1, 4],
+        orderingDays: [2],
+        minimumDeliverySpend: 150,
+        minimumOrderQty: 5,
+        freightCharge: 20,
+        freightFreeThreshold: 250,
+        leadTimeDays: 2,
+        deliveryWindowFrom: '06:00',
+        deliveryWindowTo: '12:00',
+        deliveryMethod: 'COURIER',
+        orderCutoffDay: 2,
+        orderCutoffTime: '15:00',
+        orderingMethods: ['EMAIL', 'PORTAL'],
+      },
+    ]
+    render(<PurchaseOrdersClient role="MANAGER" sessionVenueId="v1" />)
+
+    fireEvent.click(screen.getByText('+ NEW PO'))
+    await pick('PO SUPPLIER', 'ACM', 'ACME FOODS')
+
+    expect(
+      await screen.findByText('BELOW MIN DELIVERY SPEND — $150.00 MORE (MIN $150.00)'),
+    ).toBeDefined()
+    expect(screen.getByText('BELOW MIN ORDER QTY — 4 MORE (MIN 5)')).toBeDefined()
+    expect(
+      screen.getByText('FREIGHT $20.00 — $250.00 MORE FOR FREE FREIGHT (OVER $250.00)'),
+    ).toBeDefined()
+    expect(screen.getByText('DELIVERS MON, THU · ORDER BY TUE')).toBeDefined()
+    expect(
+      screen.getByText(
+        'LEAD TIME 2 DAYS · DELIVERY 06:00–12:00 · COURIER · CUT-OFF TUE 15:00 · ORDER VIA EMAIL, PORTAL',
+      ),
+    ).toBeDefined()
+
+    await pick('PO ITEM 1', 'FLO', 'FLOUR · KG')
+    fireEvent.change(screen.getByLabelText('PO QTY 1'), { target: { value: '30' } })
+
+    expect(
+      await screen.findByText('FREIGHT $20.00 — $100.00 MORE FOR FREE FREIGHT (OVER $250.00)'),
+    ).toBeDefined()
+    expect(screen.queryByText(/BELOW MIN DELIVERY SPEND/)).toBeNull()
+    expect(screen.queryByText(/BELOW MIN ORDER QTY/)).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('PO QTY 1'), { target: { value: '50' } })
+    expect(await screen.findByText('FREE FREIGHT (OVER $250.00)')).toBeDefined()
+
+    fireEvent.change(screen.getByLabelText('PO QTY 1'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('PO NUMBER'), { target: { value: 'PO-9' } })
+    expect(screen.getByText(/BELOW MIN DELIVERY SPEND/)).toBeDefined()
+    fireEvent.click(screen.getByText('SAVE PO'))
+
+    await waitFor(() => expect(saves).toHaveLength(1))
+    expect(saves[0]).toMatchObject({ supplierId: 's1', number: 'PO-9' })
+    expect(saves[0]).not.toHaveProperty('freightCharge')
+    const lines = saves[0].lines as Record<string, unknown>[]
+    expect(lines[0]).toMatchObject({ qty: 2, unitPrice: 5 })
+  })
+
+  it('links to manage suppliers beside the new PO supplier picker', async () => {
+    render(<PurchaseOrdersClient role="MANAGER" sessionVenueId="v1" />)
+
+    fireEvent.click(screen.getByText('+ NEW PO'))
+
+    const link = screen.getByText('MANAGE SUPPLIERS →')
+    expect(link.getAttribute('href')).toBe('/admin/settings?tab=suppliers')
   })
 })

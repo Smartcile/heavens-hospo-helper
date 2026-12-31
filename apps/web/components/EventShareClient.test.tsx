@@ -200,6 +200,13 @@ describe('EventShareClient', () => {
             total: 1030,
             choices: [
               { groupId: 'g-main', groupName: 'MAIN', choiceId: 'lamb', choiceName: 'LAMB', priceDelta: 8 },
+              {
+                groupId: 'g-fries',
+                groupName: 'FRIES',
+                choiceId: 'no-fries',
+                choiceName: 'NO FRIES',
+                priceDelta: -2,
+              },
             ],
           },
         ],
@@ -214,6 +221,8 @@ describe('EventShareClient', () => {
     expect(screen.getByText(/10 PEOPLE · \$103\.00\/HEAD/)).toBeTruthy()
     expect(screen.getByText('MAIN: LAMB')).toBeTruthy()
     expect(screen.getByText('+$8.00')).toBeTruthy()
+    expect(screen.getByText('FRIES: NO FRIES')).toBeTruthy()
+    expect(screen.getByText('-$2.00')).toBeTruthy()
   })
 
   it('refuses to send an empty edit request', async () => {

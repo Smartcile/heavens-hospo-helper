@@ -3,7 +3,11 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
-import { normaliseOptionGroups, validateOptionGroups } from '@/lib/menu-options'
+import {
+  normaliseOptionGroups,
+  validateOptionGroups,
+  validateOptionSwiftPosCodes,
+} from '@/lib/menu-options'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
 interface Params {
@@ -17,7 +21,7 @@ interface Params {
 async function scopedItem(id: string, session: { user: { venueId: string } }) {
   const item = await prisma.menuItem.findFirst({
     where: { id, deletedAt: null },
-    select: { id: true, venueId: true },
+    select: { id: true, venueId: true, name: true, swiftPosId: true },
   })
   if (!item) return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
   if (!sessionCanAccessVenue(session, item.venueId)) {
@@ -122,6 +126,64 @@ export async function PUT(req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: targetErrors[0], errors: targetErrors }, { status: 400 })
   }
 
+  // A swiftPosCode may belong to only one live choice and must not collide
+  // with a live product's swiftPosId (#667). App-level check (same safety-net
+  // pattern as swiftPosId): existing legacy duplicates stay readable until
+  // the product is edited. Soft-deleted choices/products are ignored.
+  if (allChoices.some((choice) => choice.swiftPosCode)) {
+    const [otherChoices, venueProducts] = await Promise.all([
+      prisma.menuItemOptionChoice.findMany({
+        where: {
+          deletedAt: null,
+          swiftPosCode: { not: null },
+          group: {
+            deletedAt: null,
+            menuItem: { venueId, deletedAt: null, id: { not: params.id } },
+          },
+        },
+        select: {
+          id: true,
+          name: true,
+          swiftPosCode: true,
+          group: {
+            select: {
+              name: true,
+              menuItem: { select: { id: true, name: true } },
+            },
+          },
+        },
+      }),
+      prisma.menuItem.findMany({
+        where: { venueId, deletedAt: null, swiftPosId: { not: null } },
+        select: { id: true, name: true, swiftPosId: true },
+      }),
+    ])
+    const codeErrors = validateOptionSwiftPosCodes({
+      parent: {
+        id: scoped.item.id,
+        name: scoped.item.name,
+        swiftPosId: scoped.item.swiftPosId,
+      },
+      groups,
+      otherChoices: otherChoices.map((choice) => ({
+        id: choice.id,
+        name: choice.name,
+        swiftPosCode: choice.swiftPosCode,
+        groupName: choice.group?.name ?? null,
+        productId: choice.group?.menuItem?.id ?? null,
+        productName: choice.group?.menuItem?.name ?? null,
+      })),
+      products: venueProducts.map((product) => ({
+        id: product.id,
+        name: product.name,
+        swiftPosId: product.swiftPosId,
+      })),
+    })
+    if (codeErrors.length > 0) {
+      return NextResponse.json({ error: codeErrors[0], errors: codeErrors }, { status: 400 })
+    }
+  }
+
   // Include soft-deleted rows: the unique keys span them, so a returning group
   // or choice must be revived rather than inserted (P2002 otherwise).
   const existing = await prisma.menuItemOptionGroup.findMany({
@@ -169,6 +231,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
         const choiceData = {
           name: choice.name,
           priceDelta: choice.priceDelta,
+          // ADD is the default (stored null); REMOVE subtracts its target.
+          action: choice.action ?? null,
           isDefault: choice.isDefault,
           menuItemId: choice.menuItemId ?? null,
           recipeId: choice.recipeId ?? null,

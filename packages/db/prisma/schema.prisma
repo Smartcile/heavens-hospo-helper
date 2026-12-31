@@ -661,6 +661,7 @@ model Venue {
 
   departments         Department[]
   staff               Staff[]
+  staffCalls          StaffCall[]
   // Permanent staff purge audit (#485). No FK to Staff — the row is gone.
   staffPurgeEvents    StaffPurgeEvent[]
   tasks               Task[]
@@ -708,6 +709,11 @@ model Venue {
   tableProfiles       TableProfile[]
   stocktakeRecords    StocktakeRecord[]
   suppliers           Supplier[]
+  supplierGroups      SupplierGroup[]
+  supplierOrderingAccounts SupplierOrderingAccount[]
+  supplierCredentialReveals SupplierCredentialReveal[]
+  collectionPartners  CollectionPartner[]
+  collectionPickups   CollectionPickup[]
   unitsOfMeasure      UnitOfMeasure[]
   ingredientReferences IngredientReference[]
   recipes             Recipe[]
@@ -772,6 +778,7 @@ model Venue {
   foodSafetyRecords   FoodSafetyRecord[]
   foodSafetyMethods   FoodSafetyMethod[]
   supplierCertificates SupplierCertificate[]
+  supplierDeliveryExceptions SupplierDeliveryException[]
   weatherRules        WeatherRule[]
   weatherAlerts       WeatherAlert[]
   members             Member[]
@@ -807,6 +814,9 @@ model Venue {
   swiftPosPrintGroupCategories SwiftPosPrintGroupCategory[]
   swiftPosPrinters        SwiftPosPrinter[]
   swiftPosPrinterPrintGroups SwiftPosPrinterPrintGroup[]
+  // SwiftPOS promotion / discount / happy-hour definitions (#671). Consumer-scoped.
+  swiftPosPromotions      SwiftPosPromotion[]
+  swiftPosPromotionSyncState SwiftPosPromotionSyncState?
 }
 
 // One read-only iVvy connection per HHH venue (#233). HHH only ever reads
@@ -917,6 +927,44 @@ model Department {
   positions         Position[]
   pathways          Pathway[]
   positionLinks     PositionDepartment[]
+  supplierGroups    SupplierGroup[]
+}
+
+// Venue-owned supplier master groups (#663). One owning Department per group;
+// suppliers link many-to-many via SupplierGroupMember. Names are unique per
+// venue across soft deletes (recreating a deleted name revives the row).
+model SupplierGroup {
+  id           String    @id @default(uuid())
+  venueId      String
+  name         String
+  departmentId String
+  sortOrder    Int       @default(0)
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  venue      Venue                  @relation(fields: [venueId], references: [id])
+  department Department             @relation(fields: [departmentId], references: [id])
+  members    SupplierGroupMember[]
+
+  @@unique([venueId, name])
+  @@index([venueId])
+  @@index([departmentId])
+}
+
+// Hard-deleted join between a Supplier and a supplier master group (#663).
+model SupplierGroupMember {
+  id              String   @id @default(uuid())
+  supplierId      String
+  supplierGroupId String
+  createdAt       DateTime @default(now())
+
+  supplier      Supplier      @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  supplierGroup SupplierGroup @relation(fields: [supplierGroupId], references: [id], onDelete: Cascade)
+
+  @@unique([supplierId, supplierGroupId])
+  @@index([supplierGroupId])
 }
 
 model DepartmentLink {
@@ -948,6 +996,15 @@ model Staff {
   venueId         String
   departmentId    String?
   profilePhotoUrl String?
+  // Staff directory contact details (#665). Additive, nullable and person-level
+  // (the same across venues). `contactEmail` is separate from the unique login
+  // `email` and is never used for authentication.
+  phone                        String?
+  contactEmail                 String?
+  address                      String?
+  emergencyContactName         String?
+  emergencyContactPhone        String?
+  emergencyContactRelationship String?
   isActive        Boolean   @default(true)
   // Granular access controls: when true, this admin/manager's access is the
   // granted StaffPermission set only (per venue). False = legacy full access.
@@ -1063,6 +1120,31 @@ model Staff {
   meetingActionsOwned     MeetingAction[] @relation("MeetingActionOwner")
   reviewRequests          ReviewRequest[] @relation("ReviewRequestCreatedBy")
   reviewRequestOptOuts    ReviewRequestOptOut[] @relation("ReviewRequestOptOutCreatedBy")
+  collectionPickupsCreated CollectionPickup[] @relation("CollectionPickupCreatedBy")
+  staffCallsSubject       StaffCall[] @relation("StaffCallSubject")
+  staffCallsMade          StaffCall[] @relation("StaffCallCalledBy")
+}
+
+// A logged staff-to-staff call (#665). Venue-scoped to the venue where the
+// call was logged; `staffId` is the person called and `calledById` the caller.
+model StaffCall {
+  id         String    @id @default(uuid())
+  venueId    String
+  staffId    String
+  calledById String
+  calledAt   DateTime  @default(now())
+  note       String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  deletedAt  DateTime?
+
+  venue    Venue @relation(fields: [venueId], references: [id])
+  staff    Staff @relation("StaffCallSubject", fields: [staffId], references: [id])
+  calledBy Staff @relation("StaffCallCalledBy", fields: [calledById], references: [id])
+
+  @@index([venueId, calledAt])
+  @@index([staffId, calledAt])
+  @@index([calledById])
 }
 
 // A single granted function within the permission tree (area → sub-area →
@@ -3743,6 +3825,15 @@ model Guide {
   // lib/reference-table.ts ColumnDef). Null/empty on every other guide type.
   tableColumns    Json?
   status          GuideStatus @default(DRAFT)
+  // Public supplier share (#661). The opaque token is stored in plaintext so an
+  // admin can re-copy the stable link and future PO emails can embed it; the
+  // public lookup requires shareEnabled + PUBLISHED + SUPPLIER_INFO + live.
+  // Revoking clears both columns; changing guideType away clears them too.
+  shareToken      String?     @unique
+  shareEnabled    Boolean     @default(false)
+  // Optional free-text delivery location label shown on the supplier share
+  // page and PDF (e.g. "BOAT SHED", "KITCHEN - UNDER THE STAIRS").
+  deliveryLocation String?
   isTracked       Boolean     @default(false)
   isOnboarding    Boolean     @default(false)
   requiresSignOff Boolean     @default(false)
@@ -3776,6 +3867,8 @@ model Guide {
   staffBreaches StaffBreach[]
   // Suppliers that use this guide as their drop-off / delivery instructions.
   supplierDropOffFor Supplier[] @relation("SupplierDropOffGuide")
+  // Collection partners that use this guide as their pickup instructions (#662).
+  collectionPartners CollectionPartner[] @relation("CollectionPartnerGuide")
   // Admin areas this guide is attached to (e.g. Gift Cards, #568 Phase 1).
   areaLinks GuideAreaLink[]
 
@@ -3854,6 +3947,11 @@ model GuideStep {
   imageUrls String[] @default([]) // ordered step photos (iFixit-style carousel)
   videoUrl  String? // external link (YouTube/Vimeo)
   videoPath String? // locally uploaded + transcoded phone-sized clip
+  // Copyable template block (#664). content is the template body; the optional
+  // subject is copy metadata only (never printed in the PDF). Existing steps
+  // default to false/null and behave exactly as before.
+  isTemplate      Boolean @default(false)
+  templateSubject String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -4561,6 +4659,12 @@ model InventoryItem {
   maintenanceNotes       String?
   alternativeSupplierIds Json? // array of supplier UUIDs
 
+  // --- Keg collections (#662) ---
+  // Null kegSizeLitres = not a keg. Positive litres, e.g. 50 / 30 / 19.
+  kegSizeLitres       Float?
+  kegBrand            String?
+  collectionPartnerId String?
+
   venue             Venue                  @relation(fields: [venueId], references: [id])
   category          InventoryCategory      @relation(fields: [categoryId], references: [id])
   supplier          Supplier?              @relation(fields: [supplierId], references: [id])
@@ -4592,10 +4696,17 @@ model InventoryItem {
   supplierItemAliases  SupplierItemAlias[]
   foodSafetyRecords    FoodSafetyRecord[]
   supplierPriceMovements SupplierPriceMovement[]
+  collectionPartner   CollectionPartner?   @relation("CollectionPartnerItems", fields: [collectionPartnerId], references: [id])
+  collectionPickupLines CollectionPickupLine[]
   // Stock ledger (#116 Phase 0). Movements are append-only; the balance is a
   // per-item cache. `totalQty` is deliberately NOT decremented by a posting.
   stockMovements  StockMovement[]
   stockBalance    StockBalance?
+  // #666 Phase 2a: at most one recipe can be stocked AS this inventory item
+  // (`Recipe.stockItemId @unique`). The relation spans soft-deleted rows, so
+  // inventory delete/purge is blocked while a recipe (live, or any row on a
+  // permanent purge) still references it — revive or unlink the recipe first.
+  recipeStock     Recipe?
 
   // --- Furniture relations ---
   chairItem       InventoryItem?     @relation("FurnitureChair", fields: [chairItemId], references: [id])
@@ -4607,6 +4718,7 @@ model InventoryItem {
   @@index([venueId])
   @@index([categoryId])
   @@index([chairItemId])
+  @@index([collectionPartnerId])
 }
 
 // Where an inventory item physically lives. A venue commonly keeps the same
@@ -4744,6 +4856,33 @@ enum UomKind {
   COUNT // base unit: ea — "1 CASE 12 = 12 EA"
 }
 
+enum SupplierDeliveryMethod {
+  SELF_DELIVERY
+  COURIER
+  OTHER
+}
+
+enum SupplierOrderingMethod {
+  HOSPO_APP
+  OTHER_APP
+  EMAIL
+  TEXT
+  PORTAL
+  PHONE
+}
+
+enum SupplierDeliveryExceptionKind {
+  NO_DELIVERY
+  SPECIAL_DELIVERY
+  CHANGED_TIME
+}
+
+enum SupplierDeliveryExceptionSource {
+  MANUAL
+  ICS
+  PUBLIC_HOLIDAY
+}
+
 model Supplier {
   id        String    @id @default(uuid())
   venueId   String
@@ -4755,6 +4894,39 @@ model Supplier {
   // Optional SUPPLIER_INFO guide with this supplier's drop-off instructions.
   // One guide per supplier; the same guide can be reused across suppliers.
   dropOffGuideId String?
+  // Ordering / delivery trading terms (#656). Days are stored 0=Sun..6=Sat
+  // (same convention as Task.scheduleDays); the UI shows them Mon-first.
+  deliveryDays          Int[]    @default([])
+  orderingDays          Int[]    @default([])
+  minimumDeliverySpend  Float?
+  minimumOrderQty       Float?
+  freightCharge         Float?
+  freightFreeThreshold  Float?
+  // Main supplier representative (#656) — one per supplier, optional.
+  repName   String?
+  repRole   String?
+  repEmail  String?
+  repPhone  String?
+  // Ordering/delivery timing (#677). `leadTimeDays` is whole days from order to
+  // delivery (0 = same day). Window and cut-off pairs are "HH:mm" local times,
+  // both-or-neither; `orderCutoffDay` is 0=Sun..6=Sat like deliveryDays.
+  leadTimeDays        Int?
+  deliveryWindowFrom  String?
+  deliveryWindowTo    String?
+  deliveryMethod      SupplierDeliveryMethod?
+  orderCutoffDay      Int?
+  orderCutoffTime     String?
+  // How orders are placed (#677) — non-secret methods, link and notes.
+  // Portal credentials are stored separately (encrypted + permission-gated).
+  orderingMethods     SupplierOrderingMethod[] @default([])
+  orderingUrl         String?
+  orderingNotes       String?
+  // Private supplier portal link (#681). Only the sha256 of the share token is
+  // stored (same pattern as Event.shareTokenHash); the raw token is returned
+  // once at generate/regenerate time in the `/s/<token>` URL.
+  portalShareTokenHash String?   @unique
+  portalShareEnabled   Boolean   @default(false)
+  portalShareCreatedAt DateTime?
   isActive  Boolean   @default(true)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -4774,9 +4946,169 @@ model Supplier {
   supplierPriceMovements   SupplierPriceMovement[]
   certificates             SupplierCertificate[]
   foodSafetyRecords        FoodSafetyRecord[]
+  supplierGroups           SupplierGroupMember[]
+  orderingAccounts         SupplierOrderingAccount[]
+  credentialReveals        SupplierCredentialReveal[]
+  deliveryExceptions       SupplierDeliveryException[]
+  collectionPartners       CollectionPartner[] @relation("CollectionPartnerSupplier")
 
   @@index([venueId])
   @@index([dropOffGuideId])
+}
+
+// A keg/crate collection partner (#662): Kegstar, Konvoy, Asahi, Bidfood crates
+// etc. Kept separate from Supplier so collection-only partners never pollute
+// the purchasing/invoice/delivery supplier pickers; `supplierId` optionally
+// links a brand to its Supplier record (rep email resolves from there).
+model CollectionPartner {
+  id           String    @id @default(uuid())
+  venueId      String
+  name         String
+  email        String?
+  phone        String?
+  portalUrl    String?
+  instructions String?
+  supplierId   String?
+  guideId      String?
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  venue    Venue             @relation(fields: [venueId], references: [id])
+  supplier Supplier?         @relation("CollectionPartnerSupplier", fields: [supplierId], references: [id])
+  guide    Guide?            @relation("CollectionPartnerGuide", fields: [guideId], references: [id])
+  items    InventoryItem[]   @relation("CollectionPartnerItems")
+  pickups  CollectionPickup[]
+
+  @@index([venueId])
+  @@index([supplierId])
+  @@index([guideId])
+}
+
+enum CollectionPickupStatus {
+  REQUESTED
+  BOOKED
+  COLLECTED
+  CANCELLED
+}
+
+// A keg/crate pickup request for a collection partner (#662). A request log,
+// not a stock movement: marking COLLECTED never writes to the stock ledger.
+model CollectionPickup {
+  id          String                 @id @default(uuid())
+  venueId     String
+  partnerId   String
+  status      CollectionPickupStatus @default(REQUESTED)
+  pickupDate  DateTime?              @db.Date
+  reference   String?
+  notes       String?
+  createdById String?
+  bookedAt    DateTime?
+  collectedAt DateTime?
+  cancelledAt DateTime?
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
+  deletedAt   DateTime?
+
+  venue     Venue                @relation(fields: [venueId], references: [id])
+  partner   CollectionPartner    @relation(fields: [partnerId], references: [id])
+  createdBy Staff?               @relation("CollectionPickupCreatedBy", fields: [createdById], references: [id])
+  lines     CollectionPickupLine[]
+
+  @@index([venueId, status])
+  @@index([venueId, pickupDate])
+  @@index([partnerId])
+}
+
+model CollectionPickupLine {
+  id              String   @id @default(uuid())
+  pickupId        String
+  inventoryItemId String
+  qty             Int
+  note            String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  pickup        CollectionPickup @relation(fields: [pickupId], references: [id], onDelete: Cascade)
+  inventoryItem InventoryItem    @relation(fields: [inventoryItemId], references: [id])
+
+  @@unique([pickupId, inventoryItemId])
+  @@index([pickupId])
+  @@index([inventoryItemId])
+}
+
+// Supplier delivery schedule exception (#680) — a per-supplier, per-date
+// override of the weekly `deliveryDays` pattern: no delivery (optionally moved
+// to `replacementDate`), a special delivery, or a changed time window. One row
+// per supplier+date across soft-deleted rows (create revives in place), venue
+// scoped, additive only.
+model SupplierDeliveryException {
+  id              String                          @id @default(uuid())
+  venueId         String
+  supplierId      String
+  date            DateTime                        @db.Date
+  kind            SupplierDeliveryExceptionKind
+  timeFrom        String?
+  timeTo          String?
+  replacementDate DateTime?                       @db.Date
+  note            String?
+  source          SupplierDeliveryExceptionSource @default(MANUAL)
+  createdAt       DateTime                        @default(now())
+  updatedAt       DateTime                        @updatedAt
+  deletedAt       DateTime?
+
+  venue    Venue    @relation(fields: [venueId], references: [id])
+  supplier Supplier @relation(fields: [supplierId], references: [id])
+
+  @@unique([supplierId, date])
+  @@index([venueId, date])
+  @@index([supplierId])
+}
+
+// Supplier ordering-portal account (#679). One supplier can have several
+// accounts (e.g. Bidfood / Konvoy / Produce Crates portals). The password is
+// stored ONLY as an AES-256-GCM envelope via lib/secret-encryption.server.ts;
+// list payloads expose `hasPassword` at most, and plaintext is returned only
+// through the audited reveal action gated by `ops.inventory.credentials`.
+model SupplierOrderingAccount {
+  id                String   @id @default(uuid())
+  venueId           String
+  supplierId        String
+  label             String
+  url               String?
+  username          String?
+  passwordEncrypted String?
+  notes             String?
+  sortOrder         Int      @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  deletedAt         DateTime?
+
+  venue             Venue                     @relation(fields: [venueId], references: [id])
+  supplier          Supplier                  @relation(fields: [supplierId], references: [id])
+  credentialReveals SupplierCredentialReveal[]
+
+  @@index([venueId, supplierId, sortOrder])
+  @@index([supplierId])
+}
+
+// Append-only audit row for a supplier account password reveal (#679). Never
+// stores a password or envelope; actorId is a plain Staff id (attribution only).
+model SupplierCredentialReveal {
+  id         String   @id @default(uuid())
+  venueId    String
+  accountId  String
+  supplierId String
+  actorId    String
+  createdAt  DateTime @default(now())
+
+  venue     Venue                    @relation(fields: [venueId], references: [id])
+  supplier  Supplier                 @relation(fields: [supplierId], references: [id])
+  account   SupplierOrderingAccount  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([venueId, createdAt])
+  @@index([accountId, createdAt])
 }
 
 model UnitOfMeasure {
@@ -4869,8 +5201,15 @@ model Recipe {
   updatedAt    DateTime  @updatedAt
   deletedAt    DateTime?
 
+  // #666 Phase 2a: "STOCK THIS RECIPE" — the backing InventoryItem this made
+  // recipe draws/sells from (yield units). Nullable; @unique (1:1) spans
+  // soft-deleted rows, so a soft-deleted item/recipe needs revive-or-unlink
+  // handling and inventory delete blocks while a recipe references the item.
+  stockItemId String? @unique
+
   venue     Venue            @relation(fields: [venueId], references: [id])
   yieldUnit UnitOfMeasure    @relation("RecipeYield", fields: [yieldUnitId], references: [id])
+  stockItem InventoryItem?   @relation(fields: [stockItemId], references: [id])
   lineItems RecipeLineItem[] @relation("ParentRecipe")
   parentOf  RecipeLineItem[] @relation("ChildRecipe")
   menuItems MenuItem[]
@@ -5057,16 +5396,22 @@ model MenuItemServe {
   inventoryItemId String?
   qty             Float       @default(1)
   uomId           String?
+  // Own SwiftPOS code for this serving option (#666). Null = falls back to
+  // the product's `MenuItem.swiftPosId` / existing behaviour.
+  swiftPosId      String?
+  // GST-inclusive price for this serve; null = fall back to MenuItem.price.
+  price           Float?
   sortOrder       Int         @default(0)
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
   deletedAt       DateTime?
 
-  menuItem      MenuItem       @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
-  venue         Venue          @relation(fields: [venueId], references: [id])
-  recipe        Recipe?        @relation(fields: [recipeId], references: [id])
-  inventoryItem InventoryItem? @relation(fields: [inventoryItemId], references: [id])
-  uom           UnitOfMeasure? @relation(fields: [uomId], references: [id])
+  menuItem      MenuItem                   @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  venue         Venue                      @relation(fields: [venueId], references: [id])
+  recipe        Recipe?                    @relation(fields: [recipeId], references: [id])
+  inventoryItem InventoryItem?             @relation(fields: [inventoryItemId], references: [id])
+  uom           UnitOfMeasure?             @relation(fields: [uomId], references: [id])
+  pricePeriods  MenuItemServePricePeriod[]
 
   @@index([menuItemId])
   @@index([venueId])
@@ -5074,11 +5419,34 @@ model MenuItemServe {
   @@index([inventoryItemId])
 }
 
+// A weekly time-based price period for one serving option (#666), e.g. a
+// happy-hour price. dayOfWeek 0=Sun..6=Sat, times are venue-local wall clock;
+// null toTime = open to end of day. Rows are replaced wholesale on save (a
+// deliberate no-deletedAt exception, like MenuServingWindow).
+model MenuItemServePricePeriod {
+  id              String   @id @default(uuid())
+  menuItemServeId String
+  label           String?
+  price           Float
+  dayOfWeek       Int      // 0 = Sunday .. 6 = Saturday
+  fromTime        String   // "HH:mm" venue-local
+  toTime          String?  // "HH:mm" venue-local; null = open to end of day
+  sortOrder       Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  menuItemServe MenuItemServe @relation(fields: [menuItemServeId], references: [id], onDelete: Cascade)
+
+  @@unique([menuItemServeId, dayOfWeek, fromTime])
+  @@index([menuItemServeId])
+}
+
 // A customer-facing choice group on a product — "SIDE: FRIES / SALAD /
 // FRIES + SALAD (+$3)". Product-level, so every menu the product appears on
 // shares the same options. `minSelect`/`maxSelect` describe the selection rule
 // (0/1 = optional single choice, 1/1 = required single choice, 1/3 = choose up
-// to three). Upcharges are additive only (`priceDelta >= 0`).
+// to three). Choices ADD a component by default or REMOVE one (#666 Phase 3);
+// negative priceDelta is allowed for REMOVE only.
 model MenuItemOptionGroup {
   id            String    @id @default(uuid())
   menuItemId    String
@@ -5101,12 +5469,16 @@ model MenuItemOptionGroup {
   @@index([menuItemId])
 }
 
-// One choice inside a product option group, with its upcharge and an optional
-// single component target (#461/#467 — product XOR recipe XOR stock item):
+// One choice inside a product option group, with its price delta and an
+// optional single component target (#461/#467 — product XOR recipe XOR stock
+// item):
 //   - `menuItemId`  a child product (set-menu component — carries its own
 //                   swiftPosId / serves / recipe),
 //   - `recipeId`    a modifier recipe (exploded × componentQty),
 //   - `inventoryItemId` + `qty` + `uomId` a direct stock drawdown (as #118).
+// `action` (#666 Phase 3) is `ADD` (null = ADD) or `REMOVE`: a REMOVE choice
+// subtracts its target component from the parent build (requires a target,
+// and is the only action that may carry a negative priceDelta).
 // `componentQty` is the multiplier (default 1); `swiftPosCode` is the $0 PLU /
 // instruction key SwiftPOS rings the component through. A choice with no
 // target is a no-op for stock. Computed only; nothing posts a deduction yet (#116).
@@ -5115,6 +5487,8 @@ model MenuItemOptionChoice {
   groupId         String
   name            String
   priceDelta      Float    @default(0)
+  // Modifier direction: ADD (null = ADD) | REMOVE. Free text like quantityBasis.
+  action          String?
   isDefault       Boolean  @default(false)
   sortOrder       Int      @default(0)
   menuItemId      String?
@@ -7861,6 +8235,88 @@ model SwiftPosPrinterPrintGroup {
 
   @@unique([printerId, printGroupId])
   @@index([printGroupId])
+}
+
+
+// --- SWIFTPOS PROMOTIONS, DISCOUNTS & HAPPY HOURS (#671) ---
+// Read-only rule definitions imported from SwiftDOSnet `GET /api/promotions`
+// (contract §5.13, SwiftDOSnet #107/#108/#110). Six vendor sections share one
+// table discriminated by `section`; `externalId` is the raw vendor id as text
+// (promotionId / hhid / discountId / mmid / comboId / priceLevel). Raw vendor
+// values are kept verbatim — no invented enums — in `raw` (the complete vendor
+// row) with normalised core columns / `detail` for the admin panel. Dates and
+// times are unzoned local wall-clock strings stored as-is (never parsed as
+// Date). Consumer-venue-scoped (like print groups / docket states / menu links)
+// even when SwiftPOS is shared. Soft-deleted when a definition disappears from
+// a complete sync; revived in place when it reappears. Nothing is written to
+// SwiftPOS.
+enum SwiftPosPromotionSection {
+  PROMOTION
+  HAPPY_HOUR
+  DISCOUNT
+  MIX_MATCH
+  COMBO
+  PRICE_LEVEL
+}
+
+model SwiftPosPromotion {
+  id           String                   @id @default(uuid())
+  venueId      String
+  section      SwiftPosPromotionSection
+  externalId   String
+  name         String
+  // Raw vendor type value (promotionType / discountType / ruleType) as text; null when the section has none.
+  kind         String?
+  // Vendor enabled/active flag where the section provides one; null when absent.
+  active       Boolean?
+  // Unzoned local wall-clock strings exactly as stored by SwiftPOS.
+  startsOn     String?
+  endsOn       String?
+  // Raw days-of-week bitmask (bit 0 = Sunday ... bit 6 = Saturday, assumed).
+  daysOfWeek   Int?
+  startTime    String?
+  endTime      String?
+  // Raw CSV strings (never interpreted — a blank CSV is not "all").
+  locations    String?
+  priceLevels  String?
+  familyId     String?
+  // Normalised section payload (items / familyProducts / links / sizes / other scalars).
+  detail       Json
+  // The complete vendor row verbatim.
+  raw          Json
+  lastSyncedAt DateTime
+  createdAt    DateTime                 @default(now())
+  updatedAt    DateTime                 @updatedAt
+  deletedAt    DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, section, externalId])
+  @@index([venueId, section])
+  @@index([venueId, deletedAt])
+}
+
+// One row per consumer venue: last sync outcome + cross-instance run claim
+// (mirrors GiftCardPosSyncState's claim pattern). `runningSince` older than
+// 30 min is stale and reclaimable; the claim is a conditional updateMany and the
+// lock is released in `finally`.
+model SwiftPosPromotionSyncState {
+  id              String    @id @default(uuid())
+  venueId         String    @unique
+  lastAttemptAt   DateTime?
+  lastSuccessAt   DateTime?
+  lastStatus      String?
+  lastError       String?
+  lastTrigger     String?
+  definitionCount Int       @default(0)
+  sectionCounts   Json?
+  runningSince    DateTime?
+  runningToken    String?
+  runningTrigger  String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  venue Venue @relation(fields: [venueId], references: [id])
 }
 
 

@@ -137,7 +137,7 @@ const LOOKUP_CHECK = {
   },
 }
 
-const TODAY_AUTO = { groupBy: 'day', from: '2026-12-15', to: '2026-12-15' }
+const TODAY_AUTO = { groupBy: 'day', from: '2026-12-15', to: '2026-12-15', discounts: true }
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -380,6 +380,7 @@ describe('GET /api/admin/swiftpos/sales/report query validation + trading day', 
       groupBy: 'product',
       from: '2026-11-01',
       to: '2026-11-02',
+      discounts: true,
     })
   })
 
@@ -1474,6 +1475,118 @@ describe('GET /api/admin/swiftpos/sales/report actual vs budget (#625)', () => {
     expect(body.totals).toEqual(TOTALS)
     expect(body.budget.total).toBe(2000)
     expect(body.budget.days).toHaveLength(2)
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales/report discounts + promotionPricing (#671)', () => {
+  const DISCOUNTS = [
+    { kind: 'discount', id: 11, lines: 4, receipts: 3, amount: 12.5 },
+    { kind: 'mixmatch', id: 2, lines: 6, receipts: 3, amount: 45 },
+    { kind: 'promotion', id: 18, lines: 12, receipts: 8, amount: 45 },
+  ]
+  const PRICING = {
+    lines: 12,
+    actualGross: 180,
+    standardGross: 225,
+    discount: 45,
+  }
+
+  it('requests discounts=true and surfaces the additive blocks without changing totals', async () => {
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      discounts: DISCOUNTS,
+      promotionPricing: PRICING,
+    })
+
+    const res = await GET(request(REPORT_URL))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ discounts: true }),
+    )
+    expect(body.state).toBe('OK')
+    expect(body.discounts).toEqual(DISCOUNTS)
+    expect(body.promotionPricing).toEqual(PRICING)
+    // Existing totals / reconciliation untouched.
+    expect(body.totals).toEqual(TOTALS)
+    expect(body.adjustments).toEqual(ADJUSTMENTS)
+  })
+
+  it('passes through null when an older build omits discounts / promotionPricing', async () => {
+    const res = await GET(request(REPORT_URL))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.discounts).toBeNull()
+    expect(body.promotionPricing).toBeNull()
+    expect(body.totals).toEqual(TOTALS)
+  })
+
+  it('merges discounts per selected location (sums lines/receipts/amount by kind+id)', async () => {
+    mocks.fetchGroupedSales.mockImplementation(
+      (_connection: unknown, query: { groupBy: string; location?: number }) =>
+        Promise.resolve({
+          ...REPORT,
+          groupBy: query.groupBy,
+          rows: [{ ...ROWS[0], key: String(query.location ?? 1) }],
+          totals: TOTALS,
+          discounts:
+            query.location === 2
+              ? [{ kind: 'discount', id: 11, lines: 1, receipts: 1, amount: 2.5 }]
+              : [{ kind: 'discount', id: 11, lines: 3, receipts: 2, amount: 10 }],
+          promotionPricing:
+            query.location === 2
+              ? null
+              : { lines: 4, actualGross: 60, standardGross: 75, discount: 15 },
+        }),
+    )
+
+    const res = await GET(request(`${REPORT_URL}?location=1&location=2`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.discounts).toEqual([
+      { kind: 'discount', id: 11, lines: 4, receipts: 3, amount: 12.5 },
+    ])
+    expect(body.promotionPricing).toEqual({
+      lines: 4,
+      actualGross: 60,
+      standardGross: 75,
+      discount: 15,
+    })
+  })
+
+  it('omits the blocks when a configured location subset recomputes totals from kept rows', async () => {
+    const outsideRow = {
+      key: '3',
+      label: 'OUTSIDE',
+      gross: 900,
+      net: 782.61,
+      gst: 117.39,
+      receipts: 9,
+      qty: 18,
+      avg: 100,
+    }
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosLastCheck: LOOKUP_CHECK, swiftPosLocationIds: ['1'] }),
+    )
+    mocks.fetchGroupedSales.mockResolvedValue({
+      ...REPORT,
+      groupBy: 'location',
+      rows: [ROWS[0], outsideRow],
+      totals: { gross: 2300, net: 2000, gst: 300, receipts: 59, qty: 118, avg: 38.98 },
+      discounts: DISCOUNTS,
+      promotionPricing: PRICING,
+    })
+
+    const res = await GET(request(`${REPORT_URL}?groupBy=location`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.discounts).toBeNull()
+    expect(body.promotionPricing).toBeNull()
+    expect(body.totalsSource).toBe('ROWS')
   })
 })
 

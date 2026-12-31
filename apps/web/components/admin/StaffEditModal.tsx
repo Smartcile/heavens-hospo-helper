@@ -17,6 +17,9 @@ interface StaffData {
   id: string; firstName: string; lastName: string; email: string | null
   workProfile?: string | null
   venueId: string; departmentId: string | null
+  phone?: string | null; contactEmail?: string | null; address?: string | null
+  emergencyContactName?: string | null; emergencyContactPhone?: string | null; emergencyContactRelationship?: string | null
+  canViewContacts?: boolean; canEditContacts?: boolean
   hourlyRate: number | null; payHidden?: boolean; canViewHiddenPay?: boolean; employmentType: string | null
   outcomeReasonPolicy?: string | null
   minHoursPerWeek: number | null; wantedHoursPerWeek: number | null; targetHoursPerWeek: number | null
@@ -157,6 +160,8 @@ export function StaffEditModal({
   const canEditPassword = isAdmin
   const canViewHiddenPay = staff?.canViewHiddenPay ?? isAdmin
   const payHidden = staff?.payHidden === true
+  const canViewContacts = staff?.canViewContacts === true
+  const canEditContacts = canViewContacts && staff?.canEditContacts === true
   // #453: a hidden person's rates are kept server-side but not shown (or sent)
   // to a viewer without hidden-pay access.
   const hidePay = payHidden && !canViewHiddenPay
@@ -225,6 +230,14 @@ export function StaffEditModal({
         profileId: workerProfileByVenue[venueId] || null,
       }))
     }
+    if (canEditContacts) {
+      body.phone = staff.phone ?? ''
+      body.contactEmail = staff.contactEmail ?? ''
+      body.address = staff.address ?? ''
+      body.emergencyContactName = staff.emergencyContactName ?? ''
+      body.emergencyContactPhone = staff.emergencyContactPhone ?? ''
+      body.emergencyContactRelationship = staff.emergencyContactRelationship ?? ''
+    }
     if (pin) body.pin = pin
     if (password && canEditPassword) body.password = password
     const r = await fetch(`/api/admin/staff/${staff.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -278,6 +291,42 @@ export function StaffEditModal({
               <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Venue</div>
               <div className="font-mono text-xs text-white uppercase">{venues.find((v) => v.id === staff.venueId)?.name ?? '—'}</div>
             </div>
+          )}
+          {canViewContacts && (
+            <>
+              <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
+                <p className="font-mono text-xs uppercase tracking-wider text-grey-light">CONTACT DETAILS</p>
+                {canEditContacts ? (
+                  <>
+                    <Input label="Phone" value={staff.phone ?? ''} onChange={(e) => patch({ phone: e.target.value })} placeholder="021 555 0100" />
+                    <Input label="Contact Email" type="email" value={staff.contactEmail ?? ''} onChange={(e) => patch({ contactEmail: e.target.value })} placeholder="name@example.com" />
+                    <Input label="Address" value={staff.address ?? ''} onChange={(e) => patch({ address: e.target.value })} placeholder="STREET, CITY" />
+                  </>
+                ) : (
+                  <div className="space-y-1 font-mono text-xs uppercase text-grey-light">
+                    <div>PHONE: <span className="text-white">{staff.phone || '—'}</span></div>
+                    <div>CONTACT EMAIL: <span className="text-white">{staff.contactEmail || '—'}</span></div>
+                    <div>ADDRESS: <span className="text-white">{staff.address || '—'}</span></div>
+                  </div>
+                )}
+              </div>
+              <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
+                <p className="font-mono text-xs uppercase tracking-wider text-grey-light">EMERGENCY CONTACT</p>
+                {canEditContacts ? (
+                  <>
+                    <Input label="Contact Name" value={staff.emergencyContactName ?? ''} onChange={(e) => patch({ emergencyContactName: e.target.value })} placeholder="CONTACT NAME" />
+                    <Input label="Contact Phone" value={staff.emergencyContactPhone ?? ''} onChange={(e) => patch({ emergencyContactPhone: e.target.value })} placeholder="021 555 0101" />
+                    <Input label="Relationship" value={staff.emergencyContactRelationship ?? ''} onChange={(e) => patch({ emergencyContactRelationship: e.target.value })} placeholder="PARTNER" />
+                  </>
+                ) : (
+                  <div className="space-y-1 font-mono text-xs uppercase text-grey-light">
+                    <div>NAME: <span className="text-white">{staff.emergencyContactName || '—'}</span></div>
+                    <div>PHONE: <span className="text-white">{staff.emergencyContactPhone || '—'}</span></div>
+                    <div>RELATIONSHIP: <span className="text-white">{staff.emergencyContactRelationship || '—'}</span></div>
+                  </div>
+                )}
+              </div>
+            </>
           )}
           {!isAdminAccess && (
             <Select label="Department" value={staff.departmentId ?? ''} onChange={(e) => patch({ departmentId: e.target.value })} options={deptOptions} />

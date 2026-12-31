@@ -7,6 +7,14 @@
 // pure and Prisma-free so the editor, the reference table and the server can
 // all agree on one definition. See MENUS.md.
 
+import {
+  cleanServePricePeriods,
+  describeServePrice,
+  parseServePrice,
+  type CleanServePricePeriod,
+  type ServePricePeriodLike,
+} from './serve-pricing'
+
 export type ServeMethod = 'MADE' | 'DRAUGHT' | 'POURED' | 'BOTTLED' | 'WINE' | 'OTHER'
 
 export const SERVE_METHODS: ServeMethod[] = ['MADE', 'DRAUGHT', 'POURED', 'BOTTLED', 'WINE', 'OTHER']
@@ -27,12 +35,61 @@ export function isServeMethod(value: unknown): value is ServeMethod {
 export type UomKind = 'VOLUME' | 'MASS' | 'COUNT'
 
 export interface ServeInput {
+  id?: string | null
   label?: string | null
   method?: ServeMethod | null
   recipeId?: string | null
   inventoryItemId?: string | null
   qty?: number | null
   uomId?: string | null
+  swiftPosId?: string | null
+  price?: number | null
+  pricePeriods?: CleanServePricePeriod[]
+}
+
+/**
+ * Fields for a freshly created `MenuItemServe` row. The caller adds
+ * `menuItemId` + `venueId`; the optional #666 fields (swiftPosId, price,
+ * pricePeriods) stay unset. Matches what `MenuItemServesEditor` sends for a
+ * RECIPE serve / what batch RETAIL created before these defaults.
+ */
+export interface DefaultServeData {
+  label: null
+  method: ServeMethod
+  recipeId: string | null
+  inventoryItemId: string | null
+  qty: number
+  uomId: string | null
+  sortOrder: number
+}
+
+/** Default MADE serve: one unit of a recipe, no unit, sort order 0. */
+export function defaultMadeServe(recipeId: string): DefaultServeData {
+  return {
+    label: null,
+    method: 'MADE',
+    recipeId,
+    inventoryItemId: null,
+    qty: 1,
+    uomId: null,
+    sortOrder: 0,
+  }
+}
+
+/** Default stock serve: one unit of a stock item in the EACH unit. */
+export function defaultStockServe(
+  inventoryItemId: string,
+  uomId: string,
+): DefaultServeData {
+  return {
+    label: null,
+    method: 'OTHER',
+    recipeId: null,
+    inventoryItemId,
+    qty: 1,
+    uomId,
+    sortOrder: 0,
+  }
 }
 
 /** The shape needed to render / summarise a serve. */
@@ -43,6 +100,8 @@ export interface ServeLike {
   uom: { name: string } | null
   recipe: { name: string } | null
   inventoryItem: { name: string } | null
+  price?: number | null
+  pricePeriods?: readonly ServePricePeriodLike[]
 }
 
 /** What a serve draws from — a recipe, a stock item, or nothing yet. */
@@ -97,10 +156,19 @@ export function describeServe(s: ServeLike): string {
   return `${serveSize(s)} · ${target}`
 }
 
-/** A " / "-joined size list across every serve, for a reference-table cell. */
+/**
+ * A " / "-joined size list across every serve, for a reference-table cell.
+ * A serve price / price periods (#666) are appended when set (" — $12.50").
+ */
 export function summariseServes(serves: ServeLike[]): string | null {
   if (!serves.length) return null
-  return serves.map(serveSize).join(' / ')
+  return serves
+    .map((s) => {
+      const size = serveSize(s)
+      const price = describeServePrice(s)
+      return price ? `${size} — ${price}` : size
+    })
+    .join(' / ')
 }
 
 /** Distinct serve methods across the serves, e.g. "DRAUGHT, WINE". */
@@ -125,14 +193,23 @@ export function cleanServes(raw: unknown): ServeInput[] {
     if (recipeId && inventoryItemId) continue
     if (!recipeId && !inventoryItemId) continue
     const qty = Number(s.qty)
-    out.push({
+    const outRow: ServeInput = {
       label: typeof s.label === 'string' && s.label.trim() ? s.label.trim().toUpperCase() : null,
       method: isServeMethod(s.method) ? s.method : 'OTHER',
       recipeId,
       inventoryItemId,
       qty: Number.isFinite(qty) && qty > 0 ? qty : 1,
       uomId: typeof s.uomId === 'string' && s.uomId ? s.uomId : null,
-    })
+    }
+    if (typeof s.id === 'string' && s.id.trim()) outRow.id = s.id.trim()
+    if (typeof s.swiftPosId === 'string' && s.swiftPosId.trim()) outRow.swiftPosId = s.swiftPosId.trim()
+    const price = parseServePrice(s.price)
+    if (typeof price === 'number') outRow.price = price
+    if ('pricePeriods' in (s as object)) {
+      const periods = cleanServePricePeriods((s as { pricePeriods?: unknown }).pricePeriods)
+      outRow.pricePeriods = periods.ok ? periods.periods : []
+    }
+    out.push(outRow)
   }
   return out
 }

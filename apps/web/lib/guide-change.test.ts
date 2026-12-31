@@ -45,6 +45,20 @@ describe('guideChangeSnapshot', () => {
     const b = guideChangeSnapshot({ steps: [{ id: 's1', content: 'X', imageUrls: ['/a.jpg'] }] })
     expect(a.steps[0].imageUrls).toEqual(b.steps[0].imageUrls)
   })
+
+  it('normalises template fields and clears the subject when not a template', () => {
+    const template = guideChangeSnapshot({
+      steps: [{ id: 's1', content: 'Body', isTemplate: true, templateSubject: '  SUBJECT  ' }],
+    })
+    expect(template.steps[0].isTemplate).toBe(true)
+    expect(template.steps[0].templateSubject).toBe('SUBJECT')
+
+    const notTemplate = guideChangeSnapshot({
+      steps: [{ id: 's1', content: 'Body', isTemplate: false, templateSubject: 'IGNORED' }],
+    })
+    expect(notTemplate.steps[0].isTemplate).toBe(false)
+    expect(notTemplate.steps[0].templateSubject).toBeNull()
+  })
 })
 
 describe('diffGuideContent', () => {
@@ -132,6 +146,32 @@ describe('diffGuideContent', () => {
       ],
     }
     expect(diff(a, b).significant).toBe(false)
+  })
+
+  it('treats a template subject change as significant with its own line', () => {
+    const result = diff(
+      { steps: [{ id: 's1', content: 'Body', isTemplate: true, templateSubject: 'OLD SUBJECT' }] },
+      { steps: [{ id: 's1', content: 'Body', isTemplate: true, templateSubject: 'NEW SUBJECT' }] },
+    )
+    expect(result.significant).toBe(true)
+    expect(result.changes).toEqual(['STEP 1 TEMPLATE SUBJECT CHANGED'])
+  })
+
+  it('treats the isTemplate toggle alone as cosmetic, but adding a subject is significant', () => {
+    const plain = { steps: [{ id: 's1', content: 'Body' }] }
+    const toggledOn = { steps: [{ id: 's1', content: 'Body', isTemplate: true }] }
+    const toggledOff = {
+      steps: [{ id: 's1', content: 'Body', isTemplate: false, templateSubject: '  ' }],
+    }
+    expect(diff(plain, toggledOn)).toMatchObject({ significant: false, changes: [] })
+    expect(diff(toggledOn, plain)).toMatchObject({ significant: false, changes: [] })
+    expect(diff(toggledOn, toggledOff)).toMatchObject({ significant: false, changes: [] })
+
+    const withSubject = {
+      steps: [{ id: 's1', content: 'Body', isTemplate: true, templateSubject: 'BOOKING' }],
+    }
+    expect(diff(plain, withSubject).changes).toEqual(['STEP 1 TEMPLATE SUBJECT CHANGED'])
+    expect(diff(withSubject, toggledOn).changes).toEqual(['STEP 1 TEMPLATE SUBJECT CHANGED'])
   })
 
   it('flags a guide PDF change (uploaded or external)', () => {

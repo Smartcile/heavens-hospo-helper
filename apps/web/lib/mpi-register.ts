@@ -40,6 +40,11 @@ export function normaliseRegisterKeyword(raw: unknown): string | null {
   return cleaned
 }
 
+/** Strip the site suffix from a site registration number (`MPI000631/17` → `MPI000631`). */
+export function parentRegistrationNumber(value: string): string {
+  return String(value ?? '').trim().replace(/\/\d+$/, '')
+}
+
 // ─── HTML entities / tag stripping ───────────────────────────────────────────
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -97,6 +102,12 @@ export interface RegisterForm {
   inputs: RegisterFormInput[]
 }
 
+export interface ExtractedRegisterForm {
+  id: string | null
+  action: string | null
+  inputs: RegisterFormInput[]
+}
+
 function parseAttributes(tag: string): Record<string, string> {
   const attrs: Record<string, string> = {}
   const re = /([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g
@@ -109,36 +120,12 @@ function parseAttributes(tag: string): Record<string, string> {
   return attrs
 }
 
-/**
- * Extract the Visualforce form inputs from the register GET page. Prefers
- * `<form id="j_id0:j_id2">`, falling back to the first form that contains a
- * keyword field. Submit inputs are deliberately kept (they must be present by
- * name in the POST), and hidden ViewState* inputs outside the form are added
- * when the form doesn't already supply them.
- */
-export function extractRegisterForm(html: string): RegisterForm {
-  const formRe = /<form\b[^>]*>[\s\S]*?<\/form>/gi
-  const forms: { openTag: string; inner: string }[] = []
-  let match: RegExpExecArray | null
-  while ((match = formRe.exec(html))) {
-    const whole = match[0]
-    const openEnd = whole.indexOf('>') + 1
-    forms.push({ openTag: whole.slice(0, openEnd), inner: whole.slice(openEnd, whole.length - '</form>'.length) })
-  }
-  if (forms.length === 0) return { action: null, inputs: [] }
-
-  let chosen =
-    forms.find((form) => /id\s*=\s*["']j_id0:j_id2["']/i.test(form.openTag))
-    ?? forms.find((form) => /<input\b[^>]*name\s*=\s*["'][^"']*keyword[^"']*["']/i.test(form.inner))
-    ?? forms[0]
-
-  const openAttrs = parseAttributes(chosen.openTag)
-  const action = openAttrs.action ? openAttrs.action.trim() || null : null
+function extractFormInputs(inner: string): RegisterFormInput[] {
   const inputs: RegisterFormInput[] = []
 
   const inputRe = /<input\b[^>]*>/gi
   let inputMatch: RegExpExecArray | null
-  while ((inputMatch = inputRe.exec(chosen.inner))) {
+  while ((inputMatch = inputRe.exec(inner))) {
     const attrs = parseAttributes(inputMatch[0])
     const name = (attrs.name ?? '').trim()
     if (!name) continue
@@ -147,7 +134,7 @@ export function extractRegisterForm(html: string): RegisterForm {
 
   const selectRe = /<select\b[^>]*>[\s\S]*?<\/select>/gi
   let selectMatch: RegExpExecArray | null
-  while ((selectMatch = selectRe.exec(chosen.inner))) {
+  while ((selectMatch = selectRe.exec(inner))) {
     const whole = selectMatch[0]
     const openEnd = whole.indexOf('>') + 1
     const selectAttrs = parseAttributes(whole.slice(0, openEnd))
@@ -170,24 +157,86 @@ export function extractRegisterForm(html: string): RegisterForm {
     inputs.push({ name, value: selectedValue ?? firstValue ?? '' })
   }
 
+  return inputs
+}
+
+/**
+ * Extract every `<form>` on a page with its id, action and inputs (no page-level
+ * ViewState merged in). Visualforce pages can carry a search form plus a
+ * separate navigation form whose id is referenced by `jsfcljs` links.
+ */
+export function extractRegisterForms(html: string): ExtractedRegisterForm[] {
+  if (!html) return []
+  const formRe = /<form\b[^>]*>[\s\S]*?<\/form>/gi
+  const forms: ExtractedRegisterForm[] = []
+  let match: RegExpExecArray | null
+  while ((match = formRe.exec(html))) {
+    const whole = match[0]
+    const openEnd = whole.indexOf('>') + 1
+    const openTag = whole.slice(0, openEnd)
+    const inner = whole.slice(openEnd, whole.length - '</form>'.length)
+    const attrs = parseAttributes(openTag)
+    forms.push({
+      id: (attrs.id ?? '').trim() || null,
+      action: attrs.action ? attrs.action.trim() || null : null,
+      inputs: extractFormInputs(inner),
+    })
+  }
+  return forms
+}
+
+/**
+ * Hidden `ViewState*` inputs anywhere on the page. Visualforce keeps them
+ * outside the form (in `<span id="ajax-view-state">`) and refreshes them on
+ * each response; a POST without them returns zero rows.
+ */
+export function extractPageViewStateInputs(html: string): RegisterFormInput[] {
+  const inputs: RegisterFormInput[] = []
+  if (!html) return inputs
+  const seen = new Set<string>()
+  const pageInputRe = /<input\b[^>]*>/gi
+  let match: RegExpExecArray | null
+  while ((match = pageInputRe.exec(html))) {
+    const attrs = parseAttributes(match[0])
+    const name = (attrs.name ?? '').trim()
+    if (!name || !/viewstate/i.test(name)) continue
+    if ((attrs.type ?? '').trim().toLowerCase() !== 'hidden') continue
+    if (seen.has(name)) continue
+    seen.add(name)
+    inputs.push({ name, value: attrs.value ?? '' })
+  }
+  return inputs
+}
+
+/**
+ * Extract the Visualforce form inputs from the register GET page. Prefers
+ * `<form id="j_id0:j_id2">`, falling back to the first form that contains a
+ * keyword field. Submit inputs are deliberately kept (they must be present by
+ * name in the POST), and hidden ViewState* inputs outside the form are added
+ * when the form doesn't already supply them.
+ */
+export function extractRegisterForm(html: string): RegisterForm {
+  const forms = extractRegisterForms(html)
+  if (forms.length === 0) return { action: null, inputs: [] }
+
+  const chosen =
+    forms.find((form) => (form.id ?? '').toLowerCase() === 'j_id0:j_id2')
+    ?? forms.find((form) => form.inputs.some((input) => /keyword/i.test(input.name)))
+    ?? forms[0]
+
   // Visualforce keeps the required ViewState hidden inputs outside the form
   // (in `<span id="ajax-view-state">`), and a POST without them returns zero
   // rows. Collect any page-level hidden ViewState* inputs that aren't already
   // present, keeping the in-form value on a name collision.
+  const inputs = [...chosen.inputs]
   const seenNames = new Set(inputs.map((input) => input.name))
-  const pageInputRe = /<input\b[^>]*>/gi
-  let pageInputMatch: RegExpExecArray | null
-  while ((pageInputMatch = pageInputRe.exec(html))) {
-    const attrs = parseAttributes(pageInputMatch[0])
-    const name = (attrs.name ?? '').trim()
-    if (!name || !/viewstate/i.test(name)) continue
-    if ((attrs.type ?? '').trim().toLowerCase() !== 'hidden') continue
-    if (seenNames.has(name)) continue
-    seenNames.add(name)
-    inputs.push({ name, value: attrs.value ?? '' })
+  for (const pageInput of extractPageViewStateInputs(html)) {
+    if (seenNames.has(pageInput.name)) continue
+    seenNames.add(pageInput.name)
+    inputs.push(pageInput)
   }
 
-  return { action, inputs }
+  return { action: chosen.action, inputs }
 }
 
 export function findKeywordInputName(inputs: readonly RegisterFormInput[]): string | null {
@@ -224,6 +273,178 @@ export function buildRegisterPostPairs(
 
 export function registerPostBody(pairs: readonly [string, string][]): string {
   return pairs.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&')
+}
+
+// ─── Registration detail chain (#660) ────────────────────────────────────────
+
+export interface MpiJsfcljsCall {
+  formId: string
+  params: [string, string][]
+  target: string
+}
+
+export interface MpiDetailLink {
+  formId: string
+  params: [string, string][]
+}
+
+export interface RegisterExpiry {
+  expiryDate: string
+  expiresOn: string
+}
+
+const JSFCLJS_CALL_RE =
+  /jsfcljs\s*\(\s*document\.getElementById\(\s*(['"])([^'"]+)\1\s*\)\s*,\s*(['"])([\s\S]*?)\3\s*,\s*(['"])([\s\S]*?)\5\s*\)/i
+
+/**
+ * Parse a Visualforce `jsfcljs(document.getElementById('<formId>'),'<pvp>','<target>')`
+ * call into its form id, name/value pairs and target. Script function
+ * definitions are ignored (they don't contain `document.getElementById`).
+ */
+export function parseJsfcljsCall(htmlOrOnclick: string): MpiJsfcljsCall | null {
+  if (!htmlOrOnclick) return null
+  const source = decodeHtmlEntities(htmlOrOnclick)
+  const match = JSFCLJS_CALL_RE.exec(source)
+  if (!match) return null
+  const formId = match[2].trim()
+  if (!formId) return null
+  const tokens = match[4].split(',')
+  const params: [string, string][] = []
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    const name = tokens[i].trim()
+    const value = tokens[i + 1].trim()
+    if (name) params.push([name, value])
+  }
+  return { formId, params, target: match[6] }
+}
+
+function hasSiteIdParam(params: readonly [string, string][]): boolean {
+  return params.some(([name, value]) => /paramsiteid/i.test(name) && value.trim() !== '')
+}
+
+function detailLinkFromAnchorTag(anchorTag: string): MpiDetailLink | null {
+  const attrs = parseAttributes(anchorTag)
+  const onclick = attrs.onclick ?? ''
+  if (!onclick) return null
+  const call = parseJsfcljsCall(onclick)
+  if (!call || !hasSiteIdParam(call.params)) return null
+  return { formId: call.formId, params: call.params }
+}
+
+/** Pull the site-detail link from a result row's first cell (`<a onclick="jsfcljs(...)">`). */
+export function parseRowSiteLink(cellHtml: string): MpiDetailLink | null {
+  if (!cellHtml) return null
+  const anchor = /<a\b[^>]*>/i.exec(cellHtml)
+  if (!anchor) return null
+  return detailLinkFromAnchorTag(anchor[0])
+}
+
+/**
+ * Find the parent `Registration Number` link on the site detail page. Prefers
+ * the `Registration Number` label cell, falling back to any jsfcljs anchor
+ * whose text equals the parent registration number.
+ */
+export function parseSiteDetailRegistrationLink(
+  html: string,
+  parentRegistration: string,
+): MpiDetailLink | null {
+  if (!html) return null
+  const parent = parentRegistration.trim().toUpperCase()
+  if (!parent) return null
+
+  const thRe = /<th\b[^>]*>([\s\S]*?)<\/th>/gi
+  const labels: { label: string; end: number }[] = []
+  let thMatch: RegExpExecArray | null
+  while ((thMatch = thRe.exec(html))) {
+    labels.push({
+      label: cleanText(thMatch[1]).toLowerCase(),
+      end: thMatch.index + thMatch[0].length,
+    })
+  }
+  const ordered = [
+    ...labels.filter((item) => item.label === 'registration number'),
+    ...labels.filter((item) => item.label !== 'registration number' && /registration\s*number/i.test(item.label)),
+  ]
+  for (const item of ordered) {
+    const td = /^\s*<td\b[^>]*>([\s\S]*?)<\/td>/i.exec(html.slice(item.end))
+    if (!td) continue
+    const anchor = /<a\b[^>]*>/i.exec(td[1])
+    if (!anchor) continue
+    const link = detailLinkFromAnchorTag(anchor[0])
+    if (link) return link
+  }
+
+  const anchorRe = /<a\b[^>]*>([\s\S]*?)<\/a>/gi
+  let anchorMatch: RegExpExecArray | null
+  while ((anchorMatch = anchorRe.exec(html))) {
+    const openEnd = anchorMatch[0].indexOf('>') + 1
+    const link = detailLinkFromAnchorTag(anchorMatch[0].slice(0, openEnd))
+    if (!link) continue
+    if (cleanText(anchorMatch[1]).trim().toUpperCase() === parent) return link
+  }
+  return null
+}
+
+function parseExpiryText(text: string): RegisterExpiry | null {
+  const raw = text.trim()
+  if (!raw) return null
+  const direct = parseDmyDate(raw)
+  if (direct) return { expiryDate: raw, expiresOn: direct }
+  const token = /(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{2}-\d{2})/.exec(raw)
+  if (!token) return null
+  const iso = parseDmyDate(token[1])
+  return iso ? { expiryDate: token[1], expiresOn: iso } : null
+}
+
+/** Read the `Expiry Date` cell from a registration detail page. */
+export function parseRegistrationDetailExpiry(html: string): RegisterExpiry | null {
+  if (!html) return null
+  const thRe = /<th\b[^>]*>([\s\S]*?)<\/th>/gi
+  let thMatch: RegExpExecArray | null
+  while ((thMatch = thRe.exec(html))) {
+    if (!/expiry\s*date/i.test(cleanText(thMatch[1]))) continue
+    const td = /^\s*<td\b[^>]*>([\s\S]*?)<\/td>/i.exec(html.slice(thMatch.index + thMatch[0].length))
+    if (!td) continue
+    const parsed = parseExpiryText(cleanText(td[1]))
+    if (parsed) return parsed
+  }
+
+  // Tolerant fallback for flattened layouts: "Expiry Date 7/08/2027".
+  const flat = /\bexpiry\s*date\b\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{2}-\d{2})/i.exec(cleanText(html))
+  if (!flat) return null
+  const iso = parseDmyDate(flat[1])
+  return iso ? { expiryDate: flat[1], expiresOn: iso } : null
+}
+
+/**
+ * Build the follow-up POST pairs for a `jsfcljs` submit: form inputs (deduped)
+ * + hidden ViewState* inputs from the current page not already present + the
+ * jsfcljs pairs appended. Deliberately omits `AJAXREQUEST` (a classic form
+ * submit returns the full page).
+ */
+export function buildFollowUpPostPairs(
+  formInputs: readonly RegisterFormInput[],
+  pageHtml: string,
+  params: readonly [string, string][],
+): [string, string][] {
+  const pairs: [string, string][] = []
+  const seen = new Set<string>()
+  for (const input of formInputs) {
+    const name = input.name.trim()
+    if (!name || name === 'AJAXREQUEST' || seen.has(name)) continue
+    seen.add(name)
+    pairs.push([name, input.value])
+  }
+  for (const pageInput of extractPageViewStateInputs(pageHtml)) {
+    if (seen.has(pageInput.name)) continue
+    seen.add(pageInput.name)
+    pairs.push([pageInput.name, pageInput.value])
+  }
+  for (const [name, value] of params) {
+    if (!name) continue
+    pairs.push([name, value])
+  }
+  return pairs
 }
 
 // ─── Result-row parsing ──────────────────────────────────────────────────────
@@ -284,13 +505,14 @@ export function parseDmyDate(value: string | null | undefined): string | null {
   return iso
 }
 
-/**
- * Parse the `dataRow` table rows from a register response for the given
- * register's column layout.
- */
-export function parseRegisterResults(html: string, register: MpiRegisterName): MpiRegisterRow[] {
-  if (!html) return []
-  const rows: MpiRegisterRow[] = []
+interface ParsedDataRow {
+  cells: string[]
+  registrationNumber: string
+}
+
+function extractDataRows(html: string): ParsedDataRow[] {
+  const rows: ParsedDataRow[] = []
+  if (!html) return rows
   const trRe = /<tr\b[^>]*>[\s\S]*?<\/tr>/gi
   let trMatch: RegExpExecArray | null
   while ((trMatch = trRe.exec(html))) {
@@ -307,6 +529,18 @@ export function parseRegisterResults(html: string, register: MpiRegisterName): M
     const anchor = /<a\b[^>]*>([\s\S]*?)<\/a>/i.exec(firstCell)
     const registrationNumber = cleanRegistrationNumber(anchor ? anchor[1] : firstCell)
     if (!registrationNumber) continue
+    rows.push({ cells, registrationNumber })
+  }
+  return rows
+}
+
+/**
+ * Parse the `dataRow` table rows from a register response for the given
+ * register's column layout.
+ */
+export function parseRegisterResults(html: string, register: MpiRegisterName): MpiRegisterRow[] {
+  const rows: MpiRegisterRow[] = []
+  for (const { cells, registrationNumber } of extractDataRows(html)) {
     const rest = cells.map((cell) => cleanText(cell))
 
     if (register === 'FOOD_IMPORTER') {
@@ -345,6 +579,11 @@ export function parseRegisterResults(html: string, register: MpiRegisterName): M
     }
   }
   return rows
+}
+
+/** Per-row site links aligned with `parseRegisterResults` (null for rows without one). */
+export function parseRegisterRowSiteLinks(html: string): (MpiDetailLink | null)[] {
+  return extractDataRows(html).map(({ cells }) => parseRowSiteLink(cells[0] ?? ''))
 }
 
 function hasRegisterResultsMarker(html: string): boolean {
@@ -401,7 +640,7 @@ export function registerResultToCertificate(row: MpiRegisterRow, sourceUrl?: str
     title: mpiCertificateTitle(row.register),
     kind: 'FOOD_REGISTRATION',
     reference: row.registrationNumber,
-    expiresOn: row.register === 'FOOD_IMPORTER' ? row.expiresOn : null,
+    expiresOn: row.expiresOn,
     notes,
     sourceUrl:
       sourceUrl

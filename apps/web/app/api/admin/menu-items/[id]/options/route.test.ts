@@ -9,6 +9,7 @@ const { db, tx, getServerSession, guardAccess } = vi.hoisted(() => {
   return {
     db: {
       menuItem: { findFirst: vi.fn(), findMany: vi.fn() },
+      menuItemOptionChoice: { findMany: vi.fn() },
       recipe: { findMany: vi.fn() },
       inventoryItem: { findMany: vi.fn() },
       unitOfMeasure: { findMany: vi.fn() },
@@ -41,8 +42,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
-  db.menuItem.findFirst.mockResolvedValue({ id: 'p1', venueId: 'v1' })
+  db.menuItem.findFirst.mockResolvedValue({ id: 'p1', venueId: 'v1', name: 'BURGER', swiftPosId: null })
   db.menuItem.findMany.mockResolvedValue([])
+  db.menuItemOptionChoice.findMany.mockResolvedValue([])
   db.recipe.findMany.mockResolvedValue([])
   db.inventoryItem.findMany.mockResolvedValue([])
   db.unitOfMeasure.findMany.mockResolvedValue([])
@@ -63,6 +65,25 @@ describe('GET /api/admin/menu-items/[id]/options', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual(groups)
     expect(guardAccess).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'ops.menus.view')
+  })
+
+  it('returns each choice’s action (#666 Phase 3)', async () => {
+    const groups = [
+      {
+        id: 'g1',
+        name: 'FRIES',
+        choices: [
+          { id: 'c1', name: 'NO FRIES', action: 'REMOVE', priceDelta: -2 },
+          { id: 'c2', name: 'FRIES', action: null, priceDelta: 0 },
+        ],
+      },
+    ]
+    db.menuItemOptionGroup.findMany.mockResolvedValue(groups)
+    const res = await GET(req(), params)
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body[0].choices[0]).toMatchObject({ action: 'REMOVE', priceDelta: -2 })
+    expect(body[0].choices[1]).toMatchObject({ action: null })
   })
 
   it('is venue-locked for a manager', async () => {
@@ -266,6 +287,89 @@ describe('PUT /api/admin/menu-items/[id]/options', () => {
     expect(db.$transaction).not.toHaveBeenCalled()
   })
 
+  it('persists a REMOVE action with its component target and negative delta (#666 Phase 3)', async () => {
+    db.inventoryItem.findMany.mockResolvedValue([{ id: 'i-fries' }])
+    tx.menuItemOptionGroup.create.mockResolvedValue({ id: 'g_new' })
+    tx.menuItemOptionChoice.create.mockResolvedValue({ id: 'c_new' })
+
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'FRIES',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [
+              {
+                name: 'NO FRIES',
+                action: 'REMOVE',
+                priceDelta: -2,
+                inventoryItemId: 'i-fries',
+                qty: 1,
+              },
+            ],
+          },
+        ],
+      }),
+      params,
+    )
+
+    expect(res.status).toBe(200)
+    expect(tx.menuItemOptionChoice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        name: 'NO FRIES',
+        action: 'REMOVE',
+        priceDelta: -2,
+        inventoryItemId: 'i-fries',
+        recipeId: null,
+        menuItemId: null,
+      }),
+    })
+  })
+
+  it('rejects a REMOVE choice with no component target without writing', async () => {
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'FRIES',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [{ name: 'NO FRIES', action: 'REMOVE', priceDelta: -2 }],
+          },
+        ],
+      }),
+      params,
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/REMOVE CHOICES NEED A COMPONENT TARGET/)
+    expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('keeps legacy payloads working: omitted action = ADD, stored as null, and negative ADD delta floors to 0', async () => {
+    tx.menuItemOptionGroup.create.mockResolvedValue({ id: 'g_new' })
+    tx.menuItemOptionChoice.create.mockResolvedValue({ id: 'c_new' })
+
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'FRIES',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [{ name: 'FRIES', priceDelta: -5 }],
+          },
+        ],
+      }),
+      params,
+    )
+
+    expect(res.status).toBe(200)
+    expect(tx.menuItemOptionChoice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ name: 'FRIES', action: null, priceDelta: 0 }),
+    })
+  })
+
   it('rejects more than one component target on a choice', async () => {
     const res = await PUT(
       req({
@@ -283,5 +387,115 @@ describe('PUT /api/admin/menu-items/[id]/options', () => {
     expect(res.status).toBe(400)
     expect((await res.json()).error).toMatch(/ONE COMPONENT TARGET/)
     expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('rejects a duplicate swiftPosCode within the product without writing (#667)', async () => {
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'SIDE',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [
+              { name: 'FRIES', swiftPosCode: 'plu fries' },
+              { name: 'SALAD', swiftPosCode: 'PLU FRIES' },
+            ],
+          },
+        ],
+      }),
+      params,
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/MORE THAN ONE CHOICE IN THIS PRODUCT/)
+    expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('rejects a swiftPosCode already used by a live choice on another venue product (#667)', async () => {
+    db.menuItemOptionChoice.findMany.mockResolvedValue([
+      {
+        id: 'c-other',
+        name: 'FRIES',
+        swiftPosCode: 'PLU FRIES',
+        group: { name: 'SIDE', menuItem: { id: 'p2', name: 'WRAP' } },
+      },
+    ])
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'SIDE',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [{ name: 'SMALL FRIES', swiftPosCode: 'plu fries' }],
+          },
+        ],
+      }),
+      params,
+    )
+    expect(res.status).toBe(400)
+    const body = await res.json()
+    expect(body.error).toMatch(/ALREADY USED BY CHOICE/)
+    expect(body.error).toContain('WRAP')
+    expect(db.menuItemOptionChoice.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          deletedAt: null,
+          group: {
+            deletedAt: null,
+            menuItem: { venueId: 'v1', deletedAt: null, id: { not: 'p1' } },
+          },
+        }),
+      }),
+    )
+    expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('rejects a swiftPosCode colliding with a live product swiftPosId (#667)', async () => {
+    db.menuItem.findMany.mockImplementation(
+      ({ where }: { where: Record<string, unknown> }) =>
+        Promise.resolve(
+          Array.isArray(where.id) ? [] : [{ id: 'p2', name: 'FRIES', swiftPosId: 'PLU FRIES' }],
+        ),
+    )
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'SIDE',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [{ name: 'FRIES', swiftPosCode: 'PLU FRIES' }],
+          },
+        ],
+      }),
+      params,
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/MATCHES THE SWIFTPOS CODE OF PRODUCT FRIES/)
+    expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('accepts distinct live option codes (#667)', async () => {
+    tx.menuItemOptionGroup.create.mockResolvedValue({ id: 'g_new' })
+    tx.menuItemOptionChoice.create.mockResolvedValue({ id: 'c_new' })
+    const res = await PUT(
+      req({
+        groups: [
+          {
+            name: 'SIDE',
+            minSelect: 0,
+            maxSelect: 1,
+            choices: [
+              { name: 'FRIES', swiftPosCode: 'PLU FRIES' },
+              { name: 'SALAD', swiftPosCode: 'PLU SALAD' },
+            ],
+          },
+        ],
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(db.$transaction).toHaveBeenCalledTimes(1)
   })
 })

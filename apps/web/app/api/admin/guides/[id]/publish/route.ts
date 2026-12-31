@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
+import { withoutGuideShareToken } from '@/lib/guide-share'
 
 export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -37,5 +38,5 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     data: { status },
   })
 
-  return NextResponse.json(guide)
+  return NextResponse.json(withoutGuideShareToken(guide))
 }

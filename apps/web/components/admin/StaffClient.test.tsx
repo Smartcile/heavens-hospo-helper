@@ -1123,3 +1123,175 @@ describe('StaffClient — grouped by position (#632)', () => {
     ])
   })
 })
+
+describe('StaffClient - staff directory contacts (#665)', () => {
+  const CONTACT_STAFF = {
+    ...STAFF,
+    phone: '021 555 0100',
+    contactEmail: 'staff@example.com',
+    address: '12 TEST ST',
+    emergencyContactName: 'SAM PLACEHOLDER',
+    emergencyContactPhone: '021 555 0101',
+    emergencyContactRelationship: 'PARTNER',
+  }
+  const ADMIN_ONLY_STAFF = {
+    ...STAFF,
+    id: 's2',
+    firstName: 'BEA',
+    lastName: 'ADMIN',
+    workProfile: 'ADMIN_ONLY',
+    email: 'bea@venue.nz',
+    phone: '021 555 0200',
+    contactEmail: 'bea@example.com',
+    emergencyContactName: 'LEE PLACEHOLDER',
+    emergencyContactPhone: '021 555 0201',
+  }
+  const CAT_STAFF = {
+    ...STAFF,
+    id: 's3',
+    firstName: 'CAT',
+    lastName: 'CLARK',
+    email: 'cat@venue.nz',
+  }
+
+  function ok(body: unknown, status = 200): Response {
+    return { ok: status >= 200 && status < 300, status, json: async () => body } as Response
+  }
+
+  function mockStaffFetch(
+    rows: unknown[] = [CONTACT_STAFF, ADMIN_ONLY_STAFF, CAT_STAFF],
+    onSave?: (body: Record<string, unknown>, method: string) => void,
+  ) {
+    return vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/staff') && (init?.method === 'POST' || init?.method === 'PUT')) {
+        onSave?.(JSON.parse(String(init.body)), init.method)
+        return ok({ id: 's1' }, init.method === 'POST' ? 201 : 200)
+      }
+      if (url.startsWith('/api/admin/staff')) return ok(rows)
+      if (url.startsWith('/api/admin/venues')) return ok([{ id: 'v1', name: 'MAIN' }])
+      return ok([])
+    })
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows contact lines for permitted viewers and searches by directory contact fields', async () => {
+    mockStaffFetch()
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" canViewContacts canEditContacts />)
+    await screen.findByText('JANE SMITH')
+    expect(screen.getByText('021 555 0100')).toBeTruthy()
+    expect(screen.getByText('staff@example.com')).toBeTruthy()
+    expect(screen.getByText('12 TEST ST')).toBeTruthy()
+    expect(screen.getByText('EMERGENCY: SAM PLACEHOLDER · 021 555 0101')).toBeTruthy()
+    // ADMIN_ONLY staff are included in the list and searchable.
+    expect(screen.getByText('BEA ADMIN')).toBeTruthy()
+
+    const search = screen.getByLabelText('SEARCH STAFF')
+    fireEvent.change(search, { target: { value: '021 555 0200' } })
+    expect(screen.queryByText('JANE SMITH')).toBeNull()
+    expect(screen.getByText('BEA ADMIN')).toBeTruthy()
+
+    fireEvent.change(search, { target: { value: 'staff@example.com' } })
+    expect(screen.getByText('JANE SMITH')).toBeTruthy()
+    expect(screen.queryByText('BEA ADMIN')).toBeNull()
+
+    fireEvent.change(search, { target: { value: 'bea@venue.nz' } })
+    expect(screen.getByText('BEA ADMIN')).toBeTruthy()
+
+    fireEvent.change(search, { target: { value: '021 555 0101' } })
+    expect(screen.getByText('JANE SMITH')).toBeTruthy()
+    expect(screen.queryByText('BEA ADMIN')).toBeNull()
+
+    fireEvent.change(search, { target: { value: 'SAM PLACEHOLDER' } })
+    expect(screen.getByText('JANE SMITH')).toBeTruthy()
+
+    fireEvent.change(search, { target: { value: 'cat' } })
+    expect(screen.getByText('CAT CLARK')).toBeTruthy()
+    expect(screen.queryByText('JANE SMITH')).toBeNull()
+  })
+
+  it('hides contact lines without team.staff.contacts', async () => {
+    mockStaffFetch()
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('JANE SMITH')
+    expect(screen.queryByText('021 555 0100')).toBeNull()
+    expect(screen.queryByText('staff@example.com')).toBeNull()
+  })
+
+  it('shows contact fields in the NEW STAFF modal when editable and posts them', async () => {
+    let saved: Record<string, unknown> | null = null
+    mockStaffFetch([CONTACT_STAFF], (body, method) => {
+      if (method === 'POST') saved = body
+    })
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" canViewContacts canEditContacts />)
+    await screen.findByText('JANE SMITH')
+    fireEvent.click(screen.getByRole('button', { name: '+ NEW STAFF' }))
+    expect(screen.getByText('CONTACT DETAILS')).toBeTruthy()
+    expect(screen.getByText('EMERGENCY CONTACT')).toBeTruthy()
+
+    fireEvent.change(screen.getByPlaceholderText('JANE'), { target: { value: 'NEW' } })
+    fireEvent.change(screen.getByPlaceholderText('SMITH'), { target: { value: 'HIRE' } })
+    fireEvent.change(screen.getByPlaceholderText('021 555 0100'), { target: { value: '021 555 0100' } })
+    fireEvent.change(screen.getByPlaceholderText('name@example.com'), { target: { value: 'new@example.com' } })
+    fireEvent.change(screen.getByPlaceholderText('STREET, CITY'), { target: { value: '12 TEST ST' } })
+    fireEvent.change(screen.getByPlaceholderText('CONTACT NAME'), { target: { value: 'SAM PLACEHOLDER' } })
+    fireEvent.change(screen.getByPlaceholderText('021 555 0101'), { target: { value: '021 555 0101' } })
+    fireEvent.change(screen.getByPlaceholderText('PARTNER'), { target: { value: 'FRIEND' } })
+    const passwords = document.querySelectorAll('input[type="password"]')
+    fireEvent.change(passwords[passwords.length - 1], { target: { value: '1234' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() => expect(saved).not.toBeNull())
+    expect(saved).toMatchObject({
+      phone: '021 555 0100',
+      contactEmail: 'new@example.com',
+      address: '12 TEST ST',
+      emergencyContactName: 'SAM PLACEHOLDER',
+      emergencyContactPhone: '021 555 0101',
+      emergencyContactRelationship: 'FRIEND',
+    })
+  })
+
+  it('shows read-only contact fields with contacts only and omits them on save', async () => {
+    let saved: Record<string, unknown> | null = null
+    mockStaffFetch([CONTACT_STAFF], (body, method) => {
+      if (method === 'PUT') saved = body
+    })
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" canViewContacts />)
+    await screen.findByText('JANE SMITH')
+    fireEvent.click(screen.getByRole('button', { name: 'EDIT' }))
+    await waitFor(() => expect(screen.getByText('CONTACT DETAILS')).toBeTruthy())
+    expect(screen.getAllByText('021 555 0100').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('staff@example.com').length).toBeGreaterThan(0)
+    expect(screen.queryByDisplayValue('021 555 0100')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => expect(saved).not.toBeNull())
+    expect(saved!.phone).toBeUndefined()
+    expect(saved!.contactEmail).toBeUndefined()
+    expect(saved!.emergencyContactName).toBeUndefined()
+  })
+
+  it('hides the contact blocks in the modal without team.staff.contacts', async () => {
+    let saved: Record<string, unknown> | null = null
+    mockStaffFetch([CONTACT_STAFF], (body, method) => {
+      if (method === 'PUT') saved = body
+    })
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('JANE SMITH')
+    fireEvent.click(screen.getByRole('button', { name: 'EDIT' }))
+    await waitFor(() => expect(screen.getByDisplayValue('JANE')).toBeTruthy())
+    expect(screen.queryByText('CONTACT DETAILS')).toBeNull()
+    expect(screen.queryByText('EMERGENCY CONTACT')).toBeNull()
+    expect(screen.queryByPlaceholderText('021 555 0100')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => expect(saved).not.toBeNull())
+    expect(saved!.phone).toBeUndefined()
+  })
+})

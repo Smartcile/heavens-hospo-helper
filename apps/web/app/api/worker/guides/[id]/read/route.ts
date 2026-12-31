@@ -5,6 +5,9 @@ import { workerGuideAccess } from '@/lib/worker-guide-access'
 import { resolveStepLinks } from '@/lib/guide-links.server'
 import { loadStepAnnotations, stepAnnotationsFor } from '@/lib/guides.server'
 import { loadMenuItemIndex } from '@/lib/reference-table.server'
+import { hasTemplateSteps } from '@/lib/guide-templates'
+import { loadGuideTemplateContext } from '@/lib/guide-templates.server'
+import { withoutGuideShareToken } from '@/lib/guide-share'
 import { prisma } from '@hospo-ops/db'
 
 interface Params {
@@ -38,15 +41,20 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
   // One batched resolve for the whole guide (mirrors the admin route).
   const allLinks = guide.steps.flatMap((s) => s.links)
-  const [resolved, menuIndex, annotationByStep] = await Promise.all([
+  const templateContextPromise = hasTemplateSteps(guide.steps)
+    ? loadGuideTemplateContext(guide.id, guide.venueId)
+    : Promise.resolve(null)
+  const [resolved, menuIndex, annotationByStep, templateContext] = await Promise.all([
     resolveStepLinks(allLinks),
     loadMenuItemIndex(guide.tableRows.map((r) => r.menuItemId)),
     loadStepAnnotations(guide.steps.map((s) => s.id)),
+    templateContextPromise,
   ])
   const byId = new Map(resolved.map((l) => [l.id, l]))
 
   return NextResponse.json({
-    ...guide,
+    ...withoutGuideShareToken(guide),
+    templateContext,
     steps: guide.steps.map((s) => ({
       ...s,
       links: s.links.map((l) => byId.get(l.id)).filter(Boolean),

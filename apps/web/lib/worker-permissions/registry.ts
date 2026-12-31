@@ -96,6 +96,7 @@ export const WORKER_PERMISSION_TREE: WorkerPermissionArea[] = [
     functions: [
       { key: 'view', label: 'VIEW DELIVERIES' },
       { key: 'record', label: 'RECORD DELIVERIES & QUICK LOGS' },
+      { key: 'contacts', label: 'VIEW SUPPLIER CONTACT & REP DETAILS' },
     ],
   },
   {
@@ -160,7 +161,14 @@ export const WORKER_PERMISSION_TREE: WorkerPermissionArea[] = [
   {
     key: 'team',
     label: 'STAFF DIRECTORY',
-    functions: [{ key: 'view', label: 'VIEW THE STAFF DIRECTORY (MANAGERS)' }],
+    functions: [
+      { key: 'view', label: 'VIEW THE STAFF DIRECTORY & PERSON SUMMARIES' },
+      {
+        key: 'contacts',
+        label: 'VIEW STAFF CONTACT DETAILS, EMERGENCY CONTACTS & CALL HISTORY',
+      },
+      { key: 'call', label: 'LOG STAFF CALLS' },
+    ],
   },
   {
     key: 'tips',

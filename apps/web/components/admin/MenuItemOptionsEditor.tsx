@@ -8,6 +8,10 @@
 // menu), a modifier recipe, or a stock item — with a multiplier and the $0
 // POS PLU/instruction code it is rung through. The group's quantity basis
 // (PER ITEM / PER COVER) says how the component scales.
+//
+// #666 Phase 3: every choice is ADD (default) or REMOVE. REMOVE subtracts its
+// component from the parent build, requires a target, and may carry a
+// negative price delta (e.g. NO FRIES −$2).
 
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
@@ -21,6 +25,7 @@ import {
   describeQuantityBasis,
   formatPriceDelta,
   type MenuOptionGroup,
+  type OptionAction,
   type OptionQuantityBasis,
 } from '@/lib/menu-options'
 
@@ -29,6 +34,7 @@ interface DraftChoice {
   id?: string
   name: string
   priceDelta: string
+  action: OptionAction
   isDefault: boolean
   menuItemId: string
   recipeId: string
@@ -65,6 +71,7 @@ function emptyChoice(): DraftChoice {
     key: uid(),
     name: '',
     priceDelta: '0',
+    action: 'ADD',
     isDefault: false,
     menuItemId: '',
     recipeId: '',
@@ -100,6 +107,7 @@ function toDraft(groups: MenuOptionGroup[]): DraftGroup[] {
       id: c.id,
       name: c.name,
       priceDelta: String(c.priceDelta),
+      action: c.action === 'REMOVE' ? 'REMOVE' : 'ADD',
       isDefault: c.isDefault,
       menuItemId: c.menuItemId ?? '',
       recipeId: c.recipeId ?? '',
@@ -272,6 +280,7 @@ export function MenuItemOptionsEditor({
           id: c.id,
           name: c.name,
           priceDelta: c.priceDelta === '' ? 0 : parseFloat(c.priceDelta),
+          action: c.action,
           isDefault: c.isDefault,
           ...(c.menuItemId ? { menuItemId: c.menuItemId } : {}),
           ...(c.recipeId ? { recipeId: c.recipeId } : {}),
@@ -351,7 +360,8 @@ export function MenuItemOptionsEditor({
       <p className="font-mono text-xs text-grey-light uppercase leading-tight">
         CUSTOMER CHOICES UNDER ONE PRODUCT — E.G. SIDE: FRIES / SALAD / FRIES + SALAD (+$3), OR A SET MENU&apos;S
         CHOICES LINKED TO $0 COMPONENT POS BUTTONS. OPTIONS ARE SHARED ON {menuItemName.toUpperCase()} ACROSS EVERY
-        MENU IT APPEARS ON. UPCHARGES ARE ADDITIVE ONLY.
+        MENU IT APPEARS ON. ADD CHOICES ADD A COMPONENT; REMOVE CHOICES SUBTRACT ONE (REQUIRES A COMPONENT TARGET) AND
+        MAY CARRY A NEGATIVE PRICE DELTA.
       </p>
 
       {groups.length === 0 && (
@@ -447,20 +457,48 @@ export function MenuItemOptionsEditor({
             {group.choices.map((choice, ci) => (
               <div key={choice.key} className="space-y-2 border-b border-grey-mid pb-2 last:border-b-0 last:pb-0">
                 <div className="flex items-center gap-2 flex-wrap">
+                  <div className="flex items-center" role="group" aria-label="CHOICE ACTION">
+                    {(['ADD', 'REMOVE'] as const).map((action) => (
+                      <button
+                        key={action}
+                        type="button"
+                        aria-pressed={choice.action === action}
+                        onClick={() => {
+                          // Switching REMOVE → ADD resets a negative discount
+                          // to 0 so saving never silently clamps it away.
+                          const parsed = parseFloat(choice.priceDelta)
+                          const resetNegative = action === 'ADD' && Number.isFinite(parsed) && parsed < 0
+                          patchChoice(gi, ci, {
+                            action,
+                            ...(resetNegative ? { priceDelta: '0' } : {}),
+                          })
+                        }}
+                        className={`border px-2 py-1.5 font-mono text-2xs uppercase tracking-wider ${
+                          choice.action === action
+                            ? action === 'REMOVE'
+                              ? 'border-danger bg-danger text-black'
+                              : 'border-white bg-white text-black'
+                            : 'border-grey-mid text-white hover:border-white'
+                        }`}
+                      >
+                        {action}
+                      </button>
+                    ))}
+                  </div>
                   <input
                     value={choice.name}
                     onChange={(e) => patchChoice(gi, ci, { name: e.target.value.toUpperCase() })}
                     placeholder="CHOICE NAME"
                     className="flex-1 min-w-[10rem] bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white placeholder:text-grey-light uppercase"
                   />
-                  <span className="font-mono text-xs text-grey-light">+$</span>
+                  <span className="font-mono text-xs text-grey-light">$</span>
                   <input
                     type="number"
                     step="0.01"
-                    min="0"
+                    min={choice.action === 'REMOVE' ? undefined : '0'}
                     value={choice.priceDelta}
                     onChange={(e) => patchChoice(gi, ci, { priceDelta: e.target.value })}
-                    aria-label="UPCHARGE"
+                    aria-label="PRICE DELTA"
                     className="w-24 bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white text-right"
                   />
                   <label className="font-mono text-2xs uppercase text-grey-light flex items-center gap-1">
@@ -569,6 +607,11 @@ export function MenuItemOptionsEditor({
                       />
                     </div>
                   </div>
+                  {choice.action === 'REMOVE' && (
+                    <p className="font-mono text-2xs uppercase text-grey-light">
+                      REMOVE NEEDS A COMPONENT TARGET — IT IS SUBTRACTED FROM THE PARENT BUILD (CLAMPED AT 0).
+                    </p>
+                  )}
                 </div>
               </div>
             ))}

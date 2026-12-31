@@ -60,6 +60,10 @@ export interface GuidePdfData {
   description?: string | null
   category?: string | null
   guideType?: string | null
+  /** Optional delivery location label printed above the title (supplier guides). */
+  deliveryLocation?: string | null
+  /** `supplier` hides internal tracking/sign-off meta and step-link rows. */
+  variant?: 'admin' | 'supplier'
   /** Plain-text form of the rich-text body (shown above the steps). */
   body?: string | null
   requiresSignOff?: boolean
@@ -287,6 +291,14 @@ function drawGuide(doc: jsPDF, data: GuidePdfData) {
   doc.text(pdfSafe(data.venueName).toUpperCase(), margin, y)
   y += 9
 
+  if (data.deliveryLocation) {
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(10)
+    doc.setTextColor(40)
+    doc.text(pdfSafe(`DELIVERY LOCATION — ${data.deliveryLocation}`).toUpperCase(), margin, y)
+    y += 6
+  }
+
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(18)
   doc.setTextColor(0)
@@ -294,11 +306,12 @@ function drawGuide(doc: jsPDF, data: GuidePdfData) {
   doc.text(titleLines, margin, y)
   y += titleLines.length * 7 + 2
 
+  const supplierVariant = data.variant === 'supplier'
   const meta = [
     guideTypeLabel(data.guideType),
     data.category ? `CATEGORY: ${pdfSafe(data.category).toUpperCase()}` : null,
-    data.isTracked === false ? 'REFERENCE — NOT TRACKED' : null,
-    data.requiresSignOff ? 'MANAGER SIGN-OFF REQUIRED' : 'SELF-COMPLETE',
+    !supplierVariant && data.isTracked === false ? 'REFERENCE — NOT TRACKED' : null,
+    !supplierVariant ? (data.requiresSignOff ? 'MANAGER SIGN-OFF REQUIRED' : 'SELF-COMPLETE') : null,
   ]
     .filter(Boolean)
     .join(' · ')
@@ -401,8 +414,10 @@ function drawGuide(doc: jsPDF, data: GuidePdfData) {
       paragraph(pdfSafe(s.content).trim(), { size: 9.5, style: 'normal', color: 30, lead: 4.8 })
     }
 
-    for (const l of s.links ?? []) {
-      drawLinkRow(l)
+    if (data.variant !== 'supplier') {
+      for (const l of s.links ?? []) {
+        drawLinkRow(l)
+      }
     }
 
     if (s.videoUrl || s.videoPath) {

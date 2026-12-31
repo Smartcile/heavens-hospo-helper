@@ -54,6 +54,10 @@ import {
   type SwiftPosProductFilterLists,
 } from '@/lib/swiftpos-print-groups'
 import {
+  parsePromotionsPayload,
+  type ParsedSwiftPosPromotions,
+} from '@/lib/swiftpos-promotions'
+import {
   SWIFTPOS_AUTH_FAILED_MESSAGE,
   asSwiftPosConnection,
   parseSwiftPosAuthError,
@@ -456,6 +460,8 @@ export interface GroupedSalesQuery {
    * only when applied.
    */
   attribute?: string | null
+  /** Opt-in applied-discount breakdown (`?discounts=true`, #671). */
+  discounts?: boolean
 }
 
 /**
@@ -478,6 +484,7 @@ export async function fetchGroupedSales(
   if (query.location != null) params.set('location', String(query.location))
   const attribute = typeof query.attribute === 'string' ? query.attribute.trim() : ''
   if (attribute) params.set('attribute', attribute)
+  if (query.discounts === true) params.set('discounts', 'true')
   const raw = await getJson(connection, `/api/analytics/sales?${params.toString()}`)
   return parseGroupedSales(raw, query.groupBy)
 }
@@ -559,6 +566,20 @@ export async function fetchPrintGroupDetails(
 ): Promise<SwiftPosPrintGroupDetails> {
   const raw = await getJson(value, '/api/print-groups')
   return parsePrintGroupsResponse(raw)
+}
+
+/**
+ * SwiftPOS promotion / discount / happy-hour rule definitions (#671, contract
+ * §5.13, SwiftDOSnet #107/#108/#110): `GET /api/promotions`. Live-only and
+ * read-only; follows the shared connection/auth/timeout/getJson stack. Throws
+ * `SwiftPosHttpError` so a 404 (older build) stays distinguishable from auth
+ * (401/403) and a store failure (500). Nothing is written to SwiftPOS.
+ */
+export async function fetchPromotions(
+  value: SwiftPosConnection | string,
+): Promise<ParsedSwiftPosPromotions> {
+  const raw = await getJson(value, '/api/promotions')
+  return parsePromotionsPayload(raw)
 }
 
 /**

@@ -33,6 +33,10 @@ export interface GuideStepInput {
   videoUrl?: string | null // external link (YouTube/Vimeo)
   videoPath?: string | null // locally uploaded + transcoded clip
   links?: GuideLinkInput[]
+  /** Copyable template block (#664); content is the body. */
+  isTemplate?: boolean
+  /** Optional template email subject — ignored unless isTemplate is true. */
+  templateSubject?: string | null
 }
 
 export interface GuideTaskLinkInput {
@@ -139,6 +143,7 @@ function stepFields(s: GuideStepInput, i: number) {
   // `imageUrl` stays as the first image so legacy readers (PDF, file manager)
   // keep working; the ordered list is the source of truth.
   const images = mergeStepImages(s.imageUrls, s.imageUrl)
+  const isTemplate = !!s.isTemplate
   return {
     order: i,
     heading: s.heading?.trim() || null,
@@ -147,6 +152,9 @@ function stepFields(s: GuideStepInput, i: number) {
     imageUrls: images,
     videoUrl: s.videoUrl?.trim() || null,
     videoPath: s.videoPath?.trim() || null,
+    // Template metadata: subject only makes sense on a template step.
+    isTemplate,
+    templateSubject: isTemplate ? s.templateSubject?.trim() || null : null,
   }
 }
 
