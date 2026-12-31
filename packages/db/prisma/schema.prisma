@@ -7868,6 +7868,10 @@ model BackupSettings {
   lastWarning    String? // sanitised warning from the last OK run (e.g. "2 TABLES SKIPPED")
   lastPath       String? // storage-root-relative, e.g. backups/backup-....json
   lastBytes      Int?
+  // Set by POST /api/admin/backup/restore (#655) after a successful replace or
+  // merge restore. The boot demo seed skips when set so restored live data is
+  // never re-seeded; clear (NULL) to allow demo seeding again.
+  restoredAt     DateTime?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
   deletedAt      DateTime?

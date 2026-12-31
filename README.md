@@ -19,7 +19,8 @@ A self-hosted hospitality operations platform for venue managers and floor staff
 The app image is published to the GitHub Container Registry (GHCR) by the
 maintainers. You don't build anything yourself — Docker just pulls the image.
 On first start, the container automatically runs database migrations and seeds
-the demo data (safe to re-run on redeploys).
+the demo data (safe to re-run on redeploys; demo seeding is skipped once a
+backup restore has been recorded or a real venue exists).
 
 #### Option A — Portainer (Stacks → Add stack → Repository)
 
@@ -138,8 +139,12 @@ After seeding, the following accounts exist.
 ### Demo venue
 
 The seed creates a **DEMO VENUE — AUCKLAND** — a full sample venue with departments, staff,
-tasks, checklists, and training modules. On a fresh install it is **enabled** so you can
-evaluate the app immediately. On an existing install with real venues it is created **disabled**.
+tasks, checklists, and training modules. On a fresh or demo-only database it is **enabled** so
+you can evaluate the app immediately. The demo seed is skipped entirely (no writes, no legacy
+cleanup) once a backup restore has been recorded (`BackupSettings.restoredAt`), when any live
+non-demo venue exists, or when a demo staff email is already held by another staff id. Clear
+`BackupSettings.restoredAt` (set it to `NULL`) if you intentionally want demo seeding to run
+again on a demo-only database.
 
 - **Disable/enable** in **Settings → DEMO VENUE** (admin only). When disabled the demo
   venue is hidden from worker login, admin venue lists, and dashboards.
@@ -148,8 +153,10 @@ evaluate the app immediately. On an existing install with real venues it is crea
   are blocked. Only an **ADMIN**-role login can edit demo data.
 - **Isolated from syncs**: the demo venue is excluded from WooCommerce product/order sync,
   calendar imports, webhooks, and expiry scans.
-- **Legacy cleanup**: on redeploy, the seed automatically cleans up demo data from any
-  non-demo venue (a prior design placed demo data into the first venue).
+- **Legacy cleanup**: when the seed does run (fresh or demo-only database), it cleans up
+  legacy demo data from venue `0001` (a prior design placed demo data into the first venue).
+  Once a real venue exists the seed skips entirely, so this cleanup no longer runs on real
+  datasets.
 
 ### Venue sharing
 

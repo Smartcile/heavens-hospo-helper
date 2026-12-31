@@ -9,6 +9,12 @@ import {
   OWNER_ROLE_NAME,
 } from './access-unification-migration'
 import { allPermissionKeys, PERMISSION_PRESETS } from '../../../apps/web/lib/permissions/registry'
+import {
+  decideDemoSeed,
+  findSeedEmailConflicts,
+  SEED_STAFF,
+  SEED_STAFF_EMAILS,
+} from '../../../apps/web/lib/demo-seed-guard'
 
 // ── UUID helpers ──
 function d(id: string) {
@@ -239,13 +245,34 @@ async function safeCleanFromVenue(venueId: string) {
 async function main() {
   console.log('Seeding database...')
 
+  // #655: Gate the whole demo seed before any write (including Phase 0 legacy
+  // cleanup). A restored or real dataset must keep exactly its own rows.
+  const backupSettings = await prisma.backupSettings.findUnique({
+    where: { id: 'global' },
+    select: { restoredAt: true },
+  })
+  const existingNonDemo = await prisma.venue.findFirst({
+    where: { deletedAt: null, isDemo: false },
+    select: { id: true },
+  })
+  const seedEmailRows = await prisma.staff.findMany({
+    where: { email: { in: [...SEED_STAFF_EMAILS] } },
+    select: { id: true, email: true, deletedAt: true },
+  })
+  const seedDecision = decideDemoSeed({
+    restoredAt: backupSettings?.restoredAt ?? null,
+    existingNonDemo: Boolean(existingNonDemo),
+    seedEmailConflicts: findSeedEmailConflicts(seedEmailRows),
+  })
+  if (!seedDecision.run) {
+    console.log(seedDecision.message)
+    return
+  }
+
   // ─── Phase 0: Legacy cleanup ─────────────────────────────────────────
   await cleanupLegacyData()
 
   // ─── Phase 1: Demo venue ─────────────────────────────────────────────
-  const existingNonDemo = await prisma.venue.findFirst({
-    where: { deletedAt: null, isDemo: false },
-  })
   // Enable demo by default on a fresh install; disable when real venues already exist
   const demoIsActive = !existingNonDemo
 
@@ -270,14 +297,14 @@ async function main() {
   const pwAdmin = await bcrypt.hash('admin1234', 10)
 
   const adminStaff = await prisma.staff.upsert({
-    where: { id: '00000000-0000-0000-0000-000000000020' },
+    where: { id: SEED_STAFF.admin.id },
     update: {},
     create: {
-      id: '00000000-0000-0000-0000-000000000020',
+      id: SEED_STAFF.admin.id,
       firstName: 'ADMIN',
       lastName: 'USER',
       pin: pinAdmin,
-      email: 'admin@demo.com',
+      email: SEED_STAFF.admin.email,
       password: pwAdmin,
       role: Role.ADMIN,
       venueId: demoVenue.id,
@@ -320,14 +347,14 @@ async function main() {
   const pinStaff4 = await bcrypt.hash('4567', 10)
 
   const bohManager = await prisma.staff.upsert({
-    where: { id: d('000000000021') },
-    update: { email: 'boh@demo.com' },
+    where: { id: SEED_STAFF.boh.id },
+    update: { email: SEED_STAFF.boh.email },
     create: {
-      id: d('000000000021'),
+      id: SEED_STAFF.boh.id,
       firstName: 'BOH',
       lastName: 'MANAGER',
       pin: pinManager,
-      email: 'boh@demo.com',
+      email: SEED_STAFF.boh.email,
       password: pwBoh,
       role: Role.MANAGER,
       venueId: demoVenue.id,
@@ -339,14 +366,14 @@ async function main() {
   })
 
   const fohManager = await prisma.staff.upsert({
-    where: { id: d('000000000022') },
-    update: { email: 'foh@demo.com' },
+    where: { id: SEED_STAFF.foh.id },
+    update: { email: SEED_STAFF.foh.email },
     create: {
-      id: d('000000000022'),
+      id: SEED_STAFF.foh.id,
       firstName: 'FOH',
       lastName: 'MANAGER',
       pin: pinManager,
-      email: 'foh@demo.com',
+      email: SEED_STAFF.foh.email,
       password: pwFoh,
       role: Role.MANAGER,
       venueId: demoVenue.id,
@@ -362,14 +389,14 @@ async function main() {
   // EXACTLY the StaffPermission grants below (the H&S OFFICER preset).
   const pwHs = await bcrypt.hash('hs1234', 10)
   const hsManager = await prisma.staff.upsert({
-    where: { id: d('000000000023') },
-    update: { email: 'hs@demo.com', restricted: true },
+    where: { id: SEED_STAFF.hs.id },
+    update: { email: SEED_STAFF.hs.email, restricted: true },
     create: {
-      id: d('000000000023'),
+      id: SEED_STAFF.hs.id,
       firstName: 'H&S',
       lastName: 'OFFICER',
       pin: pinManager,
-      email: 'hs@demo.com',
+      email: SEED_STAFF.hs.email,
       password: pwHs,
       role: Role.MANAGER,
       venueId: demoVenue.id,
@@ -402,14 +429,14 @@ async function main() {
   })
 
   const staffBoh1 = await prisma.staff.upsert({
-    where: { id: d('000000000030') },
+    where: { id: SEED_STAFF.chef.id },
     update: {},
     create: {
-      id: d('000000000030'),
+      id: SEED_STAFF.chef.id,
       firstName: 'ALEX',
       lastName: 'CHEN',
       pin: pinStaff1,
-      email: 'chef@demo.com',
+      email: SEED_STAFF.chef.email,
       role: Role.STAFF,
       venueId: demoVenue.id,
       departmentId: deptBOH.id,
