@@ -15,6 +15,7 @@ import {
 } from '@/lib/supplier-terms'
 import { PriceMovementsPanel } from '@/components/admin/PriceMovementsPanel'
 import { SupplierSettingsLink } from '@/components/admin/SupplierSettingsLink'
+import { computePackConversion, type PackItemInput } from '@/lib/pack-size'
 
 interface SupplierOption {
   id: string
@@ -41,6 +42,18 @@ interface ItemOption {
   name: string
   unit: string
   costPrice: number | null
+  densityGramsPerMl?: number | null
+  weightPerUnitGrams?: number | null
+}
+
+interface LineItemMetadata {
+  id: string
+  name?: string
+  unit?: string | null
+  densityGramsPerMl?: number | null
+  weightPerUnitGrams?: number | null
+  countingUnit?: { id: string; name: string; baseUnit: string; conversionRatio: number; kind?: string | null } | null
+  orderingUnit?: { id: string; name: string; baseUnit: string; conversionRatio: number; kind?: string | null } | null
 }
 
 interface OrderRow {
@@ -61,6 +74,8 @@ interface OrderLine {
   lineTotal: number
   receivedQty: number
   inventoryItemId: string | null
+  uom?: { id?: string; name: string } | null
+  inventoryItem?: LineItemMetadata | null
 }
 
 interface OrderDetail extends OrderRow {
@@ -86,6 +101,9 @@ interface ReceiptDraft {
   description: string
   qty: string
   unitPrice: string
+  inventoryItemId: string | null
+  unit: string | null
+  item: LineItemMetadata | null
 }
 
 interface InlineMovement {
@@ -200,12 +218,23 @@ export function PurchaseOrdersClient({
       const body = await inventoryRes.json().catch(() => [])
       if (Array.isArray(body)) {
         setItems(
-          body.map((item: { id: string; name: string; unit?: string; costPrice?: number | null }) => ({
-            id: item.id,
-            name: item.name,
-            unit: item.unit ?? 'EA',
-            costPrice: item.costPrice ?? null,
-          })),
+          body.map(
+            (item: {
+              id: string
+              name: string
+              unit?: string
+              costPrice?: number | null
+              densityGramsPerMl?: number | null
+              weightPerUnitGrams?: number | null
+            }) => ({
+              id: item.id,
+              name: item.name,
+              unit: item.unit ?? 'EA',
+              costPrice: item.costPrice ?? null,
+              densityGramsPerMl: item.densityGramsPerMl ?? null,
+              weightPerUnitGrams: item.weightPerUnitGrams ?? null,
+            }),
+          ),
         )
       }
     }
@@ -399,6 +428,9 @@ export function PurchaseOrdersClient({
         description: line.description,
         qty: String(Math.max(0, line.qty - line.receivedQty)),
         unitPrice: String(line.unitPrice),
+        inventoryItemId: line.inventoryItemId,
+        unit: line.uom?.name ?? null,
+        item: line.inventoryItem ?? null,
       })),
     )
     setVehicleTemp('')
@@ -795,41 +827,64 @@ export function PurchaseOrdersClient({
           )}
 
           <div className="space-y-2">
-            {receiptLines.map((line, index) => (
-              <div key={line.lineId} className="grid grid-cols-12 gap-2 items-end">
-                <div className="col-span-6 font-mono text-xs text-white truncate">
-                  {line.description}
+            {receiptLines.map((line, index) => {
+              const item: PackItemInput | null =
+                line.item ??
+                (line.inventoryItemId
+                  ? items.find((candidate) => candidate.id === line.inventoryItemId) ?? null
+                  : null)
+              const conversion = computePackConversion({
+                qty: Number(line.qty) || 0,
+                description: line.description,
+                unit: line.unit,
+                item,
+              })
+              return (
+                <div key={line.lineId} className="space-y-1">
+                  <div className="grid grid-cols-12 gap-2 items-end">
+                    <div className="col-span-6 font-mono text-xs text-white truncate">
+                      {line.description}
+                    </div>
+                    <div className="col-span-3">
+                      <Input
+                        label={index === 0 ? 'QTY' : undefined}
+                        aria-label={`RECEIVE QTY ${index + 1}`}
+                        value={line.qty}
+                        onChange={(e) =>
+                          setReceiptLines((prev) =>
+                            prev.map((l) => (l.lineId === line.lineId ? { ...l, qty: e.target.value } : l)),
+                          )
+                        }
+                        className="text-right"
+                      />
+                    </div>
+                    <div className="col-span-3">
+                      <Input
+                        label={index === 0 ? 'UNIT PRICE' : undefined}
+                        aria-label={`RECEIVE PRICE ${index + 1}`}
+                        value={line.unitPrice}
+                        onChange={(e) =>
+                          setReceiptLines((prev) =>
+                            prev.map((l) =>
+                              l.lineId === line.lineId ? { ...l, unitPrice: e.target.value } : l,
+                            ),
+                          )
+                        }
+                        className="text-right"
+                      />
+                    </div>
+                  </div>
+                  {conversion && (
+                    <div className="font-mono text-2xs uppercase text-grey-light">
+                      {conversion.label}
+                      {conversion.itemQty
+                        ? ` → ${conversion.itemQty.qty} ${conversion.itemQty.unit}`
+                        : ''}
+                    </div>
+                  )}
                 </div>
-                <div className="col-span-3">
-                  <Input
-                    label={index === 0 ? 'QTY' : undefined}
-                    aria-label={`RECEIVE QTY ${index + 1}`}
-                    value={line.qty}
-                    onChange={(e) =>
-                      setReceiptLines((prev) =>
-                        prev.map((l) => (l.lineId === line.lineId ? { ...l, qty: e.target.value } : l)),
-                      )
-                    }
-                    className="text-right"
-                  />
-                </div>
-                <div className="col-span-3">
-                  <Input
-                    label={index === 0 ? 'UNIT PRICE' : undefined}
-                    aria-label={`RECEIVE PRICE ${index + 1}`}
-                    value={line.unitPrice}
-                    onChange={(e) =>
-                      setReceiptLines((prev) =>
-                        prev.map((l) =>
-                          l.lineId === line.lineId ? { ...l, unitPrice: e.target.value } : l,
-                        ),
-                      )
-                    }
-                    className="text-right"
-                  />
-                </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
 
           <Input
