@@ -1,8 +1,9 @@
 // DB half of inventory barcode linking (#703). Owns the revive/reassign rule
 // for the `@@unique([venueId, code])` key that spans soft-deleted rows:
-//   - a code live on another item in the venue  → conflict (409 BARCODE_IN_USE)
-//   - a soft-deleted code (any item)            → revive and reassign
-//   - a code already live on this item          → keep / update the label
+//   - a code live on another LIVE item in the venue → conflict (409 BARCODE_IN_USE)
+//   - a soft-deleted code, or a code whose current item is soft-deleted
+//     (the row is still live)                       → revive and reassign
+//   - a code already live on this item              → keep / update the label
 // Barcodes are owned by the item, so they are never delete blockers and a hard
 // delete cascades.
 
@@ -33,7 +34,11 @@ export class BarcodeConflictError extends Error {
   }
 }
 
-/** Live barcodes on other items in this venue that would block these codes. */
+/**
+ * Live barcodes on other LIVE items in this venue that would block these codes.
+ * A live barcode whose current item is soft-deleted is reassignable, so it is
+ * not a conflict.
+ */
 export async function findBarcodeConflicts(
   venueId: string,
   codes: string[],
@@ -45,6 +50,7 @@ export async function findBarcodeConflicts(
       venueId,
       deletedAt: null,
       code: { in: codes },
+      inventoryItem: { deletedAt: null },
       ...(targetItemId ? { NOT: { inventoryItemId: targetItemId } } : {}),
     },
     select: { code: true, inventoryItemId: true },
@@ -58,9 +64,9 @@ export type AddBarcodeResult =
 
 /**
  * Link one barcode to an item (worker add / shared by future slices). A code
- * live on another item is a conflict; a soft-deleted row is revived and
- * reassigned; a code already live on the same item updates the label when one
- * is supplied.
+ * live on another LIVE item is a conflict; a soft-deleted row, or a live row
+ * whose current item is soft-deleted, is revived and reassigned; a code already
+ * live on the same item updates the label when one is supplied.
  */
 export async function addBarcodeToItem(params: {
   venueId: string
@@ -71,12 +77,22 @@ export async function addBarcodeToItem(params: {
   const { venueId, itemId, code, label } = params
   const existing = await prisma.inventoryItemBarcode.findFirst({
     where: { venueId, code },
+    select: {
+      id: true,
+      inventoryItemId: true,
+      label: true,
+      deletedAt: true,
+      inventoryItem: { select: { deletedAt: true } },
+    },
   })
   if (existing) {
-    if (existing.deletedAt == null && existing.inventoryItemId !== itemId) {
+    // A required relation — only treat the row as conflicting when its item is
+    // live (a soft-deleted item's live barcode is reassignable).
+    const itemIsLive = existing.inventoryItem ? existing.inventoryItem.deletedAt == null : true
+    if (existing.deletedAt == null && existing.inventoryItemId !== itemId && itemIsLive) {
       return { ok: false, conflict: { code, itemId: existing.inventoryItemId } }
     }
-    const reviving = existing.deletedAt != null
+    const reviving = existing.deletedAt != null || !itemIsLive
     const nextLabel = reviving ? label : (label ?? existing.label ?? null)
     const barcode = await prisma.inventoryItemBarcode.update({
       where: { id: existing.id },

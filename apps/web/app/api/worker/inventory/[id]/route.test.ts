@@ -57,6 +57,8 @@ describe('GET /api/worker/inventory/[id] (#703)', () => {
       expect.objectContaining({
         where: { id: 'i1', venueId: 'v1', deletedAt: null },
         select: expect.objectContaining({
+          totalQty: true,
+          stockBalance: { select: { qty: true, unit: true, deletedAt: true } },
           barcodes: {
             where: { deletedAt: null },
             orderBy: { createdAt: 'asc' },
@@ -71,12 +73,14 @@ describe('GET /api/worker/inventory/[id] (#703)', () => {
     expect(getInventoryUsageDetail).not.toHaveBeenCalled()
   })
 
-  it('returns item detail, live barcodes, where-used usage and canEdit', async () => {
+  it('returns item detail, on-hand stock, live barcodes, where-used usage and canEdit', async () => {
     prisma.inventoryItem.findFirst.mockResolvedValue({
       id: 'i1',
       name: 'FLOUR',
       unit: 'KG',
       storageType: 'AMBIENT',
+      totalQty: 25,
+      stockBalance: { qty: 7.5, unit: 'KG', deletedAt: null },
       category: { id: 'c1', name: 'FOOD' },
       storageLocations: [
         {
@@ -111,6 +115,7 @@ describe('GET /api/worker/inventory/[id] (#703)', () => {
         storageType: 'AMBIENT',
         category: 'FOOD',
         categoryId: 'c1',
+        onHand: { qty: 7.5, unit: 'KG' },
         storageLocations: [
           {
             id: 'loc1',
@@ -125,5 +130,25 @@ describe('GET /api/worker/inventory/[id] (#703)', () => {
       usage,
       canEdit: true,
     })
+  })
+
+  it('falls back to totalQty when there is no live stock balance', async () => {
+    prisma.inventoryItem.findFirst.mockResolvedValue({
+      id: 'i1',
+      name: 'FLOUR',
+      unit: 'KG',
+      storageType: 'AMBIENT',
+      totalQty: 12,
+      stockBalance: { qty: 99, unit: 'KG', deletedAt: new Date() },
+      category: { id: 'c1', name: 'FOOD' },
+      storageLocations: [],
+      barcodes: [],
+    })
+
+    const res = await GET(request, params)
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.item.onHand).toEqual({ qty: 12, unit: 'KG' })
   })
 })

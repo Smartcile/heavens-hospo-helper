@@ -90,7 +90,7 @@ describe('worker permission registry', () => {
     }
     expect(workerPermissionLabel('worker.inventory.view')).toContain('VIEW INVENTORY ITEMS & BARCODES')
     expect(workerPermissionLabel('worker.inventory.edit')).toContain(
-      'ADD / REMOVE BARCODES & LINK SCANNED CODES',
+      'ADD PRODUCTS, ADD / REMOVE BARCODES & LINK SCANNED CODES',
     )
     // The edit key implies the area view key; view alone does not imply edit.
     expect(normaliseWorkerPermissionKeys(['worker.inventory.edit'])).toEqual([

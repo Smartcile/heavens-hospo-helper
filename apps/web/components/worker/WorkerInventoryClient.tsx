@@ -2,19 +2,23 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { BarcodeScanner } from '@/components/worker/BarcodeScanner'
+import { WorkerInventoryCreateForm } from '@/components/worker/WorkerInventoryCreateForm'
 import { useWorkerImmersive } from '@/components/worker/useWorkerImmersive'
 import { validateBarcode, validateBarcodeLabel } from '@/lib/inventory-barcodes'
 import { summariseInventoryUsage, type InventoryUsageDetail } from '@/lib/inventory-usage'
 
-// Worker inventory + barcode lookup (#703). Phone-first:
+// Worker inventory + barcode lookup (#703) and create-from-barcode (#704).
+// Phone-first:
 //   - top scan bar: camera scan, manual code entry and photo fallback
-//   - searchable list of the venue's live inventory items
-//   - product detail: name/category/unit/storage type/locations, barcodes
-//     (add/remove with optional EACH / CASE label), recipes, menu items /
-//     how to serve, where-used summary
+//   - searchable list of the venue's live inventory items with ON HAND
+//   - product detail: name/category/unit/storage type/on-hand/locations,
+//     barcodes (add/remove with optional EACH / CASE label), recipes, menu
+//     items / how to serve, where-used summary
 //   - unknown scan: the scanned code stays visible; with `worker.inventory.edit`
-//     the worker can link it to an existing product
-// Gated by `worker.inventory.view`; add/remove/link also need
+//     the worker can link it to an existing product or CREATE PRODUCT (opens
+//     the create form with the code and an Open Food Facts lookup)
+//   - list header: + CREATE PRODUCT (manual entry, barcode inside the form)
+// Gated by `worker.inventory.view`; add/remove/link/create also need
 // `worker.inventory.edit` (reported by the API as `canEdit`).
 
 interface InventoryBarcodeLite {
@@ -23,11 +27,17 @@ interface InventoryBarcodeLite {
   label: string | null
 }
 
+interface OnHand {
+  qty: number
+  unit: string
+}
+
 interface InventoryListItem {
   id: string
   name: string
   unit: string
   storageType: string
+  onHand: OnHand
   category: { id: string; name: string } | null
   barcodes: InventoryBarcodeLite[]
 }
@@ -37,6 +47,7 @@ interface InventoryDetailItem {
   name: string
   unit: string
   storageType: string
+  onHand: OnHand
   category: string | null
   categoryId: string | null
   storageLocations: {
@@ -56,6 +67,13 @@ interface DetailState {
 
 const inputClass =
   'bg-black border border-grey-mid text-white font-mono text-xs px-2 py-2 outline-none focus:border-white placeholder:text-grey-light'
+
+function formatOnHand(onHand: OnHand | null | undefined): string {
+  const qty = Number(onHand?.qty)
+  const rounded = Number.isFinite(qty) ? Math.round(qty * 1000) / 1000 : 0
+  const unit = onHand?.unit ?? ''
+  return unit ? `${rounded} ${unit}` : String(rounded)
+}
 
 export function WorkerInventoryClient() {
   const [loading, setLoading] = useState(true)
@@ -80,8 +98,9 @@ export function WorkerInventoryClient() {
   const [addLabel, setAddLabel] = useState('')
   const [barcodeBusy, setBarcodeBusy] = useState(false)
   const [barcodeError, setBarcodeError] = useState('')
+  const [creating, setCreating] = useState<{ code: string | null } | null>(null)
 
-  useWorkerImmersive(Boolean(detail))
+  useWorkerImmersive(Boolean(detail) || creating !== null)
 
   const loadList = useCallback(async () => {
     try {
@@ -286,11 +305,38 @@ export function WorkerInventoryClient() {
     void loadList()
   }
 
+  function openCreate(code: string | null) {
+    setUnknown(null)
+    setLinkError('')
+    setLinkQuery('')
+    setScanError('')
+    setCreating({ code })
+  }
+
   if (loading) {
     return (
       <div className="min-h-screen bg-black flex items-center justify-center">
         <p className="font-mono text-sm text-grey-light loading-cursor">LOADING</p>
       </div>
+    )
+  }
+
+  if (creating) {
+    return (
+      <WorkerInventoryCreateForm
+        initialBarcode={creating.code ?? ''}
+        onCreated={(itemId) => {
+          setCreating(null)
+          void loadDetail(itemId)
+          void loadList()
+        }}
+        onOpenExisting={(itemId) => {
+          setCreating(null)
+          void loadDetail(itemId)
+          void loadList()
+        }}
+        onCancel={() => setCreating(null)}
+      />
     )
   }
 
@@ -314,6 +360,9 @@ export function WorkerInventoryClient() {
           </h1>
           <p className="font-mono text-xs uppercase text-grey-light">
             {item.category ?? 'UNCATEGORISED'} · {item.unit} · {item.storageType}
+          </p>
+          <p className="font-mono text-xs font-bold uppercase text-white">
+            ON HAND {formatOnHand(item.onHand)}
           </p>
         </div>
 
@@ -491,13 +540,24 @@ export function WorkerInventoryClient() {
 
   return (
     <div className="min-h-screen bg-black px-4 pt-4 pb-28 space-y-4">
-      <div className="space-y-1">
-        <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">
-          INVENTORY
-        </h1>
-        <p className="font-mono text-xs uppercase text-grey-light">
-          SCAN A BARCODE OR PICK A PRODUCT
-        </p>
+      <div className="flex items-start justify-between gap-2">
+        <div className="space-y-1">
+          <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">
+            INVENTORY
+          </h1>
+          <p className="font-mono text-xs uppercase text-grey-light">
+            SCAN A BARCODE OR PICK A PRODUCT
+          </p>
+        </div>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => openCreate(null)}
+            className="shrink-0 font-mono text-xs uppercase font-bold border border-white text-white px-3 py-1.5 hover:bg-white hover:text-black"
+          >
+            + CREATE PRODUCT
+          </button>
+        )}
       </div>
 
       <div className="space-y-2">
@@ -559,43 +619,54 @@ export function WorkerInventoryClient() {
           </div>
 
           {canEdit ? (
-            <div className="space-y-2">
-              <p className="font-mono text-xs font-bold uppercase text-grey-light">
-                LINK TO PRODUCT
-              </p>
-              <input
-                aria-label="SEARCH PRODUCTS TO LINK"
-                type="text"
-                placeholder="SEARCH PRODUCTS..."
-                value={linkQuery}
-                onChange={(e) => setLinkQuery(e.target.value)}
-                className={`${inputClass} w-full`}
-              />
-              <div className="max-h-60 overflow-y-auto divide-y divide-grey-mid border border-grey-mid">
-                {linkCandidates.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    disabled={linkBusy !== null}
-                    onClick={() => void linkUnknownTo(item.id)}
-                    className="block w-full text-left px-3 py-2 hover:bg-grey-dark disabled:opacity-40"
-                  >
-                    <span className="block font-mono text-xs font-bold uppercase text-white">
-                      {item.name}
-                    </span>
-                    <span className="block font-mono text-2xs uppercase text-grey-light">
-                      {item.category?.name ?? 'UNCATEGORISED'} · {item.unit} ·{' '}
-                      {item.barcodes.length > 0 ? `${item.barcodes.length} BARCODE` : 'NO BARCODE'}
-                    </span>
-                  </button>
-                ))}
-                {linkCandidates.length === 0 && (
-                  <p className="font-mono text-xs text-grey-light px-3 py-2">
-                    NO MATCHING PRODUCT.
-                  </p>
-                )}
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={() => openCreate(unknown.code)}
+                className="w-full font-mono text-xs uppercase font-bold border border-white text-white px-3 py-2 hover:bg-white hover:text-black"
+              >
+                CREATE PRODUCT
+              </button>
+              <div className="space-y-2">
+                <p className="font-mono text-xs font-bold uppercase text-grey-light">
+                  LINK TO PRODUCT
+                </p>
+                <input
+                  aria-label="SEARCH PRODUCTS TO LINK"
+                  type="text"
+                  placeholder="SEARCH PRODUCTS..."
+                  value={linkQuery}
+                  onChange={(e) => setLinkQuery(e.target.value)}
+                  className={`${inputClass} w-full`}
+                />
+                <div className="max-h-60 overflow-y-auto divide-y divide-grey-mid border border-grey-mid">
+                  {linkCandidates.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={linkBusy !== null}
+                      onClick={() => void linkUnknownTo(item.id)}
+                      className="block w-full text-left px-3 py-2 hover:bg-grey-dark disabled:opacity-40"
+                    >
+                      <span className="block font-mono text-xs font-bold uppercase text-white">
+                        {item.name}
+                      </span>
+                      <span className="block font-mono text-2xs uppercase text-grey-light">
+                        {item.category?.name ?? 'UNCATEGORISED'} · {item.unit} ·{' '}
+                        {item.barcodes.length > 0
+                          ? `${item.barcodes.length} BARCODE`
+                          : 'NO BARCODE'}
+                      </span>
+                    </button>
+                  ))}
+                  {linkCandidates.length === 0 && (
+                    <p className="font-mono text-xs text-grey-light px-3 py-2">
+                      NO MATCHING PRODUCT.
+                    </p>
+                  )}
+                </div>
+                {linkError && <p className="font-mono text-xs text-danger">{linkError}</p>}
               </div>
-              {linkError && <p className="font-mono text-xs text-danger">{linkError}</p>}
             </div>
           ) : (
             <p className="font-mono text-xs text-grey-light">
@@ -645,6 +716,9 @@ export function WorkerInventoryClient() {
                 </span>
                 <span className="font-mono text-xs uppercase text-grey-light">
                   {item.category?.name ?? 'UNCATEGORISED'} · {item.unit} · {item.storageType}
+                </span>
+                <span className="font-mono text-xs font-bold uppercase text-white">
+                  ON HAND {formatOnHand(item.onHand)}
                 </span>
                 {item.barcodes.length > 0 && (
                   <span className="flex flex-wrap gap-1">

@@ -95,7 +95,7 @@ export const WORKER_PERMISSION_TREE: WorkerPermissionArea[] = [
     label: 'INVENTORY',
     functions: [
       { key: 'view', label: 'VIEW INVENTORY ITEMS & BARCODES' },
-      { key: 'edit', label: 'ADD / REMOVE BARCODES & LINK SCANNED CODES' },
+      { key: 'edit', label: 'ADD PRODUCTS, ADD / REMOVE BARCODES & LINK SCANNED CODES' },
     ],
   },
   {
