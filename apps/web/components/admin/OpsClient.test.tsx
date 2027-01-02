@@ -98,6 +98,21 @@ describe('OpsClient', () => {
     expect(await screen.findByRole('heading', { name: 'AUTOMATION' })).toBeTruthy()
   })
 
+  it('SUPPLIERS mounts as an INVENTORY fine tab', async () => {
+    mocks.params = new URLSearchParams('tab=inventory&sub=suppliers')
+    render(<OpsClient {...props} defaultVenueId="v1" />)
+    expect(await screen.findByRole('heading', { name: 'SUPPLIERS' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'SUPPLIERS' })).toBeTruthy()
+  })
+
+  it('keeps the VenueScopeNotice guard instead of SUPPLIERS under ALL VENUES', async () => {
+    mocks.params = new URLSearchParams('tab=inventory&sub=suppliers')
+    render(<OpsClient {...props} defaultVenueId="" />)
+    expect(await screen.findByRole('button', { name: 'SUPPLIERS' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'SUPPLIERS' })).toBeNull()
+    expect((await screen.findAllByTestId('venue-scope-notice')).length).toBeGreaterThan(0)
+  })
+
   it('an invalid area param falls back to the MENU area', async () => {
     mocks.params = new URLSearchParams('tab=bogus')
     render(<OpsClient {...props} />)

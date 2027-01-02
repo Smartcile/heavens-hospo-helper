@@ -486,7 +486,7 @@ locations, recipes, menu items / how to serve and a where-used summary. A known 
 the matched product; an unknown code shows **NOT FOUND** with the scanned code and, for a
 worker with edit permission, a **LINK TO PRODUCT** picker.
 
-**Suppliers** live under **Admin → Settings → SUPPLIERS** (and link from supplier
+**Suppliers** live under **Ops → Inventory & Stocktake → SUPPLIERS** (and link from supplier
 pickers across purchasing, invoice import, inventory, deliveries and food-safety
 forms). Each supplier can carry ordering/delivery days, minimum spend/qty,
 freight terms, a rep, **lead time** in days (0 = same day), a **delivery window**
@@ -497,7 +497,7 @@ admin directory, PDF supplier list and worker cards; portal credentials are
 handled separately and are never stored on the supplier terms fields.
 
 **Supplier ordering accounts** live in the **ORDERING ACCOUNTS** panel on the
-selected supplier under **Settings → SUPPLIERS**. Each supplier can have several
+selected supplier under **Ops → Inventory & Stocktake → SUPPLIERS**. Each supplier can have several
 accounts (label, portal URL, username, password, notes). Passwords are
 encrypted at rest with the existing `encryptSecret` AES-256-GCM envelope and are
 write-only: leaving the password blank on edit keeps the existing one, and
@@ -825,7 +825,7 @@ having a **PASS band** and a wider **critical danger band**.
   MATCHES while an unexpected page shows a clear error and is never cached),
   and a **PDF / CSV / JSON** export (`scope=suppliers`, one CSV row per
   certificate with supplier contact columns). The same FOOD SAFETY CERTIFICATES
-  panel is embedded against each supplier under **Settings → SUPPLIERS** (no
+  panel is embedded against each supplier under **Ops → Inventory & Stocktake → SUPPLIERS** (no
   export buttons there).
 - **ALERTS** — every out-of-range reading, failed delivery line or FAIL
   food-safety record becomes an alert (WARNING or CRITICAL). CRITICAL readings

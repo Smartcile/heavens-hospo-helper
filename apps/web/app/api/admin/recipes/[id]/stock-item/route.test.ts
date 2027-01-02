@@ -463,7 +463,7 @@ describe('DELETE /api/admin/recipes/[id]/stock-item', () => {
       { kind: 'INVOICE', count: 1, label: 'On a supplier invoice', href: '/admin/ops?tab=inventory&sub=invoices' },
       { kind: 'DELIVERY', count: 1, label: 'On a delivery record', href: '/admin/compliance?tab=deliveries' },
       { kind: 'PRICE_MOVEMENT', count: 2, label: 'Has 2 price history entries', href: '/admin/ops?tab=inventory&sub=invoices' },
-      { kind: 'SUPPLIER_ALIAS', count: 1, label: 'Remembered as a supplier item name', href: '/admin/settings?tab=suppliers' },
+      { kind: 'SUPPLIER_ALIAS', count: 1, label: 'Remembered as a supplier item name', href: '/admin/ops?tab=inventory&sub=suppliers' },
       { kind: 'COLLECTION_PICKUP', count: 1, label: 'On a collection pickup', href: '/admin/ops?tab=inventory' },
       { kind: 'TASK', count: 1, label: 'Linked to a task', href: '/admin/execution?tab=tasks' },
       { kind: 'RECIPE_STOCK', count: 1, label: 'Backs a stocked recipe', href: '/admin/ops?tab=inventory&sub=recipes' },

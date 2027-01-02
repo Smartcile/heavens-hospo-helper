@@ -33,6 +33,8 @@ describe('inventory-usage', () => {
     expect(INVENTORY_BLOCKER_HREF.STOCKTAKE).toBe('/admin/ops?tab=inventory&sub=stocktake')
     expect(INVENTORY_BLOCKER_HREF.FLOOR_PLAN_ELEMENT).toBe('/admin/events?tab=rooms')
     expect(INVENTORY_BLOCKER_HREF.MENU_OPTION).toBe('/admin/ops?tab=inventory&sub=menu-items')
+    expect(INVENTORY_BLOCKER_HREF.SUPPLIER_CODE).toBe('/admin/ops?tab=inventory&sub=suppliers')
+    expect(INVENTORY_BLOCKER_HREF.SUPPLIER_ALIAS).toBe('/admin/ops?tab=inventory&sub=suppliers')
   })
 
   it('sorts blockers into the fixed human order', () => {

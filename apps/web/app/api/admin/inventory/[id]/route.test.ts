@@ -95,7 +95,7 @@ describe('/api/admin/inventory/[id] DELETE — in-use protection', () => {
     findInventoryBlockers.mockImplementation(
       async (_id: string, options?: { includeDeletedParents?: boolean }) =>
         options?.includeDeletedParents
-          ? [{ kind: 'SUPPLIER_CODE', count: 1, label: 'Has a supplier code', href: '/admin/settings?tab=suppliers' }]
+          ? [{ kind: 'SUPPLIER_CODE', count: 1, label: 'Has a supplier code', href: '/admin/ops?tab=inventory&sub=suppliers' }]
           : [],
     )
 

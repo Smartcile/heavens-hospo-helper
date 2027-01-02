@@ -34,12 +34,21 @@ describe('SettingsClient tabs', () => {
 
   it('renders the settings tab labels with GENERAL active by default', () => {
     render(<SettingsClient {...props} />)
-    for (const label of ['GENERAL', 'STRUCTURE', 'UNITS OF MEASURE', 'SUPPLIERS', 'QR CODES', 'SWIFT POS', 'FILES', 'UPDATES']) {
+    for (const label of ['GENERAL', 'STRUCTURE', 'UNITS OF MEASURE', 'QR CODES', 'SWIFT POS', 'FILES', 'UPDATES']) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy()
     }
     expect(screen.queryByRole('button', { name: 'SYNC' })).toBeNull()
     // Floor plans moved to Events → Rooms & Plans.
     expect(screen.queryByRole('button', { name: 'FLOOR PLANS' })).toBeNull()
+    // Suppliers moved to Ops → Inventory & Stocktake → SUPPLIERS.
+    expect(screen.queryByRole('button', { name: 'SUPPLIERS' })).toBeNull()
+    expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
+  })
+
+  it('no longer exposes a SUPPLIERS tab and falls back to GENERAL', () => {
+    mocks.params = new URLSearchParams('tab=suppliers')
+    render(<SettingsClient {...props} />)
+    expect(screen.queryByRole('button', { name: 'SUPPLIERS' })).toBeNull()
     expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
   })
 

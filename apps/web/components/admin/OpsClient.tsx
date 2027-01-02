@@ -17,8 +17,10 @@ import { PantryBibleClient } from '@/components/admin/PantryBibleClient'
 import { StocktakeClient } from '@/app/admin/(protected)/stocktake/StocktakeClient'
 import { PurchaseOrdersClient } from '@/components/admin/PurchaseOrdersClient'
 import { SupplierInvoicesClient } from '@/components/admin/SupplierInvoicesClient'
+import { SuppliersClient } from '@/app/admin/(protected)/suppliers/SuppliersClient'
 import { AutomationClient } from '@/components/admin/AutomationClient'
 import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
+import { getActiveVenueId } from '@/lib/active-venue'
 
 interface OpsClientProps {
   role: string
@@ -72,6 +74,7 @@ export function OpsClient({
   }
 
   const venueProps = { role, sessionVenueId, defaultVenueId: defaultVenueId ?? undefined }
+  const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   // The active area's fine tabs are the page's top bar (customers is a leaf).
   const fineTabs = OPS_SUB_TABS[area]
 
@@ -121,6 +124,9 @@ export function OpsClient({
         {area === 'inventory' && sub === 'purchasing' && <PurchaseOrdersClient {...venueProps} />}
         {area === 'inventory' && sub === 'invoices' && (
           <SupplierInvoicesClient {...venueProps} canSaveAsChangeSet={canCreateAutomation} />
+        )}
+        {area === 'inventory' && sub === 'suppliers' && (
+          venueId ? <SuppliersClient /> : <VenueScopeNotice />
         )}
         {area === 'inventory' && sub === 'automation' && (
           <AutomationClient

@@ -17,6 +17,10 @@ export default async function SettingsPage({
   if (searchParams?.tab === 'floorplans') {
     hubRedirect('/admin/events', 'rooms', 'table-plans', searchParams)
   }
+  // Suppliers moved to Ops → Inventory & Stocktake → SUPPLIERS.
+  if (searchParams?.tab === 'suppliers') {
+    hubRedirect('/admin/ops', 'inventory', 'suppliers', searchParams)
+  }
 
   const session = await getServerSession(authOptions)
   const cookieStore = cookies()
