@@ -68,6 +68,9 @@ export function normaliseTemplateConfig(input: unknown): InvoiceTemplateConfig {
     config.dateFormat = dateFormat as InvoiceDateFormat
   }
 
+  const linePattern = typeof source.linePattern === 'string' ? source.linePattern.trim() : undefined
+  if (linePattern) config.linePattern = linePattern
+
   const ignorePatterns = asStringArray(source.ignorePatterns)
   if (ignorePatterns) config.ignorePatterns = ignorePatterns
 
