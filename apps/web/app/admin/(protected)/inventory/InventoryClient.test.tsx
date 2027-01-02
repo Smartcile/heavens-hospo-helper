@@ -484,3 +484,177 @@ describe('InventoryClient — barcodes (#703)', () => {
     ])
   })
 })
+
+describe('InventoryClient — merge duplicates (#705)', () => {
+  const MERGE_CATEGORY = {
+    id: 'c-food',
+    name: 'FOOD',
+    isBuiltIn: false,
+    venueId: null,
+    tab: 'FOOD',
+    showDeepFields: true,
+    showEquipmentFields: false,
+  }
+  const FLOUR_ITEM = {
+    id: 'i-flour',
+    name: 'FLOUR - 00',
+    venueId: 'v1',
+    categoryId: 'c-food',
+    unit: 'EA',
+    defaultParLevel: 0,
+    totalQty: 2,
+    placedCount: 0,
+    category: { id: 'c-food', name: 'FOOD', tab: 'FOOD' },
+  }
+  const SUGAR_ITEM = {
+    id: 'i-sugar',
+    name: 'SUGAR',
+    venueId: 'v1',
+    categoryId: 'c-food',
+    unit: 'EA',
+    defaultParLevel: 0,
+    totalQty: 1,
+    placedCount: 0,
+    category: { id: 'c-food', name: 'FOOD', tab: 'FOOD' },
+  }
+  const PREVIEW = {
+    master: { id: 'i-flour', name: 'FLOUR - 00' },
+    duplicates: [{ id: 'i-sugar', name: 'SUGAR' }],
+    fields: [],
+    referenceCounts: { byTable: {}, perDuplicate: { 'i-sugar': {} } },
+    conflicts: [],
+    warnings: [],
+    hardBlocks: [],
+    fingerprint: 'fp',
+  }
+  type PreviewBody = {
+    masterId?: string
+    duplicateIds?: string[]
+    venueId?: string
+    choices?: Record<string, { sourceId: string }>
+    fingerprint?: string
+  }
+  let previewBody: PreviewBody | null = null
+
+  beforeEach(() => {
+    previewBody = null
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(global, 'fetch').mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const json = (data: unknown, status = 200) =>
+        Promise.resolve({ ok: status < 400, status, json: async () => data } as Response)
+      if (url.endsWith('/api/admin/inventory/merge/preview') && method === 'POST') {
+        previewBody = JSON.parse(String(init?.body)) as PreviewBody
+        return json(PREVIEW)
+      }
+      if (url.includes('/api/admin/inventory/categories')) return json([MERGE_CATEGORY])
+      if (url.includes('/api/admin/stock/hierarchy')) return json({ sections: [] })
+      if (url.includes('/api/admin/inventory/') && url.endsWith('/logs')) return json([])
+      if (url.includes('/api/admin/inventory')) return json([FLOUR_ITEM, SUGAR_ITEM])
+      return json([])
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  async function renderFoodTab() {
+    render(<InventoryClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'FOOD' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'FOOD' }))
+    await waitFor(() => expect(screen.getAllByText(/^FLOUR - 00/).length).toBeGreaterThan(0))
+    await waitFor(() => expect(screen.getAllByText(/^SUGAR/).length).toBeGreaterThan(0))
+  }
+
+  it('enables MERGE only at 2+ selected rows and opens the wizard with the selected ids', async () => {
+    await renderFoodTab()
+    const merge0 = screen.getByRole('button', { name: 'MERGE (0)' }) as HTMLButtonElement
+    expect(merge0.disabled).toBe(true)
+
+    fireEvent.click(screen.getByLabelText('SELECT FLOUR - 00'))
+    const merge1 = screen.getByRole('button', { name: 'MERGE (1)' }) as HTMLButtonElement
+    expect(merge1.disabled).toBe(true)
+
+    fireEvent.click(screen.getByLabelText('SELECT SUGAR'))
+    const merge2 = screen.getByRole('button', { name: 'MERGE (2)' }) as HTMLButtonElement
+    expect(merge2.disabled).toBe(false)
+
+    fireEvent.click(merge2)
+    expect(await screen.findByText('STEP 1 — MASTER')).toBeTruthy()
+    expect(screen.getAllByText(/^FLOUR - 00/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/^SUGAR/).length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'NEXT: FIELDS' }))
+    await screen.findByText('STEP 2 — FIELDS')
+    expect(previewBody).toEqual({
+      masterId: 'i-flour',
+      duplicateIds: ['i-sugar'],
+      venueId: 'v1',
+    })
+  })
+
+  it('opens the wizard from the edit form MERGE WITH… footer with this item as master', async () => {
+    await renderFoodTab()
+    const nameEl = screen
+      .getAllByText(/^FLOUR - 00/)
+      .find((el) => el.textContent?.includes('CUSTOM'))
+    const row = nameEl?.closest('div')?.parentElement
+    expect(row).toBeTruthy()
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: 'EDIT' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'SAVE' })).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'MERGE WITH…' }))
+    expect(await screen.findByText('STEP 1 — MASTER')).toBeTruthy()
+    expect((screen.getByLabelText('CHOOSE MASTER FLOUR - 00') as HTMLInputElement).checked).toBe(true)
+    expect(screen.getByLabelText('ADD DUPLICATE')).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'SUGAR' })).toBeTruthy()
+  })
+})
+
+describe('InventoryClient — restore blocked for merged duplicates (#705)', () => {
+  const DELETED_ITEM = {
+    id: 'i-merged',
+    name: 'MERGED DUPLICATE',
+    venueId: 'v1',
+    categoryId: 'c-food',
+    unit: 'EA',
+    defaultParLevel: 0,
+    totalQty: 0,
+    placedCount: 0,
+    deletedAt: '2027-01-02T00:00:00.000Z',
+    category: { id: 'c-food', name: 'FOOD', tab: 'FOOD' },
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(global, 'fetch').mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const json = (data: unknown, status = 200) =>
+        Promise.resolve({ ok: status < 400, status, json: async () => data } as Response)
+      if (url.endsWith('/api/admin/inventory/i-merged/restore') && method === 'POST') {
+        return json({ error: 'THIS ITEM WAS MERGED INTO ANOTHER ITEM', code: 'ITEM_MERGED' }, 409)
+      }
+      if (url.includes('/api/admin/inventory?deleted=true')) return json([DELETED_ITEM])
+      if (url.includes('/api/admin/stock/hierarchy')) return json({ sections: [] })
+      if (url.includes('/api/admin/inventory')) return json([])
+      return json([])
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('surfaces the 409 ITEM_MERGED restore error inline instead of silently reloading', async () => {
+    render(<InventoryClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'SHOW DELETED' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'SHOW DELETED' }))
+    expect(await screen.findByText('MERGED DUPLICATE')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'RESTORE' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe('RESTORE BLOCKED — ITEM WAS MERGED INTO ANOTHER ITEM')
+  })
+})
