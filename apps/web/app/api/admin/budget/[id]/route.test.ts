@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, tx, getServerSession, guardAccess } = vi.hoisted(() => {
+const { prisma, tx, getServerSession, guardAccess, saveVenueClosure } = vi.hoisted(() => {
   const tx = {
     budgetPeriod: { update: vi.fn() },
     budgetCategory: { updateMany: vi.fn(), upsert: vi.fn(), findFirst: vi.fn() },
@@ -11,15 +11,22 @@ const { prisma, tx, getServerSession, guardAccess } = vi.hoisted(() => {
   const prisma = {
     budgetPeriod: { findFirst: vi.fn() },
     budgetCategory: { findFirst: vi.fn() },
-    budgetDay: { updateMany: vi.fn() },
+    budgetDay: { findMany: vi.fn(), updateMany: vi.fn() },
     $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
   }
-  return { prisma, tx, getServerSession: vi.fn(), guardAccess: vi.fn() }
+  return {
+    prisma,
+    tx,
+    getServerSession: vi.fn(),
+    guardAccess: vi.fn(),
+    saveVenueClosure: vi.fn(),
+  }
 })
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
+vi.mock('@/lib/closed-days.server', () => ({ saveVenueClosure }))
 vi.mock('@/lib/permissions', () => ({
   sessionHasPermissionAnywhere: vi.fn(async (s: { user?: { role?: string } } | null, _key: string) => s?.user?.role === 'ADMIN' || (s?.user?.role === 'MANAGER' && !_key.startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override')),
   staffHasPermission: vi.fn(async () => true),
@@ -51,6 +58,8 @@ beforeEach(() => {
   )
   tx.budgetCategory.findFirst.mockResolvedValue({ id: 'rev' })
   tx.budgetDay.updateMany.mockResolvedValue({ count: 1 })
+  prisma.budgetDay.findMany.mockResolvedValue([])
+  saveVenueClosure.mockResolvedValue(null)
 })
 
 describe('PUT /api/admin/budget/[id] — day label/pin (#295)', () => {
@@ -198,5 +207,106 @@ describe('PUT /api/admin/budget/[id] — day label/pin (#295)', () => {
   it('401s without a session', async () => {
     getServerSession.mockResolvedValue(null)
     expect((await PUT(putReq({}), { params: { id: 'p1' } })).status).toBe(401)
+  })
+})
+
+describe('PUT /api/admin/budget/[id] — shared closed days (#706)', () => {
+  const storedDay = (over: Record<string, unknown> = {}) => ({
+    id: 'd1',
+    date: new Date(Date.UTC(2026, 11, 1)),
+    isWorkingDay: true,
+    label: null,
+    ...over,
+  })
+
+  it('closing a day through the legacy isWorkingDay payload creates an all-areas closure', async () => {
+    prisma.budgetDay.findMany.mockResolvedValue([storedDay()])
+    await PUT(
+      putReq({ days: [{ id: 'd1', isWorkingDay: false, label: 'CHRISTMAS DAY' }] }),
+      { params: { id: 'p1' } },
+    )
+    expect(saveVenueClosure).toHaveBeenCalledWith({
+      venueId: 'v1',
+      date: '2026-12-01',
+      label: 'CHRISTMAS DAY',
+      areas: { tasks: true, calendar: true, roster: true, budget: true },
+      closed: true,
+      actorId: 'u1',
+    })
+  })
+
+  it('reopening a day through a legacy transition soft-deletes the closure', async () => {
+    prisma.budgetDay.findMany.mockResolvedValue([storedDay({ isWorkingDay: false })])
+    await PUT(
+      putReq({ days: [{ id: 'd1', isWorkingDay: true, label: null }] }),
+      { params: { id: 'p1' } },
+    )
+    expect(saveVenueClosure).toHaveBeenCalledWith(expect.objectContaining({
+      venueId: 'v1',
+      date: '2026-12-01',
+      closed: false,
+    }))
+  })
+
+  it('a plain SAVE with unchanged days never touches closures', async () => {
+    prisma.budgetDay.findMany.mockResolvedValue([storedDay()])
+    await PUT(
+      putReq({ days: [{ id: 'd1', isWorkingDay: true, label: null, pinnedAmount: 1000 }] }),
+      { params: { id: 'p1' } },
+    )
+    expect(saveVenueClosure).not.toHaveBeenCalled()
+  })
+
+  it('persists explicit closures payload areas and label', async () => {
+    prisma.budgetDay.findMany.mockResolvedValue([storedDay()])
+    const res = await PUT(
+      putReq({
+        days: [{ id: 'd1', isWorkingDay: false, label: 'OPERATIONAL DAY' }],
+        closures: [{
+          date: '2026-12-01',
+          label: ' operational day ',
+          areas: { tasks: true, calendar: true, roster: false, budget: true },
+        }],
+      }),
+      { params: { id: 'p1' } },
+    )
+    expect(res.status).toBe(200)
+    expect(saveVenueClosure).toHaveBeenCalledWith({
+      venueId: 'v1',
+      date: '2026-12-01',
+      label: 'OPERATIONAL DAY',
+      areas: { tasks: true, calendar: true, roster: false, budget: true },
+      closed: true,
+      actorId: 'u1',
+    })
+  })
+
+  it('rejects an invalid closures array with 400', async () => {
+    const res = await PUT(
+      putReq({ closures: [{ date: 'not-a-date' }] }),
+      { params: { id: 'p1' } },
+    )
+    expect(res.status).toBe(400)
+    expect(saveVenueClosure).not.toHaveBeenCalled()
+  })
+
+  it('an explicit budget-affecting closure forces the budget day closed even when days[].isWorkingDay says open', async () => {
+    prisma.budgetDay.findMany.mockResolvedValue([storedDay()])
+    await PUT(
+      putReq({
+        days: [{ id: 'd1', isWorkingDay: true, label: null, pinnedAmount: 500 }],
+        allocations: [{ budgetDayId: 'd1', budgetCategoryId: 'rev', amount: 500, note: null }],
+        closures: [{ date: '2026-12-01', areas: { tasks: true, calendar: true, roster: true, budget: true } }],
+      }),
+      { params: { id: 'p1' } },
+    )
+    expect(tx.budgetDay.updateMany).toHaveBeenCalledWith({
+      where: { id: 'd1', budgetPeriodId: 'p1' },
+      data: { isWorkingDay: false, label: null, pinnedAmount: null },
+    })
+    expect(tx.budgetDayAllocation.updateMany).toHaveBeenCalledWith({
+      where: { budgetDayId: { in: ['d1'] }, budgetCategoryId: 'rev' },
+      data: { amount: 0 },
+    })
   })
 })

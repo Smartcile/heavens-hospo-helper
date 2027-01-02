@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { monthDays } from '@/lib/calendar'
+import { monthDays, formatDateKey } from '@/lib/calendar'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
+import { loadClosedDateKeys } from '@/lib/closed-days.server'
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -55,13 +56,20 @@ export async function POST(req: NextRequest) {
     const missingMonths = targetMonths.filter((m) => !existingMonths.has(m))
     for (const m of missingMonths) {
       const { days } = monthDays(year, m)
+      // New budget days inherit live budget-affecting closures (#706).
+      const closedBudgetKeys = await loadClosedDateKeys(venueId, days[0], days[days.length - 1], 'budget')
       const period = await prisma.budgetPeriod.create({
         data: {
           venueId,
           year,
           month: m,
           totalBudget: 0,
-          days: { create: days.map((d) => ({ date: d, isWorkingDay: true })) },
+          days: {
+            create: days.map((d) => ({
+              date: d,
+              isWorkingDay: !closedBudgetKeys.has(formatDateKey(d)),
+            })),
+          },
         },
       })
       await syncCategoriesForPeriod(period.id, [], sourceNames, sourceCategories)

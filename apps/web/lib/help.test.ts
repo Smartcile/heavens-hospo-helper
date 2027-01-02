@@ -226,6 +226,24 @@ describe('content pack', () => {
     expect(article?.bodyHtml).toContain('Closed days')
   })
 
+  it('documents shared closed days across budget, tasks, calendar and roster (#706)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'closed-days')
+    expect(article).toBeTruthy()
+    expect(article?.title).toBe('CLOSED DAYS')
+    expect(article?.audience).toBe('EVERYONE')
+    for (const text of [
+      'MARK DAY CLOSED',
+      'AFFECT ROSTER',
+      'CLOSED — TASKS NOT REQUIRED TODAY',
+      'VENUE CLOSED — ROSTER AFFECTED',
+      'REOPEN DAY',
+      'Existing budget closed days',
+      'no separate closed-days permission key',
+    ]) {
+      expect(article?.bodyHtml).toContain(text)
+    }
+  })
+
   it('uses lists, not tables, in every body (the sanitiser drops table tags)', () => {
     for (const article of HELP_ARTICLES) {
       expect(article.bodyHtml).not.toMatch(/<table|<thead|<td/i)

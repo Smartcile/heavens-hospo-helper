@@ -8,8 +8,10 @@
 import { prisma } from '@hospo-ops/db'
 import { randomUUID } from 'crypto'
 import { getTodayDate } from '@/lib/utils'
-import { formatDateKey, isTaskDueOnDate } from '@/lib/scheduling'
+import { formatDateKey } from '@/lib/scheduling'
 import { carryTaskToday } from '@/lib/task-progress'
+import { isTaskExpectedOnDate } from '@/lib/closed-days'
+import { closedDayForDate } from '@/lib/closed-days.server'
 import { isChecklistOpen, weekdayOf } from '@/lib/checklist-activation'
 import { applicableChecklistsForStaff, type ApplicableChecklist } from '@/lib/checklist-applicability.server'
 import {
@@ -70,6 +72,8 @@ export async function bulkNotRequiredGroup(input: {
   })
   const today = getTodayDate(venue?.timezone)
   const todayKey = formatDateKey(today)
+  const closedToday = await closedDayForDate(input.venueId, today, 'tasks')
+  const closedTaskKeys = closedToday ? new Set([todayKey]) : undefined
   const nowHHmm = new Intl.DateTimeFormat('en-GB', {
     timeZone: venue?.timezone ?? 'Pacific/Auckland',
     hour: '2-digit',
@@ -166,7 +170,7 @@ export async function bulkNotRequiredGroup(input: {
       taskId: task.id,
       isSettled: settled.has(task.id),
       visibleToday: carryTaskToday({
-        isDueToday: isTaskDueOnDate(task, today),
+        isDueToday: isTaskExpectedOnDate(task, today, closedTaskKeys),
         progress: task.progress,
         todayKey,
         // Match the worker GET: a live PARTIAL carries when ANY applicable list

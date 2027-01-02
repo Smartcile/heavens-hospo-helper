@@ -7,6 +7,7 @@ import { formatBreaks } from '@/lib/breaks'
 import { staffEventRangeLabel } from '@/lib/staff-events'
 import { calendarNotificationKind } from '@/lib/calendar-notifications'
 import { WeatherStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
+import type { ClosedDayRecord } from '@/lib/closed-days'
 
 interface Shift {
   id: string
@@ -95,6 +96,7 @@ export function WorkerCalendarClient() {
   const [staffEvents, setStaffEvents] = useState<StaffEvent[]>([])
   const [notifications, setNotifications] = useState<CalendarNotification[]>([])
   const [meetings, setMeetings] = useState<WorkerMeeting[]>([])
+  const [closedDays, setClosedDays] = useState<ClosedDayRecord[]>([])
   const [loading, setLoading] = useState(true)
   // Read-only weather strip — hidden entirely when the venue has no weather
   // location configured. A failed fetch renders nothing.
@@ -108,6 +110,7 @@ export function WorkerCalendarClient() {
     setStaffEvents(data.staffEvents ?? [])
     setNotifications(data.notifications ?? [])
     setMeetings(data.meetings ?? [])
+    setClosedDays(Array.isArray(data.closedDays) ? data.closedDays : [])
     setLoading(false)
   }
 
@@ -139,19 +142,38 @@ export function WorkerCalendarClient() {
       {/* Upcoming shifts */}
       <div className="px-4 py-4 space-y-2">
         <div className="font-mono text-xs uppercase tracking-wider text-grey-light">UPCOMING SHIFTS</div>
+        {closedDays.length > 0 && (
+          <div className="space-y-1" data-testid="worker-closed-days">
+            {closedDays.map((closure) => (
+              <div key={closure.id ?? closure.date} className="bg-grey-dark border border-danger/60 p-2 flex items-center justify-between gap-2">
+                <div className="font-mono text-xs uppercase text-danger">CLOSED · {fmt(closure.date)}</div>
+                {closure.label && (
+                  <div className="font-mono text-2xs uppercase text-grey-light truncate">{closure.label}</div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
         {shifts.length === 0 ? (
           <p className="font-mono text-xs text-grey-light">NO UPCOMING SHIFTS ROSTERED.</p>
         ) : (
-          shifts.map((s) => (
-            <div key={s.id} className="bg-grey-dark border border-grey-mid p-3 flex items-center justify-between status-bar-success">
-              <div>
-                <div className="font-mono text-sm text-white uppercase">{fmt(s.date)}</div>
-                {s.departmentName && <div className="font-mono text-xs text-grey-light">{s.departmentName}</div>}
-                <div className="font-mono text-xs text-grey-light">BREAKS: {formatBreaks(s.startTime, s.endTime)}</div>
+          shifts.map((s) => {
+            const shiftKey = new Date(s.date).toISOString().slice(0, 10)
+            const closed = closedDays.some((closure) => closure.date === shiftKey)
+            return (
+              <div key={s.id} className="bg-grey-dark border border-grey-mid p-3 flex items-center justify-between status-bar-success">
+                <div>
+                  <div className="font-mono text-sm text-white uppercase">
+                    {fmt(s.date)}
+                    {closed && <span className="ml-2 font-mono text-2xs uppercase text-danger">CLOSED</span>}
+                  </div>
+                  {s.departmentName && <div className="font-mono text-xs text-grey-light">{s.departmentName}</div>}
+                  <div className="font-mono text-xs text-grey-light">BREAKS: {formatBreaks(s.startTime, s.endTime)}</div>
+                </div>
+                <div className="font-mono text-sm text-success">{s.startTime}–{s.endTime}</div>
               </div>
-              <div className="font-mono text-sm text-success">{s.startTime}–{s.endTime}</div>
-            </div>
-          ))
+            )
+          })
         )}
       </div>
 

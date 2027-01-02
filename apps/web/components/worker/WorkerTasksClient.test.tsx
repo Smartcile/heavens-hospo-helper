@@ -101,6 +101,7 @@ function mockEditApi(opts: {
   guides?: unknown[]
   access?: WorkerTaskAccess
   activated?: boolean
+  closedDay?: unknown
 } = {}) {
   const floorTasks = opts.floorTasks ?? [BASE_TASK]
   const editTasks = [...(opts.editTasks ?? [FULL_TASK])]
@@ -122,6 +123,7 @@ function mockEditApi(opts: {
         checklists: checklists.map((c) => ({ ...(c as object), activatedToday })),
         firstName: 'BAR',
         access,
+        closedDay: opts.closedDay ?? null,
       })
     }
     if (u === '/api/worker/tasks' && method === 'POST') {
@@ -1409,5 +1411,43 @@ describe('WorkerTasksClient', () => {
       )
       expect(undo).toBeDefined()
     })
+  })
+})
+
+describe('WorkerTasksClient — venue closed day (#706)', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(global, 'fetch').mockResolvedValue(
+      json({ tasks: [], checklists: [], firstName: 'BAR', closedDay: null }),
+    )
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows the closed banner, label and empty-state wording when no tasks are required', async () => {
+    mockEditApi({
+      floorTasks: [],
+      checklists: [],
+      closedDay: {
+        id: 'c1',
+        venueId: 'v1',
+        date: '2026-11-08',
+        label: 'STOCKTAKE',
+        areas: { tasks: true, calendar: true, roster: true, budget: true },
+      },
+    })
+    render(<WorkerTasksClient role="STAFF" sessionVenueId="v1" />)
+    expect(await screen.findByText('CLOSED — TASKS NOT REQUIRED TODAY')).toBeDefined()
+    expect(screen.getByTestId('closed-day-banner').textContent).toContain('STOCKTAKE')
+    expect(screen.getByText('NO TASKS REQUIRED TODAY — THE VENUE IS CLOSED.')).toBeDefined()
+  })
+
+  it('keeps the normal list when the day is not task-closed', async () => {
+    mockEditApi()
+    render(<WorkerTasksClient role="STAFF" sessionVenueId="v1" access={FULL_ACCESS} />)
+    await waitFor(() => expect(screen.getByText('WIPE BENCHES')).toBeDefined())
+    expect(screen.queryByTestId('closed-day-banner')).toBeNull()
   })
 })

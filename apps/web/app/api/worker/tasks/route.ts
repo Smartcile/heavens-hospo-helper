@@ -4,7 +4,9 @@ import { operationalStaffWhere } from '@/lib/staff-profile'
 import { getWorkerSession } from '@/lib/worker-session'
 import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { getTodayDate } from '@/lib/utils'
-import { isTaskDueOnDate, formatDateKey } from '@/lib/scheduling'
+import { formatDateKey } from '@/lib/scheduling'
+import { isTaskExpectedOnDate } from '@/lib/closed-days'
+import { closedDayForDate } from '@/lib/closed-days.server'
 import { carryTaskToday, isProgressLive, isStaleProgress, isPushedToFuture, progressDayKey } from '@/lib/task-progress'
 import { isActivatedOn, isChecklistOpen, describeNextOpen, weekdayOf, summariseCalendarEvent } from '@/lib/checklist-activation'
 import { resolveOutcomePolicyForChecklists, normaliseOutcomes, type OutcomePolicyChecklist } from '@/lib/task-outcomes'
@@ -89,6 +91,10 @@ export async function GET(req: NextRequest) {
     select: { timezone: true },
   })
   const today = getTodayDate(venue?.timezone)
+  // A task-closed venue day: due tasks are not expected today; completions and
+  // live in-progress rows still show below.
+  const closedDay = await closedDayForDate(session.venueId, today, 'tasks')
+  const closedTaskKeys = closedDay ? new Set([closedDay.date]) : undefined
   const nowHHmm = new Intl.DateTimeFormat('en-GB', {
     timeZone: venue?.timezone ?? 'Pacific/Auckland',
     hour: '2-digit',
@@ -233,7 +239,7 @@ export async function GET(req: NextRequest) {
   // push hides the task until its day (#143).
   const todayTasks = tasks.filter((t) =>
     carryTaskToday({
-      isDueToday: isTaskDueOnDate(t, today),
+      isDueToday: isTaskExpectedOnDate(t, today, closedTaskKeys),
       progress: t.progress,
       todayKey,
       multiDay: multiDayTaskIds.has(t.id),
@@ -450,6 +456,7 @@ export async function GET(req: NextRequest) {
     firstName: session.firstName,
     staffId: session.staffId,
     access,
+    closedDay,
   })
 }
 

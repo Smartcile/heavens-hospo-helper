@@ -30,6 +30,7 @@ function compute(overrides: {
   completions?: { taskId: string; scheduledDate: Date; outcome: string | null }[]
   pushes?: { taskId: string; fromDate: Date }[]
   days?: number
+  closedDateKeysByVenue?: Map<string, Set<string>>
 } = {}) {
   return computeMissedTasks({
     tasks: overrides.tasks ?? [task()],
@@ -37,6 +38,7 @@ function compute(overrides: {
     pushes: overrides.pushes ?? [],
     days: overrides.days ?? 2,
     todayByVenue: new Map([['v1', TODAY]]),
+    closedDateKeysByVenue: overrides.closedDateKeysByVenue,
   })
 }
 
@@ -87,5 +89,19 @@ describe('computeMissedTasks', () => {
     const result = compute({ tasks: [task({ scheduleType: 'WEEKLY', scheduleDays: [1] })] })
     // 2026-11-09 is a Monday; 2026-11-08 is a Sunday.
     expect(result.items.map((i) => i.date.toISOString().slice(0, 10))).toEqual(['2026-11-09'])
+  })
+
+  it('skips task-closed venue days without touching other venues', () => {
+    const result = compute({
+      closedDateKeysByVenue: new Map([['v1', new Set(['2026-11-09'])]]),
+    })
+    expect(result.totalMissed).toBe(1)
+    expect(result.items.map((i) => i.date.toISOString().slice(0, 10))).toEqual(['2026-11-08'])
+
+    // Another venue's closure never hides v1's miss.
+    const otherVenue = compute({
+      closedDateKeysByVenue: new Map([['v2', new Set(['2026-11-09'])]]),
+    })
+    expect(otherVenue.totalMissed).toBe(2)
   })
 })

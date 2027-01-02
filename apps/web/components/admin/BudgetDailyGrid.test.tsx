@@ -184,4 +184,23 @@ describe('BudgetDailyGrid (#295)', () => {
     renderGrid({ events: null })
     expect(screen.getByText('NO EVENTS THIS MONTH')).toBeTruthy()
   })
+
+  it('shows the closure opt-out note, CLOSED button title and edit link (#706)', () => {
+    const onEditClosure = vi.fn()
+    renderGrid({
+      closedDays: [{
+        id: 'c1',
+        venueId: 'v1',
+        date: '2026-12-03',
+        label: 'STOCKTAKE',
+        areas: { tasks: true, calendar: true, roster: false, budget: true },
+      }],
+      onEditClosure,
+    })
+    expect(screen.getByLabelText('CLOSED DAY 3').getAttribute('title'))
+      .toBe('CLOSED — STOCKTAKE · NOT AFFECTING: ROSTER')
+    expect(screen.getByText('NOT AFFECTING: ROSTER')).toBeTruthy()
+    fireEvent.click(screen.getByLabelText('EDIT CLOSED DAY 3'))
+    expect(onEditClosure).toHaveBeenCalledWith('d3')
+  })
 })

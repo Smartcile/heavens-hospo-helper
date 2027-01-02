@@ -34,7 +34,7 @@ const MEETING = {
   endsAt: '2026-11-12T10:00:00.000Z',
 }
 
-function mockCalendar(notifications: unknown[], meetings: unknown[] = [], events: unknown[] = [], licenceExpiries: unknown[] = [], managerChanges: unknown[] = []) {
+function mockCalendar(notifications: unknown[], meetings: unknown[] = [], events: unknown[] = [], licenceExpiries: unknown[] = [], managerChanges: unknown[] = [], closedDay: unknown = null) {
   return vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
     const url = String(input)
     if (url.includes('/api/admin/calendar') && !url.includes('sync')) {
@@ -52,6 +52,7 @@ function mockCalendar(notifications: unknown[], meetings: unknown[] = [], events
               meetings,
               licenceExpiries,
               managerChanges,
+              closedDay,
               dutiesRequired: false,
             },
           },
@@ -736,5 +737,116 @@ describe('CalendarClient - supplier deliveries overlay (#680)', () => {
         ).length,
       ).toBeGreaterThanOrEqual(2),
     )
+  })
+})
+
+describe('CalendarClient — venue closed days (#706)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-15T12:00:00.000Z'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  const CLOSURE = {
+    id: 'c1',
+    venueId: 'v1',
+    date: '2026-11-12',
+    label: 'CHRISTMAS',
+    areas: { tasks: true, calendar: true, roster: true, budget: true },
+  }
+
+  it('shows a CLOSED badge with the label and a legend entry', async () => {
+    mockCalendar([], [], [], [], [], CLOSURE)
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)
+    const badge = await screen.findByTestId('calendar-closed-day')
+    expect(badge.textContent).toBe('CLOSED · CHRISTMAS')
+    expect(badge.getAttribute('title')).toBe('CLOSED — CHRISTMAS')
+    expect(screen.getAllByText('CLOSED').length).toBeGreaterThan(0)
+  })
+
+  it('marks a day closed from the day modal with immediate PUT + reload', async () => {
+    const spy = mockCalendar([NOTIFICATION])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canEditClosures />)
+    fireEvent.click(await screen.findByText(/09:00 ROAD CLOSURE/))
+    const mark = await screen.findByRole('button', { name: 'MARK DAY CLOSED' })
+    fireEvent.click(mark)
+
+    expect(await screen.findByText('CLOSE DAY — 2026-11-12')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('CLOSED DAY LABEL'), { target: { value: 'christmas' } })
+    fireEvent.click(screen.getByLabelText('AFFECT ROSTER'))
+    fireEvent.click(screen.getByRole('button', { name: 'CLOSE DAY' }))
+
+    await waitFor(() => {
+      const put = spy.mock.calls.find(
+        (call) => String(call[0]) === '/api/admin/closed-days' && (call[1] as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeDefined()
+      expect(JSON.parse(String((put![1] as RequestInit).body))).toEqual({
+        venueId: 'v1',
+        date: '2026-11-12',
+        label: 'CHRISTMAS',
+        areas: { tasks: true, calendar: true, roster: false, budget: true },
+      })
+    })
+  })
+
+  it('edits the closed day areas from the day modal', async () => {
+    const spy = mockCalendar([], [], [], [], [], CLOSURE)
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canEditClosures />)
+    fireEvent.click(await screen.findByTestId('calendar-closed-day'))
+    expect(await screen.findByText('CLOSED — CHRISTMAS')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'EDIT' }))
+
+    expect(await screen.findByText('EDIT CLOSED DAY — 2026-11-12')).toBeInTheDocument()
+    const tasksBox = screen.getByLabelText('AFFECT TASKS') as HTMLInputElement
+    expect(tasksBox.checked).toBe(true)
+    fireEvent.click(tasksBox)
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE CHANGES' }))
+
+    await waitFor(() => {
+      const put = spy.mock.calls.find(
+        (call) => String(call[0]) === '/api/admin/closed-days' && (call[1] as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeDefined()
+      expect(JSON.parse(String((put![1] as RequestInit).body))).toMatchObject({
+        venueId: 'v1',
+        date: '2026-11-12',
+        label: 'CHRISTMAS',
+        areas: { tasks: false, calendar: true, roster: true, budget: true },
+      })
+    })
+  })
+
+  it('reopens a closed day from the day modal with DELETE + reload', async () => {
+    const spy = mockCalendar([], [], [], [], [], CLOSURE)
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canEditClosures />)
+    fireEvent.click(await screen.findByTestId('calendar-closed-day'))
+    fireEvent.click(await screen.findByRole('button', { name: 'REOPEN' }))
+
+    expect(await screen.findByText('REOPEN DAY — 2026-11-12')).toBeInTheDocument()
+    expect(screen.getByText(/SHIFTS AND TASK COMPLETIONS ARE KEPT/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'REOPEN DAY' }))
+
+    await waitFor(() => {
+      expect(
+        spy.mock.calls.some(
+          (call) => String(call[0]) === '/api/admin/closed-days/c1' && (call[1] as RequestInit | undefined)?.method === 'DELETE',
+        ),
+      ).toBe(true)
+    })
+  })
+
+  it('hides closure controls without an edit grant', async () => {
+    mockCalendar([NOTIFICATION], [], [], [], [], CLOSURE)
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)
+    fireEvent.click(await screen.findByText(/09:00 ROAD CLOSURE/))
+    expect(await screen.findByText('CLOSED — CHRISTMAS')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'EDIT' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'REOPEN' })).toBeNull()
   })
 })

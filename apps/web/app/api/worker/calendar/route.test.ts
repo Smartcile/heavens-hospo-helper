@@ -12,6 +12,7 @@ const { prisma, getWorkerSession } = vi.hoisted(() => ({
     staffEvent: { findMany: vi.fn() },
     calendarNotification: { findMany: vi.fn() },
     managerMeeting: { findMany: vi.fn() },
+    venueClosedDay: { findMany: vi.fn() },
   },
   getWorkerSession: vi.fn(),
 }))
@@ -57,6 +58,7 @@ beforeEach(() => {
     departmentId: 'bar',
   })
   prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
+  prisma.venueClosedDay.findMany.mockResolvedValue([])
   prisma.staff.findUnique.mockResolvedValue({
     departmentId: 'bar',
     sections: [{ sectionId: 'front' }],
@@ -177,5 +179,50 @@ describe('GET /api/worker/calendar — notifications', () => {
     })
     // The calendar projection never carries minutes/metrics.
     expect(prisma.managerMeeting.findMany.mock.calls[0][0].select.minutes).toBeUndefined()
+  })
+
+  it('returns calendar-affected closed days for the upcoming window (#706)', async () => {
+    prisma.shift.findMany.mockResolvedValue([])
+    prisma.venueClosedDay.findMany.mockResolvedValue([
+      {
+        id: 'c1',
+        venueId: 'v1',
+        date: new Date('2026-12-25T00:00:00.000Z'),
+        label: 'CHRISTMAS',
+        affectsTasks: true,
+        affectsCalendar: true,
+        affectsRoster: false,
+        affectsBudget: true,
+      },
+      {
+        id: 'c2',
+        venueId: 'v1',
+        date: new Date('2026-12-26T00:00:00.000Z'),
+        label: 'NOT ON CALENDAR',
+        affectsTasks: true,
+        affectsCalendar: false,
+        affectsRoster: true,
+        affectsBudget: true,
+      },
+    ])
+    const body = await (await GET()).json()
+    expect(body.closedDays).toEqual([
+      {
+        id: 'c1',
+        venueId: 'v1',
+        date: '2026-12-25',
+        label: 'CHRISTMAS',
+        areas: { tasks: true, calendar: true, roster: false, budget: true },
+      },
+    ])
+    const where = prisma.venueClosedDay.findMany.mock.calls[0][0].where
+    expect(where).toMatchObject({
+      venueId: 'v1',
+      deletedAt: null,
+      date: {
+        gte: new Date('2026-11-10T00:00:00.000Z'),
+        lte: new Date('2027-01-09T00:00:00.000Z'),
+      },
+    })
   })
 })

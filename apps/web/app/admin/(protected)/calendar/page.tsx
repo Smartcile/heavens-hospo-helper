@@ -5,6 +5,7 @@ import { authOptions } from '@/lib/auth'
 import { effectiveGrants, resolveAccess } from '@/lib/permissions'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { uiAccessRole } from '@/lib/access-tier.server'
+import { CLOSED_DAY_WRITE_PERMISSIONS, hasAnyGrant } from '@/lib/closed-days'
 
 export default async function CalendarPage() {
   const session = await getServerSession(authOptions)
@@ -18,6 +19,7 @@ export default async function CalendarPage() {
   const canViewMeetings = resolveAccess(effective.grants, 'team.meetings.view')
   const canViewLicences = resolveAccess(effective.grants, 'team.licences.view')
   const canViewSupplierDeliveries = resolveAccess(effective.grants, 'ops.inventory.view')
+  const canEditClosures = hasAnyGrant(effective.grants, CLOSED_DAY_WRITE_PERMISSIONS)
 
   return (
     <CalendarClient
@@ -28,6 +30,7 @@ export default async function CalendarPage() {
       canViewMeetings={canViewMeetings}
       canViewLicences={canViewLicences}
       canViewSupplierDeliveries={canViewSupplierDeliveries}
+      canEditClosures={canEditClosures}
     />
   )
 }

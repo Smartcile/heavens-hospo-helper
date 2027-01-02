@@ -34,9 +34,9 @@ function staffEvent(overrides: Partial<StaffEventRow> = {}): StaffEventRow {
   }
 }
 
-function mockCalendar(staffEvents: StaffEventRow[], notifications: unknown[] = [], meetings: unknown[] = []) {
+function mockCalendar(staffEvents: StaffEventRow[], notifications: unknown[] = [], meetings: unknown[] = [], closedDays: unknown[] = []) {
   vi.spyOn(global, 'fetch').mockImplementation(async () => (
-    { ok: true, status: 200, json: async () => ({ shifts: [], staffEvents, notifications, meetings }) } as Response
+    { ok: true, status: 200, json: async () => ({ shifts: [], staffEvents, notifications, meetings, closedDays }) } as Response
   ))
 }
 
@@ -137,5 +137,28 @@ describe('WorkerCalendarClient', () => {
     mockCalendar([])
     render(<WorkerCalendarClient />)
     expect(await screen.findByText('NO MEETINGS TO ATTEND.')).toBeInTheDocument()
+  })
+
+  it('marks calendar-affected closed days with their label (#706)', async () => {
+    mockCalendar([], [], [], [
+      {
+        id: 'c1',
+        venueId: 'v1',
+        date: '2026-12-25',
+        label: 'CHRISTMAS',
+        areas: { tasks: true, calendar: true, roster: true, budget: true },
+      },
+    ])
+    render(<WorkerCalendarClient />)
+    const section = await screen.findByTestId('worker-closed-days')
+    expect(section.textContent).toMatch(/CLOSED · .*25.*Dec/i)
+    expect(section.textContent).toContain('CHRISTMAS')
+  })
+
+  it('renders no closed-day section when none apply', async () => {
+    mockCalendar([])
+    render(<WorkerCalendarClient />)
+    await screen.findByText('NO MEETINGS TO ATTEND.')
+    expect(screen.queryByTestId('worker-closed-days')).toBeNull()
   })
 })

@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getTodayDate, clamp } from '@/lib/utils'
 import { computeMissedTasks } from '@/lib/missed-tasks'
+import { loadClosedDateKeysForVenues } from '@/lib/closed-days.server'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { getAccessibleVenueIds, isVenueLocked } from '@/lib/venue-scope'
 
@@ -63,6 +64,13 @@ export async function GET(req: NextRequest) {
   // Earliest date we might inspect, for the completions query lower bound.
   const earliest = new Date(Math.min(...[...venueToday.values()].map((d) => d.getTime())))
   earliest.setUTCDate(earliest.getUTCDate() - (days + 1))
+  const latestToday = new Date(Math.max(...[...venueToday.values()].map((d) => d.getTime())))
+  const closedDateKeysByVenue = await loadClosedDateKeysForVenues(
+    [...venueToday.keys()],
+    earliest,
+    latestToday,
+    'tasks',
+  )
 
   const completions = await prisma.taskCompletion.findMany({
     where: {
@@ -93,6 +101,7 @@ export async function GET(req: NextRequest) {
     pushes,
     days,
     todayByVenue: venueToday,
+    closedDateKeysByVenue,
   })
 
   return NextResponse.json({

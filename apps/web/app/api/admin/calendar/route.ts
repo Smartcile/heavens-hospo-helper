@@ -3,7 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { monthDays, formatDateKey, dateKeysBetween } from '@/lib/calendar'
-import { isTaskDueOnDate } from '@/lib/scheduling'
+import { isTaskExpectedOnDate, type ClosedDayRecord } from '@/lib/closed-days'
+import { loadVenueClosedDays } from '@/lib/closed-days.server'
 import { canAccessAtVenue, guardAccess, staffHasPermission } from '@/lib/permissions'
 import { bookingIdFromUid, IVVY_BLOCKOUT_UID_PREFIX, IVVY_SESSION_UID_PREFIX } from '@/lib/ivvy'
 import { licenceExpiryLane, type LicenceExpiryEntry } from '@/lib/licences.server'
@@ -95,6 +96,8 @@ interface DayData {
   licenceExpiries?: LicenceExpiryEntry[]
   /** Duty manager change dates + deadlines (#438) — present only with team.licences.view. */
   managerChanges?: ManagerChangeCalendarEntry[]
+  /** Live venue closure for this day (calendar-affected only; single-venue scope). */
+  closedDay: ClosedDayRecord | null
   dutiesRequired: boolean
 }
 
@@ -191,6 +194,12 @@ export async function GET(req: NextRequest) {
         )
       : Promise.resolve({} as Record<string, ManagerChangeCalendarEntry[]>)
 
+  // Venue closures are only attached when a single venue scope resolves — a
+  // multi-venue (ALL VENUES) view must never guess another venue's closure.
+  const closuresPromise = venueScope
+    ? loadVenueClosedDays(venueScope, first, last)
+    : Promise.resolve([] as ClosedDayRecord[])
+
   const [
     shifts,
     timeOff,
@@ -201,6 +210,7 @@ export async function GET(req: NextRequest) {
     meetings,
     licenceLane,
     managerChangeLane,
+    closures,
   ] = await Promise.all([
     prisma.shift.findMany({
       where: { deletedAt: null, date: { gte: first, lte: last }, venueId: venueFilter },
@@ -288,11 +298,19 @@ export async function GET(req: NextRequest) {
     meetingsPromise,
     licenceLanePromise,
     managerChangeLanePromise,
+    closuresPromise,
   ])
+  const calendarClosures = new Map(
+    closures.filter((closure) => closure.areas.calendar).map((closure) => [closure.date, closure]),
+  )
+  const taskClosedKeys = new Set(
+    closures.filter((closure) => closure.areas.tasks).map((closure) => closure.date),
+  )
   // Build empty day map
   const dayMap: Record<string, DayData> = {}
   for (const d of days) {
-    dayMap[formatDateKey(d)] = {
+    const key = formatDateKey(d)
+    dayMap[key] = {
       shifts: [],
       timeOff: [],
       events: [],
@@ -300,7 +318,8 @@ export async function GET(req: NextRequest) {
       notifications: [],
       ...(canViewMeetings ? { meetings: [] } : {}),
       ...(canViewLicences ? { licenceExpiries: [], managerChanges: [] } : {}),
-      dutiesRequired: tasks.some((t) => isTaskDueOnDate(t, d)),
+      closedDay: calendarClosures.get(key) ?? null,
+      dutiesRequired: tasks.some((t) => isTaskExpectedOnDate(t, d, taskClosedKeys)),
     }
   }
 

@@ -5,6 +5,7 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
     task: { findMany: vi.fn() },
     taskCompletion: { findMany: vi.fn() },
     taskPush: { findMany: vi.fn() },
+    venueClosedDay: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -34,6 +35,7 @@ function dailyTask() {
   return {
     id: 't1',
     title: 'CLEAN KITCHEN',
+    venueId: 'v1',
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     scheduleType: 'DAILY',
     scheduleDays: [],
@@ -56,6 +58,7 @@ beforeEach(() => {
   prisma.task.findMany.mockResolvedValue([dailyTask()])
   prisma.taskCompletion.findMany.mockResolvedValue([])
   prisma.taskPush.findMany.mockResolvedValue([])
+  prisma.venueClosedDay.findMany.mockResolvedValue([])
 })
 
 describe('GET /api/admin/overdue — FINISH TOMORROW suppression', () => {
@@ -84,5 +87,16 @@ describe('GET /api/admin/overdue — FINISH TOMORROW suppression', () => {
     expect(
       body.items.map((item: { date: string }) => item.date.slice(0, 10)).sort(),
     ).toEqual(['2026-11-08', '2026-11-09'])
+  })
+
+  it('skips a task-closed venue day (#706)', async () => {
+    prisma.venueClosedDay.findMany.mockResolvedValue([
+      { venueId: 'v1', date: new Date('2026-11-09T00:00:00.000Z') },
+    ])
+    const res = await GET(req())
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.totalMissed).toBe(1)
+    expect(body.items[0].date.slice(0, 10)).toBe('2026-11-08')
   })
 })

@@ -7,6 +7,7 @@ const { prisma, getWorkerSession, applicableChecklistsForStaff, workerTaskAccess
     venue: { findUnique: vi.fn() },
     task: { findMany: vi.fn() },
     staff: { findUnique: vi.fn(), findMany: vi.fn() },
+    venueClosedDay: { findFirst: vi.fn() },
     taskProgress: { deleteMany: vi.fn() },
     taskCompletion: {
       findMany: vi.fn(),
@@ -117,6 +118,7 @@ beforeEach(() => {
   workerTaskAccess.mockResolvedValue({ canAuthor: false })
   applicableChecklistsForStaff.mockResolvedValue({ checklists: [], departmentIds: null })
   prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
+  prisma.venueClosedDay.findFirst.mockResolvedValue(null)
   prisma.departmentLink.findMany.mockResolvedValue([])
   prisma.staff.findMany.mockResolvedValue([])
   prisma.taskProgress.deleteMany.mockResolvedValue({ count: 1 })
@@ -394,5 +396,71 @@ describe('GET /api/worker/tasks — day-aware partials', () => {
 
     expect(body.tasks[0].completion.groupActionId).toBe('g1')
     expect(body.tasks[0].outcome).toBe('NOT_REQUIRED')
+  })
+})
+
+describe('GET /api/worker/tasks — venue closed day (#706)', () => {
+  function closedRow() {
+    return {
+      id: 'c1',
+      venueId: 'v1',
+      date: TODAY,
+      label: 'STOCKTAKE',
+      affectsTasks: true,
+      affectsCalendar: true,
+      affectsRoster: true,
+      affectsBudget: true,
+    }
+  }
+
+  it('exposes closedDay and hides due-only tasks while keeping completed ones', async () => {
+    prisma.venueClosedDay.findFirst.mockResolvedValue(closedRow())
+    prisma.task.findMany.mockResolvedValue([
+      floorTask({ id: 'due-only', scheduleType: 'DAILY' }),
+      floorTask({
+        id: 'done',
+        scheduleType: 'DAILY',
+        taskCompletions: [{
+          id: 'tc1',
+          outcome: 'DONE',
+          note: null,
+          photoUrl: null,
+          completedAt: new Date('2026-11-08T09:00:00.000Z'),
+          staff: { firstName: 'ANN', lastName: 'B' },
+        }],
+      }),
+    ])
+
+    const res = await GET(req())
+    const body = await res.json()
+
+    expect(body.closedDay).toEqual({
+      id: 'c1',
+      venueId: 'v1',
+      date: '2026-11-08',
+      label: 'STOCKTAKE',
+      areas: { tasks: true, calendar: true, roster: true, budget: true },
+    })
+    expect(body.tasks.map((t: { id: string }) => t.id)).toEqual(['done'])
+    expect(body.tasks[0].isCompleted).toBe(true)
+    expect(prisma.venueClosedDay.findFirst.mock.calls[0][0].where).toMatchObject({
+      venueId: 'v1',
+      affectsTasks: true,
+    })
+  })
+
+  it('leaves normal open days unchanged with closedDay null', async () => {
+    prisma.task.findMany.mockResolvedValue([floorTask({ taskCompletions: [{
+      id: 'tc1',
+      outcome: 'DONE',
+      note: null,
+      photoUrl: null,
+      completedAt: new Date('2026-11-08T09:00:00.000Z'),
+      staff: { firstName: 'ANN', lastName: 'B' },
+    }] })])
+    const res = await GET(req())
+    const body = await res.json()
+    expect(body.closedDay).toBeNull()
+    expect(body.tasks).toHaveLength(1)
   })
 })

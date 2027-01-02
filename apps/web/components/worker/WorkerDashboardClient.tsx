@@ -33,6 +33,8 @@ interface DashData {
   tasksPending: number
   tasksDone: number
   tasksTotal: number
+  /** Venue closed today for tasks (#706) — shown on the TASKS tile. */
+  closedToday: boolean
   unackedNotices: number
   unreadNotices: number
   upcomingShifts: number
@@ -170,6 +172,7 @@ export function WorkerDashboardClient({
             tasksPending: progress.total - progress.done,
             tasksDone: progress.done,
             tasksTotal: progress.total,
+            closedToday: !!tasks.closedDay,
           }
         : prev)
     } catch {
@@ -293,6 +296,7 @@ export function WorkerDashboardClient({
       tasksPending: pending,
       tasksDone: done,
       tasksTotal: progress.total,
+      closedToday: !!tasks.closedDay,
       unackedNotices: notices.unackedRequired ?? 0,
       unreadNotices: notices.items?.length ?? 0,
       upcomingShifts: (cal.shifts ?? []).length,
@@ -466,7 +470,9 @@ export function WorkerDashboardClient({
       subtitle:
         tasksTotal > 0
           ? `${tasksPending} PENDING · ${Math.round((tasksDone / tasksTotal) * 100)}% DONE`
-          : 'NO TASKS TODAY',
+          : data?.closedToday
+            ? 'CLOSED — TASKS NOT REQUIRED'
+            : 'NO TASKS TODAY',
       icon: (
         <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="square" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />

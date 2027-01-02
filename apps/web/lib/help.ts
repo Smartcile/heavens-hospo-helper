@@ -120,6 +120,7 @@ export const HELP_REQUIRED_SLUGS = [
   'staff-breaches',
   'staff-licences',
   'guide-warnings',
+  'closed-days',
   'mpi-recalls-register',
   'free-the-carpark',
   'staff-access-roles',

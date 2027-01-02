@@ -734,6 +734,7 @@ model Venue {
   payPeriods          PayPeriod[]
   payrollSettings     PayrollSettings?
   publicHolidays      PublicHoliday[]
+  venueClosedDays     VenueClosedDay[]
   alternativeDays     AlternativeDay[]
   syncLogs            SyncLog[]
   staffVenues         StaffVenue[]
@@ -3271,6 +3272,30 @@ model PublicHoliday {
 
   @@unique([venueId, date])
   @@index([date])
+}
+
+// A venue-wide operating closure shared by budget, tasks, calendar and roster
+// (#706). Canonical source of truth: BudgetDay.isWorkingDay is a synchronised
+// projection. Dates are @db.Date UTC-anchored (formatDateKey). The unique pair
+// spans soft-deleted rows so reopening and re-closing revives the same row.
+model VenueClosedDay {
+  id              String    @id @default(uuid())
+  venueId         String
+  date            DateTime  @db.Date
+  label           String?
+  affectsTasks    Boolean   @default(true)
+  affectsCalendar Boolean   @default(true)
+  affectsRoster   Boolean   @default(true)
+  affectsBudget   Boolean   @default(true)
+  createdById     String? // staff id, no relation (survives a staff purge)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, date])
+  @@index([venueId, deletedAt])
 }
 
 // A day in lieu (alternative holiday) earned by working a public holiday.

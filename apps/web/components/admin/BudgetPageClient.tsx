@@ -6,7 +6,16 @@ import { BudgetSetupPanel } from '@/components/admin/BudgetSetupPanel'
 import { BudgetDailyGrid } from '@/components/admin/BudgetDailyGrid'
 import type { BudgetDayState } from '@/components/admin/BudgetDailyGrid'
 import { BudgetSyncModal } from '@/components/admin/BudgetSyncModal'
+import { ClosedDayModal, type ClosedDayModalMode } from '@/components/admin/ClosedDayModal'
 import { getActiveVenueId } from '@/lib/active-venue'
+import { formatDateKey } from '@/lib/scheduling'
+import {
+  DEFAULT_CLOSED_AREAS,
+  closedRecordForDate,
+  mergeClosureRecords,
+  type ClosedDayAreas,
+  type ClosedDayRecord,
+} from '@/lib/closed-days'
 import { generateDailyBudgetsNormalized, computeBreakdowns, formatBudgetMoney } from '@/lib/budget-math'
 import type {
   DayWeight,
@@ -82,6 +91,17 @@ export function BudgetPageClient({
   // the GET and never derived from a mutation response (#295).
   const [dayState, setDayState] = useState<BudgetDayState[]>([])
   const [events, setEvents] = useState<BudgetEventsSummary | null>(null)
+  // Venue closures for the month (#706) + closures staged by the modal and
+  // persisted with the next SAVE/GENERATE PUT (`closures` payload).
+  const [closedDays, setClosedDays] = useState<ClosedDayRecord[]>([])
+  const [stagedClosures, setStagedClosures] = useState<
+    Record<string, { label: string | null; areas: ClosedDayAreas }>
+  >({})
+  const [closureModal, setClosureModal] = useState<{
+    mode: ClosedDayModalMode
+    dayId: string
+    date: string
+  } | null>(null)
   // Legacy saved REVENUE amounts that differ from the weights (#295). Shows a
   // KEEP AS PINS / REGENERATE prompt so regenerating never silently rewrites them.
   // `legacyStored` is the load-time snapshot the prompt compares against.
@@ -143,6 +163,7 @@ export function BudgetPageClient({
       setDailyWeights(DEFAULT_WEIGHTS); setAllocations([])
       setGeneratedResult(null); setRevenueCategoryId(crypto.randomUUID())
       setDayState([]); setEvents(null); setLegacyDiffs([]); setLegacyStored(new Map())
+      setClosedDays([]); setStagedClosures({}); setClosureModal(null)
       setLoading(false); return
     }
 
@@ -150,6 +171,9 @@ export function BudgetPageClient({
     const data = await r.json()
     setPeriod(data.period)
     setEvents((data.events as BudgetEventsSummary | undefined) ?? null)
+    setClosedDays((data.closedDays as ClosedDayRecord[] | undefined) ?? [])
+    setStagedClosures({})
+    setClosureModal(null)
 
     if (data.period) {
       const p = data.period as ApiPeriod
@@ -235,6 +259,24 @@ export function BudgetPageClient({
     }))
   }
 
+  function buildClosuresPayload() {
+    return Object.entries(stagedClosures).map(([date, closure]) => ({
+      date,
+      label: closure.label,
+      areas: closure.areas,
+    }))
+  }
+
+  function closurePayloadField() {
+    const closures = buildClosuresPayload()
+    return closures.length > 0 ? { closures } : {}
+  }
+
+  function dayDateKey(dayId: string): string {
+    const day = dayState.find((d) => d.id === dayId)
+    return day ? formatDateKey(new Date(day.date)) : ''
+  }
+
   function applyGenerated(
     nextDays: BudgetDayState[],
     revId: string,
@@ -290,6 +332,7 @@ export function BudgetPageClient({
       body: JSON.stringify({
         totalBudget, dailyWeights, categories: buildCatPayload(),
         days: buildDayPayload(dayState), allocations: allocPayload,
+        ...closurePayloadField(),
       }),
     })
     if (!saveR.ok) { setGenerating(false); setMessage('SAVE FAILED'); return }
@@ -323,6 +366,7 @@ export function BudgetPageClient({
     // The month now stores exactly this grid, so nothing is legacy any more.
     setLegacyStored(new Map(applied.result.allocations.map((day) => [day.dayId, day.revenue])))
     setLegacyDiffs([])
+    setStagedClosures({})
     setGenerating(false); setMessage('GENERATED')
   }
 
@@ -345,6 +389,7 @@ export function BudgetPageClient({
       body: JSON.stringify({
         totalBudget, dailyWeights, categories: buildCatPayload(),
         days: buildDayPayload(nextDays), allocations: allocPayload,
+        ...closurePayloadField(),
       }),
     })
     setSaving(false)
@@ -409,16 +454,79 @@ export function BudgetPageClient({
   }
 
   function handleToggleClosed(dayId: string) {
-    const nextDays = dayState.map((d) =>
-      d.id === dayId ? { ...d, isWorkingDay: !d.isWorkingDay, pinnedAmount: null } : d
-    )
-    setDayState(nextDays)
-    const built = applyGenerated(nextDays, revenueCategoryId, totalBudget, dailyWeights, breakdownCategories, allocations)
-    recomputeLegacyPrompt(nextDays, built.result)
+    const day = dayState.find((d) => d.id === dayId)
+    if (!day) return
+    const date = formatDateKey(new Date(day.date))
+    setClosureModal({ mode: day.isWorkingDay ? 'CLOSE' : 'REOPEN', dayId, date })
+  }
+
+  function handleEditClosure(dayId: string) {
+    const date = dayDateKey(dayId)
+    if (!date) return
+    setClosureModal({ mode: 'EDIT', dayId, date })
+  }
+
+  function stageClosure(date: string, label: string | null, areas: ClosedDayAreas) {
+    setStagedClosures((prev) => ({ ...prev, [date]: { label, areas } }))
+    setClosedDays((prev) => {
+      const existing = closedRecordForDate(prev, date)
+      return mergeClosureRecords(prev, [{
+        id: existing?.id ?? `staged-${date}`,
+        venueId: venueId ?? '',
+        date,
+        label,
+        areas,
+      }])
+    })
+  }
+
+  function handleClosureConfirm(values: { label: string | null; areas: ClosedDayAreas }) {
+    if (!closureModal) return
+    const { mode, dayId, date } = closureModal
+    if (mode === 'CLOSE') {
+      const nextDays = dayState.map((d) =>
+        d.id === dayId
+          ? { ...d, isWorkingDay: false, pinnedAmount: null, label: values.label }
+          : d
+      )
+      setDayState(nextDays)
+      const built = applyGenerated(nextDays, revenueCategoryId, totalBudget, dailyWeights, breakdownCategories, allocations)
+      recomputeLegacyPrompt(nextDays, built.result)
+      stageClosure(date, values.label, values.areas)
+    } else if (mode === 'EDIT') {
+      setDayState((prev) => prev.map((d) => (d.id === dayId ? { ...d, label: values.label } : d)))
+      stageClosure(date, values.label, values.areas)
+    } else {
+      const nextDays = dayState.map((d) =>
+        d.id === dayId ? { ...d, isWorkingDay: true, pinnedAmount: null } : d
+      )
+      setDayState(nextDays)
+      const built = applyGenerated(nextDays, revenueCategoryId, totalBudget, dailyWeights, breakdownCategories, allocations)
+      recomputeLegacyPrompt(nextDays, built.result)
+      setStagedClosures((prev) => {
+        const next = { ...prev }
+        delete next[date]
+        return next
+      })
+      setClosedDays((prev) => prev.filter((record) => record.date !== date))
+    }
+    setClosureModal(null)
   }
 
   function handleLabelChange(dayId: string, label: string) {
     setDayState((prev) => prev.map((d) => (d.id === dayId ? { ...d, label } : d)))
+    const date = dayDateKey(dayId)
+    if (!date) return
+    const day = dayState.find((d) => d.id === dayId)
+    const existing = closedRecordForDate(closedDays, date)
+    // Keep a staged/existing closure label in step with the grid label field.
+    if (day && (!day.isWorkingDay || stagedClosures[date])) {
+      const areas = stagedClosures[date]?.areas ?? existing?.areas ?? { ...DEFAULT_CLOSED_AREAS }
+      setStagedClosures((prev) => ({
+        ...prev,
+        [date]: { label: label.trim() ? label.trim().toUpperCase().slice(0, 80) : null, areas },
+      }))
+    }
   }
 
   function handlePinChange(dayId: string, value: string) {
@@ -503,7 +611,9 @@ export function BudgetPageClient({
               days={dayState}
               totalBudget={totalBudget}
               events={events}
+              closedDays={closedDays}
               onToggleClosed={handleToggleClosed}
+              onEditClosure={handleEditClosure}
               onLabelChange={handleLabelChange}
               onPinChange={handlePinChange}
             />
@@ -519,6 +629,27 @@ export function BudgetPageClient({
             }))}
             onSynced={handleSyncComplete}
           />
+          {closureModal && (() => {
+            const day = dayState.find((d) => d.id === closureModal.dayId)
+            const existing = closedRecordForDate(closedDays, closureModal.date)
+            const initialLabel = closureModal.mode === 'CLOSE'
+              ? (day?.label ?? existing?.label ?? '')
+              : (existing?.label ?? day?.label ?? '')
+            return (
+              <ClosedDayModal
+                key={`${closureModal.mode}-${closureModal.date}`}
+                isOpen
+                mode={closureModal.mode}
+                venueId={venueId}
+                date={closureModal.date}
+                initialLabel={initialLabel}
+                initialAreas={existing?.areas ?? { ...DEFAULT_CLOSED_AREAS }}
+                lockBudget={closureModal.mode !== 'REOPEN'}
+                onClose={() => setClosureModal(null)}
+                onConfirm={handleClosureConfirm}
+              />
+            )
+          })()}
         </>
       )}
     </div>
