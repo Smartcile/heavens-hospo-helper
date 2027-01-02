@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from 'vitest'
 const { getDocument } = vi.hoisted(() => ({ getDocument: vi.fn() }))
 
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({ getDocument, default: { getDocument } }))
+vi.mock('pdfjs-dist/legacy/build/pdf.worker.mjs', () => ({
+  WorkerMessageHandler: { fakeHandler: true },
+}))
 
 import { extractPdfText } from './pdf-text.server'
 
@@ -51,5 +54,26 @@ describe('extractPdfText', () => {
     expect(args.isEvalSupported).toBe(false)
     expect(args.disableFontFace).toBe(true)
     expect(args.data).toBeInstanceOf(Uint8Array)
+  })
+
+  it('loads the worker module explicitly onto globalThis.pdfjsWorker', async () => {
+    const workerScope = () =>
+      globalThis as { pdfjsWorker?: { WorkerMessageHandler?: unknown } }
+    delete workerScope().pdfjsWorker
+    getDocument.mockReturnValue({ promise: Promise.resolve(makeDoc()) })
+
+    await extractPdfText(Buffer.from('abc'))
+
+    expect(workerScope().pdfjsWorker?.WorkerMessageHandler).toEqual({ fakeHandler: true })
+  })
+
+  it('wraps extraction failures with a descriptive error', async () => {
+    getDocument.mockImplementation(() => ({
+      promise: Promise.reject(new Error('Setting up fake worker failed')),
+    }))
+
+    await expect(extractPdfText(Buffer.from('abc'))).rejects.toThrow(
+      'PDF TEXT EXTRACTION FAILED: Setting up fake worker failed',
+    )
   })
 })

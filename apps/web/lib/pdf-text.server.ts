@@ -1,7 +1,11 @@
 ﻿// Server-only PDF text extraction. Imported from route handlers only.
 //
-// Uses the pdfjs-dist legacy Node build. Falls back to the legacy .js entry if
-// the .mjs path is unavailable at runtime. No other dependencies.
+// Uses the pdfjs-dist legacy Node build. pdf.js defaults its fake-worker source
+// to "./pdf.worker.mjs" relative to its own module — once Next bundles the
+// package into .next/server that path does not exist. We load the worker
+// module explicitly and hand it to pdf.js via globalThis.pdfjsWorker (checked
+// before the relative import), and pdfjs-dist is also externalised in
+// next.config.mjs as a belt-and-braces guard.
 
 type PdfTextItem = {
   str?: string
@@ -34,17 +38,27 @@ type PdfModule = {
 
 type PdfModuleWithDefault = PdfModule & { default?: PdfModule }
 
+type PdfWorkerModule = {
+  WorkerMessageHandler?: unknown
+  default?: { WorkerMessageHandler?: unknown }
+}
+
+type PdfjsGlobal = typeof globalThis & {
+  pdfjsWorker?: { WorkerMessageHandler?: unknown }
+}
+
+async function ensurePdfWorker(): Promise<void> {
+  const scope = globalThis as PdfjsGlobal
+  if (scope.pdfjsWorker?.WorkerMessageHandler) return
+  const mod = (await import('pdfjs-dist/legacy/build/pdf.worker.mjs')) as unknown as PdfWorkerModule
+  const handler = mod.WorkerMessageHandler ?? mod.default?.WorkerMessageHandler
+  if (!handler) throw new Error('pdf.worker.mjs did not export WorkerMessageHandler')
+  scope.pdfjsWorker = { WorkerMessageHandler: handler }
+}
+
 async function loadPdfjs(): Promise<PdfModule> {
-  try {
-    const mod = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as unknown as PdfModuleWithDefault
-    return mod.default ?? mod
-  } catch {
-    // The .js entry has no ambient types; a variable specifier keeps the
-    // fallback out of static type resolution.
-    const fallbackSpecifier = 'pdfjs-dist/legacy/build/pdf.js'
-    const mod = (await import(fallbackSpecifier)) as unknown as PdfModuleWithDefault
-    return mod.default ?? mod
-  }
+  const mod = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as unknown as PdfModuleWithDefault
+  return mod.default ?? mod
 }
 
 function isTextItem(item: unknown): item is PdfTextItem {
@@ -52,31 +66,35 @@ function isTextItem(item: unknown): item is PdfTextItem {
 }
 
 export async function extractPdfText(buffer: Buffer): Promise<{ text: string; pages: number }> {
-  const pdfjs = await loadPdfjs()
-  const data = new Uint8Array(buffer)
-  const doc = await pdfjs.getDocument({
-    data,
-    useWorkerFetch: false,
-    isEvalSupported: false,
-    disableFontFace: true,
-  }).promise
+  try {
+    await ensurePdfWorker()
+    const pdfjs = await loadPdfjs()
+    const data = new Uint8Array(buffer)
+    const doc = await pdfjs.getDocument({
+      data,
+      useWorkerFetch: false,
+      isEvalSupported: false,
+      disableFontFace: true,
+    }).promise
 
-  let text = ''
-  let lastY: number | null = null
+    let text = ''
+    let lastY: number | null = null
 
-  for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber++) {
-    const page = await doc.getPage(pageNumber)
-    const content = await page.getTextContent()
-    for (const item of content.items) {
-      if (!isTextItem(item) || typeof item.str !== 'string') continue
-      const y = Array.isArray(item.transform) ? item.transform[5] : null
-      if (lastY !== null && y !== null && y !== lastY) text += '\n'
-      text += item.str
-      lastY = y
+    for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber++) {
+      const page = await doc.getPage(pageNumber)
+      const content = await page.getTextContent()
+      for (const item of content.items) {
+        if (!isTextItem(item) || typeof item.str !== 'string') continue
+        const y = Array.isArray(item.transform) ? item.transform[5] : null
+        if (lastY !== null && y !== null && y !== lastY) text += '\n'
+        text += item.str
+        lastY = y
+      }
     }
+
+    return { text, pages: doc.numPages }
+  } catch (error) {
+    const cause = error instanceof Error ? error.message : String(error)
+    throw new Error(`PDF TEXT EXTRACTION FAILED: ${cause}`)
   }
-
-  return { text, pages: doc.numPages }
 }
-
-
