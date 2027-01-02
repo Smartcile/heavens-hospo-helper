@@ -2,10 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   OPEN_FOOD_FACTS_CACHE_TTL_MS,
   OPEN_FOOD_FACTS_FIELDS,
+  OPEN_FOOD_FACTS_SEARCH_API_BASE,
+  OPEN_FOOD_FACTS_SEARCH_FIELDS,
+  OPEN_FOOD_FACTS_SEARCH_PAGE_SIZE,
   OPEN_FOOD_FACTS_TIMEOUT_MS,
   lookupOpenFoodFacts,
+  openFoodFactsSearchUrl,
   openFoodFactsUrl,
   resetOpenFoodFactsCache,
+  searchOpenFoodFactsByName,
 } from './open-food-facts.server'
 
 const fetchMock = vi.fn()
@@ -175,5 +180,148 @@ describe('lookupOpenFoodFacts (#704)', () => {
     expect(OPEN_FOOD_FACTS_FIELDS).toContain('ingredients_text')
     expect(OPEN_FOOD_FACTS_FIELDS).toContain('allergens_tags')
     expect(OPEN_FOOD_FACTS_FIELDS).toContain('image_front_url')
+  })
+})
+
+const SEARCH_BODY = {
+  hits: [
+    {
+      code: '3017620422003',
+      product_name: 'Nutella',
+      brands: 'Ferrero',
+      quantity: '400 g',
+      allergens_tags: ['en:milk', 'en:nuts'],
+    },
+    {
+      code: '8000500310427',
+      product_name: 'Nutella Biscuits',
+      brands: ['Ferrero'],
+      quantity: '166 g',
+      allergens_tags: ['en:milk', 'en:soybeans'],
+    },
+  ],
+}
+
+describe('searchOpenFoodFactsByName (#717)', () => {
+  beforeEach(() => {
+    resetOpenFoodFactsCache()
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+    vi.unstubAllEnvs()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  it('calls Search-a-licious with page_size=5, fields, UA, timeout and no-store', async () => {
+    vi.stubEnv('APP_URL', 'https://hospo.example')
+    fetchMock.mockResolvedValueOnce(jsonResponse(SEARCH_BODY))
+
+    const result = await searchOpenFoodFactsByName('  NUTELLA   hazelnut ')
+
+    expect(result).toEqual({
+      status: 'found',
+      candidates: [
+        {
+          code: '3017620422003',
+          name: 'Nutella',
+          brand: 'Ferrero',
+          quantity: '400 g',
+          allergens: ['MILK', 'NUTS'],
+        },
+        {
+          code: '8000500310427',
+          name: 'Nutella Biscuits',
+          brand: 'Ferrero',
+          quantity: '166 g',
+          allergens: ['MILK', 'SOYBEANS'],
+        },
+      ],
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe(
+      `${OPEN_FOOD_FACTS_SEARCH_API_BASE}?q=NUTELLA%20HAZELNUT&page_size=5&fields=${OPEN_FOOD_FACTS_SEARCH_FIELDS}`,
+    )
+    expect(OPEN_FOOD_FACTS_SEARCH_PAGE_SIZE).toBe(5)
+    expect(url).not.toContain('key=')
+    expect(init.method).toBe('GET')
+    expect(init.headers).toEqual({
+      'User-Agent': 'HospoOps/1.0 (+https://hospo.example)',
+      Accept: 'application/json',
+    })
+    expect(init.cache).toBe('no-store')
+    expect(init.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('maps empty hits and 404 to no_match and caches found/no_match results', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ hits: [] }, 404))
+    expect(await searchOpenFoodFactsByName('WIDGET', { now: 1_000 })).toEqual({
+      status: 'no_match',
+      candidates: [],
+    })
+    await searchOpenFoodFactsByName('widget', { now: 2_000 })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(SEARCH_BODY))
+    const found = await searchOpenFoodFactsByName('NUTELLA', { now: 5_000 })
+    expect(found.status).toBe('found')
+    const cached = await searchOpenFoodFactsByName('  nutella ', {
+      now: 5_000 + OPEN_FOOD_FACTS_CACHE_TTL_MS - 1,
+    })
+    expect(cached).toEqual(found)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(SEARCH_BODY))
+    await searchOpenFoodFactsByName('NUTELLA', { now: 5_000 + OPEN_FOOD_FACTS_CACHE_TTL_MS })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('returns unavailable (uncached) for 429, 503, invalid JSON, network errors and timeouts', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'rate limited' }, 429))
+    expect(await searchOpenFoodFactsByName('NUTELLA', { now: 1_000 })).toEqual({
+      status: 'unavailable',
+      candidates: [],
+    })
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'boom' }, 503))
+    expect(await searchOpenFoodFactsByName('NUTELLA', { now: 2_000 })).toEqual({
+      status: 'unavailable',
+      candidates: [],
+    })
+    fetchMock.mockResolvedValueOnce(new Response('not json', { status: 200 }))
+    expect(await searchOpenFoodFactsByName('NUTELLA', { now: 3_000 })).toEqual({
+      status: 'unavailable',
+      candidates: [],
+    })
+    fetchMock.mockRejectedValueOnce(new Error('offline'))
+    expect(await searchOpenFoodFactsByName('NUTELLA', { now: 4_000 })).toEqual({
+      status: 'unavailable',
+      candidates: [],
+    })
+    fetchMock.mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'))
+    expect(await searchOpenFoodFactsByName('NUTELLA', { now: 5_000 })).toEqual({
+      status: 'unavailable',
+      candidates: [],
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(5)
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(SEARCH_BODY))
+    expect((await searchOpenFoodFactsByName('NUTELLA', { now: 6_000 })).status).toBe('found')
+    expect(fetchMock).toHaveBeenCalledTimes(6)
+  })
+
+  it('skips the network for an empty query and keeps search/barcode caches separate', async () => {
+    expect(await searchOpenFoodFactsByName('   ')).toEqual({ status: 'no_match', candidates: [] })
+    expect(await searchOpenFoodFactsByName('')).toEqual({ status: 'no_match', candidates: [] })
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(FOUND_BODY))
+    expect((await lookupOpenFoodFacts(CODE, { now: 1_000 })).status).toBe('found')
+    fetchMock.mockResolvedValueOnce(jsonResponse(SEARCH_BODY))
+    expect((await searchOpenFoodFactsByName(CODE, { now: 1_000 })).status).toBe('found')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(openFoodFactsSearchUrl('A B')).toContain('q=A%20B&page_size=5&fields=')
   })
 })
