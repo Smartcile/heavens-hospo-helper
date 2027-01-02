@@ -349,6 +349,40 @@ describe('POST /api/admin/staff/bulk (#708)', () => {
     expect(prisma.staff.update).not.toHaveBeenCalled()
   })
 
+  it('requires team.staff.access for access role assignment entries (top-level 403)', async () => {
+    getServerSession.mockResolvedValue(manager(['v1']))
+    const res = await POST(
+      post({
+        venueId: 'v1',
+        staffIds: ['s1'],
+        accessRoleByVenue: [{ venueId: 'v1', roleId: 'r1' }],
+      }),
+    )
+    expect(res.status).toBe(403)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('does not require team.staff.access when the work profile is unchanged or assignment lists are empty', async () => {
+    getServerSession.mockResolvedValue(manager(['v1']))
+    const unchangedProfile = await POST(
+      post({ venueId: 'v1', staffIds: ['s1'], workProfile: 'OPERATIONAL' }),
+    )
+    expect(unchangedProfile.status).toBe(200)
+    expect(prisma.staff.update).toHaveBeenCalledTimes(1)
+
+    const emptyAssignments = await POST(
+      post({
+        venueId: 'v1',
+        staffIds: ['s1'],
+        isActive: false,
+        accessRoleByVenue: [],
+        workerProfileByVenue: [],
+      }),
+    )
+    expect(emptyAssignments.status).toBe(200)
+    expect(prisma.staff.update).toHaveBeenCalledTimes(2)
+  })
+
   it('requires team.staff.access to change status on an access-role holder', async () => {
     getServerSession.mockResolvedValue(manager(['v1']))
     prisma.staff.findMany.mockResolvedValue([target({ accessRoles: [liveRoleAssignment()] })])
@@ -582,6 +616,44 @@ describe('POST /api/admin/staff/bulk (#708)', () => {
     expect((await unknownPosition.json()).error).toBe('ONE OR MORE POSITIONS ARE UNKNOWN OR INACTIVE')
 
     expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('reports skippedVenues alongside a per-person failure after the applicability filter', async () => {
+    prisma.staff.findMany.mockResolvedValue([
+      target({ id: 's1', email: null }),
+      target({
+        id: 's2',
+        firstName: 'BEA',
+        lastName: 'HORAN',
+        email: 'bea@example.com',
+        staffVenues: [{ venueId: 'v2' }],
+      }),
+    ])
+    prisma.accessRole.findMany.mockResolvedValue([
+      { id: 'r1', venueId: 'v1', permissions: [] },
+      { id: 'r2', venueId: 'v2', permissions: [] },
+    ])
+    const res = await POST(
+      post({
+        venueId: 'v1',
+        staffIds: ['s1', 's2'],
+        accessRoleByVenue: [
+          { venueId: 'v1', roleId: 'r1' },
+          { venueId: 'v2', roleId: 'r2' },
+        ],
+      }),
+    )
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.results[0]).toEqual({
+      id: 's1',
+      name: 'JANE SMITH',
+      ok: false,
+      error: 'Email is required for an access role',
+      skippedVenues: ['v2'],
+    })
+    expect(body.results[1]).toEqual({ id: 's2', name: 'BEA HORAN', ok: true })
+    expect(prisma.staff.update).toHaveBeenCalledTimes(1)
   })
 
   it('clears an access role assignment with roleId null', async () => {

@@ -7,7 +7,7 @@ import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { staffShareSourceVenueIds } from '@/lib/staff-venues.server'
 import { staffScopeWhere } from '@/lib/staff-scope.server'
-import { validateStaffProfileChange } from '@/lib/staff-profile'
+import { normaliseWorkProfile, validateStaffProfileChange } from '@/lib/staff-profile'
 import { validateStaffAccessAssignments } from '@/lib/staff-access.server'
 import {
   STAFF_UPDATE_TARGET_SELECT,
@@ -184,11 +184,18 @@ export async function POST(req: NextRequest) {
   const targetById = new Map(targets.map((target) => [target.id, target]))
 
   // Access-sensitive changes need the access grant at the acting home venue,
-  // exactly like PUT /api/admin/staff/[id].
+  // exactly like PUT /api/admin/staff/[id]. Only demand it when the batch
+  // actually changes an access-related value (an unchanged work profile or an
+  // empty assignment list is not an access change).
+  const accessRoleEntriesChanged =
+    accessProvided && (body.accessRoleByVenue as unknown[]).length > 0
+  const workerProfileEntriesChanged =
+    profileProvided && (body.workerProfileByVenue as unknown[]).length > 0
   const accessSensitive =
-    workProfile !== undefined ||
-    accessProvided ||
-    profileProvided ||
+    (workProfile !== undefined &&
+      targets.some((target) => normaliseWorkProfile(target.workProfile) !== workProfile)) ||
+    accessRoleEntriesChanged ||
+    workerProfileEntriesChanged ||
     (isActive !== undefined &&
       targets.some(
         (target) =>

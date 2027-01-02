@@ -202,6 +202,9 @@ export async function updateStaffMember(input: {
   bulk?: StaffUpdateBulkContext
 }): Promise<StaffUpdateOutcome> {
   const { session, req, staffId, body, bulk } = input
+  // Populated by the bulk applicability filter below; failures raised after
+  // that point still report the venues that were skipped for this person.
+  const skippedVenues: string[] = []
   const fail = (
     status: number,
     error: string,
@@ -210,16 +213,17 @@ export async function updateStaffMember(input: {
     ok: false,
     status,
     body: { error, ...extra },
-    skippedVenues: [],
+    skippedVenues: [...skippedVenues],
   })
 
-  const sourceVenueIds = await staffShareSourceVenueIds()
-  const target =
-    input.target ??
-    (await prisma.staff.findFirst({
+  let target: StaffUpdateTarget | null = input.target ?? null
+  if (!target) {
+    const sourceVenueIds = await staffShareSourceVenueIds()
+    target = await prisma.staff.findFirst({
       where: { id: staffId, ...staffScopeWhere(session, sourceVenueIds) },
       select: STAFF_UPDATE_TARGET_SELECT,
-    }))
+    })
+  }
   if (!target) return fail(404, 'Not found')
 
   const actingVenueId =
@@ -427,12 +431,12 @@ export async function updateStaffMember(input: {
   // per-position override: memberships may change, stored rates are preserved.
   // Bulk (#708) merges `positionsAdd` / `positionsRemove` into the stored rows
   // so existing rates (and hidden pay) are never rewritten.
-  if (
-    b.positions !== undefined ||
-    b.positionIds !== undefined ||
-    b.positionsAdd !== undefined ||
-    b.positionsRemove !== undefined
-  ) {
+  // `positionsAdd` / `positionsRemove` are bulk-only: PUT keeps full-replace
+  // semantics and ignores them.
+  const positionsMergeProvided =
+    Boolean(bulk) && (b.positionsAdd !== undefined || b.positionsRemove !== undefined)
+  const positionsReplaceProvided = b.positions !== undefined || b.positionIds !== undefined
+  if (positionsMergeProvided || positionsReplaceProvided) {
     const preserveStoredRates = targetPayHidden && !canSeeHiddenPay
     const existingRates = new Map(
       (target.positions ?? []).map((position) => [position.positionId, position.hourlyRate]),
@@ -441,7 +445,7 @@ export async function updateStaffMember(input: {
       if (preserveStoredRates) return existingRates.get(positionId) ?? null
       return typeof incoming === 'number' ? incoming : null
     }
-    if (b.positionsAdd !== undefined || b.positionsRemove !== undefined) {
+    if (positionsMergeProvided) {
       const removeSet = new Set(stringList(b.positionsRemove))
       const rows: { positionId: string; hourlyRate: number | null }[] = []
       const seen = new Set<string>()
@@ -555,7 +559,6 @@ export async function updateStaffMember(input: {
   let roleEntries: RoleByVenueEntry[] = []
   let profileEntries: WorkerProfileByVenueEntry[] = []
   let roleGrants: AssignedRoleGrant[] = []
-  let skippedVenues: string[] = []
 
   if (bulk) {
     allowedVenues = new Set([
@@ -585,12 +588,7 @@ export async function updateStaffMember(input: {
     for (const grant of roleGrants) {
       if (unchangedRoleGrants.has(`${grant.venueId}:${grant.roleId}`)) continue
       if (!(await actorCanGrantKeys(session, grant.venueId, grant.permissionKeys))) {
-        return {
-          ok: false,
-          status: 403,
-          body: { error: 'CANNOT GRANT PERMISSIONS YOU DO NOT HOLD' },
-          skippedVenues,
-        }
+        return fail(403, 'CANNOT GRANT PERMISSIONS YOU DO NOT HOLD')
       }
     }
   } else {
@@ -758,7 +756,7 @@ export async function updateStaffMember(input: {
           string,
           unknown
         >,
-        skippedVenues: [],
+        skippedVenues: [...skippedVenues],
       }
     }
     throw err

@@ -446,6 +446,16 @@ describe('PUT /api/admin/staff/[id]', () => {
     expect(dismissPendingSectionWorkForGrant).toHaveBeenCalledWith('s1', ['sec1'], 'm1')
   })
 
+  it('ignores bulk-only positionsAdd/positionsRemove (PUT keeps full-replace semantics)', async () => {
+    const res = await PUT(
+      request('PUT', { positionsAdd: ['p9'], positionsRemove: ['p1'] }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    const data = (prisma.staff.update.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    expect(data.positions).toBeUndefined()
+  })
+
   describe('email clashes (#454)', () => {
     const webTarget = { ...TARGET, role: 'MANAGER', email: 'old@example.com' }
     const clashRow = {
