@@ -53,6 +53,14 @@ describe('inventory barcode normalisation (#703)', () => {
     expect(validateBarcodeLabel(undefined)).toEqual({ ok: true, label: null })
     expect(validateBarcodeLabel(42)).toEqual({ ok: false, error: 'LABEL MUST BE TEXT' })
     expect(validateBarcodeLabel('X'.repeat(33)).ok).toBe(false)
+    // Control characters are stripped; tabs/newlines become spaces; non-ASCII
+    // / non-printable characters are rejected the same way barcodes are.
+    expect(validateBarcodeLabel('EAC\u0000H')).toEqual({ ok: true, label: 'EACH' })
+    expect(validateBarcodeLabel(' OUTER\nCASE\t')).toEqual({ ok: true, label: 'OUTER CASE' })
+    expect(validateBarcodeLabel('CAF\u00E9')).toEqual({
+      ok: false,
+      error: 'LABEL MUST BE PRINTABLE ASCII',
+    })
   })
 
   it('dedupes codes, keeping the first occurrence and first non-empty label', () => {

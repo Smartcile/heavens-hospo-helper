@@ -704,7 +704,7 @@ model Venue {
   floorPlans          FloorPlan[]
   inventoryCategories InventoryCategory[]
   inventoryItems      InventoryItem[]
-  inventoryItemBarcodes InventoryItemBarcode[]
+  inventoryItemBarcodes         InventoryItemBarcode[]
   stockPostings       StockPosting[]
   paletteDefaults     PaletteDefault[]
   tableProfiles       TableProfile[]

@@ -93,6 +93,42 @@ describe('BarcodeScanner (#703)', () => {
     expect(zxing.stop).toHaveBeenCalled()
   })
 
+  it('does not restart the live scanner when the parent passes a new callback', async () => {
+    setSecure(true)
+    setMediaDevices({ getUserMedia: vi.fn() })
+    const frame: {
+      current: ((result: { getText: () => string } | undefined) => void) | null
+    } = { current: null }
+    zxing.decodeFromConstraints.mockImplementation(
+      async (
+        _constraints: unknown,
+        _video: unknown,
+        callback: (result: { getText: () => string } | undefined) => void,
+      ) => {
+        frame.current = callback
+        return { stop: zxing.stop }
+      },
+    )
+    const first = vi.fn()
+    const second = vi.fn()
+    const { rerender, unmount } = render(<BarcodeScanner onDetected={first} />)
+    await waitFor(() => expect(screen.getByText('POINT AT THE BARCODE')).toBeTruthy())
+    expect(zxing.decodeFromConstraints).toHaveBeenCalledTimes(1)
+
+    rerender(<BarcodeScanner onDetected={second} />)
+    await waitFor(() => expect(screen.getByText('POINT AT THE BARCODE')).toBeTruthy())
+    expect(zxing.decodeFromConstraints).toHaveBeenCalledTimes(1)
+    expect(zxing.stop).not.toHaveBeenCalled()
+
+    const fireFrame = frame.current as (result: { getText: () => string } | undefined) => void
+    fireFrame({ getText: () => '00123' })
+    expect(second).toHaveBeenCalledWith('00123')
+    expect(first).not.toHaveBeenCalled()
+
+    unmount()
+    expect(zxing.stop).toHaveBeenCalled()
+  })
+
   it('falls back to photo capture on an insecure origin (no live scanner)', async () => {
     setSecure(false)
     setMediaDevices({ getUserMedia: vi.fn() })

@@ -128,19 +128,23 @@ export function BarcodeScanner({ onDetected, onCancel }: BarcodeScannerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const controlsRef = useRef<ZxingControls | null>(null)
   const lastReadRef = useRef<{ code: string; at: number } | null>(null)
+  // Keep the latest callback in a ref so a parent re-render (inline callback)
+  // never restarts the live camera effect.
+  const onDetectedRef = useRef(onDetected)
 
-  const emit = useCallback(
-    (raw: string) => {
-      const code = normaliseBarcode(raw) ?? raw.trim()
-      if (!code) return
-      const now = Date.now()
-      const last = lastReadRef.current
-      if (last && last.code === code && now - last.at < 2000) return
-      lastReadRef.current = { code, at: now }
-      onDetected(code)
-    },
-    [onDetected],
-  )
+  useEffect(() => {
+    onDetectedRef.current = onDetected
+  }, [onDetected])
+
+  const emit = useCallback((raw: string) => {
+    const code = normaliseBarcode(raw) ?? raw.trim()
+    if (!code) return
+    const now = Date.now()
+    const last = lastReadRef.current
+    if (last && last.code === code && now - last.at < 2000) return
+    lastReadRef.current = { code, at: now }
+    onDetectedRef.current(code)
+  }, [])
 
   useEffect(() => {
     let cancelled = false

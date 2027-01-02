@@ -56,14 +56,28 @@ export type BarcodeLabelResult =
   | { ok: true; label: string | null }
   | { ok: false; error: string }
 
-/** Optional free-text label (e.g. EACH / CASE): trimmed, uppercase, blank → null. */
+/**
+ * Optional free-text label (e.g. EACH / CASE): trimmed, uppercased, blank → null.
+ * Control characters are stripped the same way `validateBarcode` does (tabs and
+ * newlines become word spaces) and non-printable / non-ASCII characters are
+ * rejected.
+ */
 export function validateBarcodeLabel(value: unknown): BarcodeLabelResult {
   if (value === null || value === undefined) return { ok: true, label: null }
   if (typeof value !== 'string') return { ok: false, error: 'LABEL MUST BE TEXT' }
-  const label = value.replace(/\s+/g, ' ').trim().toUpperCase()
+  const label = value
+    .replace(/[\u0000-\u001F\u007F]/g, (ch) =>
+      ch === '\t' || ch === '\n' || ch === '\r' ? ' ' : '',
+    )
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase()
   if (!label) return { ok: true, label: null }
   if (label.length > BARCODE_LABEL_MAX_LENGTH) {
     return { ok: false, error: `LABEL TOO LONG (MAX ${BARCODE_LABEL_MAX_LENGTH} CHARACTERS)` }
+  }
+  if (!/^[\x20-\x7E]+$/.test(label)) {
+    return { ok: false, error: 'LABEL MUST BE PRINTABLE ASCII' }
   }
   return { ok: true, label }
 }
