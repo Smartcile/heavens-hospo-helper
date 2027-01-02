@@ -23,11 +23,17 @@ interface InventoryBarcodeLite {
   label: string | null
 }
 
+interface OnHand {
+  qty: number
+  unit: string
+}
+
 interface InventoryListItem {
   id: string
   name: string
   unit: string
   storageType: string
+  onHand: OnHand
   category: { id: string; name: string } | null
   barcodes: InventoryBarcodeLite[]
 }
@@ -37,6 +43,7 @@ interface InventoryDetailItem {
   name: string
   unit: string
   storageType: string
+  onHand: OnHand
   category: string | null
   categoryId: string | null
   storageLocations: {
@@ -56,6 +63,13 @@ interface DetailState {
 
 const inputClass =
   'bg-black border border-grey-mid text-white font-mono text-xs px-2 py-2 outline-none focus:border-white placeholder:text-grey-light'
+
+function formatOnHand(onHand: OnHand | null | undefined): string {
+  const qty = Number(onHand?.qty)
+  const rounded = Number.isFinite(qty) ? Math.round(qty * 1000) / 1000 : 0
+  const unit = onHand?.unit ?? ''
+  return unit ? `${rounded} ${unit}` : String(rounded)
+}
 
 export function WorkerInventoryClient() {
   const [loading, setLoading] = useState(true)
@@ -314,6 +328,9 @@ export function WorkerInventoryClient() {
           </h1>
           <p className="font-mono text-xs uppercase text-grey-light">
             {item.category ?? 'UNCATEGORISED'} · {item.unit} · {item.storageType}
+          </p>
+          <p className="font-mono text-xs font-bold uppercase text-white">
+            ON HAND {formatOnHand(item.onHand)}
           </p>
         </div>
 
@@ -645,6 +662,9 @@ export function WorkerInventoryClient() {
                 </span>
                 <span className="font-mono text-xs uppercase text-grey-light">
                   {item.category?.name ?? 'UNCATEGORISED'} · {item.unit} · {item.storageType}
+                </span>
+                <span className="font-mono text-xs font-bold uppercase text-white">
+                  ON HAND {formatOnHand(item.onHand)}
                 </span>
                 {item.barcodes.length > 0 && (
                   <span className="flex flex-wrap gap-1">

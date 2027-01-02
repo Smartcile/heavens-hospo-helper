@@ -39,6 +39,7 @@ function makeState(canEdit = true) {
         name: 'FLOUR',
         unit: 'KG',
         storageType: 'AMBIENT',
+        onHand: { qty: 7.5, unit: 'KG' },
         category: { id: 'c1', name: 'FOOD' },
         barcodes: [{ id: 'b1', code: '00123', label: 'EACH' }],
       },
@@ -47,6 +48,7 @@ function makeState(canEdit = true) {
         name: 'SUGAR',
         unit: 'KG',
         storageType: 'AMBIENT',
+        onHand: { qty: 0, unit: 'KG' },
         category: { id: 'c1', name: 'FOOD' },
         barcodes: [],
       },
@@ -58,6 +60,7 @@ function makeState(canEdit = true) {
           name: 'FLOUR',
           unit: 'KG',
           storageType: 'AMBIENT',
+          onHand: { qty: 7.5, unit: 'KG' },
           category: 'FOOD',
           categoryId: 'c1',
           storageLocations: [
@@ -79,6 +82,7 @@ function makeState(canEdit = true) {
           name: 'SUGAR',
           unit: 'KG',
           storageType: 'AMBIENT',
+          onHand: { qty: 0, unit: 'KG' },
           category: 'FOOD',
           categoryId: 'c1',
           storageLocations: [],
@@ -164,6 +168,7 @@ describe('WorkerInventoryClient (#703)', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: /FLOUR/ })).toBeTruthy())
     expect(screen.getByRole('button', { name: /SUGAR/ })).toBeTruthy()
+    expect(screen.getByText('ON HAND 7.5 KG')).toBeTruthy()
 
     // Search by name and by barcode.
     fireEvent.change(screen.getByLabelText('SEARCH PRODUCTS OR BARCODES'), {
@@ -180,6 +185,7 @@ describe('WorkerInventoryClient (#703)', () => {
     fireEvent.click(screen.getByRole('button', { name: /FLOUR/ }))
     await waitFor(() => expect(screen.getByText('STORAGE LOCATIONS')).toBeTruthy())
     expect(screen.getByText(/FOOD · KG · AMBIENT/)).toBeTruthy()
+    expect(screen.getByText('ON HAND 7.5 KG')).toBeTruthy()
     expect(screen.getByText(/DRY STORE/)).toBeTruthy()
     expect(screen.getByText('BREAD')).toBeTruthy()
     expect(screen.getAllByText(/HOW TO SERVE: SLICE THICK/).length).toBeGreaterThan(0)

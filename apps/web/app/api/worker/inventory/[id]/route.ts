@@ -4,13 +4,15 @@ import { getWorkerSession } from '@/lib/worker-session'
 import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerProfileAllows } from '@/lib/worker-access.server'
 import { getInventoryUsageDetail } from '@/lib/inventory-usage.server'
+import { resolveOnHand } from '@/lib/inventory-stock'
 
 /**
  * GET /api/worker/inventory/[id] (#703)
  * Product detail for one live item in the worker's own venue: name, category,
- * unit, storage type, storage locations, live barcodes and where-used detail
- * (recipes, menu products, serves / how to serve, menus). A cross-venue or
- * soft-deleted item is a 404.
+ * unit, storage type, on-hand stock, storage locations, live barcodes and
+ * where-used detail (recipes, menu products, serves / how to serve, menus). A
+ * cross-venue or soft-deleted item is a 404. `onHand` added in #704: live
+ * ledger balance when present, else `totalQty`.
  */
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getWorkerSession()
@@ -25,6 +27,8 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
       name: true,
       unit: true,
       storageType: true,
+      totalQty: true,
+      stockBalance: { select: { qty: true, unit: true, deletedAt: true } },
       category: { select: { id: true, name: true } },
       storageLocations: {
         where: { deletedAt: null },
@@ -64,6 +68,11 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
       storageType: item.storageType,
       category: item.category?.name ?? null,
       categoryId: item.category?.id ?? null,
+      onHand: resolveOnHand({
+        totalQty: item.totalQty,
+        unit: item.unit,
+        stockBalance: item.stockBalance,
+      }),
       storageLocations: item.storageLocations.map((loc) => ({
         id: loc.id,
         sectionName: loc.section?.name ?? null,

@@ -40,13 +40,15 @@ describe('GET /api/worker/inventory (#703)', () => {
     expect(prisma.inventoryItem.findMany).not.toHaveBeenCalled()
   })
 
-  it('lists live items for the session venue with live barcodes', async () => {
+  it('lists live items for the session venue with live barcodes and on-hand stock', async () => {
     prisma.inventoryItem.findMany.mockResolvedValue([
       {
         id: 'i1',
         name: 'FLOUR',
         unit: 'KG',
         storageType: 'AMBIENT',
+        totalQty: 25,
+        stockBalance: { qty: 7.5, unit: 'KG', deletedAt: null },
         category: { id: 'c1', name: 'FOOD' },
         barcodes: [{ id: 'b1', code: '00123', label: 'EACH' }],
       },
@@ -62,6 +64,8 @@ describe('GET /api/worker/inventory (#703)', () => {
         name: true,
         unit: true,
         storageType: true,
+        totalQty: true,
+        stockBalance: { select: { qty: true, unit: true, deletedAt: true } },
         category: { select: { id: true, name: true } },
         barcodes: {
           where: { deletedAt: null },
@@ -80,11 +84,31 @@ describe('GET /api/worker/inventory (#703)', () => {
           storageType: 'AMBIENT',
           category: { id: 'c1', name: 'FOOD' },
           barcodes: [{ id: 'b1', code: '00123', label: 'EACH' }],
+          onHand: { qty: 7.5, unit: 'KG' },
         },
       ],
       canEdit: false,
     })
     expect(workerProfileAllows).toHaveBeenCalledWith(session, 'worker.inventory.edit')
+  })
+
+  it('falls back to totalQty when there is no live balance row', async () => {
+    prisma.inventoryItem.findMany.mockResolvedValue([
+      {
+        id: 'i2',
+        name: 'SUGAR',
+        unit: 'KG',
+        storageType: 'AMBIENT',
+        totalQty: 8,
+        stockBalance: null,
+        category: { id: 'c1', name: 'FOOD' },
+        barcodes: [],
+      },
+    ])
+    const res = await GET(new NextRequest('http://localhost/api/worker/inventory'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.items[0].onHand).toEqual({ qty: 8, unit: 'KG' })
   })
 
   it('applies the optional q name filter and reports edit access', async () => {
