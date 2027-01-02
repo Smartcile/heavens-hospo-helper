@@ -167,6 +167,45 @@ describe('WorkerDashboardClient chrome', () => {
     expect(screen.queryByText('FOOD SAFETY')).toBeNull()
   })
 
+  it('shows the INVENTORY tile only when the profile grants worker.inventory.view', async () => {
+    vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/access') {
+        return json({
+          allowedKeys: ['worker.tasks.view', 'worker.inventory.view'],
+          profileName: 'INVENTORY VIEWER',
+          isDefault: false,
+          isAdminOverride: false,
+        })
+      }
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      return json({})
+    })
+    const { unmount } = render(<WorkerDashboardClient />)
+    await waitFor(() => expect(screen.getByText('INVENTORY')).toBeDefined())
+    fireEvent.click(screen.getByText('INVENTORY'))
+    await waitFor(() => expect(screen.getByText(/BACK TO DASHBOARD/)).toBeDefined())
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('/w/inventory')
+    unmount()
+
+    vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/access') {
+        return json({
+          allowedKeys: ['worker.tasks.view'],
+          profileName: 'TASKS ONLY',
+          isDefault: false,
+          isAdminOverride: false,
+        })
+      }
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      return json({})
+    })
+    render(<WorkerDashboardClient />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+    expect(screen.queryByText('INVENTORY')).toBeNull()
+  })
+
   it('shows the Training Status tile only when the profile grants worker.training-status.view', async () => {
     vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
       const u = String(url)
@@ -571,6 +610,7 @@ describe('WorkerDashboardClient worker profile tiles (#450)', () => {
       'HEAVENLY HELP',
       'FLOOR PLAN',
       'STOCKTAKE',
+      'INVENTORY',
       'DELIVERIES',
       'TIME CLOCK',
       'GIFT CARDS',

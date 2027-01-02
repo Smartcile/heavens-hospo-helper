@@ -13,7 +13,7 @@ import {
   type WorkerDashboardLayout,
 } from '@/lib/worker-dashboard-layout'
 
-type Widget = 'dashboard' | 'notices' | 'tasks' | 'calendar' | 'availability' | 'shifts' | 'guides' | 'floorplan' | 'stocktake' | 'timeclock' | 'events' | 'deliveries' | 'kitchen' | 'food-safety' | 'giftcards' | 'parking' | 'breach-notices' | 'breaches' | 'training-status' | 'team' | 'tips' | 'help'
+type Widget = 'dashboard' | 'notices' | 'tasks' | 'calendar' | 'availability' | 'shifts' | 'guides' | 'floorplan' | 'stocktake' | 'inventory' | 'timeclock' | 'events' | 'deliveries' | 'kitchen' | 'food-safety' | 'giftcards' | 'parking' | 'breach-notices' | 'breaches' | 'training-status' | 'team' | 'tips' | 'help'
 
 interface DashboardTile {
   id: string
@@ -688,6 +688,22 @@ export function WorkerDashboardClient({
       badgeColor: 'text-accent',
       borderColor: 'border-grey-mid',
       onClick: () => openView('stocktake'),
+    },
+    {
+      id: 'inventory',
+      visible: keyAllowed('worker.inventory.view'),
+      title: 'INVENTORY',
+      shortLabel: 'INVENTORY',
+      subtitle: 'SCAN & LOOK UP PRODUCTS',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M4 5v14M7 5v14M10 5v14M13 5v14M16 5v14M19 5v14M21 7v10M3 7v10" />
+        </svg>
+      ),
+      badge: null,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('inventory'),
     },
     {
       id: 'deliveries',
