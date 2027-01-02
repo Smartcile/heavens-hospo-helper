@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { DashboardClient } from '@/components/admin/DashboardClient'
-import { DASHBOARD_WIDGETS } from '@/lib/dashboard-widgets'
+import { DASHBOARD_WIDGETS, parseDashboardLayout } from '@/lib/dashboard-widgets'
 
 const STATS = {
   totalTasksToday: 0,
@@ -559,7 +559,23 @@ describe('DashboardClient — SwiftPOS data health (#373) and live dockets (#372
     expect(screen.queryByText('LIVE KITCHEN DOCKETS')).toBeNull()
   })
 
-  it('lists both widgets in CUSTOMIZE', async () => {
+  it('lists both widgets in CUSTOMIZE when SwiftPOS is configured', async () => {
+    globalThis.fetch = swiftPosFetch({
+      order: ['ATTENTION'],
+      extra: {
+        swiftPosHealth: { ok: true, stale: false, message: 'CONNECTED' },
+        dataHealth: DATA_HEALTH,
+      },
+    })
+    render(<DashboardClient role="ADMIN" />)
+    await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    expect(screen.getByRole('button', { name: /SWIFTPOS DATA HEALTH/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /LIVE KITCHEN DOCKETS/ })).toBeTruthy()
+  })
+
+  it('omits unconfigured SwiftPOS widgets from the CUSTOMIZE chooser', async () => {
     globalThis.fetch = swiftPosFetch({
       order: ['ATTENTION'],
       extra: { swiftPosHealth: null },
@@ -568,8 +584,9 @@ describe('DashboardClient — SwiftPOS data health (#373) and live dockets (#372
     await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
 
     fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
-    expect(screen.getByRole('button', { name: /SWIFTPOS DATA HEALTH/ })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /LIVE KITCHEN DOCKETS/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /SWIFTPOS DATA HEALTH/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /LIVE KITCHEN DOCKETS/ })).toBeNull()
+    expect(screen.getByRole('button', { name: '● ATTENTION NEEDED' })).toBeTruthy()
   })
 })
 
@@ -1372,7 +1389,7 @@ describe('DashboardClient — SwiftPOS sales-by-location widget source (#315)', 
 
     fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
     expect(screen.queryByRole('button', { name: /SALES TODAY — BY LOCATION/ })).toBeNull()
-    expect(screen.getByRole('button', { name: /ATTENTION NEEDED/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '● ATTENTION NEEDED' })).toBeTruthy()
   })
 
   it('skips polling the summary route while the widget is hidden in CUSTOMIZE', async () => {
@@ -1413,8 +1430,19 @@ describe('DashboardClient — SwiftPOS sales-by-location widget source (#315)', 
     })
     expect(layoutPuts).toHaveLength(1)
     expect(layoutPuts[0]).toMatchObject({
-      order: ['SWIFTPOS_SALES', ...DASHBOARD_WIDGETS.map((w) => w.id).filter((id) => id !== 'SWIFTPOS_SALES')],
-      hidden: expect.any(Array),
+      version: 2,
+      desktop: {
+        hidden: expect.any(Array),
+        items: expect.arrayContaining([
+          expect.objectContaining({ id: 'SWIFTPOS_SALES' }),
+        ]),
+      },
+      mobile: {
+        hidden: expect.any(Array),
+        items: expect.arrayContaining([
+          expect.objectContaining({ id: 'SWIFTPOS_SALES', w: 4 }),
+        ]),
+      },
       settings: { swiftposLocations: { locations: ['2'] } },
     })
     expect(summaryUrls.some((url) => url.includes('location=2'))).toBe(true)
@@ -1633,7 +1661,7 @@ describe('DashboardClient — sales vs budget pace widget source (#370)', () => 
 
     fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
     expect(screen.queryByRole('button', { name: /SALES VS BUDGET/ })).toBeNull()
-    expect(screen.getByRole('button', { name: /ATTENTION NEEDED/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '● ATTENTION NEEDED' })).toBeTruthy()
   })
 
   it('lists SALES VS BUDGET in CUSTOMIZE when available', async () => {
@@ -1884,7 +1912,7 @@ describe('DashboardClient — covers vs bookings widget source (#371)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
     expect(screen.queryByRole('button', { name: /COVERS VS BOOKINGS/ })).toBeNull()
-    expect(screen.getByRole('button', { name: /ATTENTION NEEDED/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '● ATTENTION NEEDED' })).toBeTruthy()
   })
 
   it('lists COVERS VS BOOKINGS in CUSTOMIZE when available', async () => {
@@ -2108,7 +2136,7 @@ describe('DashboardClient — covers vs bookings widget source (#371)', () => {
       await vi.advanceTimersByTimeAsync(0)
     })
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /COVERS VS BOOKINGS/ }))
+      fireEvent.click(screen.getByRole('button', { name: '● COVERS VS BOOKINGS' }))
       await vi.advanceTimersByTimeAsync(0)
     })
     expect(screen.queryByText('BOOKED PAX')).toBeNull()
@@ -2288,5 +2316,506 @@ describe('DashboardClient - shared SwiftPOS location filter (#443)', () => {
         ),
       ).toBe(true)
     })
+  })
+})
+
+describe('DashboardClient — block grid edit mode (#707)', () => {
+  const ALL_IDS = DASHBOARD_WIDGETS.map((w) => w.id)
+
+  function hiddenExcept(visible: string[]): string[] {
+    return ALL_IDS.filter((id) => !visible.includes(id))
+  }
+
+  function legacyLayout(visible: string[], extraHidden: string[] = []) {
+    return {
+      order: [...visible, ...ALL_IDS.filter((id) => !visible.includes(id))],
+      hidden: [...hiddenExcept(visible), ...extraHidden],
+    }
+  }
+
+  function v2Layout(visibleDesktop: string[], visibleMobile: string[] = visibleDesktop) {
+    return {
+      version: 2,
+      desktop: {
+        items: parseDashboardLayout(null).desktop.items,
+        hidden: hiddenExcept(visibleDesktop),
+      },
+      mobile: {
+        items: parseDashboardLayout(null).mobile.items,
+        hidden: hiddenExcept(visibleMobile),
+      },
+      settings: { swiftposLocations: { locations: [] } },
+    }
+  }
+
+  function pointerEvent(type: string, props: Record<string, unknown>) {
+    const e = new Event(type, { bubbles: true, cancelable: true })
+    Object.assign(e, props)
+    return e
+  }
+
+  function gridRect(width: number): DOMRect {
+    return {
+      left: 0,
+      top: 0,
+      right: width,
+      bottom: 400,
+      width,
+      height: 400,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect
+  }
+
+  function mockGridRects(widths: { desktop?: number; mobile?: number } = { desktop: 1220, mobile: 412 }) {
+    return vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const bp = (this as HTMLElement).dataset?.dashboardGrid as 'desktop' | 'mobile' | undefined
+      if (bp === 'desktop') return gridRect(widths.desktop ?? 0)
+      if (bp === 'mobile') return gridRect(widths.mobile ?? 0)
+      return gridRect(0)
+    })
+  }
+
+  function installMatchMedia(initial: boolean) {
+    let matches = initial
+    const listeners = new Set<() => void>()
+    const mql = {
+      get matches() {
+        return matches
+      },
+      media: '(min-width: 1024px)',
+      onchange: null,
+      addEventListener: (_type: string, cb: () => void) => {
+        listeners.add(cb)
+      },
+      removeEventListener: (_type: string, cb: () => void) => {
+        listeners.delete(cb)
+      },
+      addListener: (cb: () => void) => {
+        listeners.add(cb)
+      },
+      removeListener: (cb: () => void) => {
+        listeners.delete(cb)
+      },
+      dispatchEvent: () => true,
+    }
+    const original = (window as unknown as { matchMedia?: unknown }).matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => mql),
+    })
+    return {
+      set(next: boolean) {
+        matches = next
+        for (const cb of [...listeners]) cb()
+      },
+      restore() {
+        if (original === undefined) {
+          delete (window as unknown as { matchMedia?: unknown }).matchMedia
+        } else {
+          Object.defineProperty(window, 'matchMedia', {
+            configurable: true,
+            writable: true,
+            value: original,
+          })
+        }
+      },
+    }
+  }
+
+  function gridFetch(layout: unknown, extra: Record<string, unknown> = {}) {
+    const layoutPuts: Array<Record<string, unknown>> = []
+    const salesUrls: string[] = []
+    let layoutGets = 0
+    const fn = vi.fn((url: string, init?: { method?: string; body?: string }) => {
+      const u = String(url)
+      const json = (d: unknown) =>
+        Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(d) })
+      if (u.includes('/api/admin/dashboard/layout')) {
+        if (init?.method === 'PUT') {
+          const parsed = JSON.parse(String(init.body)) as Record<string, unknown>
+          layoutPuts.push(parsed)
+          return json({ layout: parsed })
+        }
+        layoutGets += 1
+        return json(layout)
+      }
+      if (u.includes('/api/admin/dashboard/widgets')) {
+        return json({
+          swiftPosHealth: { ok: true, stale: false, message: 'CONNECTED' },
+          bookings: { count: 0, next: [] },
+          orders: { count: 0, total: 0, next: [] },
+          events: [],
+          hsAlertsOpen: 0,
+          clockedIn: 0,
+          training: null,
+          parkingHealth: null,
+          swiftPosSalesHealth: null,
+          backupHealth: null,
+          weather: null,
+          tips: null,
+          licenceWarnings: null,
+          roomClashes: null,
+          dataHealth: null,
+          swiftPosLocationOptions: [],
+          ...extra,
+        })
+      }
+      if (u.includes('/api/admin/swiftpos/sales/summary')) {
+        salesUrls.push(u)
+        return json(SUMMARY_NOT_CONFIGURED)
+      }
+      if (u.includes('/api/admin/dashboard/live-staff')) return json(null)
+      if (u.includes('/api/admin/overdue')) return json(OVERDUE)
+      if (u.endsWith('/api/admin/dashboard')) return json(STATS)
+      return json(null)
+    })
+    return {
+      fn,
+      layoutPuts,
+      salesUrls,
+      layoutGets: () => layoutGets,
+    }
+  }
+
+  function itemsOf(put: Record<string, unknown>, view: 'desktop' | 'mobile') {
+    const v = put[view] as { items: Array<{ id: string; x: number; y: number; w: number; h: number }> }
+    return v.items
+  }
+
+  function itemOf(put: Record<string, unknown>, view: 'desktop' | 'mobile', id: string) {
+    return itemsOf(put, view).find((item) => item.id === id)
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('locks the dashboard outside CUSTOMIZE and exposes handles + inert bodies only in edit mode', async () => {
+    const { fn } = gridFetch(legacyLayout(['ATTENTION', 'PROGRESS']))
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await waitFor(() =>
+      expect(document.querySelector('[data-dashboard-widget="ATTENTION"]')).toBeTruthy(),
+    )
+    expect(document.querySelector('[data-dashboard-grid="desktop"]')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Move / })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Resize / })).toBeNull()
+    expect(document.querySelector('[data-dashboard-block-overlay]')).toBeNull()
+    const bodyBefore = document.querySelector(
+      '[data-dashboard-widget-body="ATTENTION"]',
+    ) as HTMLElement
+    expect(bodyBefore.className).not.toContain('pointer-events-none')
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    expect(screen.getByRole('button', { name: 'Move ATTENTION NEEDED' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Resize ATTENTION NEEDED' })).toBeTruthy()
+    expect(document.querySelector('[data-dashboard-block-overlay]')).toBeTruthy()
+    const bodyEdit = document.querySelector(
+      '[data-dashboard-widget-body="ATTENTION"]',
+    ) as HTMLElement
+    expect(bodyEdit.className).toContain('pointer-events-none')
+
+    fireEvent.click(screen.getByRole('button', { name: /DONE/ }))
+    expect(screen.queryByRole('button', { name: /^Move / })).toBeNull()
+    expect(document.querySelector('[data-dashboard-block-overlay]')).toBeNull()
+  })
+
+  it('drags a block with pointer events and persists the pushed desktop layout', async () => {
+    mockGridRects()
+    const { fn, layoutPuts } = gridFetch(legacyLayout(['ATTENTION', 'PROGRESS']))
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await waitFor(() =>
+      expect(document.querySelector('[data-dashboard-widget="ATTENTION"]')).toBeTruthy(),
+    )
+    // Initial visible layout: ATTENTION (0,0,6,3), PROGRESS (6,0,6,1).
+    expect(
+      document.querySelector('[data-dashboard-widget="ATTENTION"]')?.getAttribute('data-grid-rect'),
+    ).toBe('0,0,6,3')
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    const grip = screen.getByRole('button', { name: 'Move ATTENTION NEEDED' })
+    fireEvent(
+      grip,
+      pointerEvent('pointerdown', {
+        pointerType: 'mouse',
+        button: 0,
+        pointerId: 1,
+        clientX: 10,
+        clientY: 10,
+      }),
+    )
+    // 6 columns across: desktop column pitch is (1220 + 16) / 12 = 103px.
+    fireEvent(grip, pointerEvent('pointermove', { pointerId: 1, clientX: 10 + 103 * 6, clientY: 10 }))
+    const placeholder = document.querySelector('[data-dashboard-placeholder]') as HTMLElement
+    expect(placeholder).toBeTruthy()
+    // Live preview: ATTENTION moves to x=6 and PROGRESS is pushed below it.
+    expect(placeholder.getAttribute('data-grid-rect')).toBe('6,0,6,3')
+    expect(
+      document.querySelector('[data-dashboard-widget="PROGRESS"]')?.getAttribute('data-grid-rect'),
+    ).toBe('6,3,6,1')
+
+    fireEvent(grip, pointerEvent('pointerup', { pointerId: 1 }))
+    await waitFor(() => expect(layoutPuts).toHaveLength(1))
+    const put = layoutPuts[0]
+    expect(put.version).toBe(2)
+    expect(itemOf(put, 'desktop', 'ATTENTION')).toMatchObject({ x: 6, y: 0, w: 6, h: 3 })
+    expect(itemOf(put, 'desktop', 'PROGRESS')).toMatchObject({ x: 6, y: 3, w: 6, h: 1 })
+    // The mobile view is untouched by a desktop drag.
+    expect(itemOf(put, 'mobile', 'ATTENTION')).toMatchObject({ x: 0, y: 0, w: 4, h: 3 })
+    expect(document.querySelector('[data-dashboard-placeholder]')).toBeNull()
+  })
+
+  it('resizes a block with touch pointer events and cancels cleanly on pointercancel', async () => {
+    mockGridRects()
+    const { fn, layoutPuts } = gridFetch(legacyLayout(['ATTENTION', 'PROGRESS']))
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await waitFor(() =>
+      expect(document.querySelector('[data-dashboard-widget="ATTENTION"]')).toBeTruthy(),
+    )
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+
+    // A cancelled drag must not save anything or leave a preview behind.
+    const grip = screen.getByRole('button', { name: 'Move ATTENTION NEEDED' })
+    fireEvent(
+      grip,
+      pointerEvent('pointerdown', { pointerType: 'touch', pointerId: 7, button: 0, clientX: 10, clientY: 10 }),
+    )
+    fireEvent(grip, pointerEvent('pointermove', { pointerId: 7, clientX: 10 + 103 * 6, clientY: 10 }))
+    expect(document.querySelector('[data-dashboard-placeholder]')).toBeTruthy()
+    fireEvent(grip, pointerEvent('pointercancel', { pointerId: 7 }))
+    expect(document.querySelector('[data-dashboard-placeholder]')).toBeNull()
+    expect(layoutPuts).toHaveLength(0)
+
+    const resize = screen.getByRole('button', { name: 'Resize ATTENTION NEEDED' })
+    fireEvent(
+      resize,
+      pointerEvent('pointerdown', {
+        pointerType: 'touch',
+        pointerId: 2,
+        button: 0,
+        clientX: 100,
+        clientY: 100,
+      }),
+    )
+    // Desktop row pitch is 96 + 16 = 112px; +1 column, +1 row.
+    fireEvent(
+      resize,
+      pointerEvent('pointermove', {
+        pointerId: 2,
+        clientX: 100 + 103,
+        clientY: 100 + 112,
+      }),
+    )
+    fireEvent(resize, pointerEvent('pointerup', { pointerId: 2 }))
+    await waitFor(() => expect(layoutPuts).toHaveLength(1))
+    const put = layoutPuts[0]
+    expect(itemOf(put, 'desktop', 'ATTENTION')).toMatchObject({ x: 0, y: 0, w: 7, h: 4 })
+    // The enlarged block pushes PROGRESS below it.
+    expect(itemOf(put, 'desktop', 'PROGRESS')).toMatchObject({ y: 4 })
+  })
+
+  it('moves and resizes a focused handle with the keyboard', async () => {
+    mockGridRects()
+    const { fn, layoutPuts } = gridFetch(legacyLayout(['ATTENTION', 'PROGRESS']))
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await waitFor(() =>
+      expect(document.querySelector('[data-dashboard-widget="ATTENTION"]')).toBeTruthy(),
+    )
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+
+    const grip = screen.getByRole('button', { name: 'Move ATTENTION NEEDED' })
+    fireEvent.keyDown(grip, { key: 'ArrowRight' })
+    await waitFor(() => expect(layoutPuts).toHaveLength(1))
+    expect(itemOf(layoutPuts[0], 'desktop', 'ATTENTION')).toMatchObject({ x: 1, y: 0 })
+
+    const resize = screen.getByRole('button', { name: 'Resize ATTENTION NEEDED' })
+    fireEvent.keyDown(resize, { key: 'ArrowRight', shiftKey: true })
+    await waitFor(() => expect(layoutPuts).toHaveLength(2))
+    expect(itemOf(layoutPuts[1], 'desktop', 'ATTENTION')).toMatchObject({ x: 1, w: 7 })
+  })
+
+  it('gives hidden and unavailable widgets no grid space', async () => {
+    const { fn } = gridFetch(v2Layout(['ATTENTION', 'PROGRESS']))
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    const { rerender } = render(<DashboardClient role="ADMIN" />)
+    await waitFor(() =>
+      expect(document.querySelector('[data-dashboard-widget="ATTENTION"]')).toBeTruthy(),
+    )
+    // Default stored ATTENTION sits below SUMMARY; with SUMMARY hidden it is
+    // compacted to the top row instead of leaving a gap.
+    expect(
+      document.querySelector('[data-dashboard-widget="ATTENTION"]')?.getAttribute('data-grid-rect'),
+    ).toBe('0,0,6,3')
+    expect(
+      document.querySelector('[data-dashboard-widget="PROGRESS"]')?.getAttribute('data-grid-rect'),
+    ).toBe('6,0,6,1')
+    expect(document.querySelector('[data-dashboard-widget="SUMMARY"]')).toBeNull()
+
+    rerender(<DashboardClient role="ADMIN" unavailableWidgetIds={['PROGRESS']} />)
+    await waitFor(() =>
+      expect(document.querySelector('[data-dashboard-widget="PROGRESS"]')).toBeNull(),
+    )
+    expect(
+      document.querySelector('[data-dashboard-widget="ATTENTION"]')?.getAttribute('data-grid-rect'),
+    ).toBe('0,0,6,3')
+  })
+
+  it('renders and edits the mobile layout below 1024px with its own hidden set', async () => {
+    const media = installMatchMedia(true)
+    try {
+      const layout = v2Layout(['PROGRESS'], ['ATTENTION', 'PROGRESS'])
+      const { fn, layoutPuts, layoutGets } = gridFetch(layout)
+      globalThis.fetch = fn as unknown as typeof fetch
+
+      render(<DashboardClient role="ADMIN" />)
+      await waitFor(() =>
+        expect(document.querySelector('[data-dashboard-widget="PROGRESS"]')).toBeTruthy(),
+      )
+      expect(document.querySelector('[data-dashboard-grid="desktop"]')).toBeTruthy()
+      // Desktop hides ATTENTION; mobile shows it.
+      expect(document.querySelector('[data-dashboard-widget="ATTENTION"]')).toBeNull()
+
+      act(() => media.set(false))
+      await waitFor(() =>
+        expect(document.querySelector('[data-dashboard-grid="mobile"]')).toBeTruthy(),
+      )
+      expect(document.querySelector('[data-dashboard-widget="ATTENTION"]')).toBeTruthy()
+      // Breakpoint swap reuses the one-shot layout request.
+      expect(layoutGets()).toBe(1)
+
+      fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+      expect(screen.getByText(/MOBILE LAYOUT/)).toBeTruthy()
+      // ATTENTION is visible on mobile, so the chooser shows it as filled.
+      const attnChip = screen.getByRole('button', { name: '● ATTENTION NEEDED' })
+      fireEvent.click(attnChip)
+      await waitFor(() => expect(layoutPuts).toHaveLength(1))
+      const put = layoutPuts[0]
+      const nextDesktop = put.desktop as { hidden: string[]; items: unknown[] }
+      const nextMobile = put.mobile as { hidden: string[]; items: unknown[] }
+      expect(nextDesktop).toEqual(layout.desktop)
+      expect(nextMobile.hidden).toContain('ATTENTION')
+      await waitFor(() =>
+        expect(document.querySelector('[data-dashboard-widget="ATTENTION"]')).toBeNull(),
+      )
+    } finally {
+      media.restore()
+    }
+  })
+
+  it('resizes blocks on mobile without touching the desktop view', async () => {
+    const media = installMatchMedia(false)
+    try {
+      mockGridRects()
+      const layout = v2Layout(['ATTENTION', 'PROGRESS'])
+      const { fn, layoutPuts } = gridFetch(layout)
+      globalThis.fetch = fn as unknown as typeof fetch
+
+      render(<DashboardClient role="ADMIN" />)
+      await waitFor(() =>
+        expect(document.querySelector('[data-dashboard-widget="ATTENTION"]')).toBeTruthy(),
+      )
+      await waitFor(() =>
+        expect(document.querySelector('[data-dashboard-grid="mobile"]')).toBeTruthy(),
+      )
+      // Mobile stacks full-width: ATTENTION (0,0,4,3), PROGRESS (0,3,4,1).
+      expect(
+        document.querySelector('[data-dashboard-widget="PROGRESS"]')?.getAttribute('data-grid-rect'),
+      ).toBe('0,3,4,1')
+
+      fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+      const resize = screen.getByRole('button', { name: 'Resize ATTENTION NEEDED' })
+      fireEvent(
+        resize,
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 3,
+          button: 0,
+          clientX: 200,
+          clientY: 100,
+        }),
+      )
+      // Mobile column pitch is (412 + 12) / 4 = 106px; row pitch is 88 + 12 = 100px.
+      fireEvent(
+        resize,
+        pointerEvent('pointermove', { pointerId: 3, clientX: 200 - 106, clientY: 100 + 100 }),
+      )
+      fireEvent(resize, pointerEvent('pointerup', { pointerId: 3 }))
+      await waitFor(() => expect(layoutPuts).toHaveLength(1))
+      const put = layoutPuts[0]
+      expect(itemOf(put, 'mobile', 'ATTENTION')).toMatchObject({ x: 0, y: 0, w: 3, h: 4 })
+      expect(itemOf(put, 'mobile', 'PROGRESS')).toMatchObject({ y: 4 })
+      // Desktop view is exactly as saved before the mobile edit.
+      expect(put.desktop).toEqual(layout.desktop)
+    } finally {
+      media.restore()
+    }
+  })
+
+  it('refetches a SwiftPOS source that becomes visible when switching to the mobile layout', async () => {
+    const media = installMatchMedia(true)
+    try {
+      const layout = {
+        ...v2Layout(['ATTENTION', 'PROGRESS'], ['ATTENTION', 'PROGRESS', 'SWIFTPOS_SALES']),
+        desktop: {
+          ...v2Layout(['ATTENTION', 'PROGRESS'], ['ATTENTION', 'PROGRESS', 'SWIFTPOS_SALES']).desktop,
+          hidden: [...hiddenExcept(['ATTENTION', 'PROGRESS']), 'SWIFTPOS_SALES'],
+        },
+      }
+      const { fn, salesUrls, layoutGets } = gridFetch(layout)
+      globalThis.fetch = fn as unknown as typeof fetch
+
+      render(<DashboardClient role="ADMIN" />)
+      await waitFor(() =>
+        expect(document.querySelector('[data-dashboard-widget="ATTENTION"]')).toBeTruthy(),
+      )
+      await waitFor(() => expect(layoutGets()).toBe(1))
+      // Hidden in the desktop view: the sales source is gated off.
+      expect(salesUrls).toHaveLength(0)
+
+      act(() => media.set(false))
+      await waitFor(() =>
+        expect(document.querySelector('[data-dashboard-grid="mobile"]')).toBeTruthy(),
+      )
+      // Visible in the mobile view: the source is fetched immediately.
+      await waitFor(() => expect(salesUrls.length).toBeGreaterThan(0))
+    } finally {
+      media.restore()
+    }
+  })
+
+  it('RESET restores both views and settings to the default layout', async () => {
+    const layout = {
+      ...v2Layout(['PROGRESS'], ['PROGRESS']),
+      settings: { swiftposLocations: { locations: ['2'] } },
+    }
+    const { fn, layoutPuts } = gridFetch(layout)
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await waitFor(() =>
+      expect(document.querySelector('[data-dashboard-widget="PROGRESS"]')).toBeTruthy(),
+    )
+    expect(document.querySelector('[data-dashboard-widget="ATTENTION"]')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /RESET/ }))
+    })
+    await waitFor(() => expect(layoutPuts).toHaveLength(1))
+    expect(layoutPuts[0]).toEqual(parseDashboardLayout(null))
+    await waitFor(() =>
+      expect(document.querySelector('[data-dashboard-widget="ATTENTION"]')).toBeTruthy(),
+    )
   })
 })

@@ -1,8 +1,9 @@
 'use client'
 
-// Customisable admin dashboard: each block is a widget that can be dragged to
-// reorder and hidden/shown in CUSTOMIZE mode. The layout is saved per staff
-// member (`Staff.dashboardLayout`) via /api/admin/dashboard/layout.
+// Customisable admin dashboard: each block is a widget on an editable block
+// grid (#707). Widgets can only be moved, resized or hidden in CUSTOMIZE (edit)
+// mode; desktop and mobile layouts are saved separately per staff member
+// (`Staff.dashboardLayout` v2) via /api/admin/dashboard/layout.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
@@ -40,11 +41,20 @@ import {
 } from '@/lib/live-dockets'
 import {
   DASHBOARD_WIDGETS,
-  moveWidget,
   parseDashboardLayout,
-  visibleWidgets,
   type DashboardLayout,
 } from '@/lib/dashboard-widgets'
+import {
+  GRID_COLUMNS,
+  GRID_DESKTOP_QUERY,
+  layoutForView,
+  mergeVisibleItems,
+  moveItem,
+  resizeItem,
+  type DashboardBreakpoint,
+  type GridItem,
+} from '@/lib/dashboard-grid'
+import { DashboardGrid } from '@/components/admin/DashboardGrid'
 import { BACKUP_STALE_MS } from '@/lib/backup-schedule'
 import {
   LOCAL_REFRESH_INTERVAL_MS,
@@ -305,6 +315,36 @@ const DASHBOARD_SOURCES = {
 
 const DEFAULT_DASHBOARD_LAYOUT = parseDashboardLayout(null)
 
+const WIDGET_LABELS = new Map(DASHBOARD_WIDGETS.map((w) => [w.id, w.label]))
+
+function widgetLabel(id: string): string {
+  return WIDGET_LABELS.get(id) ?? id
+}
+
+// SSR/first paint defaults to desktop; jsdom has no matchMedia so existing
+// tests keep the desktop layout.
+function useDashboardBreakpoint(): DashboardBreakpoint {
+  const [breakpoint, setBreakpoint] = useState<DashboardBreakpoint>('desktop')
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia(GRID_DESKTOP_QUERY)
+    const update = () => {
+      setBreakpoint(query.matches ? 'desktop' : 'mobile')
+    }
+    update()
+    if (typeof query.addEventListener === 'function') {
+      query.addEventListener('change', update)
+      return () => query.removeEventListener('change', update)
+    }
+    if (typeof query.addListener === 'function') {
+      query.addListener(update)
+      return () => query.removeListener(update)
+    }
+    return undefined
+  }, [])
+  return breakpoint
+}
+
 function UnavailablePanel({ label }: { label: string }) {
   return (
     <Panel padding="lg" className="h-full">
@@ -322,6 +362,9 @@ export function DashboardClient({
   /** Widgets this session must not see (computed server-side, route is authoritative). */
   unavailableWidgetIds?: string[]
 }) {
+  const breakpoint = useDashboardBreakpoint()
+  const breakpointRef = useRef(breakpoint)
+  breakpointRef.current = breakpoint
   // Shared dashboard SwiftPOS location selection (#443): the source closures
   // read the ref so changing the filter never restarts the coordinator effect;
   // a change updates the ref and calls refreshAll().
@@ -574,9 +617,10 @@ export function DashboardClient({
 
   const [layoutOverride, setLayoutOverride] = useState<DashboardLayout | null>(null)
   const layout = layoutOverride ?? sources.layout.data ?? DEFAULT_DASHBOARD_LAYOUT
-  salesHiddenRef.current = layout.hidden.includes('SWIFTPOS_SALES')
-  paceHiddenRef.current = layout.hidden.includes('SALES_PACE')
-  coversHiddenRef.current = layout.hidden.includes('COVERS')
+  const activeView = layout[breakpoint]
+  salesHiddenRef.current = activeView.hidden.includes('SWIFTPOS_SALES')
+  paceHiddenRef.current = activeView.hidden.includes('SALES_PACE')
+  coversHiddenRef.current = activeView.hidden.includes('COVERS')
   const selectedLocations = layout.settings.swiftposLocations.locations
   const swiftPosLocationOptions = extra?.swiftPosLocationOptions ?? []
   const locationLabel =
@@ -602,7 +646,7 @@ export function DashboardClient({
   useEffect(() => {
     if (salesLayoutGate.settled) return
     if (sources.layout.data !== null) {
-      const hidden = sources.layout.data.hidden.includes('SWIFTPOS_SALES')
+      const hidden = sources.layout.data[breakpointRef.current].hidden.includes('SWIFTPOS_SALES')
       salesLayoutGate.settled = true
       salesLayoutGate.hidden = hidden
       salesHiddenRef.current = hidden
@@ -616,7 +660,7 @@ export function DashboardClient({
   useEffect(() => {
     if (paceLayoutGate.settled) return
     if (sources.layout.data !== null) {
-      const hidden = sources.layout.data.hidden.includes('SALES_PACE')
+      const hidden = sources.layout.data[breakpointRef.current].hidden.includes('SALES_PACE')
       paceLayoutGate.settled = true
       paceLayoutGate.hidden = hidden
       paceHiddenRef.current = hidden
@@ -630,7 +674,7 @@ export function DashboardClient({
   useEffect(() => {
     if (coversLayoutGate.settled) return
     if (sources.layout.data !== null) {
-      const hidden = sources.layout.data.hidden.includes('COVERS')
+      const hidden = sources.layout.data[breakpointRef.current].hidden.includes('COVERS')
       coversLayoutGate.settled = true
       coversLayoutGate.hidden = hidden
       coversHiddenRef.current = hidden
@@ -641,8 +685,32 @@ export function DashboardClient({
       coversLayoutGate.resolve(false)
     }
   }, [coversLayoutGate, sources.layout.data, sources.layout.error])
+  // Switching between desktop and mobile can reveal a SwiftPOS widget that
+  // was hidden in the other view: refetch any source that just became visible.
+  const lastActiveHiddenRef = useRef<{
+    breakpoint: DashboardBreakpoint
+    sales: boolean
+    pace: boolean
+    covers: boolean
+  } | null>(null)
+  useEffect(() => {
+    const current = {
+      breakpoint,
+      sales: layout[breakpoint].hidden.includes('SWIFTPOS_SALES'),
+      pace: layout[breakpoint].hidden.includes('SALES_PACE'),
+      covers: layout[breakpoint].hidden.includes('COVERS'),
+    }
+    const prev = lastActiveHiddenRef.current
+    lastActiveHiddenRef.current = current
+    if (!prev || prev.breakpoint === breakpoint) return
+    const becameVisible =
+      (prev.sales && !current.sales) ||
+      (prev.pace && !current.pace) ||
+      (prev.covers && !current.covers)
+    if (becameVisible) refreshAll()
+  }, [breakpoint, layout, refreshAll])
   const [customizing, setCustomizing] = useState(false)
-  const dragId = useRef<string | null>(null)
+  const swiftPosUnconfigured = extra?.swiftPosHealth === null
 
   async function saveLayout(next: DashboardLayout) {
     setLayoutOverride(next)
@@ -654,11 +722,12 @@ export function DashboardClient({
   }
 
   function toggleHidden(id: string) {
-    const wasHidden = layout.hidden.includes(id)
+    const view = layout[breakpoint]
+    const wasHidden = view.hidden.includes(id)
     const hidden = wasHidden
-      ? layout.hidden.filter((h) => h !== id)
-      : [...layout.hidden, id]
-    saveLayout({ ...layout, hidden })
+      ? view.hidden.filter((h) => h !== id)
+      : [...view.hidden, id]
+    saveLayout({ ...layout, [breakpoint]: { ...view, hidden } })
     if ((id === 'SWIFTPOS_SALES' || id === 'SALES_PACE' || id === 'COVERS') && wasHidden) {
       if (id === 'SALES_PACE') paceHiddenRef.current = false
       if (id === 'COVERS') coversHiddenRef.current = false
@@ -668,11 +737,21 @@ export function DashboardClient({
   }
 
   function resetLayout() {
-    const hadHidden = layout.hidden.length > 0
+    const hadHidden =
+      layout.desktop.hidden.length > 0 || layout.mobile.hidden.length > 0
     const hadLocations = layout.settings.swiftposLocations.locations.length > 0
-    if (layout.hidden.includes('SWIFTPOS_SALES')) salesHiddenRef.current = false
-    if (layout.hidden.includes('SALES_PACE')) paceHiddenRef.current = false
-    if (layout.hidden.includes('COVERS')) coversHiddenRef.current = false
+    const hidSales =
+      layout.desktop.hidden.includes('SWIFTPOS_SALES') ||
+      layout.mobile.hidden.includes('SWIFTPOS_SALES')
+    const hidPace =
+      layout.desktop.hidden.includes('SALES_PACE') ||
+      layout.mobile.hidden.includes('SALES_PACE')
+    const hidCovers =
+      layout.desktop.hidden.includes('COVERS') ||
+      layout.mobile.hidden.includes('COVERS')
+    if (hidSales) salesHiddenRef.current = false
+    if (hidPace) paceHiddenRef.current = false
+    if (hidCovers) coversHiddenRef.current = false
     locationsRef.current = []
     saveLayout(parseDashboardLayout(null))
     // Restoring a previously hidden source or clear-filter should fetch it
@@ -694,13 +773,42 @@ export function DashboardClient({
     refreshAll()
   }
 
-  function onDropWidget(targetId: string) {
-    const id = dragId.current
-    dragId.current = null
-    if (!id || id === targetId) return
-    const targetIndex = layout.order.indexOf(targetId)
-    if (targetIndex === -1) return
-    saveLayout({ ...layout, order: moveWidget(layout.order, id, targetIndex) })
+  function excludedWidgetIds(): Set<string> {
+    const excluded = new Set<string>(unavailableWidgetIds)
+    for (const id of layout[breakpoint].hidden) excluded.add(id)
+    if (swiftPosUnconfigured) {
+      for (const id of SWIFTPOS_WIDGET_IDS) excluded.add(id)
+    }
+    return excluded
+  }
+
+  function visibleGridItems(): GridItem[] {
+    return layoutForView(
+      layout[breakpoint],
+      excludedWidgetIds(),
+      GRID_COLUMNS[breakpoint],
+    )
+  }
+
+  function updateVisibleGridItems(nextVisible: GridItem[]) {
+    const view = layout[breakpoint]
+    saveLayout({
+      ...layout,
+      [breakpoint]: {
+        ...view,
+        items: mergeVisibleItems(view.items, nextVisible),
+      },
+    })
+  }
+
+  function handleMoveWidget(id: string, x: number, y: number) {
+    const cols = GRID_COLUMNS[breakpoint]
+    updateVisibleGridItems(moveItem(visibleGridItems(), id, x, y, cols))
+  }
+
+  function handleResizeWidget(id: string, w: number, h: number) {
+    const cols = GRID_COLUMNS[breakpoint]
+    updateVisibleGridItems(resizeItem(visibleGridItems(), id, w, h, cols))
   }
 
   if (initializing) {
@@ -712,11 +820,8 @@ export function DashboardClient({
   }
 
   const overallPercent = stats?.completionPercent ?? 0
-  const swiftPosUnconfigured = extra?.swiftPosHealth === null
   const unavailableWidgets = new Set(unavailableWidgetIds)
-  const widgets = visibleWidgets(layout, unavailableWidgetIds).filter(
-    (w) => !(swiftPosUnconfigured && SWIFTPOS_WIDGET_IDS.has(w.id)),
-  )
+  const gridItems = layoutForView(activeView, excludedWidgetIds(), GRID_COLUMNS[breakpoint])
 
   const widgetBody = (id: string) => {
     switch (id) {
@@ -1310,7 +1415,7 @@ export function DashboardClient({
         <div>
           <h1 className="font-mono text-xl font-bold uppercase tracking-widest text-white">DASHBOARD</h1>
           <p className="font-mono text-xs text-grey-light mt-1 uppercase">
-            TODAY&apos;S OVERVIEW — DRAG BLOCKS TO REORDER
+            TODAY&apos;S OVERVIEW — CLICK CUSTOMIZE TO ARRANGE BLOCKS
           </p>
           <p className="font-mono text-xs text-grey-light mt-1 uppercase">{formatLastUpdated(lastUpdatedAt)}</p>
           {hasError && (
@@ -1347,11 +1452,16 @@ export function DashboardClient({
       {customizing && (
         <Panel padding="lg">
           <p className="font-mono text-xs uppercase text-grey-light tracking-wider mb-3">
-            BLOCKS — UNTICK TO HIDE · DRAG THE ⠿ HANDLE TO REORDER
+            {breakpoint === 'desktop' ? 'DESKTOP' : 'MOBILE'} LAYOUT — UNTICK TO HIDE · DRAG ⠿ TO
+            MOVE · DRAG THE CORNER TO RESIZE
           </p>
           <div className="flex flex-wrap gap-2">
-            {DASHBOARD_WIDGETS.filter((w) => !unavailableWidgets.has(w.id)).map((w) => {
-              const hidden = layout.hidden.includes(w.id)
+            {DASHBOARD_WIDGETS.filter(
+              (w) =>
+                !unavailableWidgets.has(w.id) &&
+                !(swiftPosUnconfigured && SWIFTPOS_WIDGET_IDS.has(w.id)),
+            ).map((w) => {
+              const hidden = activeView.hidden.includes(w.id)
               return (
                 <button
                   key={w.id}
@@ -1374,27 +1484,15 @@ export function DashboardClient({
         onChange={changeLocations}
       />
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-        {widgets.map((w) => (
-          <div
-            key={w.id}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={() => onDropWidget(w.id)}
-            className={`relative ${w.span === 'full' ? 'lg:col-span-2' : ''}`}
-          >
-            <div
-              draggable
-              onDragStart={() => { dragId.current = w.id }}
-              onDragEnd={() => { dragId.current = null }}
-              className="absolute -top-2 -left-2 z-10 cursor-grab active:cursor-grabbing border border-grey-mid bg-black px-1.5 py-0.5 font-mono text-xs text-grey-light hover:text-white hover:border-white transition-colors"
-              title="Drag to reorder"
-            >
-              ⠿
-            </div>
-            {widgetBody(w.id)}
-          </div>
-        ))}
-      </div>
+      <DashboardGrid
+        breakpoint={breakpoint}
+        items={gridItems}
+        editMode={customizing}
+        labelFor={widgetLabel}
+        onMove={handleMoveWidget}
+        onResize={handleResizeWidget}
+        renderWidget={widgetBody}
+      />
     </div>
   )
 }
