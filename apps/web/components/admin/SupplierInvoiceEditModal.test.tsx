@@ -325,6 +325,76 @@ describe('SupplierInvoiceEditModal', () => {
     expect(lines[0].purchaseOrderLineId).toBeNull()
   })
 
+  it('clears a legacy PO-line link when the invoice has no linked purchase order', async () => {
+    renderModal({
+      detail: {
+        ...DETAIL,
+        purchaseOrderId: null,
+        purchaseOrder: null,
+        lines: [{ ...DETAIL.lines[0], purchaseOrderLineId: 'pl-stale' }, DETAIL.lines[1]],
+      },
+    })
+
+    expect((screen.getByLabelText('LINE 1 PO LINE') as HTMLSelectElement).value).toBe('')
+    expect(screen.getByText('1 LINE CHANGED')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('LINE 1 DESCRIPTION'), {
+      target: { value: 'GREEN APPLES' },
+    })
+    fireEvent.click(screen.getByText('REVIEW CHANGES'))
+    await screen.findByText('CONFIRM SAVING CHANGES TO INV-1')
+    fireEvent.click(screen.getByText('SAVE CHANGES'))
+
+    await waitFor(() => expect(puts).toHaveLength(1))
+    const lines = puts[0].lines as Record<string, unknown>[]
+    expect(lines[0]).toMatchObject({
+      id: 'l1',
+      description: 'GREEN APPLES',
+      purchaseOrderLineId: null,
+    })
+  })
+
+  it('routes CANCEL through the dirty-discard confirmation', () => {
+    const { onClose } = renderModal()
+
+    fireEvent.change(screen.getByLabelText('NOTES'), { target: { value: 'changed' } })
+    fireEvent.click(screen.getByText('CANCEL'))
+    expect(screen.getByText('DISCARD CHANGES?')).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByText('KEEP EDITING'))
+    expect(screen.queryByText('DISCARD CHANGES?')).toBeNull()
+    expect((screen.getByLabelText('NOTES') as HTMLTextAreaElement).value).toBe('changed')
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByText('CANCEL'))
+    fireEvent.click(screen.getByText('DISCARD'))
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('closes immediately on CANCEL when nothing has changed', () => {
+    const { onClose } = renderModal()
+    fireEvent.click(screen.getByText('CANCEL'))
+    expect(screen.queryByText('DISCARD CHANGES?')).toBeNull()
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('blocks review when a line quantity is not > 0 or the unit price is negative', async () => {
+    renderModal()
+
+    fireEvent.change(screen.getByLabelText('LINE 1 QTY'), { target: { value: '0' } })
+    fireEvent.click(screen.getByText('REVIEW CHANGES'))
+    await screen.findByText('EVERY LINE NEEDS A QUANTITY GREATER THAN 0')
+    expect(screen.queryByText('CONFIRM SAVING CHANGES TO INV-1')).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('LINE 1 QTY'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('LINE 1 UNIT PRICE'), { target: { value: '-1' } })
+    fireEvent.click(screen.getByText('REVIEW CHANGES'))
+    await screen.findByText('EVERY LINE NEEDS A UNIT PRICE OF 0 OR MORE')
+    expect(screen.queryByText('CONFIRM SAVING CHANGES TO INV-1')).toBeNull()
+    expect(puts).toHaveLength(0)
+  })
+
   it('prefills receipt lines from the invoice deliveries and submits a receipt link', async () => {
     renderModal()
 

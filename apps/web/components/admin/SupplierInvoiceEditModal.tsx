@@ -129,6 +129,7 @@ export function SupplierInvoiceEditModal({
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderOption[]>([])
   const [poLines, setPoLines] = useState<PurchaseOrderLineOption[]>([])
   const [confirming, setConfirming] = useState(false)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [approvedConfirmed, setApprovedConfirmed] = useState(false)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -141,7 +142,8 @@ export function SupplierInvoiceEditModal({
     setDueDate(detail.dueDate ? detail.dueDate.slice(0, 10) : '')
     setCurrency(detail.currency || 'NZD')
     setNotes(detail.notes ?? '')
-    setPurchaseOrderId(detail.purchaseOrderId ?? detail.purchaseOrder?.id ?? '')
+    const initialPoId = detail.purchaseOrderId ?? detail.purchaseOrder?.id ?? ''
+    setPurchaseOrderId(initialPoId)
     setRequestedStatus(detail.status)
     setRows(
       detail.lines.map((line) => ({
@@ -153,7 +155,9 @@ export function SupplierInvoiceEditModal({
         unitPrice: String(line.unitPrice),
         uomId: line.uomId ?? null,
         inventoryItemId: line.inventoryItemId ?? '',
-        purchaseOrderLineId: line.purchaseOrderLineId ?? '',
+        // A legacy PO-line link without a linked PO can never be kept: clear it
+        // on open so editing the line submits null instead of a foreign 400.
+        purchaseOrderLineId: initialPoId ? line.purchaseOrderLineId ?? '' : '',
         deliveryItemId: line.deliveryItemId ?? '',
         removed: false,
         original: line,
@@ -161,6 +165,7 @@ export function SupplierInvoiceEditModal({
     )
     setPoLines([])
     setConfirming(false)
+    setConfirmDiscard(false)
     setApprovedConfirmed(false)
     setError('')
     setSaving(false)
@@ -361,6 +366,18 @@ export function SupplierInvoiceEditModal({
     if (activeRows.length === 0) {
       setError('AN INVOICE NEEDS AT LEAST ONE LINE')
       return
+    }
+    for (const row of activeRows) {
+      const qty = Number(row.qty)
+      if (!row.qty.trim() || !Number.isFinite(qty) || qty <= 0) {
+        setError('EVERY LINE NEEDS A QUANTITY GREATER THAN 0')
+        return
+      }
+      const unitPrice = Number(row.unitPrice)
+      if (!row.unitPrice.trim() || !Number.isFinite(unitPrice) || unitPrice < 0) {
+        setError('EVERY LINE NEEDS A UNIT PRICE OF 0 OR MORE')
+        return
+      }
     }
     if (!hasChanges) {
       setError('NO CHANGES TO SAVE')
@@ -658,7 +675,14 @@ export function SupplierInvoiceEditModal({
               <Button type="button" onClick={review}>
                 REVIEW CHANGES
               </Button>
-              <Button type="button" variant="ghost" onClick={onClose}>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  if (hasChanges) setConfirmDiscard(true)
+                  else onClose()
+                }}
+              >
                 CANCEL
               </Button>
             </div>
@@ -717,6 +741,32 @@ export function SupplierInvoiceEditModal({
           </div>
         )}
       </div>
+
+      {confirmDiscard && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-scrim p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConfirmDiscard(false)
+          }}
+        >
+          <div className="bg-grey-dark border border-grey-mid w-full max-w-sm p-4 space-y-4">
+            <h2 className="font-mono font-semibold uppercase tracking-wider text-sm">
+              DISCARD CHANGES?
+            </h2>
+            <p className="font-mono text-xs uppercase text-grey-light">
+              YOU HAVE UNSAVED CHANGES. CLOSE WITHOUT SAVING?
+            </p>
+            <div className="flex gap-2">
+              <Button size="sm" variant="danger" onClick={onClose}>
+                DISCARD
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setConfirmDiscard(false)}>
+                KEEP EDITING
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </Modal>
   )
 }

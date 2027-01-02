@@ -9,6 +9,7 @@ const { prisma, getServerSession, guardAccess, staffHasPermission } = vi.hoisted
     purchaseOrderLine: { findMany: vi.fn() },
     inventoryItem: { findMany: vi.fn() },
     deliveryItem: { findMany: vi.fn() },
+    unitOfMeasure: { findMany: vi.fn() },
     $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
@@ -47,6 +48,7 @@ let inventoryRows: { id: string }[] = [{ id: 'i1' }]
 let poRows: { id: string }[] = [{ id: 'po1' }, { id: 'po2' }]
 let poLineRowsByPo: Record<string, { id: string; qty: number; unitPrice: number }[]> = {}
 let deliveryItemRows: { id: string }[] = [{ id: 'di1' }]
+let uomRows: { id: string }[] = [{ id: 'u1' }]
 
 function makeInvoice(overrides: Partial<InvoiceFixture> = {}): InvoiceFixture {
   return {
@@ -114,6 +116,7 @@ beforeEach(() => {
     po2: [{ id: 'pl2', qty: 5, unitPrice: 4 }],
   }
   deliveryItemRows = [{ id: 'di1' }]
+  uomRows = [{ id: 'u1' }]
 
   getServerSession.mockResolvedValue({
     user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] },
@@ -148,6 +151,7 @@ beforeEach(() => {
   )
   prisma.inventoryItem.findMany.mockImplementation(async () => inventoryRows)
   prisma.deliveryItem.findMany.mockImplementation(async () => deliveryItemRows)
+  prisma.unitOfMeasure.findMany.mockImplementation(async () => uomRows)
   prisma.$transaction.mockImplementation(async (arg: unknown) => {
     if (typeof arg === 'function') return (arg as (tx: typeof prisma) => unknown)(prisma)
     return Promise.all(arg as Promise<unknown>[])
@@ -444,6 +448,127 @@ describe('PUT /api/admin/supplier-invoices/[id]', () => {
       'A delivery item does not belong to this venue',
     )
     expect(prisma.supplierInvoice.update).not.toHaveBeenCalled()
+  })
+
+  it('rejects a uomId that is neither built-in nor in this venue', async () => {
+    uomRows = []
+    const res = await PUT(
+      putReq({
+        venueId: 'v1',
+        lines: [
+          {
+            id: 'l1',
+            inventoryItemId: 'i1',
+            description: 'APPLES',
+            qty: 2,
+            unitPrice: 10,
+            uomId: 'u-foreign',
+          },
+        ],
+      }),
+      params(),
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe('A unit of measure does not belong to this venue')
+    expect(prisma.unitOfMeasure.findMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ['u-foreign'] },
+        deletedAt: null,
+        OR: [{ venueId: null }, { venueId: 'v1' }],
+      },
+      select: { id: true },
+    })
+    expect(prisma.supplierInvoice.update).not.toHaveBeenCalled()
+
+    uomRows = [{ id: 'u1' }]
+    const ok = await PUT(
+      putReq({
+        venueId: 'v1',
+        lines: [
+          {
+            id: 'l1',
+            inventoryItemId: 'i1',
+            description: 'APPLES',
+            qty: 2,
+            unitPrice: 10,
+            uomId: 'u1',
+          },
+        ],
+      }),
+      params(),
+    )
+    expect(ok.status).toBe(200)
+    expect(prisma.supplierInvoiceLine.update).toHaveBeenCalledWith({
+      where: { id: 'l1' },
+      data: expect.objectContaining({ uomId: 'u1' }),
+    })
+  })
+
+  it('clears stale PO-line links on existing lines when the PO changes without lines', async () => {
+    invoiceRecord = makeInvoice({
+      purchaseOrderId: 'po1',
+      lines: [
+        {
+          id: 'l1',
+          inventoryItemId: 'i1',
+          supplierSku: 'SKU1',
+          description: 'APPLES',
+          qty: 2,
+          uomId: null,
+          unitPrice: 10,
+          lineTotal: 20,
+          matchStatus: 'MATCHED',
+          purchaseOrderLineId: 'pl1',
+          deliveryItemId: null,
+        },
+      ],
+    })
+    const res = await PUT(putReq({ venueId: 'v1', purchaseOrderId: 'po2' }), params())
+    expect(res.status).toBe(200)
+    expect(prisma.supplierInvoiceLine.update).toHaveBeenCalledWith({
+      where: { id: 'l1' },
+      data: expect.objectContaining({
+        purchaseOrderLineId: null,
+        matchStatus: 'MATCHED',
+        lineTotal: 20,
+      }),
+    })
+    expect(prisma.supplierInvoice.update).toHaveBeenCalledWith({
+      where: { id: 'inv1' },
+      data: expect.objectContaining({ purchaseOrderId: 'po2' }),
+    })
+  })
+
+  it('unlinking the PO without lines clears line links and re-derives unmatched status', async () => {
+    invoiceRecord = makeInvoice({
+      purchaseOrderId: 'po1',
+      lines: [
+        {
+          id: 'l1',
+          inventoryItemId: null,
+          supplierSku: 'SKU1',
+          description: 'APPLES',
+          qty: 2,
+          uomId: null,
+          unitPrice: 10,
+          lineTotal: 20,
+          matchStatus: 'VARIANCE',
+          purchaseOrderLineId: 'pl1',
+          deliveryItemId: null,
+        },
+      ],
+      status: 'VARIANCE',
+    })
+    const res = await PUT(putReq({ venueId: 'v1', purchaseOrderId: null }), params())
+    expect(res.status).toBe(200)
+    expect(prisma.supplierInvoiceLine.update).toHaveBeenCalledWith({
+      where: { id: 'l1' },
+      data: expect.objectContaining({ purchaseOrderLineId: null, matchStatus: 'UNMATCHED' }),
+    })
+    expect(prisma.supplierInvoice.update).toHaveBeenCalledWith({
+      where: { id: 'inv1' },
+      data: expect.objectContaining({ purchaseOrderId: null, status: 'PENDING_MATCH' }),
+    })
   })
 
   it('re-derives line matchStatus from the item/PO link and ignores client matchStatus', async () => {

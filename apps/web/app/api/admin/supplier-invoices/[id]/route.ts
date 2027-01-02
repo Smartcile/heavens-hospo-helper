@@ -16,6 +16,7 @@ import {
   validateInvoiceLines,
   type InvoiceLineMatchStatus,
   type SupplierInvoiceStatus,
+  type ValidatedInvoiceLineInput,
 } from '@/lib/invoice-status'
 
 interface Params {
@@ -288,17 +289,19 @@ export async function PUT(req: NextRequest, { params }: Params) {
   let incomingIds: Set<string> | null = null
   let linesChanged = false
 
-  if (body?.lines !== undefined) {
+  const explicitLines = body?.lines !== undefined
+  let suppliedLines: ValidatedInvoiceLineInput[] | null = null
+  if (explicitLines) {
     const validated = validateInvoiceLines(
-      body.lines,
+      body?.lines,
       invoice.lines.map((line) => line.id),
     )
     if (!validated.ok) return NextResponse.json({ error: validated.error }, { status: 400 })
-    const rawLines = validated.lines
+    suppliedLines = validated.lines
 
     const itemIds = [
       ...new Set(
-        rawLines.map((line) => line.inventoryItemId).filter((id): id is string => Boolean(id)),
+        suppliedLines.map((line) => line.inventoryItemId).filter((id): id is string => Boolean(id)),
       ),
     ]
     if (itemIds.length > 0) {
@@ -317,7 +320,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
     const deliveryItemIds = [
       ...new Set(
-        rawLines.map((line) => line.deliveryItemId).filter((id): id is string => Boolean(id)),
+        suppliedLines.map((line) => line.deliveryItemId).filter((id): id is string => Boolean(id)),
       ),
     ]
     if (deliveryItemIds.length > 0) {
@@ -338,6 +341,48 @@ export async function PUT(req: NextRequest, { params }: Params) {
       }
     }
 
+    const uomIds = [
+      ...new Set(
+        suppliedLines.map((line) => line.uomId).filter((id): id is string => Boolean(id)),
+      ),
+    ]
+    if (uomIds.length > 0) {
+      const uoms = await prisma.unitOfMeasure.findMany({
+        where: {
+          id: { in: uomIds },
+          deletedAt: null,
+          OR: [{ venueId: null }, { venueId }],
+        },
+        select: { id: true },
+      })
+      const found = new Set(uoms.map((uom) => uom.id))
+      if (uomIds.some((id) => !found.has(id))) {
+        return NextResponse.json(
+          { error: 'A unit of measure does not belong to this venue' },
+          { status: 400 },
+        )
+      }
+    }
+  }
+
+  // A PO change / unlink without a supplied line list still clears existing
+  // line links that no longer belong to the effective PO and re-derives them.
+  const reconcileExistingLines = explicitLines || (poChanged && invoice.lines.length > 0)
+  if (reconcileExistingLines) {
+    const rawLines: ValidatedInvoiceLineInput[] =
+      suppliedLines ??
+      invoice.lines.map((line) => ({
+        id: line.id,
+        inventoryItemId: line.inventoryItemId,
+        supplierSku: line.supplierSku,
+        description: line.description,
+        qty: line.qty,
+        uomId: line.uomId,
+        unitPrice: line.unitPrice,
+        purchaseOrderLineId: line.purchaseOrderLineId,
+        deliveryItemId: line.deliveryItemId,
+      }))
+
     let poLines: { id: string; qty: number; unitPrice: number }[] = []
     if (effectivePurchaseOrderId) {
       poLines = await prisma.purchaseOrderLine.findMany({
@@ -347,7 +392,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
     const poLineById = new Map(poLines.map((line) => [line.id, line]))
 
-    if (!poChanged) {
+    if (explicitLines && !poChanged) {
       const foreignPoLine = rawLines.some(
         (line) => line.purchaseOrderLineId && !poLineById.has(line.purchaseOrderLineId),
       )
