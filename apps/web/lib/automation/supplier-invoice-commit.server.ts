@@ -6,7 +6,8 @@
 // codes/aliases; it never touches inventory quantities or stock prices.
 import { prisma } from '@hospo-ops/db'
 import type { Prisma } from '@hospo-ops/db'
-import { compareLineToPurchaseOrder, normaliseInvoiceText } from '@/lib/invoice-match'
+import { normaliseInvoiceText } from '@/lib/invoice-match'
+import { deriveInvoiceStatus, deriveLineMatchStatus } from '@/lib/invoice-status'
 import { invoiceTotals, lineTotals, round2, toFiniteNumber } from '@/lib/purchasing-api'
 
 export interface InvoiceCommitLine {
@@ -156,17 +157,12 @@ export async function commitSupplierInvoice(
       const byItem = poLines.find((candidate) => candidate.inventoryItemId === inventoryItemId)
       if (byItem) purchaseOrderLineId = byItem.id
     }
-    let matchStatus: 'UNMATCHED' | 'MATCHED' | 'VARIANCE' = inventoryItemId ? 'MATCHED' : 'UNMATCHED'
-    if (purchaseOrderLineId && poLineById.has(purchaseOrderLineId)) {
-      const poLine = poLineById.get(purchaseOrderLineId) as (typeof poLines)[number]
-      const comparison = compareLineToPurchaseOrder(
-        { qty, unitPrice },
-        { qty: poLine.qty, unitPrice: poLine.unitPrice },
-      )
-      if (comparison.status === 'VARIANCE') matchStatus = 'VARIANCE'
-    } else {
-      purchaseOrderLineId = null
-    }
+    const poLine = purchaseOrderLineId ? poLineById.get(purchaseOrderLineId) ?? null : null
+    if (!poLine) purchaseOrderLineId = null
+    const matchStatus = deriveLineMatchStatus(
+      { inventoryItemId, qty, unitPrice },
+      poLine ? { qty: poLine.qty, unitPrice: poLine.unitPrice } : null,
+    )
 
     return {
       inventoryItemId,
@@ -182,11 +178,7 @@ export async function commitSupplierInvoice(
   })
 
   const totals = invoiceTotals(lineData)
-
-  let status: 'DRAFT' | 'PENDING_MATCH' | 'MATCHED' | 'VARIANCE' = 'MATCHED'
-  if (lineData.length === 0) status = 'DRAFT'
-  else if (lineData.some((line) => line.matchStatus === 'VARIANCE')) status = 'VARIANCE'
-  else if (!lineData.every((line) => line.matchStatus === 'MATCHED')) status = 'PENDING_MATCH'
+  const status = deriveInvoiceStatus(lineData)
 
   const confirmAliases = input.confirmAliases !== false
   const confirmItemCodes = input.confirmItemCodes !== false
