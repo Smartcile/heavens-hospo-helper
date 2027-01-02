@@ -15,7 +15,6 @@ import { StructureClient } from '@/components/admin/StructureClient'
 import { VenueSetupClient } from '@/components/admin/VenueSetupClient'
 import { FloorPlansClient } from '@/components/admin/FloorPlansClient'
 import { RoomsPanel } from '@/components/admin/RoomsPanel'
-import { UomsClient } from '@/app/admin/(protected)/uoms/UomsClient'
 import { QRCodesClient } from '@/components/admin/QRCodesClient'
 import { SwiftPosSalesClient } from '@/components/admin/SwiftPosSalesClient'
 import { IvvySettingsClient } from '@/components/admin/IvvySettingsClient'
@@ -1572,7 +1571,6 @@ export function SettingsClient({
         {tab === 'weather' && (!grantedAreas || grantedAreas.includes('dashboard')) && (
           venueId ? <WeatherSettingsClient venueId={venueId} /> : <VenueScopeNotice />
         )}
-        {tab === 'uoms' && (venueId ? <UomsClient /> : <VenueScopeNotice />)}
         {tab === 'qrcodes' && (venueId
           ? <QRCodesClient role={role} sessionVenueId={sessionVenueId} defaultVenueId={defaultVenueId ?? undefined} />
           : <VenueScopeNotice />)}

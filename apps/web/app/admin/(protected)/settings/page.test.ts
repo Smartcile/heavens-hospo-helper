@@ -30,7 +30,7 @@ vi.mock('@/components/admin/SettingsClient', () => ({ SettingsClient: () => null
 
 import SettingsPage from './page'
 
-describe('SettingsPage legacy suppliers redirect', () => {
+describe('SettingsPage legacy tab redirects', () => {
   beforeEach(() => {
     mocks.redirect.mockReset()
     mocks.getServerSession.mockResolvedValue({
@@ -54,6 +54,16 @@ describe('SettingsPage legacy suppliers redirect', () => {
     ).rejects.toThrow('NEXT_REDIRECT:/admin/ops?tab=inventory&sub=suppliers&venueId=v2&guide=abc')
     expect(mocks.redirect).toHaveBeenCalledWith(
       '/admin/ops?tab=inventory&sub=suppliers&venueId=v2&guide=abc',
+    )
+    expect(mocks.getServerSession).not.toHaveBeenCalled()
+  })
+
+  it('redirects ?tab=uoms to Ops inventory UNITS OF MEASURE before reading the session', async () => {
+    await expect(
+      SettingsPage({ searchParams: { tab: 'uoms', venueId: 'v2', guide: 'abc' } }),
+    ).rejects.toThrow('NEXT_REDIRECT:/admin/ops?tab=inventory&sub=uoms&venueId=v2&guide=abc')
+    expect(mocks.redirect).toHaveBeenCalledWith(
+      '/admin/ops?tab=inventory&sub=uoms&venueId=v2&guide=abc',
     )
     expect(mocks.getServerSession).not.toHaveBeenCalled()
   })

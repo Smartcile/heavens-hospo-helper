@@ -557,6 +557,9 @@ OUNCE = 28.35 g, POUND = 453.6 g and so on. An ingredient can carry a **density*
 *"how many grams is 1 cup of flour?"* — per ingredient, not per unit (1 cup flour ≈ 132 g,
 1 cup sugar ≈ 211 g).
 
+**The units themselves** are edited under **Ops → Inventory & Stocktake → UNITS OF MEASURE**
+(built-ins are pre-seeded and cannot be deleted; venue units can be added, edited and removed).
+
 **Setting it up is easy:**
 - **Admin → OPS HUB → INVENTORY & STOCKTAKE → edit an item → DENSITY** box: type a density (G/ML), or the friendlier
   **"1 CUP = ___ G"** (e.g. 132) and the g/mL is computed for you, or **1 UNIT = ___ G**.

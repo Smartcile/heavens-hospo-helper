@@ -115,6 +115,22 @@ describe('OpsClient', () => {
     expect(screen.getByText(/ALL VENUES — READ ONLY/)).toBeTruthy()
   })
 
+  it('UNITS OF MEASURE mounts as an INVENTORY fine tab', async () => {
+    mocks.params = new URLSearchParams('tab=inventory&sub=uoms')
+    render(<OpsClient {...props} defaultVenueId="v1" />)
+    expect(await screen.findByRole('heading', { name: 'UNITS OF MEASURE' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'UNITS OF MEASURE' })).toBeTruthy()
+  })
+
+  it('hides UNITS OF MEASURE instead of the panel under ALL VENUES (single page banner)', async () => {
+    mocks.params = new URLSearchParams('tab=inventory&sub=uoms')
+    render(<OpsClient {...props} defaultVenueId="" />)
+    expect(await screen.findByRole('button', { name: 'UNITS OF MEASURE' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'UNITS OF MEASURE' })).toBeNull()
+    expect(await screen.findAllByTestId('venue-scope-notice')).toHaveLength(1)
+    expect(screen.getByText(/ALL VENUES — READ ONLY/)).toBeTruthy()
+  })
+
   it('an invalid area param falls back to the MENU area', async () => {
     mocks.params = new URLSearchParams('tab=bogus')
     render(<OpsClient {...props} />)
