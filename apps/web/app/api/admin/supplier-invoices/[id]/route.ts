@@ -625,7 +625,16 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   const updated = await loadInvoice(invoice.id, venueId)
-  return NextResponse.json(updated)
+  if (!updated) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  const [canEdit, canDelete] = await Promise.all([
+    staffHasPermission(session.user.id, venueId, 'ops.purchasing.edit'),
+    staffHasPermission(session.user.id, venueId, 'ops.purchasing.delete'),
+  ])
+  const receivedDate = deriveReceivedDate([
+    ...(updated.purchaseOrder?.deliveries ?? []),
+    ...updated.deliveries,
+  ])
+  return NextResponse.json({ ...updated, canEdit, canDelete, receivedDate })
 }
 
 export async function DELETE(req: NextRequest, { params }: Params) {

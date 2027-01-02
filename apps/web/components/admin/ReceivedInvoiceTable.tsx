@@ -135,6 +135,8 @@ export function ReceivedInvoiceTable({
   }, [detail])
 
   const locked = isInvoiceLocked(detail.status)
+  const approved = detail.status === 'APPROVED'
+  const controlsDisabled = locked || approved || saving
   const canEdit = Boolean(detail.canEdit)
   const totals = invoiceTotals(detail.lines, { pricesIncludeTax: taxIncluded })
   const itemById = new Map(items.map((item) => [item.id, item]))
@@ -221,6 +223,7 @@ export function ReceivedInvoiceTable({
   }
 
   async function handleToggleTax(next: boolean) {
+    if (controlsDisabled) return
     const previous = taxIncluded
     setTaxIncluded(next)
     const ok = await persist({ pricesIncludeTax: next, overrides: uomOverrides })
@@ -232,6 +235,7 @@ export function ReceivedInvoiceTable({
   }
 
   async function handleUomChange(lineId: string, value: string) {
+    if (controlsDisabled) return
     const previous = uomOverrides
     const nextOverrides: Record<string, string | null> = { ...uomOverrides }
     const line = detail.lines.find((candidate) => candidate.id === lineId)
@@ -306,11 +310,14 @@ export function ReceivedInvoiceTable({
             type="checkbox"
             aria-label="ITEM COSTS INCLUDE TAX"
             checked={taxIncluded}
-            disabled={locked || saving}
+            disabled={controlsDisabled}
             onChange={(e) => void handleToggleTax(e.target.checked)}
           />
           ITEM COSTS INCLUDE TAX
           {locked && <span className="text-warning">· LOCKED</span>}
+          {approved && (
+            <span className="text-warning">APPROVED — USE EDIT TO CONFIRM CHANGES</span>
+          )}
         </label>
       )}
 
@@ -391,7 +398,7 @@ export function ReceivedInvoiceTable({
                         <Select
                           aria-label={`LINE ${index + 1} LOCAL UNIT`}
                           value={selectedUomId ?? ''}
-                          disabled={locked || saving}
+                          disabled={controlsDisabled}
                           onChange={(e) => void handleUomChange(line.id, e.target.value)}
                           options={localUomOptions}
                           className="min-w-[7rem]"

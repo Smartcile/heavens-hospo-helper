@@ -900,6 +900,8 @@ describe('PUT /api/admin/supplier-invoices/[id]', () => {
   it('recomputes stored totals from existing lines on a flag-only PUT', async () => {
     const res = await PUT(putReq({ venueId: 'v1', pricesIncludeTax: true }), params())
     expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body).toMatchObject({ canEdit: true, canDelete: true, receivedDate: null })
     expect(prisma.supplierInvoiceLine.updateMany).not.toHaveBeenCalled()
     expect(prisma.supplierInvoiceLine.update).not.toHaveBeenCalled()
     expect(prisma.supplierInvoice.update).toHaveBeenCalledWith({

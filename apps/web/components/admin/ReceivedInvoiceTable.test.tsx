@@ -280,16 +280,33 @@ describe('ReceivedInvoiceTable', () => {
 
     expect((screen.getByLabelText('ITEM COSTS INCLUDE TAX') as HTMLInputElement).disabled).toBe(true)
     expect((screen.getByLabelText('LINE 1 LOCAL UNIT') as HTMLSelectElement).disabled).toBe(true)
+    expect(screen.queryByText('APPROVED — USE EDIT TO CONFIRM CHANGES')).toBeNull()
+  })
+
+  it('disables editable controls on an APPROVED invoice and explains how to confirm changes', () => {
+    renderTable({ status: 'APPROVED' })
+    const toggle = screen.getByLabelText('ITEM COSTS INCLUDE TAX') as HTMLInputElement
+    const select = screen.getByLabelText('LINE 1 LOCAL UNIT') as HTMLSelectElement
+
+    expect(toggle.disabled).toBe(true)
+    expect(select.disabled).toBe(true)
+    expect(screen.getByText('APPROVED — USE EDIT TO CONFIRM CHANGES')).toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    fireEvent.change(select, { target: { value: 'u-each' } })
+    expect(toggle.checked).toBe(false)
+    expect(select.value).toBe('u-litre')
+    expect(puts).toHaveLength(0)
   })
 
   it('reverts the toggle and shows the API error when the PUT fails', async () => {
-    putError = { status: 409, body: { error: 'APPROVED INVOICES NEED CONFIRMATION TO EDIT' } }
-    renderTable({ status: 'APPROVED' })
+    putError = { status: 500, body: { error: 'COULD NOT SAVE THE INVOICE' } }
+    renderTable()
     const toggle = screen.getByLabelText('ITEM COSTS INCLUDE TAX') as HTMLInputElement
 
     fireEvent.click(toggle)
 
-    await screen.findByText('APPROVED INVOICES NEED CONFIRMATION TO EDIT')
+    await screen.findByText('COULD NOT SAVE THE INVOICE')
     expect(toggle.checked).toBe(false)
     expect(screen.getByText('$3.75')).toBeInTheDocument()
     expect(screen.getAllByText('$28.75').length).toBeGreaterThanOrEqual(2)
