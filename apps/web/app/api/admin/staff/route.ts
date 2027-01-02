@@ -100,7 +100,7 @@ const STAFF_SELECT = {
     select: {
       positionId: true,
       hourlyRate: true,
-      position: { select: { id: true, name: true, hourlyRate: true } },
+      position: { select: { id: true, name: true, hourlyRate: true, colour: true } },
     },
   },
   staffVenues: {
