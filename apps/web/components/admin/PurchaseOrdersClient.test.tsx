@@ -206,7 +206,7 @@ describe('PurchaseOrdersClient', () => {
     fireEvent.click(screen.getByText('+ NEW PO'))
 
     const link = screen.getByText('MANAGE SUPPLIERS →')
-    expect(link.getAttribute('href')).toBe('/admin/settings?tab=suppliers')
+    expect(link.getAttribute('href')).toBe('/admin/ops?tab=inventory&sub=suppliers')
   })
 
   it('shows the pack conversion in the receive modal and recomputes as qty changes', async () => {

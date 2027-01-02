@@ -2,6 +2,7 @@
 //
 // Pure helpers only (no Prisma). The DB half lives in inventory-usage.server.ts
 // so a client bundle can import these types/labels safely.
+import { SUPPLIERS_HREF } from './hub-tabs'
 
 export const INVENTORY_IN_USE_ERROR = 'IN USE'
 
@@ -46,12 +47,12 @@ export const INVENTORY_BLOCKER_HREF: Record<InventoryBlockerKind, string> = {
   SERVE: '/admin/ops?tab=inventory&sub=menu-items',
   MENU_OPTION: '/admin/ops?tab=inventory&sub=menu-items',
   MENU_LINE: '/admin/ops?tab=menu&sub=menus',
-  SUPPLIER_CODE: '/admin/settings?tab=suppliers',
+  SUPPLIER_CODE: SUPPLIERS_HREF,
   PURCHASE_ORDER: '/admin/ops?tab=inventory&sub=purchasing',
   INVOICE: '/admin/ops?tab=inventory&sub=invoices',
   DELIVERY: '/admin/compliance?tab=deliveries',
   FURNITURE_BOM: '/admin/ops?tab=inventory',
-  SUPPLIER_ALIAS: '/admin/settings?tab=suppliers',
+  SUPPLIER_ALIAS: SUPPLIERS_HREF,
   PRICE_MOVEMENT: '/admin/ops?tab=inventory&sub=invoices',
   COLLECTION_PICKUP: '/admin/ops?tab=inventory',
 }

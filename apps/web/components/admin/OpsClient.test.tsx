@@ -26,6 +26,7 @@ describe('OpsClient', () => {
       if (url.startsWith('/api/admin/booking-tables')) return res({ tables: [], bookings: [] })
       if (url.startsWith('/api/admin/bookings')) return res([])
       if (url === '/api/admin/venues') return res([{ id: 'v1', name: 'TEST VENUE' }])
+      if (url === '/api/admin/active-venue') return res({ mode: 'ALL', venueId: null, venueName: null })
       return res([])
     })
   })
@@ -96,6 +97,22 @@ describe('OpsClient', () => {
     mocks.params = new URLSearchParams('tab=inventory&sub=automation')
     render(<OpsClient {...props} defaultVenueId="v1" />)
     expect(await screen.findByRole('heading', { name: 'AUTOMATION' })).toBeTruthy()
+  })
+
+  it('SUPPLIERS mounts as an INVENTORY fine tab', async () => {
+    mocks.params = new URLSearchParams('tab=inventory&sub=suppliers')
+    render(<OpsClient {...props} defaultVenueId="v1" />)
+    expect(await screen.findByRole('heading', { name: 'SUPPLIERS' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'SUPPLIERS' })).toBeTruthy()
+  })
+
+  it('hides SUPPLIERS instead of the panel under ALL VENUES (single page banner)', async () => {
+    mocks.params = new URLSearchParams('tab=inventory&sub=suppliers')
+    render(<OpsClient {...props} defaultVenueId="" />)
+    expect(await screen.findByRole('button', { name: 'SUPPLIERS' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'SUPPLIERS' })).toBeNull()
+    expect(await screen.findAllByTestId('venue-scope-notice')).toHaveLength(1)
+    expect(screen.getByText(/ALL VENUES — READ ONLY/)).toBeTruthy()
   })
 
   it('an invalid area param falls back to the MENU area', async () => {

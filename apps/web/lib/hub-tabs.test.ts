@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   OPS_AREAS, OPS_SUB_TABS, resolveOps,
   TEAM_TABS, EXECUTION_TABS, TRAINING_TABS, SETTINGS_TABS, COMPLIANCE_TABS, EVENTS_TABS,
-  resolveTab, forwardSearch, hubUrl,
+  resolveTab, forwardSearch, hubUrl, SUPPLIERS_HREF,
 } from './hub-tabs'
 
 describe('hub-tabs', () => {
@@ -18,7 +18,7 @@ describe('hub-tabs', () => {
     expect(OPS_SUB_TABS.bookings.map((s) => s.id)).toEqual(['diary', 'table', 'deleted'])
     expect(OPS_SUB_TABS.orders.map((s) => s.id)).toEqual(['all', 'service', 'kitchen', 'foh', 'production', 'dockets'])
     expect(OPS_SUB_TABS.orders.find((s) => s.id === 'all')?.title).toContain('EVERY SYNCED ORDER')
-    expect(OPS_SUB_TABS.inventory.map((s) => s.id)).toEqual(['products', 'inventory', 'recipes', 'menu-items', 'pantry', 'stocktake', 'purchasing', 'invoices', 'automation'])
+    expect(OPS_SUB_TABS.inventory.map((s) => s.id)).toEqual(['products', 'inventory', 'recipes', 'menu-items', 'pantry', 'stocktake', 'purchasing', 'invoices', 'suppliers', 'automation'])
     expect(OPS_SUB_TABS.customers.map((s) => s.id)).toEqual(['bookings', 'members', 'parking'])
   })
 
@@ -27,8 +27,8 @@ describe('hub-tabs', () => {
     expect(EXECUTION_TABS.map((t) => t.id)).toEqual(['tasks', 'review', 'followups'])
     expect(TRAINING_TABS.map((t) => t.id)).toEqual(['playbook', 'templates', 'pathways', 'status'])
     // Floor plans moved to Events → Rooms & Plans; ROOMS lives in Settings;
-    // FILES and UPDATES are admin-only.
-    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(['general', 'sharing', 'venue', 'structure', 'rooms', 'weather', 'uoms', 'suppliers', 'qrcodes', 'swiftpos', 'ivvy', 'ftp', 'files', 'updates'])
+    // SUPPLIERS moved to Ops → Inventory & Stocktake; FILES and UPDATES are admin-only.
+    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(['general', 'sharing', 'venue', 'structure', 'rooms', 'weather', 'uoms', 'qrcodes', 'swiftpos', 'ivvy', 'ftp', 'files', 'updates'])
     expect(EVENTS_TABS.map((t) => t.id)).toContain('rooms')
     expect(resolveTab(EVENTS_TABS, 'rooms', null)).toEqual({ tab: 'rooms', sub: 'table-plans' })
     // The ROOMS sub-tab moved to Settings — a legacy URL falls back safely.
@@ -63,6 +63,7 @@ describe('hub-tabs', () => {
     expect(resolveOps('inventory', 'recipes')).toEqual({ area: 'inventory', sub: 'recipes' })
     expect(resolveOps('inventory', 'menu-items')).toEqual({ area: 'inventory', sub: 'menu-items' })
     expect(resolveOps('inventory', 'pantry')).toEqual({ area: 'inventory', sub: 'pantry' })
+    expect(resolveOps('inventory', 'suppliers')).toEqual({ area: 'inventory', sub: 'suppliers' })
     expect(resolveOps('inventory', 'automation')).toEqual({ area: 'inventory', sub: 'automation' })
     expect(resolveOps('inventory', 'bogus')).toEqual({ area: 'inventory', sub: 'inventory' })
     // Legacy bookmark from when recipes lived in MENU & SERVICES.
@@ -87,5 +88,9 @@ describe('hub-tabs', () => {
     expect(hubUrl('/admin/ops', 'inventory', 'stocktake')).toBe('/admin/ops?tab=inventory&sub=stocktake')
     expect(hubUrl('/admin/settings', 'structure', null, 'guide=abc')).toBe('/admin/settings?tab=structure&guide=abc')
     expect(hubUrl('/admin/execution', 'tasks', null, 'tab=x&guide=abc')).toBe('/admin/execution?tab=tasks&guide=abc')
+  })
+
+  it('exposes one shared SUPPLIERS URL in Ops → Inventory & Stocktake', () => {
+    expect(SUPPLIERS_HREF).toBe('/admin/ops?tab=inventory&sub=suppliers')
   })
 })

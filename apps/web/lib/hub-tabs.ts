@@ -52,6 +52,7 @@ export const OPS_SUB_TABS: Record<string, TabDef[]> = {
     { id: 'stocktake', label: 'STOCKTAKE' },
     { id: 'purchasing', label: 'PURCHASING' },
     { id: 'invoices', label: 'INVOICES' },
+    { id: 'suppliers', label: 'SUPPLIERS' },
     { id: 'automation', label: 'AUTOMATION', title: 'SUPPLIER-DOCUMENT JOBS, CHANGE SETS & AUDIT' },
   ],
 }
@@ -124,7 +125,6 @@ export const SETTINGS_TABS: TabDef[] = [
   { id: 'rooms', label: 'ROOMS' }, // Areas + their calendars — see SettingsClient
   { id: 'weather', label: 'WEATHER' }, // Location + deck rules (#234)
   { id: 'uoms', label: 'UNITS OF MEASURE' },
-  { id: 'suppliers', label: 'SUPPLIERS' },
   { id: 'qrcodes', label: 'QR CODES' },
   { id: 'swiftpos', label: 'SWIFT POS' },
   { id: 'ivvy', label: 'IVVY' }, // read-only bookings/BEOs (#233) — see SettingsClient
@@ -209,3 +209,6 @@ export function hubUrl(base: string, tab: string, sub?: string | null, search?: 
   }
   return `${base}?${params.toString()}`
 }
+
+/** The one home for supplier management: Ops → Inventory & Stocktake → SUPPLIERS. */
+export const SUPPLIERS_HREF = hubUrl('/admin/ops', 'inventory', 'suppliers')
