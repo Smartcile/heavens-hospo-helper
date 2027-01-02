@@ -32,6 +32,7 @@ type InteractionKind = 'move' | 'resize'
 interface InteractionState {
   kind: InteractionKind
   id: string
+  pointerId: number | undefined
   startX: number
   startY: number
   origin: GridItem
@@ -73,13 +74,13 @@ export function DashboardGrid({
     if (e.pointerType === 'mouse' && e.button !== 0) return
     const item = items.find((candidate) => candidate.id === id)
     if (!item) return
-    e.preventDefault()
     e.stopPropagation()
     e.currentTarget.setPointerCapture?.(e.pointerId)
     const containerWidth = containerRef.current?.getBoundingClientRect().width ?? 0
     interactionRef.current = {
       kind,
       id,
+      pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       origin: { ...item },
@@ -93,9 +94,17 @@ export function DashboardGrid({
     })
   }
 
+  function pointerMatches(interaction: InteractionState, pointerId: number | undefined): boolean {
+    return (
+      interaction.pointerId === undefined ||
+      pointerId === undefined ||
+      interaction.pointerId === pointerId
+    )
+  }
+
   function handlePointerMove(e: React.PointerEvent<HTMLButtonElement>) {
     const interaction = interactionRef.current
-    if (!interaction) return
+    if (!interaction || !pointerMatches(interaction, e.pointerId)) return
     const { dc, dr } = pixelDeltaToCells(
       e.clientX - interaction.startX,
       e.clientY - interaction.startY,
@@ -123,12 +132,14 @@ export function DashboardGrid({
     updatePreview({ id: interaction.id, items: nextItems, target })
   }
 
-  function endInteraction(commit: boolean) {
+  function endInteraction(commit: boolean, pointerId?: number) {
     const interaction = interactionRef.current
+    if (!interaction) return
+    if (!pointerMatches(interaction, pointerId)) return
     const result = previewRef.current
     interactionRef.current = null
     updatePreview(null)
-    if (!interaction || !result || !commit) return
+    if (!result || !commit) return
     if (interaction.kind === 'move') {
       if (result.target.x !== interaction.origin.x || result.target.y !== interaction.origin.y) {
         onMove(interaction.id, result.target.x, result.target.y)
@@ -158,7 +169,13 @@ export function DashboardGrid({
     onResize(item.id, item.w + dw, item.h + dh)
   }
 
-  const displayItems = preview?.items ?? items
+  // Keep the rendered DOM order stable for the drag: only the grid positions
+  // change in the preview, so React never reorders keyed nodes mid-drag (which
+  // could drop pointer capture).
+  const previewById = preview ? new Map(preview.items.map((item) => [item.id, item])) : null
+  const displayItems = previewById
+    ? items.map((item) => previewById.get(item.id) ?? item)
+    : items
   const placeholder = preview?.target ?? null
   const hasItems = displayItems.length > 0
 
@@ -186,7 +203,7 @@ export function DashboardGrid({
     >
       {!hasItems && editMode && (
         <p className="col-span-full font-mono text-xs uppercase text-grey-light">
-          NO BLOCKS VISIBLE — UNTICK BELOW TO SHOW SOME.
+          NO BLOCKS VISIBLE — UNTICK ABOVE TO SHOW SOME.
         </p>
       )}
       {displayItems.map((item) => {
@@ -222,8 +239,9 @@ export function DashboardGrid({
                   data-widget-move={item.id}
                   onPointerDown={(e) => startInteraction(e, item.id, 'move')}
                   onPointerMove={handlePointerMove}
-                  onPointerUp={() => endInteraction(true)}
-                  onPointerCancel={() => endInteraction(false)}
+                  onPointerUp={(e) => endInteraction(true, e.pointerId)}
+                  onPointerCancel={(e) => endInteraction(false, e.pointerId)}
+                  onLostPointerCapture={(e) => endInteraction(false, e.pointerId)}
                   onKeyDown={(e) => handleMoveKeyDown(e, item)}
                   title="Drag to move"
                   className="absolute -top-2 -left-2 z-20 touch-none select-none cursor-grab active:cursor-grabbing border border-grey-mid bg-black px-1.5 py-0.5 font-mono text-xs text-grey-light hover:text-white hover:border-white transition-colors"
@@ -236,8 +254,9 @@ export function DashboardGrid({
                   data-widget-resize={item.id}
                   onPointerDown={(e) => startInteraction(e, item.id, 'resize')}
                   onPointerMove={handlePointerMove}
-                  onPointerUp={() => endInteraction(true)}
-                  onPointerCancel={() => endInteraction(false)}
+                  onPointerUp={(e) => endInteraction(true, e.pointerId)}
+                  onPointerCancel={(e) => endInteraction(false, e.pointerId)}
+                  onLostPointerCapture={(e) => endInteraction(false, e.pointerId)}
                   onKeyDown={(e) => handleResizeKeyDown(e, item)}
                   title="Drag to resize"
                   className="absolute -bottom-1.5 -right-1.5 z-20 h-5 w-5 touch-none select-none cursor-nwse-resize border border-grey-mid bg-black font-mono text-xs leading-none text-grey-light hover:text-white hover:border-white transition-colors"

@@ -34,6 +34,26 @@ describe('parseDashboardLayout — default layout', () => {
     expect(parseDashboardLayout({})).toEqual(parseDashboardLayout(null))
   })
 
+  it('keeps registry order in the default and legacy-migrated layouts (no later widget above an earlier one)', () => {
+    const layouts = [
+      parseDashboardLayout(null),
+      parseDashboardLayout({ order: DEFAULT_WIDGET_ORDER, hidden: [] }),
+    ]
+    for (const layout of layouts) {
+      for (const view of ['desktop', 'mobile'] as const) {
+        const items = layout[view].items
+        expect(items.map((i) => i.id)).toEqual(DEFAULT_WIDGET_ORDER)
+        for (let i = 1; i < items.length; i += 1) {
+          expect(items[i].y).toBeGreaterThanOrEqual(items[i - 1].y)
+        }
+        const readingOrder = [...items]
+          .sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id))
+          .map((i) => i.id)
+        expect(readingOrder).toEqual(DEFAULT_WIDGET_ORDER)
+      }
+    }
+  })
+
   it('has non-overlapping default items for every widget in both views', () => {
     const layout = parseDashboardLayout(null)
     for (const view of ['desktop', 'mobile'] as const) {
@@ -371,6 +391,15 @@ describe('visibleWidgets', () => {
     expect(visible.map((w) => w.id)).toContain('ATTENTION')
     // The first visible block is ATTENTION (SUMMARY hidden, compaction pulls it up).
     expect(visible[0].id).toBe('ATTENTION')
+  })
+
+  it('renders the default layout in registry order for both breakpoints', () => {
+    const layout = parseDashboardLayout(null)
+    expect(visibleWidgets(layout, [], 'desktop').map((w) => w.id)).toEqual(DEFAULT_WIDGET_ORDER)
+    expect(visibleWidgets(layout, [], 'mobile').map((w) => w.id)).toEqual(DEFAULT_WIDGET_ORDER)
+    // A legacy layout with the default order renders identically.
+    const legacy = parseDashboardLayout({ order: DEFAULT_WIDGET_ORDER, hidden: [] })
+    expect(visibleWidgets(legacy, [], 'desktop').map((w) => w.id)).toEqual(DEFAULT_WIDGET_ORDER)
   })
 
   it('omits widgets the viewer is not permitted to see', () => {

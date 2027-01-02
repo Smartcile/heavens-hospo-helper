@@ -85,17 +85,19 @@ function sortByPosition(items: readonly GridItem[]): GridItem[] {
 }
 
 /**
- * Gravity-up placement in deterministic y-then-x order: each item is placed at
- * the smallest y >= 0 where it does not overlap an already placed item. A
- * well-formed (non-overlapping) input compacts exactly like gravity up; an
- * overlapping input resolves collisions by pushing later items down.
+ * Gravity-up placement in the given order: each item is placed at the first
+ * free row at or below the previously placed item's top row (so later items
+ * never leapfrog above earlier ones), resolving overlaps by pushing the later
+ * item down. A well-formed non-overlapping input compacts like gravity up.
  */
 function settleItems(sorted: readonly GridItem[]): GridItem[] {
   const placed: GridItem[] = []
+  let minY = 0
   for (const item of sorted) {
-    let y = 0
+    let y = minY
     while (placed.some((p) => rectsOverlap({ ...item, y }, p))) y += 1
     placed.push({ ...item, y })
+    minY = y
   }
   return sortByPosition(placed)
 }
@@ -106,17 +108,19 @@ export function compactItems(items: readonly GridItem[], cols: number): GridItem
   return settleItems(sortByPosition(clamped))
 }
 
-/** First free slot (scanning rows top-to-bottom, then columns) for a w×h block. */
+/** First free slot for a w×h block, scanning rows from `minY` then columns. */
 export function nextFreeSlot(
   items: readonly GridItem[],
   w: number,
   h: number,
   cols: number,
+  minY = 0,
 ): { x: number; y: number } {
   const maxCols = safeCols(cols)
   const width = Math.max(1, Math.min(maxCols, toInt(w, 1)))
   const height = Math.max(1, toInt(h, 1))
-  for (let y = 0; ; y += 1) {
+  const startY = Math.max(0, toInt(minY, 0))
+  for (let y = startY; ; y += 1) {
     for (let x = 0; x <= maxCols - width; x += 1) {
       const candidate: GridItem = { id: '__candidate__', x, y, w: width, h: height }
       if (!items.some((item) => rectsOverlap(candidate, item))) return { x, y }
@@ -173,8 +177,12 @@ export function layoutForView(
 }
 
 /**
- * Place `anchor` at its requested rect, push colliding neighbours down below
- * whatever blocks them, then compact the whole layout upward.
+ * Place `anchor` at its requested rect and reflow the rest of the layout:
+ * remove the anchor, compact the other items upward (so rows it vacated close
+ * up and blocks below can move up), then re-insert the anchor at its target y
+ * (winning ties at the same y) and settle everyone. Moving a block down
+ * therefore reorders/swaps past the blocks it lands on, moving up pushes
+ * colliding blocks down, and empty space still compacts without gaps.
  */
 function resolveWithAnchor(items: readonly GridItem[], anchor: GridItem, cols: number): GridItem[] {
   const maxCols = safeCols(cols)
@@ -182,18 +190,15 @@ function resolveWithAnchor(items: readonly GridItem[], anchor: GridItem, cols: n
   const others = sortByPosition(
     items.filter((item) => item.id !== pinned.id).map((item) => clampItem(item, maxCols)),
   )
-  const placed: GridItem[] = [pinned]
-  for (const item of others) {
-    let candidate = { ...item }
-    while (true) {
-      const blockers = placed.filter((p) => rectsOverlap(candidate, p))
-      if (blockers.length === 0) break
-      const bottom = Math.max(...blockers.map((p) => p.y + p.h))
-      candidate = { ...candidate, y: Math.max(candidate.y + 1, bottom) }
-    }
-    placed.push(candidate)
-  }
-  return settleItems(sortByPosition(placed))
+  const settledOthers = settleItems(others)
+  const order = [...settledOthers, pinned].sort((a, b) => {
+    if (a.y !== b.y) return a.y - b.y
+    if (a.id === pinned.id && b.id === pinned.id) return 0
+    if (a.id === pinned.id) return -1
+    if (b.id === pinned.id) return 1
+    return a.x - b.x || a.id.localeCompare(b.id)
+  })
+  return settleItems(order)
 }
 
 /** Move a widget to (x, y): clamp, push neighbours down, compact. */

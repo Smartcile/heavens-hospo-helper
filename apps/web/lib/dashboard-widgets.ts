@@ -11,7 +11,6 @@ import {
   compactItems,
   layoutForView,
   nextFreeSlot,
-  packItems,
   type DashboardBreakpoint,
   type GridItem,
 } from './dashboard-grid'
@@ -94,14 +93,26 @@ export function defaultWidgetSize(
   return { w, h: defaultWidgetHeight(id) }
 }
 
-/** Default grid items for a widget order (packed into rows, then compacted). */
+/**
+ * Default grid items for a widget order: pack greedily in order with the first
+ * free slot, never placing a later widget above an earlier one (`minY` is the
+ * previous widget's top row), so the default and legacy-migrated layouts keep
+ * the registry order instead of back-filling gaps out of order.
+ */
 export function defaultViewItems(
   order: readonly string[],
   breakpoint: DashboardBreakpoint,
 ): GridItem[] {
   const cols = GRID_COLUMNS[breakpoint]
-  const seeds = order.map((id) => ({ id, ...defaultWidgetSize(id, breakpoint) }))
-  return compactItems(packItems(seeds, cols), cols)
+  const items: GridItem[] = []
+  let minY = 0
+  for (const id of order) {
+    const { w, h } = defaultWidgetSize(id, breakpoint)
+    const slot = nextFreeSlot(items, w, h, cols, minY)
+    items.push({ id, x: slot.x, y: slot.y, w, h })
+    minY = slot.y
+  }
+  return items
 }
 
 export interface SwiftPosLocationFilterSettings {

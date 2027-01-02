@@ -2594,6 +2594,18 @@ describe('DashboardClient — block grid edit mode (#707)', () => {
     expect(document.querySelector('[data-dashboard-placeholder]')).toBeNull()
     expect(layoutPuts).toHaveLength(0)
 
+    // Losing pointer capture without a pointerup also cancels the interaction.
+    const grip2 = screen.getByRole('button', { name: 'Move ATTENTION NEEDED' })
+    fireEvent(
+      grip2,
+      pointerEvent('pointerdown', { pointerType: 'touch', pointerId: 8, button: 0, clientX: 10, clientY: 10 }),
+    )
+    fireEvent(grip2, pointerEvent('pointermove', { pointerId: 8, clientX: 10 + 103 * 6, clientY: 10 }))
+    expect(document.querySelector('[data-dashboard-placeholder]')).toBeTruthy()
+    fireEvent(grip2, pointerEvent('lostpointercapture', { pointerId: 8 }))
+    expect(document.querySelector('[data-dashboard-placeholder]')).toBeNull()
+    expect(layoutPuts).toHaveLength(0)
+
     const resize = screen.getByRole('button', { name: 'Resize ATTENTION NEEDED' })
     fireEvent(
       resize,
@@ -2792,6 +2804,67 @@ describe('DashboardClient — block grid edit mode (#707)', () => {
     } finally {
       media.restore()
     }
+  })
+
+  it('drags a full-width block downward, reorders it past the block below and keeps DOM order stable', async () => {
+    mockGridRects()
+    const { fn, layoutPuts } = gridFetch(legacyLayout(['SUMMARY', 'ROOM_CLASHES']))
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await waitFor(() =>
+      expect(document.querySelector('[data-dashboard-widget="SUMMARY"]')).toBeTruthy(),
+    )
+    expect(
+      document.querySelector('[data-dashboard-widget="SUMMARY"]')?.getAttribute('data-grid-rect'),
+    ).toBe('0,0,12,2')
+    expect(
+      document
+        .querySelector('[data-dashboard-widget="ROOM_CLASHES"]')
+        ?.getAttribute('data-grid-rect'),
+    ).toBe('0,2,12,2')
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    const grip = screen.getByRole('button', { name: 'Move TASKS SUMMARY' })
+    fireEvent(
+      grip,
+      pointerEvent('pointerdown', {
+        pointerType: 'mouse',
+        button: 0,
+        pointerId: 1,
+        clientX: 10,
+        clientY: 10,
+      }),
+    )
+    // One desktop row down (row pitch 96 + 16 = 112px): SUMMARY swaps past
+    // ROOM_CLASHES instead of snapping back.
+    fireEvent(grip, pointerEvent('pointermove', { pointerId: 1, clientX: 10, clientY: 122 }))
+    const placeholder = document.querySelector('[data-dashboard-placeholder]') as HTMLElement
+    expect(placeholder).toBeTruthy()
+    expect(placeholder.getAttribute('data-grid-rect')).toBe('0,2,12,2')
+    expect(
+      document
+        .querySelector('[data-dashboard-widget="ROOM_CLASHES"]')
+        ?.getAttribute('data-grid-rect'),
+    ).toBe('0,0,12,2')
+    // Keyed DOM nodes stay in their original order mid-drag so pointer capture stays attached.
+    expect(
+      [...document.querySelectorAll('[data-dashboard-widget]')].map((el) =>
+        el.getAttribute('data-dashboard-widget'),
+      ),
+    ).toEqual(['SUMMARY', 'ROOM_CLASHES'])
+
+    // A second pointer cannot drive or end the interaction.
+    fireEvent(grip, pointerEvent('pointermove', { pointerId: 99, clientX: 10, clientY: 610 }))
+    expect(placeholder.getAttribute('data-grid-rect')).toBe('0,2,12,2')
+    fireEvent(grip, pointerEvent('pointerup', { pointerId: 99 }))
+    expect(layoutPuts).toHaveLength(0)
+
+    fireEvent(grip, pointerEvent('pointerup', { pointerId: 1 }))
+    await waitFor(() => expect(layoutPuts).toHaveLength(1))
+    const put = layoutPuts[0]
+    expect(itemOf(put, 'desktop', 'ROOM_CLASHES')).toMatchObject({ x: 0, y: 0, w: 12, h: 2 })
+    expect(itemOf(put, 'desktop', 'SUMMARY')).toMatchObject({ x: 0, y: 2, w: 12, h: 2 })
   })
 
   it('RESET restores both views and settings to the default layout', async () => {

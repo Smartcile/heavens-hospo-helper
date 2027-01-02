@@ -79,7 +79,7 @@ describe('compactItems', () => {
     ])
   })
 
-  it('removes vertical holes and never overlaps', () => {
+  it('removes vertical holes, keeps order, and never overlaps', () => {
     const compacted = compactItems(
       [item('a', 0, 0, 6, 2), item('b', 0, 10, 6, 2), item('c', 6, 10, 6, 2)],
       12,
@@ -91,8 +91,17 @@ describe('compactItems', () => {
     }
     expect(compacted.find((i) => i.id === 'a')).toEqual(item('a', 0, 0, 6, 2))
     expect(compacted.find((i) => i.id === 'b')).toEqual(item('b', 0, 2, 6, 2))
-    // c can sit beside a/b at the top of its column.
-    expect(compacted.find((i) => i.id === 'c')).toEqual(item('c', 6, 0, 6, 2))
+    // c stays beside b at the compacted row instead of leapfrogging above it.
+    expect(compacted.find((i) => i.id === 'c')).toEqual(item('c', 6, 2, 6, 2))
+  })
+
+  it('does not let a later item jump above an earlier one into a free column', () => {
+    const compacted = compactItems(
+      [item('a', 0, 0, 6, 3), item('b', 0, 5, 12, 2), item('c', 6, 7, 6, 1)],
+      12,
+    )
+    expect(compacted.find((i) => i.id === 'b')).toEqual(item('b', 0, 3, 12, 2))
+    expect(compacted.find((i) => i.id === 'c')?.y).toBeGreaterThanOrEqual(3)
   })
 
   it('resolves overlapping input by pushing later items down', () => {
@@ -168,6 +177,38 @@ describe('moveItem', () => {
     const items = [item('a', 0, 0, 6, 2)]
     expect(moveItem(items, 'nope', 6, 4, 12)).toEqual([item('a', 0, 0, 6, 2)])
   })
+
+  it('swaps a full-width block downward past the block below it (desktop)', () => {
+    const items = [item('A', 0, 0, 12, 2), item('B', 0, 2, 12, 3)]
+    const moved = moveItem(items, 'A', 0, 1, 12)
+    expect(moved.find((i) => i.id === 'B')).toEqual(item('B', 0, 0, 12, 3))
+    expect(moved.find((i) => i.id === 'A')).toEqual(item('A', 0, 3, 12, 2))
+    const further = moveItem(items, 'A', 0, 4, 12)
+    expect(further.find((i) => i.id === 'B')?.y).toBe(0)
+    expect(further.find((i) => i.id === 'A')?.y).toBe(3)
+  })
+
+  it('swaps a single-column block downward for dr=1..4 (mobile)', () => {
+    const items = [item('A', 0, 0, 4, 3), item('B', 0, 3, 4, 2)]
+    for (const dr of [1, 2, 3, 4]) {
+      const moved = moveItem(items, 'A', 0, dr, 4)
+      expect(moved.find((i) => i.id === 'B')).toEqual(item('B', 0, 0, 4, 2))
+      expect(moved.find((i) => i.id === 'A')).toEqual(item('A', 0, 2, 4, 3))
+      expect(rectsOverlap(moved[0], moved[1])).toBe(false)
+    }
+  })
+
+  it('still moves a block upward above the block it lands on', () => {
+    const items = [item('A', 0, 2, 4, 2), item('B', 0, 0, 4, 3)]
+    const moved = moveItem(items, 'A', 0, 0, 4)
+    expect(moved.find((i) => i.id === 'A')).toEqual(item('A', 0, 0, 4, 2))
+    expect(moved.find((i) => i.id === 'B')).toEqual(item('B', 0, 2, 4, 3))
+  })
+
+  it('compacts a block dropped into empty space below with no gap', () => {
+    const items = [item('A', 0, 0, 4, 2)]
+    expect(moveItem(items, 'A', 0, 5, 4)).toEqual([item('A', 0, 0, 4, 2)])
+  })
 })
 
 describe('resizeItem', () => {
@@ -241,6 +282,15 @@ describe('packItems / nextFreeSlot', () => {
     const items = [item('a', 0, 0, 12, 2), item('b', 0, 2, 6, 3)]
     expect(nextFreeSlot(items, 6, 1, 12)).toEqual({ x: 6, y: 2 })
     expect(nextFreeSlot(items, 12, 1, 12)).toEqual({ x: 0, y: 5 })
+  })
+
+  it('honours a minY floor so ordered packing never places a later block above an earlier one', () => {
+    const items = [item('a', 0, 0, 12, 2), item('b', 0, 2, 6, 3)]
+    // Without a floor a half-width block would fill the gap at (6,2); with the
+    // floor it is placed below the previous block's top row.
+    expect(nextFreeSlot(items, 6, 1, 12, 2)).toEqual({ x: 6, y: 2 })
+    expect(nextFreeSlot(items, 6, 1, 12, 5)).toEqual({ x: 0, y: 5 })
+    expect(nextFreeSlot(items, 12, 1, 12, 2)).toEqual({ x: 0, y: 5 })
   })
 })
 
