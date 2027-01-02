@@ -71,6 +71,9 @@ export function normaliseTemplateConfig(input: unknown): InvoiceTemplateConfig {
   const linePattern = typeof source.linePattern === 'string' ? source.linePattern.trim() : undefined
   if (linePattern) config.linePattern = linePattern
 
+  const blockPattern = typeof source.blockPattern === 'string' ? source.blockPattern.trim() : undefined
+  if (blockPattern) config.blockPattern = blockPattern
+
   const ignorePatterns = asStringArray(source.ignorePatterns)
   if (ignorePatterns) config.ignorePatterns = ignorePatterns
 

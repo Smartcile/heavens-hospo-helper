@@ -56,6 +56,26 @@ describe('normaliseTemplateConfig', () => {
         .linePattern,
     ).toBeUndefined()
   })
+
+  it('trims and keeps a valid blockPattern and drops blank / non-string values', () => {
+    const kept = normaliseTemplateConfig({
+      columns: { description: 0, qty: 1, unitPrice: 2, lineTotal: 3 },
+      blockPattern:
+        '  ^(?<sku>\\S+)\\n(?<description>[^\\n]+)\\n(?<qty>\\d+)\\s+(?<unitPrice>[\\d.]+)\\s+(?<lineTotal>[\\d.]+)$  ',
+    })
+    expect(kept.blockPattern).toBe(
+      '^(?<sku>\\S+)\\n(?<description>[^\\n]+)\\n(?<qty>\\d+)\\s+(?<unitPrice>[\\d.]+)\\s+(?<lineTotal>[\\d.]+)$',
+    )
+
+    expect(
+      normaliseTemplateConfig({ columns: { description: 0, qty: 1, unitPrice: 2, lineTotal: 3 }, blockPattern: '   ' })
+        .blockPattern,
+    ).toBeUndefined()
+    expect(
+      normaliseTemplateConfig({ columns: { description: 0, qty: 1, unitPrice: 2, lineTotal: 3 }, blockPattern: 42 })
+        .blockPattern,
+    ).toBeUndefined()
+  })
 })
 
 describe('templateFingerprint', () => {
