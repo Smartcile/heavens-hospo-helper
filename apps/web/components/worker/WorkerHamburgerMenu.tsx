@@ -13,6 +13,7 @@ export function WorkerHamburgerMenu({ firstName }: Props) {
   const [open, setOpen] = useState(false)
   const [noticeCount, setNoticeCount] = useState(0)
   const [giftCardsAllowed, setGiftCardsAllowed] = useState(false)
+  const [inventoryAllowed, setInventoryAllowed] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -23,6 +24,14 @@ export function WorkerHamburgerMenu({ firstName }: Props) {
     fetch('/api/worker/giftcards/access')
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => { if (d) setGiftCardsAllowed(!!d.allowed) })
+      .catch(() => {})
+    fetch('/api/worker/access')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && Array.isArray(d.allowedKeys)) {
+          setInventoryAllowed(d.allowedKeys.includes('worker.inventory.view'))
+        }
+      })
       .catch(() => {})
   }, [open])
 
@@ -121,6 +130,17 @@ export function WorkerHamburgerMenu({ firstName }: Props) {
         <path strokeLinecap="square" strokeWidth={1.5} d="M12 21s-7-4.6-9.5-9A5.4 5.4 0 0112 6.2 5.4 5.4 0 0121.5 12c-2.5 4.4-9.5 9-9.5 9z" />
       ),
       action: () => go('/w/giftcards'),
+    })
+  }
+
+  if (inventoryAllowed) {
+    items.push({
+      label: 'INVENTORY',
+      sub: 'SCAN & LOOK UP PRODUCTS',
+      icon: (
+        <path strokeLinecap="square" strokeWidth={1.5} d="M4 5v14M7 5v14M10 5v14M13 5v14M16 5v14M19 5v14M21 7v10M3 7v10" />
+      ),
+      action: () => go('/w/inventory'),
     })
   }
 

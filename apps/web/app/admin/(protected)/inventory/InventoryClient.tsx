@@ -17,6 +17,7 @@ import { MultiImagePicker } from '@/components/ui/MultiImagePicker'
 import { inventoryItemUsageKey } from '@/lib/image-annotations'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { summariseInventoryBlockers, type InventoryBlocker } from '@/lib/inventory-usage'
+import { validateBarcode, validateBarcodeLabel } from '@/lib/inventory-barcodes'
 import { StockPostingPreviewDrawer } from '@/components/admin/StockPostingPreviewDrawer'
 import { SupplierSettingsLink } from '@/components/admin/SupplierSettingsLink'
 import { KegCollectionsPanel } from '@/components/admin/KegCollectionsPanel'
@@ -39,6 +40,7 @@ interface Item {
   serviceIntervalDays?: number | null; lastServicedAt?: string | null; nextServiceAt?: string | null
   maintenanceNotes?: string | null; supplierId?: string | null
   kegSizeLitres?: number | null; kegBrand?: string | null; collectionPartnerId?: string | null
+  barcodes?: { id: string; code: string; label: string | null }[]
 }
 interface CollectionPartnerLite { id: string; name: string; isActive: boolean }
 interface Uom { id: string; name: string; baseUnit: string; kind?: string }
@@ -141,6 +143,11 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
   const [formKegSize, setFormKegSize] = useState('')
   const [formKegBrand, setFormKegBrand] = useState('')
   const [formCollectionPartnerId, setFormCollectionPartnerId] = useState('')
+  // Barcodes are strings end to end (never type=number) so leading zeros stay.
+  const [formBarcodes, setFormBarcodes] = useState<{ code: string; label: string }[]>([])
+  const [newBarcodeCode, setNewBarcodeCode] = useState('')
+  const [newBarcodeLabel, setNewBarcodeLabel] = useState('')
+  const [formError, setFormError] = useState('')
   const [collectionPartners, setCollectionPartners] = useState<CollectionPartnerLite[]>([])
   const [formAltSupplierIds, setFormAltSupplierIds] = useState<string[]>([])
   const [formMenuItemIds, setFormMenuItemIds] = useState<string[]>([])
@@ -170,6 +177,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
     setFormServiceIntervalDays(''); setFormLastServicedAt(''); setFormNextServiceAt('')
     setFormMaintenanceNotes(''); setFormSupplierId(''); setShowEquipmentFields(false)
     setFormKegSize(''); setFormKegBrand(''); setFormCollectionPartnerId('')
+    setFormBarcodes([]); setNewBarcodeCode(''); setNewBarcodeLabel(''); setFormError('')
   }
 
   function populateForm(item: Item) {
@@ -207,6 +215,8 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
     setFormKegSize(item.kegSizeLitres != null ? String(item.kegSizeLitres) : '')
     setFormKegBrand(item.kegBrand ?? '')
     setFormCollectionPartnerId(item.collectionPartnerId ?? '')
+    setFormBarcodes((item.barcodes ?? []).map((b) => ({ code: b.code, label: b.label ?? '' })))
+    setNewBarcodeCode(''); setNewBarcodeLabel(''); setFormError('')
     const itemCat = categories.find((c) => c.id === item.categoryId)
     setShowDeepFields(itemCat?.showDeepFields ?? false)
     setShowEquipmentFields(itemCat?.showEquipmentFields ?? false)
@@ -360,6 +370,27 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
     if (refRes.ok) setIngredientRefs(await refRes.json())
   }
 
+  function addFormBarcode() {
+    const codeResult = validateBarcode(newBarcodeCode)
+    if (!codeResult.ok) {
+      setFormError(codeResult.error)
+      return
+    }
+    const labelResult = validateBarcodeLabel(newBarcodeLabel)
+    if (!labelResult.ok) {
+      setFormError(labelResult.error)
+      return
+    }
+    setFormError('')
+    const nextLabel = labelResult.label ?? ''
+    setFormBarcodes((prev) =>
+      prev.some((b) => b.code === codeResult.code)
+        ? prev.map((b) => (b.code === codeResult.code ? { ...b, label: nextLabel } : b))
+        : [...prev, { code: codeResult.code, label: nextLabel }],
+    )
+    setNewBarcodeCode(''); setNewBarcodeLabel('')
+  }
+
   async function handleSave() {
     const body: any = {
       name: (formName || 'ITEM').toUpperCase().trim(),
@@ -400,15 +431,27 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
       kegSizeLitres: formKegSize.trim() === '' ? null : parseFloat(formKegSize),
       kegBrand: formKegBrand.trim() || null,
       collectionPartnerId: formCollectionPartnerId || null,
+      barcodes: formBarcodes
+        .filter((b) => b.code.trim())
+        .map((b) => ({ code: b.code.trim(), label: b.label.trim() || null })),
       ...(venueId ? { venueId } : {}),
     }
+    setFormError('')
     if (isCreating) {
       if (!body.name || !body.categoryId) return
       const r = await fetch('/api/admin/inventory', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      if (!r.ok) return
+      if (!r.ok) {
+        const d = await r.json().catch(() => null)
+        setFormError(typeof d?.error === 'string' ? d.error : 'SAVE FAILED.')
+        return
+      }
     } else if (selectedItem) {
       const r = await fetch(`/api/admin/inventory/${selectedItem.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      if (!r.ok) return
+      if (!r.ok) {
+        const d = await r.json().catch(() => null)
+        setFormError(typeof d?.error === 'string' ? d.error : 'SAVE FAILED.')
+        return
+      }
     }
     setSelectedItem(null); setIsCreating(false); resetForm(); load()
   }
@@ -874,6 +917,68 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
               TAGGED KEGS COUNT IN THE KEGS TAB TALLY.
             </p>
           </Panel>
+          <Panel variant="outline" padding="md" className="space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">BARCODES</h3>
+              <span className="font-mono text-2xs text-grey-light">
+                STRINGS — LEADING ZEROS KEPT · 12-DIGIT UPC-A STORED AS GTIN-13
+              </span>
+            </div>
+            {formBarcodes.length === 0 && (
+              <p className="font-mono text-xs text-grey-light">
+                NO BARCODES LINKED. ADD ONE BELOW.
+              </p>
+            )}
+            <div className="space-y-1.5">
+              {formBarcodes.map((barcode, i) => (
+                <div key={`${barcode.code}-${i}`} className="flex items-center gap-2">
+                  <span className="font-mono text-sm text-white flex-1 break-all">{barcode.code}</span>
+                  {barcode.label && (
+                    <span className="font-mono text-2xs uppercase border border-grey-mid px-1 text-grey-light">
+                      {barcode.label}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`REMOVE BARCODE ${barcode.code}`}
+                    onClick={() => setFormBarcodes((prev) => prev.filter((_, idx) => idx !== i))}
+                    className="font-mono text-xs uppercase text-grey-light hover:text-danger transition-colors"
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <input
+                aria-label="NEW BARCODE"
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                placeholder="BARCODE"
+                value={newBarcodeCode}
+                onChange={(e) => setNewBarcodeCode(e.target.value)}
+                className="flex-1 min-w-[10rem] bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white placeholder:text-grey-light"
+              />
+              <input
+                aria-label="BARCODE LABEL"
+                type="text"
+                autoComplete="off"
+                placeholder="LABEL (E.G. EACH / CASE)"
+                value={newBarcodeLabel}
+                onChange={(e) => setNewBarcodeLabel(e.target.value)}
+                className="w-44 bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white placeholder:text-grey-light"
+              />
+              <button
+                type="button"
+                onClick={addFormBarcode}
+                disabled={!newBarcodeCode.trim()}
+                className="font-mono text-xs uppercase border border-grey-mid px-2 py-1.5 text-grey-light hover:border-white hover:text-white disabled:opacity-40"
+              >
+                + ADD BARCODE
+              </button>
+            </div>
+          </Panel>
           {catShowDeep && (
             <button onClick={() => setShowDeepFields(!showDeepFields)}
               className="font-mono text-xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white">
@@ -1166,6 +1271,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
                 </Panel>
               </div>
             )}
+            {formError && <p className="font-mono text-xs text-danger">{formError}</p>}
             <div className="flex gap-2 pt-2">
               <Button onClick={handleSave} disabled={!formName || !formCat}>{isCreating ? 'CREATE' : 'SAVE'}</Button>
               <Button variant="ghost" onClick={() => { setSelectedItem(null); setIsCreating(false); resetForm() }}>CANCEL</Button>

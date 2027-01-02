@@ -91,6 +91,14 @@ export const WORKER_PERMISSION_TREE: WorkerPermissionArea[] = [
     ],
   },
   {
+    key: 'inventory',
+    label: 'INVENTORY',
+    functions: [
+      { key: 'view', label: 'VIEW INVENTORY ITEMS & BARCODES' },
+      { key: 'edit', label: 'ADD / REMOVE BARCODES & LINK SCANNED CODES' },
+    ],
+  },
+  {
     key: 'deliveries',
     label: 'DELIVERIES',
     functions: [
@@ -273,6 +281,8 @@ export const WORKER_PROFILE_PRESETS: WorkerProfilePreset[] = [
       'worker.floorplan.view',
       'worker.stocktake.view',
       'worker.stocktake.count',
+      'worker.inventory.view',
+      'worker.inventory.edit',
       'worker.deliveries.view',
       'worker.deliveries.record',
       'worker.kitchen.view',
@@ -297,6 +307,8 @@ export const WORKER_PROFILE_PRESETS: WorkerProfilePreset[] = [
       'worker.floorplan.view',
       'worker.stocktake.view',
       'worker.stocktake.count',
+      'worker.inventory.view',
+      'worker.inventory.edit',
       'worker.deliveries.view',
       'worker.deliveries.record',
       'worker.kitchen.view',

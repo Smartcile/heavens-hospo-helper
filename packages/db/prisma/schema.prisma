@@ -704,6 +704,7 @@ model Venue {
   floorPlans          FloorPlan[]
   inventoryCategories InventoryCategory[]
   inventoryItems      InventoryItem[]
+  inventoryItemBarcodes         InventoryItemBarcode[]
   stockPostings       StockPosting[]
   paletteDefaults     PaletteDefault[]
   tableProfiles       TableProfile[]
@@ -4677,6 +4678,7 @@ model InventoryItem {
   // `storageSectionId` above is kept as the primary/first location for legacy
   // readers; new reads use storageLocations.
   storageLocations  ItemStorageLocation[]
+  barcodes          InventoryItemBarcode[]
   menuLinks         MenuItemInventoryItem[]
   serviceSuppliers  AssetServiceSupplier[]
   elements          ElementInventoryItem[]
@@ -4719,6 +4721,31 @@ model InventoryItem {
   @@index([categoryId])
   @@index([chairItemId])
   @@index([collectionPartnerId])
+}
+
+// Barcode / GTIN linked to a purchased product (#703). Codes are strings:
+// leading zeros are preserved and a 12-digit numeric UPC-A is normalised to
+// GTIN-13 (zero-padded) before storing. Multiple codes per item (EACH / CASE),
+// unique per venue so a scan resolves to one product. The unique key spans
+// soft-deleted rows (same convention as SectionWorkReview), so re-adding a
+// removed code revives the row (and reassigns the item) rather than hitting
+// P2002. Owned by the item: never a delete blocker, and a hard delete cascades.
+model InventoryItemBarcode {
+  id              String    @id @default(uuid())
+  venueId         String
+  inventoryItemId String
+  code            String
+  label           String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  venue         Venue         @relation(fields: [venueId], references: [id])
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+
+  @@unique([venueId, code])
+  @@index([inventoryItemId])
+  @@index([venueId])
 }
 
 // Where an inventory item physically lives. A venue commonly keeps the same

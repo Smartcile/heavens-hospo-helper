@@ -382,3 +382,105 @@ describe('InventoryClient — KEGS tab and keg fields (#662)', () => {
     expect(updatedBody.collectionPartnerId).toBeNull()
   })
 })
+
+describe('InventoryClient — barcodes (#703)', () => {
+  const BARCODE_CATEGORY = {
+    id: 'c-food',
+    name: 'FOOD',
+    isBuiltIn: false,
+    venueId: null,
+    tab: 'FOOD',
+    showDeepFields: true,
+    showEquipmentFields: false,
+  }
+  const BARCODE_ITEM = {
+    ...FLOUR,
+    barcodes: [{ id: 'b1', code: '00123', label: 'EACH' }],
+  }
+  let savedBody: any = null
+  let putStatus = 200
+
+  beforeEach(() => {
+    savedBody = null
+    putStatus = 200
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(global, 'fetch').mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const json = (data: unknown, status = 200) =>
+        Promise.resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          json: async () => data,
+        } as Response)
+      if (url.includes('/api/admin/inventory/categories')) return json([BARCODE_CATEGORY])
+      if (url.includes('/api/admin/stock/hierarchy')) return json({ sections: [] })
+      if (url.includes('/api/admin/inventory/') && method === 'PUT') {
+        savedBody = JSON.parse(String(init?.body))
+        if (putStatus !== 200) return json({ error: 'BARCODE IN USE' }, putStatus)
+        return json({})
+      }
+      if (url.includes('/api/admin/inventory/') && url.endsWith('/logs')) return json([])
+      if (url.includes('/api/admin/inventory')) return json([BARCODE_ITEM])
+      return json([])
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  async function openBarcodeEdit() {
+    render(<InventoryClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'FOOD' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'FOOD' }))
+    await waitFor(() => expect(screen.getAllByText(/^FLOUR - 00/).length).toBeGreaterThan(0))
+    const nameEl = screen
+      .getAllByText(/^FLOUR - 00/)
+      .find((el) => el.textContent?.includes('CUSTOM'))
+    const row = nameEl?.closest('div')?.parentElement
+    expect(row).toBeTruthy()
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: 'EDIT' }))
+    await waitFor(() => expect(screen.getByText('BARCODES')).toBeTruthy())
+  }
+
+  it('shows existing barcodes and saves added/removed codes as strings with labels', async () => {
+    await openBarcodeEdit()
+    expect(screen.getByText('00123')).toBeTruthy()
+    expect(screen.getByText('EACH')).toBeTruthy()
+
+    const barcodeInput = screen.getByLabelText('NEW BARCODE') as HTMLInputElement
+    expect(barcodeInput.type).toBe('text')
+    expect(barcodeInput.getAttribute('inputmode')).toBe('numeric')
+
+    fireEvent.change(barcodeInput, { target: { value: '00456' } })
+    fireEvent.change(screen.getByLabelText('BARCODE LABEL'), { target: { value: 'case' } })
+    fireEvent.click(screen.getByRole('button', { name: '+ ADD BARCODE' }))
+    expect(screen.getByText('00456')).toBeTruthy()
+    expect(screen.getByText('CASE')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'REMOVE BARCODE 00123' }))
+    expect(screen.queryByText('00123')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => expect(savedBody).toBeTruthy())
+    expect(savedBody.barcodes).toEqual([{ code: '00456', label: 'CASE' }])
+  })
+
+  it('normalises a 12-digit UPC-A and surfaces a 409 barcode conflict', async () => {
+    putStatus = 409
+    await openBarcodeEdit()
+    fireEvent.change(screen.getByLabelText('NEW BARCODE'), {
+      target: { value: '036000291452' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '+ ADD BARCODE' }))
+    expect(screen.getByText('0036000291452')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => expect(screen.getByText('BARCODE IN USE')).toBeTruthy())
+    expect(savedBody.barcodes).toEqual([
+      { code: '00123', label: 'EACH' },
+      { code: '0036000291452', label: null },
+    ])
+  })
+})

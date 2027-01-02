@@ -475,6 +475,17 @@ stocktakes on their phone at **Menu → Stocktake** with a scrollable count list
 shows par level alerts for items below threshold. The **STOCK** tab in the inventory page
 shows a hierarchy tree (Section → Table → Inventory Items).
 
+**Barcodes & worker scan lookup.** Edit an inventory item to view, add or remove its
+barcodes (for example EACH and CASE codes). Codes are stored as strings with leading zeros
+kept, a 12-digit numeric UPC-A is stored as its 13-digit GTIN-13 equivalent, and a code is
+unique per venue. On the worker app the **INVENTORY** tile (`worker.inventory.view`, plus
+`worker.inventory.edit` to add/remove barcodes and link unknown codes) opens
+`/w/inventory`: scan with the camera on HTTPS, or capture a photo / type the code on plain
+HTTP, search the venue's products and open a product detail with barcodes, storage
+locations, recipes, menu items / how to serve and a where-used summary. A known code opens
+the matched product; an unknown code shows **NOT FOUND** with the scanned code and, for a
+worker with edit permission, a **LINK TO PRODUCT** picker.
+
 **Suppliers** live under **Admin → Settings → SUPPLIERS** (and link from supplier
 pickers across purchasing, invoice import, inventory, deliveries and food-safety
 forms). Each supplier can carry ordering/delivery days, minimum spend/qty,

@@ -164,3 +164,63 @@ export function summariseInventoryBlockers(blockers: InventoryBlocker[]): string
   if (total === 0) return ''
   return `This item is still in use (${total} ${total === 1 ? 'link' : 'links'}). Remove it from the places below, or cancel.`
 }
+
+// --- Where-used detail (#703) -------------------------------------------------
+// Client-safe shapes for the worker product detail / where-used summary. The
+// DB half lives in inventory-usage.server.ts.
+
+export interface InventoryUsageRecipe {
+  id: string
+  name: string
+}
+
+export interface InventoryUsageProduct {
+  id: string
+  name: string
+  howToServe: string | null
+}
+
+export interface InventoryUsageServe {
+  id: string
+  menuItemId: string
+  menuItemName: string
+  label: string | null
+  method: string
+  howToServe: string | null
+  recipeId: string | null
+  recipeName: string | null
+}
+
+export interface InventoryUsageMenu {
+  id: string
+  name: string
+}
+
+export interface InventoryUsageSummary {
+  recipeCount: number
+  productCount: number
+  serveCount: number
+  menuCount: number
+}
+
+export interface InventoryUsageDetail {
+  recipes: InventoryUsageRecipe[]
+  products: InventoryUsageProduct[]
+  serves: InventoryUsageServe[]
+  menus: InventoryUsageMenu[]
+  summary: InventoryUsageSummary
+}
+
+/** Plain-English where-used summary for the product detail screen. */
+export function summariseInventoryUsage(detail: Pick<InventoryUsageDetail, 'summary'>): string {
+  const { recipeCount, productCount, serveCount, menuCount } = detail.summary
+  const parts: string[] = []
+  if (recipeCount > 0) parts.push(`${recipeCount} ${recipeCount === 1 ? 'recipe' : 'recipes'}`)
+  if (productCount > 0) {
+    parts.push(`${productCount} ${productCount === 1 ? 'menu product' : 'menu products'}`)
+  }
+  if (serveCount > 0) parts.push(`${serveCount} ${serveCount === 1 ? 'serve' : 'serves'}`)
+  if (menuCount > 0) parts.push(`${menuCount} ${menuCount === 1 ? 'menu' : 'menus'}`)
+  if (parts.length === 0) return 'Not used in any recipes, menu products or menus yet.'
+  return `Used in ${parts.join(', ')}.`
+}
