@@ -33,6 +33,10 @@ function makeState(canEdit = true) {
   return {
     canEdit,
     posted: [] as { itemId: string; body: { code: string; label: string | null } }[],
+    createPosts: [] as Record<string, unknown>[],
+    offCalls: [] as string[],
+    offResponses: {} as Record<string, { status: number; body: unknown }>,
+    categories: [{ id: 'c1', name: 'FOOD', tab: 'FOOD', isBuiltIn: true }],
     items: [
       {
         id: 'i1',
@@ -103,8 +107,56 @@ function installFetch(state: FakeState) {
     const json = (data: unknown, status = 200) =>
       ({ ok: status >= 200 && status < 300, status, json: async () => data }) as Response
 
-    if (url === '/api/worker/inventory') {
+    if (url === '/api/worker/inventory' && method === 'GET') {
       return json({ items: state.items, canEdit: state.canEdit })
+    }
+    if (url === '/api/worker/inventory' && method === 'POST') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, any>
+      state.createPosts.push(body)
+      const categoryOption =
+        state.categories.find((c) => c.id === body.categoryId) ?? state.categories[0]
+      const barcodes = Array.isArray(body.barcodes)
+        ? body.barcodes.map((b: any, index: number) => ({
+            id: `nb${index}`,
+            code: String(b.code),
+            label: b.label ?? null,
+          }))
+        : []
+      const created = {
+        id: 'i-new',
+        name: String(body.name),
+        unit: String(body.unit),
+        storageType: String(body.storageType),
+        onHand: { qty: Number(body.totalQty ?? 0), unit: String(body.unit) },
+        category: { id: categoryOption.id, name: categoryOption.name },
+        barcodes,
+      }
+      state.items.push(created)
+      state.details['i-new'] = {
+        item: {
+          id: 'i-new',
+          name: String(body.name),
+          unit: String(body.unit),
+          storageType: String(body.storageType),
+          onHand: created.onHand,
+          category: categoryOption.name,
+          categoryId: body.categoryId,
+          storageLocations: [],
+          barcodes,
+        },
+        usage: EMPTY_USAGE,
+      }
+      return json({ item: created }, 201)
+    }
+    if (url === '/api/worker/inventory/categories') {
+      return json({ categories: state.categories })
+    }
+    if (url.startsWith('/api/worker/inventory/open-food-facts')) {
+      const code = new URL(url, 'http://localhost').searchParams.get('code') ?? ''
+      state.offCalls.push(code)
+      const configured = state.offResponses[code]
+      if (configured) return json(configured.body, configured.status)
+      return json({ code, status: 'no_match', draft: null })
     }
     if (url.startsWith('/api/worker/inventory/lookup')) {
       const code = new URL(url, 'http://localhost').searchParams.get('code') ?? ''
@@ -152,6 +204,16 @@ function installFetch(state: FakeState) {
   })
 }
 
+const OFF_DRAFT = {
+  name: 'Nutella',
+  brand: 'Ferrero',
+  quantity: '400 g',
+  imageUrl: 'https://images.openfoodfacts.org/front.jpg',
+  ingredients: 'Sugar, palm oil',
+  allergens: ['MILK', 'NUTS'],
+  categories: ['Spreads'],
+}
+
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
@@ -161,7 +223,7 @@ afterEach(() => {
 })
 
 describe('WorkerInventoryClient (#703)', () => {
-  it('lists, searches, opens a product breakdown, then adds and removes a barcode', async () => {
+  it('lists, searches, opens a product breakdown with ON HAND, then adds and removes a barcode', async () => {
     const state = makeState(true)
     const fetchMock = installFetch(state)
     render(<WorkerInventoryClient />)
@@ -249,6 +311,7 @@ describe('WorkerInventoryClient (#703)', () => {
     await waitFor(() => expect(screen.getByText('NOT FOUND')).toBeTruthy())
     expect(screen.getByText('9999')).toBeTruthy()
     expect(screen.getByText('LINK TO PRODUCT')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'CREATE PRODUCT' })).toBeTruthy()
 
     fireEvent.change(screen.getByLabelText('SEARCH PRODUCTS TO LINK'), {
       target: { value: 'sugar' },
@@ -263,17 +326,19 @@ describe('WorkerInventoryClient (#703)', () => {
     expect(screen.queryByText('NOT FOUND')).toBeNull()
   })
 
-  it('hides the link picker and write controls without worker.inventory.edit', async () => {
+  it('hides the link picker, create actions and write controls without worker.inventory.edit', async () => {
     const state = makeState(false)
     installFetch(state)
     render(<WorkerInventoryClient />)
     await waitFor(() => expect(screen.getByRole('button', { name: /FLOUR/ })).toBeTruthy())
+    expect(screen.queryByRole('button', { name: /CREATE PRODUCT/ })).toBeNull()
 
     fireEvent.change(screen.getByLabelText('SCAN BARCODE'), { target: { value: '9999' } })
     fireEvent.click(screen.getByRole('button', { name: 'LOOK UP' }))
     await waitFor(() => expect(screen.getByText('NOT FOUND')).toBeTruthy())
     expect(screen.getByText('9999')).toBeTruthy()
     expect(screen.queryByText('LINK TO PRODUCT')).toBeNull()
+    expect(screen.queryByRole('button', { name: /CREATE PRODUCT/ })).toBeNull()
     expect(screen.getByText(/ASK A MANAGER TO LINK THIS CODE/)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'CLEAR' }))
@@ -284,5 +349,161 @@ describe('WorkerInventoryClient (#703)', () => {
     expect(screen.queryByRole('button', { name: 'ADD' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'REMOVE' })).toBeNull()
     expect(screen.getByText(/BARCODES ARE READ-ONLY/)).toBeTruthy()
+  })
+})
+
+describe('WorkerInventoryClient create product (#704)', () => {
+  it('shows + CREATE PRODUCT only with edit access and opens a blank manual form', async () => {
+    const state = makeState(false)
+    installFetch(state)
+    const first = render(<WorkerInventoryClient />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /FLOUR/ })).toBeTruthy())
+    expect(screen.queryByRole('button', { name: '+ CREATE PRODUCT' })).toBeNull()
+    first.unmount()
+
+    const editable = makeState(true)
+    installFetch(editable)
+    render(<WorkerInventoryClient />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /FLOUR/ })).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: '+ CREATE PRODUCT' }))
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'CREATE PRODUCT' })).toBeTruthy(),
+    )
+    expect(editable.offCalls).toEqual([])
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText('CATEGORY') as HTMLSelectElement).options.length,
+      ).toBeGreaterThan(1),
+    )
+
+    fireEvent.change(screen.getByLabelText('NAME'), { target: { value: 'tea' } })
+    fireEvent.change(screen.getByLabelText('CATEGORY'), { target: { value: 'c1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'TEA' })).toBeTruthy())
+    expect(editable.createPosts).toEqual([
+      {
+        name: 'TEA',
+        categoryId: 'c1',
+        unit: 'EA',
+        storageType: 'AMBIENT',
+        totalQty: 0,
+        defaultParLevel: 0,
+        allergyInfo: null,
+        imageUrls: [],
+        barcodes: [],
+      },
+    ])
+  })
+
+  it('creates a product from an unknown scan, prefills from Open Food Facts and opens the new detail', async () => {
+    const state = makeState(true)
+    state.offResponses['9999'] = {
+      status: 200,
+      body: { code: '9999', status: 'found', draft: OFF_DRAFT, source: 'open-food-facts' },
+    }
+    installFetch(state)
+    render(<WorkerInventoryClient />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /FLOUR/ })).toBeTruthy())
+
+    fireEvent.change(screen.getByLabelText('SCAN BARCODE'), { target: { value: '9999' } })
+    fireEvent.click(screen.getByRole('button', { name: 'LOOK UP' }))
+    await waitFor(() => expect(screen.getByText('NOT FOUND')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'CREATE PRODUCT' }))
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'CREATE PRODUCT' })).toBeTruthy(),
+    )
+    expect(state.offCalls).toEqual(['9999'])
+    await waitFor(() =>
+      expect(
+        screen.getByText('PREFILLED FROM OPEN FOOD FACTS — CHECK EVERY FIELD'),
+      ).toBeTruthy(),
+    )
+    expect((screen.getByLabelText('BARCODE') as HTMLInputElement).value).toBe('9999')
+    expect((screen.getByLabelText('NAME') as HTMLInputElement).value).toBe('NUTELLA')
+
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText('CATEGORY') as HTMLSelectElement).options.length,
+      ).toBeGreaterThan(1),
+    )
+    fireEvent.change(screen.getByLabelText('CATEGORY'), { target: { value: 'c1' } })
+    fireEvent.change(screen.getByLabelText('ON HAND'), { target: { value: '3' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'FERRERO NUTELLA' })).toBeTruthy(),
+    )
+    expect(state.createPosts).toEqual([
+      {
+        name: 'FERRERO NUTELLA',
+        categoryId: 'c1',
+        unit: 'EA',
+        storageType: 'AMBIENT',
+        totalQty: 3,
+        defaultParLevel: 0,
+        allergyInfo: 'MILK, NUTS',
+        imageUrls: ['https://images.openfoodfacts.org/front.jpg'],
+        barcodes: [{ code: '9999', label: null }],
+      },
+    ])
+    expect(screen.getByText('ON HAND 3 EA')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '← BACK TO LIST' }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /FERRERO NUTELLA/ })).toBeTruthy(),
+    )
+    expect(screen.getByText('ON HAND 3 EA')).toBeTruthy()
+  })
+
+  it('keeps the scanned code on a blank create form when the lookup is unavailable', async () => {
+    const state = makeState(true)
+    state.offResponses['9999'] = {
+      status: 200,
+      body: { code: '9999', status: 'unavailable', draft: null },
+    }
+    installFetch(state)
+    render(<WorkerInventoryClient />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /FLOUR/ })).toBeTruthy())
+
+    fireEvent.change(screen.getByLabelText('SCAN BARCODE'), { target: { value: '9999' } })
+    fireEvent.click(screen.getByRole('button', { name: 'LOOK UP' }))
+    await waitFor(() => expect(screen.getByText('NOT FOUND')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'CREATE PRODUCT' }))
+
+    await waitFor(() =>
+      expect(screen.getByText('LOOKUP UNAVAILABLE — ENTER DETAILS')).toBeTruthy(),
+    )
+    expect((screen.getByLabelText('BARCODE') as HTMLInputElement).value).toBe('9999')
+    expect((screen.getByLabelText('NAME') as HTMLInputElement).value).toBe('')
+    expect((screen.getByRole('button', { name: 'SAVE' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('opens the existing product when the create lookup reports a duplicate barcode', async () => {
+    const state = makeState(true)
+    state.offResponses['9999'] = {
+      status: 409,
+      body: {
+        error: 'BARCODE IN USE',
+        code: 'BARCODE_IN_USE',
+        item: { id: 'i1', name: 'FLOUR' },
+      },
+    }
+    installFetch(state)
+    render(<WorkerInventoryClient />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /FLOUR/ })).toBeTruthy())
+
+    fireEvent.change(screen.getByLabelText('SCAN BARCODE'), { target: { value: '9999' } })
+    fireEvent.click(screen.getByRole('button', { name: 'LOOK UP' }))
+    await waitFor(() => expect(screen.getByText('NOT FOUND')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'CREATE PRODUCT' }))
+
+    await waitFor(() => expect(screen.getByText('ALREADY LINKED TO FLOUR')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'OPEN PRODUCT' }))
+    await waitFor(() => expect(screen.getByText('STORAGE LOCATIONS')).toBeTruthy())
+    expect(screen.getByText('ON HAND 7.5 KG')).toBeTruthy()
+    expect(state.createPosts).toEqual([])
   })
 })
