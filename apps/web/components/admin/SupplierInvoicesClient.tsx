@@ -10,6 +10,7 @@ import { PriceMovementsPanel } from '@/components/admin/PriceMovementsPanel'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
 import { computePackConversion } from '@/lib/pack-size'
+import type { InvoiceProductItem } from '@/lib/invoice-product-search'
 
 interface InvoiceRow {
   id: string
@@ -49,13 +50,7 @@ interface SupplierOption {
   name: string
 }
 
-interface ItemOption {
-  id: string
-  name: string
-  unit?: string | null
-  densityGramsPerMl?: number | null
-  weightPerUnitGrams?: number | null
-}
+type ItemOption = InvoiceProductItem
 
 const STATUS_FILTERS = [
   'ALL',
@@ -153,14 +148,24 @@ export function SupplierInvoicesClient({
               id: string
               name: string
               unit?: string | null
+              storageType?: string | null
               densityGramsPerMl?: number | null
               weightPerUnitGrams?: number | null
+              category?: { id?: string; name?: string | null; tab?: string | null } | null
+              countingUnit?: InvoiceProductItem['countingUnit']
+              orderingUnit?: InvoiceProductItem['orderingUnit']
+              barcodes?: InvoiceProductItem['barcodes']
             }) => ({
               id: item.id,
               name: item.name,
               unit: item.unit ?? null,
+              storageType: item.storageType ?? null,
               densityGramsPerMl: item.densityGramsPerMl ?? null,
               weightPerUnitGrams: item.weightPerUnitGrams ?? null,
+              category: item.category ?? null,
+              countingUnit: item.countingUnit ?? null,
+              orderingUnit: item.orderingUnit ?? null,
+              barcodes: item.barcodes ?? null,
             }),
           ),
         )
@@ -330,6 +335,13 @@ export function SupplierInvoicesClient({
           void loadInvoices()
           if (selectedId) void loadDetail(selectedId)
         }}
+        onItemCreated={(item) =>
+          setItems((prev) =>
+            prev.some((existing) => existing.id === item.id)
+              ? prev
+              : [...prev, item].sort((a, b) => a.name.localeCompare(b.name)),
+          )
+        }
       />
     </div>
   )

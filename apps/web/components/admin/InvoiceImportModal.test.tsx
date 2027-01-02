@@ -50,15 +50,55 @@ function json(data: unknown, status = 200) {
 let imports: Record<string, unknown>[] = []
 let commits: Record<string, unknown>[] = []
 let changeSets: Record<string, unknown>[] = []
+let createdProducts: Record<string, unknown>[] = []
 let duplicate = false
 let previewPayload: unknown = PREVIEW
 let importError: { status: number; body: unknown } | null = null
+let createProductError: { status: number; body: unknown } | null = null
+let offLookupPayload: unknown = {
+  status: 'no_match',
+  draft: null,
+  allergenInfo: '',
+  candidates: [],
+}
 
 function mockFetch() {
   return vi.fn((url: string, init?: RequestInit) => {
     const href = String(url)
     if (href.startsWith('/api/admin/supplier-templates')) {
       return json([{ id: 't1', name: 'ACME TEMPLATE', version: 2, status: 'ACTIVE' }])
+    }
+    if (href.startsWith('/api/admin/inventory/categories')) {
+      return json([{ id: 'c1', name: 'MISCELLANEOUS', tab: null, isBuiltIn: true }])
+    }
+    if (href.startsWith('/api/admin/supplier-invoices/open-food-facts')) {
+      return json(offLookupPayload)
+    }
+    if (href.startsWith('/api/admin/supplier-invoices/import/create-product')) {
+      const body = JSON.parse(String(init?.body))
+      createdProducts.push(body)
+      if (createProductError) return json(createProductError.body, createProductError.status)
+      return json(
+        {
+          item: {
+            id: 'i-new',
+            name: body.name,
+            categoryId: body.categoryId,
+            category: { id: 'c1', name: 'MISCELLANEOUS', tab: null },
+            unit: body.unit,
+            storageType: body.storageType,
+            costPrice: body.costPrice,
+            allergyInfo: body.allergyInfo,
+            supplierId: 's1',
+            densityGramsPerMl: null,
+            weightPerUnitGrams: null,
+            barcodes: [],
+          },
+          supplierCodeSaved: true,
+          aliasSaved: true,
+        },
+        201,
+      )
     }
     if (href.startsWith('/api/admin/supplier-invoices/import/commit')) {
       commits.push(JSON.parse(String(init?.body)))
@@ -88,14 +128,32 @@ async function goToPreview() {
   await screen.findByText('FLOUR 25KG')
 }
 
+async function extractPreview(waitText: string) {
+  fireEvent.change(screen.getByLabelText('SUPPLIER'), { target: { value: 's1' } })
+  fireEvent.click(screen.getByText('PASTE TEXT'))
+  fireEvent.change(screen.getByLabelText('INVOICE TEXT'), {
+    target: { value: 'ACME FOODS INVOICE' },
+  })
+  fireEvent.click(screen.getByText('EXTRACT & PREVIEW'))
+  await screen.findByText(waitText)
+}
+
 describe('InvoiceImportModal', () => {
   beforeEach(() => {
     imports = []
     commits = []
     changeSets = []
+    createdProducts = []
     duplicate = false
     previewPayload = PREVIEW
     importError = null
+    createProductError = null
+    offLookupPayload = {
+      status: 'no_match',
+      draft: null,
+      allergenInfo: '',
+      candidates: [],
+    }
     globalThis.fetch = mockFetch()
   })
 
@@ -261,6 +319,169 @@ describe('InvoiceImportModal', () => {
     fireEvent.change(screen.getByLabelText('ITEM FOR LINE 1'), { target: { value: 'iE' } })
     await screen.findByText('→ 96 EACH')
     expect(screen.queryByText('→ 31.68 LITRE')).toBeNull()
+  })
+
+  it('shows match reasons and category context, filters the picker and marks a manual re-pick', async () => {
+    previewPayload = {
+      ...PREVIEW,
+      lines: [
+        {
+          description: 'BEER HEINEKEN 24X330ML',
+          supplierSku: '29208',
+          qty: 1,
+          unit: 'CTN',
+          unitPrice: 45.06,
+          lineTotal: 45.06,
+          match: { inventoryItemId: 'i1', status: 'MATCHED', reason: 'SKU' },
+          poLine: null,
+        },
+        {
+          description: 'WINE THING',
+          supplierSku: null,
+          qty: 1,
+          unit: null,
+          unitPrice: 12,
+          lineTotal: 12,
+          match: { status: 'AMBIGUOUS', reason: 'FUZZY' },
+          poLine: null,
+        },
+      ],
+      issues: [],
+    }
+    render(
+      <InvoiceImportModal
+        isOpen
+        onClose={() => {}}
+        suppliers={SUPPLIERS}
+        inventoryItems={[
+          {
+            id: 'i1',
+            name: 'BEER HEINEKEN',
+            unit: 'EACH',
+            storageType: 'AMBIENT',
+            category: { id: 'c1', name: 'BEER', tab: 'BEVERAGE' },
+          },
+          {
+            id: 'i2',
+            name: 'WINE THING',
+            unit: 'LITRE',
+            storageType: 'CHILLED',
+            category: { id: 'c2', name: 'WINE', tab: 'BEVERAGE' },
+          },
+        ]}
+        role="MANAGER"
+        venueId="v1"
+        onDone={() => {}}
+      />,
+    )
+
+    await extractPreview('BEER HEINEKEN 24X330ML')
+
+    expect(screen.getByText('MATCHED · SKU')).toBeDefined()
+    expect(screen.getByText('AMBIGUOUS — PICK AN ITEM')).toBeDefined()
+    expect(screen.getByText('SKU 29208')).toBeDefined()
+    expect(screen.getByText('PACK 24 × 330 ML')).toBeDefined()
+
+    const line1 = screen.getByLabelText('ITEM FOR LINE 1') as HTMLSelectElement
+    const line1Labels = Array.from(line1.options).map((option) => option.textContent)
+    expect(line1Labels).toContain('BEER > BEER HEINEKEN · EACH · AMBIENT')
+
+    const line2 = screen.getByLabelText('ITEM FOR LINE 2') as HTMLSelectElement
+    const line2Labels = Array.from(line2.options).map((option) => option.textContent)
+    expect(line2Labels).toContain('WINE > WINE THING · LITRE · CHILLED')
+
+    fireEvent.change(screen.getByLabelText('SEARCH PRODUCTS FOR LINE 2'), {
+      target: { value: 'wine' },
+    })
+    const filtered = screen.getByLabelText('ITEM FOR LINE 2') as HTMLSelectElement
+    const filteredLabels = Array.from(filtered.options).map((option) => option.textContent)
+    expect(filteredLabels).toContain('WINE > WINE THING · LITRE · CHILLED')
+    expect(filteredLabels).not.toContain('BEER > BEER HEINEKEN · EACH · AMBIENT')
+
+    fireEvent.change(screen.getByLabelText('SEARCH PRODUCTS FOR LINE 2'), {
+      target: { value: '' },
+    })
+    fireEvent.change(screen.getByLabelText('ITEM FOR LINE 2'), { target: { value: 'i2' } })
+    await screen.findByText('MANUAL MATCH')
+    expect(screen.getByText('MATCHED · SKU')).toBeDefined()
+    expect(screen.queryByText('AMBIGUOUS — PICK AN ITEM')).toBeNull()
+  })
+
+  it('creates a product from an unmatched line, links it immediately and commits the new item', async () => {
+    const onItemCreated = vi.fn()
+    previewPayload = {
+      ...PREVIEW,
+      header: { invoiceNumber: 'INV-2' },
+      lines: [
+        {
+          description: 'MYSTERY THING',
+          supplierSku: '29208',
+          qty: 1,
+          unit: null,
+          unitPrice: 10,
+          lineTotal: 10,
+          match: { status: 'NEW', reason: 'NONE' },
+          poLine: null,
+        },
+      ],
+      issues: [],
+    }
+    render(
+      <InvoiceImportModal
+        isOpen
+        onClose={() => {}}
+        suppliers={SUPPLIERS}
+        inventoryItems={[{ id: 'i1', name: 'FLOUR' }]}
+        role="MANAGER"
+        venueId="v1"
+        onDone={() => {}}
+        onItemCreated={onItemCreated}
+      />,
+    )
+
+    await extractPreview('MYSTERY THING')
+    expect(screen.getByLabelText('ITEM FOR LINE 1')).toHaveProperty('value', '')
+
+    fireEvent.click(screen.getByRole('button', { name: 'CREATE PRODUCT FOR LINE 1' }))
+    await screen.findByText('CREATE PRODUCT FROM INVOICE LINE')
+    await waitFor(() =>
+      expect((screen.getByLabelText('CATEGORY') as HTMLSelectElement).options.length).toBeGreaterThan(
+        1,
+      ),
+    )
+    fireEvent.change(screen.getByLabelText('CATEGORY'), { target: { value: 'c1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE PRODUCT' }))
+
+    await waitFor(() => expect(createdProducts).toHaveLength(1))
+    expect(createdProducts[0]).toMatchObject({
+      venueId: 'v1',
+      supplierId: 's1',
+      name: 'MYSTERY THING',
+      categoryId: 'c1',
+      costPrice: 10,
+      supplierSku: '29208',
+      description: 'MYSTERY THING',
+    })
+
+    await waitFor(() =>
+      expect(screen.queryByText('CREATE PRODUCT FROM INVOICE LINE')).toBeNull(),
+    )
+    expect((screen.getByLabelText('ITEM FOR LINE 1') as HTMLSelectElement).value).toBe('i-new')
+    expect(screen.getByText('MANUAL MATCH')).toBeDefined()
+    expect(
+      screen.getAllByText('MISCELLANEOUS > MYSTERY THING · EA · AMBIENT').length,
+    ).toBeGreaterThanOrEqual(1)
+    expect(onItemCreated).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'i-new', name: 'MYSTERY THING' }),
+    )
+
+    fireEvent.click(screen.getByText('COMMIT INVOICE'))
+    await waitFor(() => expect(commits).toHaveLength(1))
+    expect((commits[0].lines as Record<string, unknown>[])[0]).toMatchObject({
+      inventoryItemId: 'i-new',
+      description: 'MYSTERY THING',
+      supplierSku: '29208',
+    })
   })
 
   it('shows the server error detail when the PDF cannot be read', async () => {

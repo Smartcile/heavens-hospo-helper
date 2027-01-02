@@ -7,20 +7,23 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Textarea } from '@/components/ui/Textarea'
 import { SupplierSettingsLink } from '@/components/admin/SupplierSettingsLink'
+import { InvoiceLineMatchPicker } from '@/components/admin/InvoiceLineMatchPicker'
+import {
+  InvoiceCreateProductForm,
+  type InvoiceCreateProductResult,
+} from '@/components/admin/InvoiceCreateProductForm'
 import { computePackConversion, type PackConversion } from '@/lib/pack-size'
+import {
+  describeInvoiceLineMatch,
+  type InvoiceProductItem,
+} from '@/lib/invoice-product-search'
 
 interface SupplierOption {
   id: string
   name: string
 }
 
-interface ItemOption {
-  id: string
-  name: string
-  unit?: string | null
-  densityGramsPerMl?: number | null
-  weightPerUnitGrams?: number | null
-}
+type ItemOption = InvoiceProductItem
 
 interface TemplateOption {
   id: string
@@ -37,7 +40,7 @@ interface ParsedLine {
   unitPrice: number
   lineTotal: number
   conversion?: PackConversion | null
-  match: { inventoryItemId?: string | null }
+  match: { inventoryItemId?: string | null; status?: string; reason?: string }
   poLine: { id: string } | null
 }
 
@@ -66,6 +69,9 @@ interface EditableLine {
   unitPrice: number
   inventoryItemId: string
   purchaseOrderLineId: string | null
+  serverMatchItemId: string
+  matchStatus: string
+  matchReason: string
 }
 
 function round2(value: number): number {
@@ -81,6 +87,7 @@ export function InvoiceImportModal({
   venueId,
   onDone,
   canSaveAsChangeSet = false,
+  onItemCreated,
 }: {
   isOpen: boolean
   onClose: () => void
@@ -90,6 +97,7 @@ export function InvoiceImportModal({
   venueId: string
   onDone: () => void
   canSaveAsChangeSet?: boolean
+  onItemCreated?: (item: ItemOption) => void
 }) {
   const [supplierId, setSupplierId] = useState('')
   const [templates, setTemplates] = useState<TemplateOption[]>([])
@@ -112,6 +120,8 @@ export function InvoiceImportModal({
   const [lines, setLines] = useState<EditableLine[]>([])
   const [confirmItemCodes, setConfirmItemCodes] = useState(true)
   const [confirmAliases, setConfirmAliases] = useState(true)
+  const [createdItems, setCreatedItems] = useState<ItemOption[]>([])
+  const [createLineKey, setCreateLineKey] = useState<string | null>(null)
 
   const [committing, setCommitting] = useState(false)
   const [commitError, setCommitError] = useState('')
@@ -167,6 +177,8 @@ export function InvoiceImportModal({
     setLines([])
     setConfirmItemCodes(true)
     setConfirmAliases(true)
+    setCreatedItems([])
+    setCreateLineKey(null)
     setCommitting(false)
     setCommitError('')
     setSavingChangeSet(false)
@@ -253,6 +265,9 @@ export function InvoiceImportModal({
         unitPrice: line.unitPrice,
         inventoryItemId: line.match?.inventoryItemId ?? '',
         purchaseOrderLineId: line.poLine?.id ?? null,
+        serverMatchItemId: line.match?.inventoryItemId ?? '',
+        matchStatus: line.match?.status ?? '',
+        matchReason: line.match?.reason ?? '',
       })),
     )
   }
@@ -357,7 +372,11 @@ export function InvoiceImportModal({
   }
 
   const dirty = Boolean(supplierId || text || fileBase64 || preview)
-  const itemById = new Map(inventoryItems.map((item) => [item.id, item]))
+  const allItems = [
+    ...inventoryItems,
+    ...createdItems.filter((created) => !inventoryItems.some((item) => item.id === created.id)),
+  ]
+  const itemById = new Map(allItems.map((item) => [item.id, item]))
   const conversionFor = (line: EditableLine): PackConversion | null => {
     const item = line.inventoryItemId ? itemById.get(line.inventoryItemId) : undefined
     return computePackConversion({
@@ -366,6 +385,21 @@ export function InvoiceImportModal({
       unit: line.unit,
       item: item ?? null,
     })
+  }
+  const createLine = createLineKey
+    ? (lines.find((line) => line.key === createLineKey) ?? null)
+    : null
+  const supplierName = suppliers.find((supplier) => supplier.id === supplierId)?.name ?? ''
+
+  function handleProductCreated(created: InvoiceCreateProductResult) {
+    if (!createLine) return
+    const item = created.item as ItemOption
+    setCreatedItems((prev) =>
+      prev.some((existing) => existing.id === item.id) ? prev : [...prev, item],
+    )
+    patchLine(createLine.key, { inventoryItemId: item.id })
+    onItemCreated?.(item)
+    setCreateLineKey(null)
   }
 
   return (
@@ -560,13 +594,25 @@ export function InvoiceImportModal({
                         <td className="px-3 py-2 tabular-nums">
                           ${(Number(line.qty) * Number(line.unitPrice)).toFixed(2)}
                         </td>
-                        <td className="px-3 py-2 min-w-[14rem]">
-                          <Select
-                            aria-label={`ITEM FOR LINE ${index + 1}`}
+                        <td className="px-3 py-2 min-w-[16rem]">
+                          <InvoiceLineMatchPicker
+                            lineNumber={index + 1}
+                            line={{
+                              description: line.description,
+                              supplierSku: line.supplierSku,
+                            }}
+                            items={allItems}
                             value={line.inventoryItemId}
-                            onChange={(e) => patchLine(line.key, { inventoryItemId: e.target.value })}
-                            options={inventoryItems.map((item) => ({ value: item.id, label: item.name }))}
-                            placeholder="UNMATCHED / NEW"
+                            badge={describeInvoiceLineMatch({
+                              status: line.matchStatus,
+                              reason: line.matchReason,
+                              serverItemId: line.serverMatchItemId,
+                              inventoryItemId: line.inventoryItemId,
+                            })}
+                            onChange={(itemId) =>
+                              patchLine(line.key, { inventoryItemId: itemId })
+                            }
+                            onCreateProduct={() => setCreateLineKey(line.key)}
                           />
                         </td>
                       </tr>
@@ -640,6 +686,25 @@ export function InvoiceImportModal({
               </Button>
             </div>
           </>
+        )}
+
+        {preview && createLine && supplierId && (
+          <InvoiceCreateProductForm
+            key={createLine.key}
+            venueId={venueId}
+            supplierId={supplierId}
+            supplierName={supplierName}
+            line={{
+              description: createLine.description,
+              supplierSku: createLine.supplierSku,
+              unit: createLine.unit,
+              unitPrice: createLine.unitPrice,
+              qty: createLine.qty,
+            }}
+            existingItems={allItems}
+            onCancel={() => setCreateLineKey(null)}
+            onCreated={handleProductCreated}
+          />
         )}
       </div>
     </Modal>

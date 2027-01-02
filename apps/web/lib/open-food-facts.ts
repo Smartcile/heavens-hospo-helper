@@ -27,6 +27,30 @@ export type OpenFoodFactsLookupResult =
   | { status: 'unavailable'; draft: null }
 
 /**
+ * One name-search candidate from Open Food Facts Search-a-licious (#717). The
+ * caller shows the list and only applies the allergens of the candidate the
+ * user picks — the top hit is never auto-applied.
+ */
+export interface OpenFoodFactsCandidate {
+  code: string | null
+  name: string
+  brand: string | null
+  quantity: string | null
+  allergens: string[]
+}
+
+export type OpenFoodFactsSearchParsed =
+  | { status: 'found'; candidates: OpenFoodFactsCandidate[] }
+  | { status: 'no_match'; candidates: [] }
+
+export type OpenFoodFactsSearchResult =
+  | { status: 'found'; candidates: OpenFoodFactsCandidate[] }
+  | { status: 'no_match'; candidates: [] }
+  | { status: 'unavailable'; candidates: [] }
+
+export const OPEN_FOOD_FACTS_SEARCH_CANDIDATE_LIMIT = 5
+
+/**
  * Numeric GTIN-ish codes only (8/12/13/14 digits). Internal Code 128 / QR codes
  * cannot be looked up on Open Food Facts, so they skip the network entirely.
  */
@@ -89,8 +113,11 @@ function readName(product: Record<string, unknown>): string | null {
 }
 
 function readBrands(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const brands = value
+  const raw = Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string').join(', ')
+    : value
+  if (typeof raw !== 'string') return null
+  const brands = raw
     .split(',')
     .map((part) => cleanText(part))
     .filter(Boolean)
@@ -191,6 +218,76 @@ export function parseOpenFoodFactsResponse(json: unknown): OpenFoodFactsParsed {
       categories: readCategories(product.categories),
     },
   }
+}
+
+/**
+ * Parse an Open Food Facts Search-a-licious response (#717). Tolerant of a
+ * missing `hits` array, malformed entries and non-string fields. Products
+ * without a usable name are skipped; the list is capped at 5 candidates.
+ */
+export function parseOpenFoodFactsSearchResponse(json: unknown): OpenFoodFactsSearchParsed {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) {
+    return { status: 'no_match', candidates: [] }
+  }
+  const record = json as Record<string, unknown>
+  const hits = record.hits
+  if (!Array.isArray(hits)) return { status: 'no_match', candidates: [] }
+
+  const candidates: OpenFoodFactsCandidate[] = []
+  const seen = new Set<string>()
+  for (const raw of hits) {
+    if (candidates.length >= OPEN_FOOD_FACTS_SEARCH_CANDIDATE_LIMIT) break
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const hit = raw as Record<string, unknown>
+    const name = readName(hit)
+    if (!name) continue
+    const code = cleanNullableText(hit.code)
+    const brand = readBrands(hit.brands ?? hit.brand)
+    const dedupeKey = `${code ?? ''}|${name.toLowerCase()}|${brand?.toLowerCase() ?? ''}`
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+    candidates.push({
+      code,
+      name,
+      brand,
+      quantity: readQuantity(hit),
+      allergens: readAllergens(hit),
+    })
+  }
+  if (candidates.length === 0) return { status: 'no_match', candidates: [] }
+  return { status: 'found', candidates }
+}
+
+const PACK_TOKEN_PATTERNS: RegExp[] = [
+  // 24X330ML / 6X1L / 6 X 750 ML
+  /\b\d{1,3}\s*[x×]\s*\d+(?:\.\d+)?\s*(?:ml|cl|l|kg|g|gr|gms)\b/gi,
+  // 500G / 1KG / 330ML / 1.5L
+  /\b\d+(?:\.\d+)?\s*(?:ml|cl|l|kg|g|gr|gms)\b/gi,
+  // 2.5% ABV-style percentage tokens
+  /\b\d+(?:\.\d+)?\s*%/g,
+  // Standalone supplier codes / barcodes (4+ digits, e.g. 29208)
+  /\b\d{4,}\b/g,
+]
+
+/**
+ * Turn an invoice line description into a name-search query for Open Food
+ * Facts (#717): drops pack/volume tokens, percentages and standalone numeric
+ * codes so `PROSECCO ... 6X750ML` searches as words. Uppercases and collapses
+ * whitespace. Returns '' when nothing searchable is left.
+ */
+export function buildAllergenSearchQuery(description: unknown): string {
+  if (typeof description !== 'string') return ''
+  let text = description.replace(/[_\-/]+/g, ' ')
+  for (const pattern of PACK_TOKEN_PATTERNS) {
+    text = text.replace(pattern, ' ')
+  }
+  return text
+    .replace(/[^A-Za-z0-9%]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase()
+    .slice(0, 120)
+    .trim()
 }
 
 /**

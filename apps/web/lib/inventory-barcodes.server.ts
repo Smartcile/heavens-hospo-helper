@@ -7,13 +7,16 @@
 // Barcodes are owned by the item, so they are never delete blockers and a hard
 // delete cascades.
 
-import { prisma } from '@hospo-ops/db'
+import { prisma, type Prisma } from '@hospo-ops/db'
 import {
   BARCODE_IN_USE_CODE,
   BARCODE_IN_USE_ERROR,
   type InventoryBarcode,
   type ParsedBarcode,
 } from './inventory-barcodes'
+
+/** Prisma client or transaction client (barcode tables only). */
+export type BarcodeClient = Pick<Prisma.TransactionClient, 'inventoryItemBarcode'>
 
 const LIVE_BARCODE_SELECT = { id: true, code: true, label: true } as const
 
@@ -43,9 +46,10 @@ export async function findBarcodeConflicts(
   venueId: string,
   codes: string[],
   targetItemId?: string,
+  client: BarcodeClient = prisma,
 ): Promise<BarcodeConflict[]> {
   if (codes.length === 0) return []
-  const rows = await prisma.inventoryItemBarcode.findMany({
+  const rows = await client.inventoryItemBarcode.findMany({
     where: {
       venueId,
       deletedAt: null,
@@ -121,13 +125,15 @@ export async function syncItemBarcodes(params: {
   venueId: string
   itemId: string
   barcodes: ParsedBarcode[]
+  /** Optional transaction client so the write joins the caller's transaction. */
+  client?: BarcodeClient
 }): Promise<InventoryBarcode[]> {
-  const { venueId, itemId, barcodes } = params
+  const { venueId, itemId, barcodes, client = prisma } = params
   const codes = barcodes.map((entry) => entry.code)
-  const conflicts = await findBarcodeConflicts(venueId, codes, itemId)
+  const conflicts = await findBarcodeConflicts(venueId, codes, itemId, client)
   if (conflicts.length > 0) throw new BarcodeConflictError(conflicts[0])
 
-  const existingRows = await prisma.inventoryItemBarcode.findMany({
+  const existingRows = await client.inventoryItemBarcode.findMany({
     where: {
       venueId,
       ...(codes.length > 0
@@ -153,7 +159,7 @@ export async function syncItemBarcodes(params: {
     )
     .map((row) => row.id)
   if (removed.length > 0) {
-    await prisma.inventoryItemBarcode.updateMany({
+    await client.inventoryItemBarcode.updateMany({
       where: { id: { in: removed } },
       data: { deletedAt: new Date() },
     })
@@ -167,7 +173,7 @@ export async function syncItemBarcodes(params: {
         existing.inventoryItemId !== itemId ||
         (existing.label ?? null) !== entry.label
       if (needsUpdate) {
-        await prisma.inventoryItemBarcode.update({
+        await client.inventoryItemBarcode.update({
           where: { id: existing.id },
           data: {
             inventoryItemId: itemId,
@@ -177,7 +183,7 @@ export async function syncItemBarcodes(params: {
         })
       }
     } else {
-      await prisma.inventoryItemBarcode.create({
+      await client.inventoryItemBarcode.create({
         data: {
           venueId,
           inventoryItemId: itemId,
@@ -188,7 +194,7 @@ export async function syncItemBarcodes(params: {
     }
   }
 
-  return prisma.inventoryItemBarcode.findMany({
+  return client.inventoryItemBarcode.findMany({
     where: { venueId, inventoryItemId: itemId, deletedAt: null },
     orderBy: { createdAt: 'asc' },
     select: LIVE_BARCODE_SELECT,

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildAllergenSearchQuery,
   composeProductName,
   isLookupableBarcode,
   parseOpenFoodFactsResponse,
+  parseOpenFoodFactsSearchResponse,
 } from './open-food-facts'
 
 describe('isLookupableBarcode (#704)', () => {
@@ -138,6 +140,110 @@ describe('parseOpenFoodFactsResponse (#704)', () => {
         categories: [],
       },
     })
+  })
+})
+
+describe('buildAllergenSearchQuery (#717)', () => {
+  it('strips pack tokens, percentages and numeric codes', () => {
+    expect(buildAllergenSearchQuery('PROSECCO PARADISE BLACK LABEL 6X750ML')).toBe(
+      'PROSECCO PARADISE BLACK LABEL',
+    )
+    expect(buildAllergenSearchQuery('BEER HEINEKEN BOT HEINEKEN 24X330ML')).toBe(
+      'BEER HEINEKEN BOT HEINEKEN',
+    )
+    expect(buildAllergenSearchQuery('FLOUR 500G')).toBe('FLOUR')
+    expect(buildAllergenSearchQuery('SUGAR 1KG')).toBe('SUGAR')
+    expect(buildAllergenSearchQuery('COLA 1.5L')).toBe('COLA')
+    expect(buildAllergenSearchQuery('CODE 29208 WIDGET')).toBe('CODE WIDGET')
+    expect(buildAllergenSearchQuery('  water   2.5%  ')).toBe('WATER')
+    expect(buildAllergenSearchQuery('Passionfruit-syrup / 1L')).toBe('PASSIONFRUIT SYRUP')
+  })
+
+  it('returns an empty query when only pack/code tokens remain or input is missing', () => {
+    expect(buildAllergenSearchQuery('6X750ML')).toBe('')
+    expect(buildAllergenSearchQuery('29208')).toBe('')
+    expect(buildAllergenSearchQuery('')).toBe('')
+    expect(buildAllergenSearchQuery(null)).toBe('')
+  })
+})
+
+describe('parseOpenFoodFactsSearchResponse (#717)', () => {
+  it('maps Search-a-licious hits into candidates (brands array or string)', () => {
+    const parsed = parseOpenFoodFactsSearchResponse({
+      hits: [
+        {
+          code: '3017620422003',
+          product_name: 'Nutella',
+          brands: ['Ferrero'],
+          quantity: '400 g',
+          allergens_tags: ['en:milk', 'en:nuts'],
+        },
+        {
+          product_name: 'Nutella B-ready',
+          brands: 'Ferrero, Nutella',
+          allergens_tags: ['en:milk', 'en:cereals-containing-gluten'],
+        },
+      ],
+    })
+    expect(parsed).toEqual({
+      status: 'found',
+      candidates: [
+        {
+          code: '3017620422003',
+          name: 'Nutella',
+          brand: 'Ferrero',
+          quantity: '400 g',
+          allergens: ['MILK', 'NUTS'],
+        },
+        {
+          code: null,
+          name: 'Nutella B-ready',
+          brand: 'Ferrero, Nutella',
+          quantity: null,
+          allergens: ['MILK', 'CEREALS CONTAINING GLUTEN'],
+        },
+      ],
+    })
+  })
+
+  it('tolerates malformed responses, skips unnamed hits and caps at 5', () => {
+    expect(parseOpenFoodFactsSearchResponse(null)).toEqual({ status: 'no_match', candidates: [] })
+    expect(parseOpenFoodFactsSearchResponse([])).toEqual({ status: 'no_match', candidates: [] })
+    expect(parseOpenFoodFactsSearchResponse({ hits: 'nope' })).toEqual({
+      status: 'no_match',
+      candidates: [],
+    })
+    expect(parseOpenFoodFactsSearchResponse({ hits: [] })).toEqual({
+      status: 'no_match',
+      candidates: [],
+    })
+    expect(
+      parseOpenFoodFactsSearchResponse({ hits: [{ code: '123' }, { product_name: '  ' }, null] }),
+    ).toEqual({ status: 'no_match', candidates: [] })
+
+    const many = Array.from({ length: 8 }, (_, i) => ({ product_name: `ITEM ${i}` }))
+    const capped = parseOpenFoodFactsSearchResponse({ hits: many })
+    expect(capped.status).toBe('found')
+    if (capped.status === 'found') {
+      expect(capped.candidates).toHaveLength(5)
+      expect(capped.candidates.map((c) => c.name)).toEqual([
+        'ITEM 0',
+        'ITEM 1',
+        'ITEM 2',
+        'ITEM 3',
+        'ITEM 4',
+      ])
+    }
+
+    // Duplicate hits are collapsed.
+    const dupes = parseOpenFoodFactsSearchResponse({
+      hits: [
+        { code: '12345678', product_name: 'COLA', brands: 'PAMS' },
+        { code: '12345678', product_name: 'cola', brands: 'pams' },
+      ],
+    })
+    expect(dupes.status).toBe('found')
+    if (dupes.status === 'found') expect(dupes.candidates).toHaveLength(1)
   })
 })
 
