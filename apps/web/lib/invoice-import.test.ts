@@ -61,6 +61,54 @@ const bidfoodConfig: InvoiceTemplateConfig = {
   dateFormat: 'DMY',
 }
 
+const asahiText = readFileSync(
+  new URL('./__fixtures__/asahi-104455-si2785423.txt', import.meta.url),
+  'utf8',
+)
+
+const asahiBlockPattern =
+  '^(?<sku>[A-Z0-9]+)\\n(?<description>[^\\n]+)(?:\\n(?<skuLine>(?:IPL[ \\t]+)?\\d+)(?=\\n))?\\n(?<qty>\\d+(?:,\\d{3})*(?:\\.\\d+)?)[ \\t]+(?<unitPrice>\\d[\\d,]*(?:\\.\\d+)?)(?:[ \\t]+(?<lineTotal>\\d[\\d,]*(?:\\.\\d+)?))?'
+
+const asahiV1Config: InvoiceTemplateConfig = {
+  header: {
+    invoiceNumber: ['Tax Invoice'],
+    invoiceDate: ['Date'],
+    dueDate: ['Payment is due by'],
+    subtotal: ['Sub-Total'],
+    gst: ['GST'],
+    total: ['TOTAL AMOUNT'],
+  },
+  lineRegion: { start: 'Item', end: 'Sub-Total' },
+  columns: { description: 1, sku: 0, qty: 2, unitPrice: 3, lineTotal: 4 },
+  dateFormat: 'DMY',
+  ignorePatterns: [
+    'PAGE',
+    'CONTINUED',
+    '^Asahi',
+    '^BEVERAGES',
+    '^Delivery Docket',
+    '^Remittance Advice',
+    '^Payment Options',
+    '^Order No',
+  ],
+}
+
+// The re-learned V2 template: same V1 layout plus a multi-line blockPattern and
+// substring ignorePatterns (a bare `asahi` substring would skip the ASAHI items).
+const asahiConfig: InvoiceTemplateConfig = {
+  ...asahiV1Config,
+  blockPattern: asahiBlockPattern,
+  ignorePatterns: [
+    'PAGE',
+    'CONTINUED',
+    'Asahi Beverages',
+    'Delivery Docket',
+    'Remittance Advice',
+    'Payment Options',
+    'Order No',
+  ],
+}
+
 describe('validateTemplateConfig', () => {
   it('accepts a complete config', () => {
     expect(validateTemplateConfig(config)).toEqual([])
@@ -112,6 +160,44 @@ describe('validateTemplateConfig', () => {
       linePattern: `${bidfoodLinePattern}${' '.repeat(500)}`,
     } as never)
     expect(overlong.join(' ')).toContain('linePattern must be 500 characters or fewer')
+  })
+
+  it('accepts a blockPattern template (columns optional when blockPattern is set)', () => {
+    expect(
+      validateTemplateConfig({
+        header: {},
+        blockPattern: asahiBlockPattern,
+      } as never),
+    ).toEqual([])
+  })
+
+  it('rejects a blockPattern that is blank, missing groups, invalid or too long', () => {
+    const missing = validateTemplateConfig({
+      header: {},
+      blockPattern: '^(?<description>.+)$',
+    } as never)
+    expect(missing.join(' ')).toContain(
+      'blockPattern must define named groups: qty, unitPrice, lineTotal',
+    )
+
+    const invalid = validateTemplateConfig({
+      header: {},
+      blockPattern: '^[',
+    } as never)
+    expect(invalid).toContain('blockPattern must be a valid regular expression')
+
+    const overlong = validateTemplateConfig({
+      header: {},
+      blockPattern: `${asahiBlockPattern}${' '.repeat(500)}`,
+    } as never)
+    expect(overlong.join(' ')).toContain('blockPattern must be 500 characters or fewer')
+
+    const blank = validateTemplateConfig({
+      header: {},
+      blockPattern: '   ',
+    } as never)
+    expect(blank).toContain('blockPattern must be a non-empty string')
+    expect(blank).toContain('columns is required')
   })
 })
 
@@ -275,6 +361,228 @@ describe('parseInvoiceText', () => {
     expect(result.lines).toHaveLength(1)
     expect(result.issues).toContain('linePattern is invalid — falling back to columns')
   })
+
+  it('parses the Asahi fixture with blockPattern: 12 lines, exact header values and no issues', () => {
+    const result = parseInvoiceText(asahiText, asahiConfig)
+
+    expect(result.issues).toEqual([])
+    expect(result.header).toEqual({
+      invoiceNumber: 'SI2785423',
+      invoiceDate: '2026-12-03',
+      dueDate: '2027-01-20',
+      subtotal: 11393.32,
+      gst: 1709,
+      total: 13102.32,
+    })
+    expect(result.lines).toHaveLength(12)
+    const total = result.lines.reduce((sum, line) => sum + line.lineTotal, 0)
+    expect(Math.round(total * 100) / 100).toBe(11393.32)
+    expect(result.lines[0]).toEqual({
+      description: 'PERONI NASTRO AZZURRO 5% KEG 49.5L',
+      supplierSku: 'DP5PERONIAZZKEG',
+      qty: 2,
+      unitPrice: 405,
+      lineTotal: 810,
+    })
+    expect(result.lines[4]).toEqual({
+      description: 'FICKLE MISTRESS ROSE 57865',
+      supplierSku: '57865',
+      qty: 8,
+      unitPrice: 82.08,
+      lineTotal: 656.64,
+    })
+    expect(result.lines[11]).toEqual({
+      description: 'NO PHYSICAL KEG DEPOSIT',
+      supplierSku: 'NOKEGDEPOSIT',
+      qty: 28,
+      unitPrice: 0,
+      lineTotal: 0,
+    })
+  })
+
+  it('fixes the Asahi header anchors with the saved V1 columns-only template (0 lines)', () => {
+    const result = parseInvoiceText(asahiText, asahiV1Config)
+    expect(result.header).toEqual({
+      invoiceNumber: 'SI2785423',
+      invoiceDate: '2026-12-03',
+      dueDate: '2027-01-20',
+      subtotal: 11393.32,
+      gst: 1709,
+      total: 13102.32,
+    })
+    expect(result.lines).toEqual([])
+  })
+
+  it('strips ellipsis separators from header values and tolerates punctuation in anchors', () => {
+    const result = parseInvoiceText(
+      [
+        'Tax Invoice ......: SI2785423',
+        'Sub-Total ..........: 11,393.32',
+        'GST: 43721339',
+        'GST: 1,709.00',
+      ].join('\n'),
+      {
+        header: {
+          invoiceNumber: ['Tax Invoice'],
+          subtotal: ['SubTotal'],
+          gst: ['GST'],
+        },
+        columns: { description: 0, qty: 1, unitPrice: 2, lineTotal: 3 },
+      },
+    )
+    expect(result.header.invoiceNumber).toBe('SI2785423')
+    expect(result.header.subtotal).toBe(11393.32)
+    expect(result.header.gst).toBe(1709)
+  })
+
+  it('reports an issue and parses no lines when the region end anchor is missing', () => {
+    const result = parseInvoiceText(['DESCRIPTION', 'FLOUR  1  2.00  2.00'].join('\n'), {
+      header: {},
+      columns: { description: 0, qty: 1, unitPrice: 2, lineTotal: 3 },
+      lineRegion: { start: 'DESCRIPTION', end: 'TOTAL' },
+    })
+    expect(result.lines).toEqual([])
+    expect(result.issues).toEqual(['lineRegion.end "TOTAL" not found — no lines parsed'])
+  })
+
+  it('reports a missing region start anchor but still parses from the top', () => {
+    const result = parseInvoiceText('FLOUR  1  2.00  2.00', {
+      header: {},
+      columns: { description: 0, qty: 1, unitPrice: 2, lineTotal: 3 },
+      lineRegion: { start: 'DESCRIPTION' },
+    })
+    expect(result.lines).toHaveLength(1)
+    expect(result.issues).toEqual(['lineRegion.start "DESCRIPTION" not found — parsing from the top'])
+  })
+
+  it('matches the region end anchor with punctuation tolerance', () => {
+    const result = parseInvoiceText(
+      ['DESCRIPTION', 'FLOUR  1  2.00  2.00', 'SubTotal : 2.00', 'LATE  9  9.00  81.00'].join('\n'),
+      {
+        header: {},
+        columns: { description: 0, qty: 1, unitPrice: 2, lineTotal: 3 },
+        lineRegion: { start: 'DESCRIPTION', end: 'Sub-Total' },
+      },
+    )
+    expect(result.lines.map((line) => line.description)).toEqual(['FLOUR'])
+    expect(result.issues).toEqual([])
+  })
+
+  it('strips a leading caret from ignorePatterns and keeps substring matching', () => {
+    const result = parseInvoiceText(
+      ['PAGE 1', 'FLOUR  1  2.00  2.00', 'CONTINUED', 'SUGAR  2  3.00  6.00'].join('\n'),
+      {
+        header: {},
+        columns: { description: 0, qty: 1, unitPrice: 2, lineTotal: 3 },
+        ignorePatterns: ['^PAGE', '^CONTINUED'],
+      },
+    )
+    expect(result.lines.map((line) => line.description)).toEqual(['FLOUR', 'SUGAR'])
+    expect(result.issues).toEqual([])
+  })
+
+  it('falls back from an invalid blockPattern to columns with an issue', () => {
+    const result = parseInvoiceText('FLOUR  1  2.00  2.00', {
+      header: {},
+      columns: { description: 0, qty: 1, unitPrice: 2, lineTotal: 3 },
+      blockPattern: '^[',
+    })
+    expect(result.lines).toHaveLength(1)
+    expect(result.issues).toContain('blockPattern is invalid — falling back to linePattern/columns')
+  })
+
+  it('falls back from an invalid blockPattern to a valid linePattern', () => {
+    const result = parseInvoiceText('123 ITEM NAME 2 CTN . 5.00 10.00', {
+      header: {},
+      linePattern: bidfoodLinePattern,
+      blockPattern: 'not a regex [',
+    } as never)
+    expect(result.lines).toEqual([
+      { description: 'ITEM NAME', supplierSku: '123', qty: 2, unit: 'CTN', unitPrice: 5, lineTotal: 10 },
+    ])
+    expect(result.issues).toContain('blockPattern is invalid — falling back to linePattern/columns')
+  })
+
+  it('prefers a valid blockPattern over linePattern and columns and uppercases unit', () => {
+    const result = parseInvoiceText(['CODE1', 'WIDGET', '2 ctn 5.00 10.00'].join('\n'), {
+      header: {},
+      columns: { description: 0, qty: 1, unitPrice: 2, lineTotal: 3 },
+      linePattern: bidfoodLinePattern,
+      blockPattern:
+        '^(?<sku>\\S+)\\n(?<description>[^\\n]+)\\n(?<qty>\\d+)\\s+(?<unit>[a-z]+)\\s+(?<unitPrice>\\d+(?:\\.\\d+)?)\\s+(?<lineTotal>\\d+(?:\\.\\d+)?)$',
+    })
+    expect(result.issues).toEqual([])
+    expect(result.lines).toEqual([
+      { description: 'WIDGET', supplierSku: 'CODE1', qty: 2, unitPrice: 5, lineTotal: 10, unit: 'CTN' },
+    ])
+  })
+
+  it('reports one issue and no lines when a valid blockPattern matches no blocks', () => {
+    const result = parseInvoiceText('FLOUR  1  2.00  2.00', {
+      header: {},
+      columns: { description: 0, qty: 1, unitPrice: 2, lineTotal: 3 },
+      blockPattern:
+        '^(?<description>[A-Z]+)\\n(?<qty>\\d+)\\n(?<unitPrice>\\d+)\\n(?<lineTotal>\\d+)$',
+    })
+    expect(result.lines).toEqual([])
+    expect(result.issues).toEqual(['blockPattern matched no item blocks'])
+  })
+
+  it('calculates lineTotal when the lineTotal group does not participate', () => {
+    const result = parseInvoiceText(['DEP', 'DEPOSIT', '3.000 0.10'].join('\n'), {
+      header: {},
+      blockPattern:
+        '^(?<sku>\\S+)\\n(?<description>[^\\n]+)\\n(?<qty>\\d+(?:\\.\\d+)?)\\s+(?<unitPrice>\\d+(?:\\.\\d+)?)(?:\\s+(?<lineTotal>\\d+(?:\\.\\d+)?))?',
+    } as never)
+    expect(result.issues).toEqual([])
+    expect(result.lines).toEqual([
+      { description: 'DEPOSIT', supplierSku: 'DEP', qty: 3, unitPrice: 0.1, lineTotal: 0.3 },
+    ])
+  })
+
+  it('uses skuLine as the supplierSku fallback when sku does not participate', () => {
+    const result = parseInvoiceText(['IPL 99999', 'WIDGET', '2 5.00 10.00'].join('\n'), {
+      header: {},
+      blockPattern:
+        '^(?:(?<sku>[A-Z0-9]+)|(?<skuLine>IPL \\d+))\\n(?<description>[^\\n]+)\\n(?<qty>\\d+)\\s+(?<unitPrice>\\d+(?:\\.\\d+)?)\\s+(?<lineTotal>\\d+(?:\\.\\d+)?)',
+    } as never)
+    expect(result.issues).toEqual([])
+    expect(result.lines).toEqual([
+      { description: 'WIDGET', supplierSku: 'IPL 99999', qty: 2, unitPrice: 5, lineTotal: 10 },
+    ])
+  })
+
+  it('reports blocks whose numbers cannot be parsed with the region line number', () => {
+    const result = parseInvoiceText(['SKU1', 'WIDGET', 'abc def ghi'].join('\n'), {
+      header: {},
+      blockPattern:
+        '^(?<sku>\\S+)\\n(?<description>[^\\n]+)\\n(?<qty>\\S+)\\s+(?<unitPrice>\\S+)\\s+(?<lineTotal>\\S+)$',
+    } as never)
+    expect(result.lines).toEqual([])
+    expect(result.issues).toEqual(['line 1: could not parse numbers'])
+  })
+
+  it('guards against zero-length blockPattern matches', () => {
+    const result = parseInvoiceText('FLOUR  1  2.00  2.00', {
+      header: {},
+      blockPattern: '(?<description>x*)(?<qty>y*)(?<unitPrice>z*)(?<lineTotal>w*)?',
+    } as never)
+    expect(result.lines).toEqual([])
+    expect(result.issues).toEqual(['blockPattern matched no item blocks'])
+  })
+
+  it('caps blockPattern parsing at 500 blocks', () => {
+    const text = Array.from({ length: 501 }, (_, i) => `SKU${i}\nITEM ${i}\n1 2.00 2.00`).join('\n')
+    const result = parseInvoiceText(text, {
+      header: {},
+      blockPattern:
+        '^(?<sku>\\S+)\\n(?<description>[^\\n]+)\\n(?<qty>\\d+)\\s+(?<unitPrice>\\d+(?:\\.\\d+)?)\\s+(?<lineTotal>\\d+(?:\\.\\d+)?)',
+    } as never)
+    expect(result.lines).toHaveLength(500)
+    expect(result.issues).toEqual([
+      'blockPattern matched more than 500 blocks — extra blocks skipped',
+    ])
+  })
 })
 
 describe('buildInvoiceLearnPrompt', () => {
@@ -292,5 +600,16 @@ describe('buildInvoiceLearnPrompt', () => {
     expect(prompt).toContain('named groups')
     expect(prompt).toContain('GST no.')
     expect(prompt).toContain('SUB TOTAL')
+  })
+
+  it('documents blockPattern, precedence, tolerance and ignorePatterns as substrings', () => {
+    const prompt = buildInvoiceLearnPrompt('ASAHI BEVERAGES', 'TAX INVOICE: 1')
+    expect(prompt).toContain('`blockPattern`')
+    expect(prompt).toContain('`gm`')
+    expect(prompt).toContain('`skuLine`')
+    expect(prompt).toContain('Precedence')
+    expect(prompt).toContain('SubTotal')
+    expect(prompt).toContain('not regexes')
+    expect(prompt).toContain('lineRegion')
   })
 })
