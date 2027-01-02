@@ -49,6 +49,7 @@ export const OPS_SUB_TABS: Record<string, TabDef[]> = {
     { id: 'recipes', label: 'RECIPES' },
     { id: 'menu-items', label: 'MENU ITEMS' },
     { id: 'pantry', label: 'PANTRY BIBLE' },
+    { id: 'uoms', label: 'UNITS OF MEASURE' },
     { id: 'stocktake', label: 'STOCKTAKE' },
     { id: 'purchasing', label: 'PURCHASING' },
     { id: 'invoices', label: 'INVOICES' },
@@ -124,7 +125,6 @@ export const SETTINGS_TABS: TabDef[] = [
   { id: 'structure', label: 'STRUCTURE' },
   { id: 'rooms', label: 'ROOMS' }, // Areas + their calendars — see SettingsClient
   { id: 'weather', label: 'WEATHER' }, // Location + deck rules (#234)
-  { id: 'uoms', label: 'UNITS OF MEASURE' },
   { id: 'qrcodes', label: 'QR CODES' },
   { id: 'swiftpos', label: 'SWIFT POS' },
   { id: 'ivvy', label: 'IVVY' }, // read-only bookings/BEOs (#233) — see SettingsClient
@@ -212,3 +212,6 @@ export function hubUrl(base: string, tab: string, sub?: string | null, search?: 
 
 /** The one home for supplier management: Ops → Inventory & Stocktake → SUPPLIERS. */
 export const SUPPLIERS_HREF = hubUrl('/admin/ops', 'inventory', 'suppliers')
+
+/** The one home for unit-of-measure management: Ops → Inventory & Stocktake → UNITS OF MEASURE. */
+export const UOMS_HREF = hubUrl('/admin/ops', 'inventory', 'uoms')

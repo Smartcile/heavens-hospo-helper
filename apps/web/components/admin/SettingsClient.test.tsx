@@ -34,12 +34,14 @@ describe('SettingsClient tabs', () => {
 
   it('renders the settings tab labels with GENERAL active by default', () => {
     render(<SettingsClient {...props} />)
-    for (const label of ['GENERAL', 'STRUCTURE', 'UNITS OF MEASURE', 'QR CODES', 'SWIFT POS', 'FILES', 'UPDATES']) {
+    for (const label of ['GENERAL', 'STRUCTURE', 'QR CODES', 'SWIFT POS', 'FILES', 'UPDATES']) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy()
     }
     expect(screen.queryByRole('button', { name: 'SYNC' })).toBeNull()
     // Floor plans moved to Events → Rooms & Plans.
     expect(screen.queryByRole('button', { name: 'FLOOR PLANS' })).toBeNull()
+    // Units of measure moved to Ops → Inventory & Stocktake → UNITS OF MEASURE.
+    expect(screen.queryByRole('button', { name: 'UNITS OF MEASURE' })).toBeNull()
     expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
   })
 
@@ -47,6 +49,14 @@ describe('SettingsClient tabs', () => {
     mocks.params = new URLSearchParams('tab=suppliers')
     render(<SettingsClient {...props} />)
     expect(screen.queryByRole('button', { name: 'SUPPLIERS' })).toBeNull()
+    expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
+  })
+
+  it('no longer exposes a UNITS OF MEASURE tab and falls back to GENERAL', () => {
+    mocks.params = new URLSearchParams('tab=uoms')
+    render(<SettingsClient {...props} />)
+    expect(screen.queryByRole('button', { name: 'UNITS OF MEASURE' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'UNITS OF MEASURE' })).toBeNull()
     expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
   })
 
@@ -98,12 +108,6 @@ describe('SettingsClient tabs', () => {
     render(<SettingsClient {...props} />)
     fireEvent.click(screen.getByRole('button', { name: 'SWIFT POS' }))
     expect(mocks.push).toHaveBeenCalledWith('/admin/settings?tab=swiftpos', { scroll: false })
-  })
-
-  it('mounts the UOMS tab from the URL', async () => {
-    mocks.params = new URLSearchParams('tab=uoms')
-    render(<SettingsClient {...props} />)
-    expect((await screen.findAllByText('UNITS OF MEASURE')).length).toBeGreaterThan(0)
   })
 
   it('shows the ROOMS tab and mounts it from the URL', async () => {

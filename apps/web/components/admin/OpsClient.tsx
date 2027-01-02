@@ -18,6 +18,7 @@ import { StocktakeClient } from '@/app/admin/(protected)/stocktake/StocktakeClie
 import { PurchaseOrdersClient } from '@/components/admin/PurchaseOrdersClient'
 import { SupplierInvoicesClient } from '@/components/admin/SupplierInvoicesClient'
 import { SuppliersClient } from '@/app/admin/(protected)/suppliers/SuppliersClient'
+import { UomsClient } from '@/app/admin/(protected)/uoms/UomsClient'
 import { AutomationClient } from '@/components/admin/AutomationClient'
 import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
 import { getActiveVenueId } from '@/lib/active-venue'
@@ -120,6 +121,7 @@ export function OpsClient({
           <MenuItemsClient {...venueProps} initialProductId={productParam} />
         )}
         {area === 'inventory' && sub === 'pantry' && <PantryBibleClient {...venueProps} />}
+        {area === 'inventory' && sub === 'uoms' && venueId && <UomsClient />}
         {area === 'inventory' && sub === 'stocktake' && <StocktakeClient {...venueProps} />}
         {area === 'inventory' && sub === 'purchasing' && <PurchaseOrdersClient {...venueProps} />}
         {area === 'inventory' && sub === 'invoices' && (

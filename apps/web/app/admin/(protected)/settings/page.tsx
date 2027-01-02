@@ -21,6 +21,10 @@ export default async function SettingsPage({
   if (searchParams?.tab === 'suppliers') {
     hubRedirect('/admin/ops', 'inventory', 'suppliers', searchParams)
   }
+  // Units of measure moved to Ops → Inventory & Stocktake → UNITS OF MEASURE.
+  if (searchParams?.tab === 'uoms') {
+    hubRedirect('/admin/ops', 'inventory', 'uoms', searchParams)
+  }
 
   const session = await getServerSession(authOptions)
   const cookieStore = cookies()
