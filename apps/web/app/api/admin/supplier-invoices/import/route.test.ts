@@ -208,4 +208,20 @@ describe('POST /api/admin/supplier-invoices/import', () => {
     expect(body).toEqual({ error: 'COULD NOT READ THE PDF', detail: 'NO TEXT WAS FOUND IN THE PDF' })
     expect(writeFile).not.toHaveBeenCalled()
   })
+
+  it('does not write the upload when no active template is found (409)', async () => {
+    extractPdfText.mockResolvedValue({ text: bidfoodText, pages: 1 })
+    prisma.supplierInvoiceTemplate.findFirst.mockResolvedValue(null)
+
+    const res = await POST(
+      postReq({ venueId: 'v1', supplierId: 's1', fileBase64: pdfBase64, fileName: 'invoice.pdf' }),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(409)
+    expect(body).toEqual({ error: 'NO ACTIVE TEMPLATE', supplierId: 's1' })
+    expect(extractPdfText).toHaveBeenCalledTimes(1)
+    expect(mkdir).not.toHaveBeenCalled()
+    expect(writeFile).not.toHaveBeenCalled()
+  })
 })

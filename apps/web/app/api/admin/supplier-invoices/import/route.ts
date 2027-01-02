@@ -52,6 +52,7 @@ export async function POST(req: NextRequest) {
 
   let text = typeof body.text === 'string' ? body.text : ''
   let fileUrl: string | null = null
+  let uploadedPdf: Buffer | null = null
 
   if (!text && body.fileBase64) {
     const decoded = decodePdfBase64(body.fileBase64)
@@ -76,12 +77,8 @@ export async function POST(req: NextRequest) {
         { status: 422 },
       )
     }
-    // Extract before writing so a failed extraction never leaves an orphan PDF.
-    const root = storageDir()
-    await mkdir(root, { recursive: true })
-    const filename = safePdfFilename(body.fileName)
-    await writeFile(join(root, filename), decoded.buffer)
-    fileUrl = `/api/upload/${filename}`
+    // Extract before any write so a failed extraction never leaves an orphan PDF.
+    uploadedPdf = decoded.buffer
     text = extracted.text
   }
 
@@ -98,6 +95,16 @@ export async function POST(req: NextRequest) {
 
   if (!template) {
     return NextResponse.json({ error: 'NO ACTIVE TEMPLATE', supplierId: supplier.id }, { status: 409 })
+  }
+
+  // Write the uploaded PDF only once the request can actually be processed
+  // (extraction + template lookup already succeeded).
+  if (uploadedPdf) {
+    const root = storageDir()
+    await mkdir(root, { recursive: true })
+    const filename = safePdfFilename(body.fileName)
+    await writeFile(join(root, filename), uploadedPdf)
+    fileUrl = `/api/upload/${filename}`
   }
 
   const parsed = parseInvoiceText(text, normaliseTemplateConfig(template.config))

@@ -431,7 +431,7 @@ function InvoiceDetailView({
                 {line.purchaseOrderLineId ? ' · PO LINE' : ''}
                 {line.deliveryItemId ? ' · RECEIPT LINE' : ''}
               </div>
-              {conversion && (
+              {conversion && !conversion.assumed && (
                 <div className="font-mono text-2xs uppercase text-grey-light">
                   {conversion.label}
                   {conversion.itemQty

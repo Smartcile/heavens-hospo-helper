@@ -100,6 +100,23 @@ const SINGLE_UNITS = new Set([
   'PACKET',
 ])
 
+const CONTAINER_ALIASES: Record<string, string> = {
+  BOTTLES: 'BOTTLE',
+  CANS: 'CAN',
+  CARTONS: 'CARTON',
+  BOXES: 'BOX',
+  CASES: 'CASE',
+  TRAYS: 'TRAY',
+  PACKS: 'PACK',
+  PACKETS: 'PACKET',
+  PKTS: 'PKT',
+  DOZENS: 'DOZEN',
+  TINS: 'TIN',
+  JARS: 'JAR',
+  BAGS: 'BAG',
+  UNITS: 'UNIT',
+}
+
 const BUILTIN_UOMS: UomLike[] = [
   { id: 'builtin-litre', name: 'LITRE', baseUnit: 'mL', conversionRatio: 1000, kind: 'VOLUME' },
   { id: 'builtin-ml', name: 'ML', baseUnit: 'mL', conversionRatio: 1, kind: 'VOLUME' },
@@ -208,8 +225,15 @@ export function parsePackSize(text: string | null | undefined): ParsedPackSize |
   }
 }
 
+function normaliseContainerToken(unit: string | null | undefined): string {
+  const token = normaliseUnitToken(unit).replace(/\s+/g, ' ')
+  if (!token) return ''
+  if (/^CASES?\s*\d+$/.test(token)) return 'CASE'
+  return CONTAINER_ALIASES[token] ?? token
+}
+
 export function classifyContainer(unit: string | null | undefined): ContainerClassification {
-  const token = normaliseUnitToken(unit)
+  const token = normaliseContainerToken(unit)
   if (!token) return { kind: 'MULTI', assumed: true }
   if (SINGLE_UNITS.has(token)) return { kind: 'SINGLE', assumed: false }
   if (MULTI_UNITS.has(token)) return { kind: 'MULTI', assumed: false }
@@ -274,7 +298,7 @@ export function computePackConversion(input: PackConversionInput): PackConversio
   const qty = Number(input.qty)
   if (!Number.isFinite(qty) || qty <= 0) return null
 
-  const unitToken = normaliseUnitToken(input.unit)
+  const unitToken = normaliseContainerToken(input.unit)
   const classification = classifyContainer(unitToken)
   const container = classification.kind
   const assumed = classification.assumed

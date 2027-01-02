@@ -77,6 +77,46 @@ describe('classifyContainer', () => {
     expect(classifyContainer('CAN')).toEqual({ kind: 'SINGLE', assumed: false })
   })
 
+  it('normalises common plural containers and CASE n names', () => {
+    expect(classifyContainer('BOTTLES')).toEqual({ kind: 'SINGLE', assumed: false })
+    expect(classifyContainer('BOTTLE')).toEqual({ kind: 'SINGLE', assumed: false })
+    expect(classifyContainer('CANS')).toEqual({ kind: 'SINGLE', assumed: false })
+    expect(classifyContainer('CARTONS')).toEqual({ kind: 'MULTI', assumed: false })
+    expect(classifyContainer('BOXES')).toEqual({ kind: 'MULTI', assumed: false })
+    expect(classifyContainer('CASES')).toEqual({ kind: 'MULTI', assumed: false })
+    expect(classifyContainer('PACKS')).toEqual({ kind: 'MULTI', assumed: false })
+    expect(classifyContainer('CASE 12')).toEqual({ kind: 'MULTI', assumed: false })
+    expect(classifyContainer('case24')).toEqual({ kind: 'MULTI', assumed: false })
+
+    const bottles = computePackConversion({
+      qty: 1,
+      description: 'RUM BACARDI 6X1L',
+      unit: 'BOTTLES',
+      item: { unit: 'LITRE' },
+    })
+    expect(bottles).toMatchObject({
+      container: 'SINGLE',
+      assumed: false,
+      units: 1,
+      volumeMl: 1000,
+      itemQty: { qty: 1, unit: 'LITRE' },
+    })
+    expect(bottles?.label).toBe('1 BOTTLE × 6X1L = 1 L')
+
+    const caseTwelve = computePackConversion({
+      qty: 1,
+      description: 'RUM BACARDI 6X1L',
+      unit: 'CASE 12',
+      item: { unit: 'LITRE' },
+    })
+    expect(caseTwelve).toMatchObject({
+      container: 'MULTI',
+      assumed: false,
+      units: 6,
+      volumeMl: 6000,
+    })
+  })
+
   it('defaults missing or unknown units to MULTI marked assumed', () => {
     expect(classifyContainer(undefined)).toEqual({ kind: 'MULTI', assumed: true })
     expect(classifyContainer('')).toEqual({ kind: 'MULTI', assumed: true })
