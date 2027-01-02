@@ -1295,3 +1295,445 @@ describe('StaffClient - staff directory contacts (#665)', () => {
     expect(saved!.phone).toBeUndefined()
   })
 })
+
+describe('StaffClient — staff table readability (#708)', () => {
+  const BAR_POSITION = {
+    id: 'p-bar',
+    name: 'BARISTA',
+    venueId: 'v1',
+    departmentId: null,
+    departmentIds: [],
+    hourlyRate: 25,
+    colour: '#22c55e',
+    sortOrder: 0,
+  }
+  const DUTY_POSITION = {
+    id: 'p-duty',
+    name: 'DUTY MANAGER',
+    venueId: 'v1',
+    departmentId: null,
+    departmentIds: [],
+    hourlyRate: 30,
+    colour: '#f59e0b',
+    sortOrder: 1,
+  }
+  const READ_STAFF = [
+    {
+      ...STAFF,
+      id: 's1',
+      firstName: 'ANN',
+      lastName: 'ADAMS',
+      workProfile: 'OPERATIONAL',
+      positions: [
+        {
+          positionId: 'p-bar',
+          hourlyRate: null,
+          position: { id: 'p-bar', name: 'BARISTA', hourlyRate: 25, colour: '#22c55e' },
+        },
+      ],
+    },
+    {
+      ...STAFF,
+      id: 's2',
+      firstName: 'BEN',
+      lastName: 'BROWN',
+      workProfile: 'OPERATIONAL',
+      positions: [],
+    },
+  ]
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/staff')) return jsonResponse(READ_STAFF)
+      if (url.startsWith('/api/admin/venues')) return jsonResponse([{ id: 'v1', name: 'MAIN' }])
+      if (url.startsWith('/api/admin/positions')) return jsonResponse([BAR_POSITION, DUTY_POSITION])
+      return jsonResponse([])
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('highlights the POSITIONS chips with larger text, theme-token surface and the position colour', async () => {
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('ANN ADAMS')
+    fireEvent.click(screen.getByRole('button', { name: 'GROUP BY POSITION' }))
+
+    const chip = screen.getByText('BARISTA')
+    expect(chip.className).toContain('text-sm')
+    expect(chip.className).toContain('font-semibold')
+    expect(chip.className).toContain('text-white')
+    expect(chip.className).toContain('bg-grey-dark')
+    expect(chip.className).toContain('border')
+    expect(chip.className).toContain('border-grey-mid')
+    expect(chip.className).toContain('border-l-2')
+    expect(chip.style.borderLeftColor).toBeTruthy()
+  })
+
+  it('separates rows with theme tokens (hover, striping, stronger dividers) and no inverted overlays', async () => {
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('ANN ADAMS')
+
+    const row = screen.getByText('ANN ADAMS').closest('tr')!
+    expect(row.className).toContain('hover:bg-grey-dark')
+    expect(row.className).toContain('odd:bg-grey-dark/40')
+    expect(row.className).not.toContain('bg-black/')
+    expect(row.className).not.toContain('bg-white/')
+
+    expect(document.querySelector('tbody')!.className).toContain('divide-y-2')
+    const headRow = document.querySelector('thead tr')!
+    expect(headRow.className).toContain('bg-grey-dark')
+    expect(headRow.className).toContain('border-b-2')
+    expect(document.querySelectorAll('thead th')).toHaveLength(9)
+  })
+
+  it('renders stronger group headers with an accent bar, label and count chip', async () => {
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('ANN ADAMS')
+
+    const barHeader = screen.getByLabelText('DRAG TO REORDER GROUP BARISTA')
+    const headerRow = barHeader.closest('tr')!
+    expect(headerRow.className).toContain('bg-grey-dark')
+    expect(headerRow.className).toContain('border-y-2')
+    expect(headerRow.className).toContain('border-grey-mid')
+    expect(headerRow.className).not.toContain('bg-grey-dark/60')
+    expect(headerRow.querySelector('td')!.getAttribute('colspan')).toBe('9')
+
+    const accent = barHeader.querySelector('span[style]') as HTMLElement
+    expect(accent.style.backgroundColor).toBeTruthy()
+
+    const label = screen.getByText('BARISTA', { selector: 'span.font-bold' })
+    expect(label.className).toContain('text-sm')
+    expect(label.className).toContain('font-bold')
+    expect(label.className).toContain('text-white')
+
+    expect(barHeader.textContent).toMatch(/BARISTA1$/)
+  })
+
+  it('uses a 9-column empty row', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/staff')) return jsonResponse([])
+      if (url.startsWith('/api/admin/positions')) return jsonResponse([BAR_POSITION])
+      return jsonResponse([])
+    })
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    const empty = await screen.findByText('NO STAFF FOUND.')
+    expect(empty.getAttribute('colspan')).toBe('9')
+  })
+})
+
+describe('StaffClient — bulk selection (#708)', () => {
+  const ALICE = {
+    ...STAFF,
+    id: 's1',
+    firstName: 'ALICE',
+    lastName: 'ADAMS',
+    workProfile: 'OPERATIONAL',
+    venueId: 'v1',
+    positions: [
+      { positionId: 'p-bar', hourlyRate: null, position: { id: 'p-bar', name: 'BARISTA', hourlyRate: 25 } },
+    ],
+  }
+  const BOB = {
+    ...STAFF,
+    id: 's2',
+    firstName: 'BOB',
+    lastName: 'BROWN',
+    workProfile: 'OPERATIONAL',
+    venueId: 'v1',
+    positions: [
+      { positionId: 'p-duty', hourlyRate: null, position: { id: 'p-duty', name: 'DUTY MANAGER', hourlyRate: 30 } },
+    ],
+  }
+  const IVY = {
+    ...STAFF,
+    id: 's3',
+    firstName: 'IVY',
+    lastName: 'IDLE',
+    workProfile: 'OPERATIONAL',
+    venueId: 'v1',
+    isActive: false,
+    positions: [],
+  }
+  const NINA = {
+    ...STAFF,
+    id: 's4',
+    firstName: 'NINA',
+    lastName: 'NIGHT',
+    workProfile: 'ADMIN_ONLY',
+    venueId: 'v1',
+    positions: [],
+  }
+  const SAM = {
+    ...STAFF,
+    id: 's5',
+    firstName: 'SAM',
+    lastName: 'SHARED',
+    workProfile: 'OPERATIONAL',
+    venueId: 'v2',
+    venue: { id: 'v2', name: 'HOME VENUE' },
+    homeVenueId: 'v2',
+    shared: true,
+    positions: [
+      { positionId: 'p-bar', hourlyRate: null, position: { id: 'p-bar', name: 'BARISTA', hourlyRate: 25 } },
+    ],
+  }
+  const POSITIONS = [
+    { id: 'p-bar', name: 'BARISTA', venueId: 'v1', departmentId: null, departmentIds: [], hourlyRate: 25 },
+    { id: 'p-duty', name: 'DUTY MANAGER', venueId: 'v1', departmentId: null, departmentIds: [], hourlyRate: 30 },
+  ]
+
+  function mockFetch(rows: unknown[] = [ALICE, BOB, IVY, NINA, SAM]) {
+    const calls: { url: string; method: string; body: Record<string, unknown> | null }[] = []
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : null
+      calls.push({ url, method: init?.method ?? 'GET', body })
+      if (url === '/api/admin/staff/bulk') {
+        return jsonResponse({ ok: true, applied: 1, failed: 0, results: [] })
+      }
+      if (url.startsWith('/api/admin/staff')) return jsonResponse(rows)
+      if (url.startsWith('/api/admin/venues')) {
+        return jsonResponse([{ id: 'v1', name: 'MAIN' }, { id: 'v2', name: 'HOME VENUE' }])
+      }
+      if (url.startsWith('/api/admin/positions')) return jsonResponse(POSITIONS)
+      return jsonResponse([])
+    })
+    return calls
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('renders per-row checkboxes, disables shared rows and excludes them from select-all; inactive rows are selectable', async () => {
+    mockFetch()
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('ALICE ADAMS')
+
+    const selectAll = screen.getByLabelText('SELECT ALL STAFF') as HTMLInputElement
+    expect(selectAll.disabled).toBe(false)
+
+    const sharedBox = screen.getByLabelText('SELECT SAM SHARED') as HTMLInputElement
+    expect(sharedBox.disabled).toBe(true)
+    expect(sharedBox.title).toContain('SHARED FROM HOME VENUE')
+
+    const inactiveBox = screen.getByLabelText('SELECT IVY IDLE') as HTMLInputElement
+    expect(inactiveBox.disabled).toBe(false)
+
+    fireEvent.click(selectAll)
+    expect((screen.getByLabelText('SELECT ALICE ADAMS') as HTMLInputElement).checked).toBe(true)
+    expect((screen.getByLabelText('SELECT BOB BROWN') as HTMLInputElement).checked).toBe(true)
+    expect(inactiveBox.checked).toBe(true)
+    expect(sharedBox.checked).toBe(false)
+    expect(screen.getByText('4 SELECTED')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'BULK EDIT' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'CLEAR SELECTION' }))
+    expect(screen.queryByText(/SELECTED$/)).toBeNull()
+    expect((screen.getByLabelText('SELECT ALICE ADAMS') as HTMLInputElement).checked).toBe(false)
+
+    fireEvent.click(inactiveBox)
+    expect(screen.getByText('1 SELECTED')).toBeTruthy()
+  })
+
+  it('respects search and profile filters and prunes hidden selections', async () => {
+    mockFetch()
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('ALICE ADAMS')
+
+    fireEvent.click(screen.getByLabelText('SELECT ALL STAFF'))
+    expect(screen.getByText('4 SELECTED')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('SEARCH STAFF'), { target: { value: 'alice' } })
+    expect(screen.getByText('ALICE ADAMS')).toBeTruthy()
+    expect(screen.queryByText('BOB BROWN')).toBeNull()
+    expect(screen.getByText('1 SELECTED')).toBeTruthy()
+
+    fireEvent.click(screen.getByLabelText('SELECT ALL STAFF'))
+    expect(screen.queryByText(/SELECTED$/)).toBeNull()
+    fireEvent.change(screen.getByLabelText('SEARCH STAFF'), { target: { value: '' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'OPERATIONAL' }))
+    expect(screen.queryByText('NINA NIGHT')).toBeNull()
+    fireEvent.click(screen.getByLabelText('SELECT ALL STAFF'))
+    expect(screen.getByText('3 SELECTED')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'ADMIN ACCESS' }))
+    expect(screen.getByText('NINA NIGHT')).toBeTruthy()
+    expect(screen.queryByText(/SELECTED$/)).toBeNull()
+  })
+
+  it('selects each position group independently, excluding shared rows', async () => {
+    mockFetch()
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('ALICE ADAMS')
+
+    const barGroup = screen.getByLabelText('SELECT GROUP BARISTA') as HTMLInputElement
+    expect(barGroup.disabled).toBe(false)
+    fireEvent.click(barGroup)
+
+    expect((screen.getByLabelText('SELECT ALICE ADAMS') as HTMLInputElement).checked).toBe(true)
+    expect((screen.getByLabelText('SELECT SAM SHARED') as HTMLInputElement).checked).toBe(false)
+    expect((screen.getByLabelText('SELECT BOB BROWN') as HTMLInputElement).checked).toBe(false)
+    expect(screen.getByText('1 SELECTED')).toBeTruthy()
+
+    fireEvent.click(barGroup)
+    expect(screen.queryByText(/SELECTED$/)).toBeNull()
+  })
+
+  it('allows nothing to be selected under ALL VENUES', async () => {
+    mockFetch()
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" defaultVenueId="" />)
+    await screen.findByText('ALICE ADAMS')
+
+    expect((screen.getByLabelText('SELECT ALICE ADAMS') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByLabelText('SELECT BOB BROWN') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByLabelText('SELECT ALL STAFF') as HTMLInputElement).disabled).toBe(true)
+    const groupBoxes = screen.getAllByLabelText(/^SELECT GROUP /) as HTMLInputElement[]
+    expect(groupBoxes.every((box) => box.disabled)).toBe(true)
+    expect(screen.queryByRole('button', { name: 'BULK EDIT' })).toBeNull()
+  })
+})
+
+describe('StaffClient — bulk edit flow (#708)', () => {
+  const ALICE = {
+    ...STAFF,
+    id: 's1',
+    firstName: 'ALICE',
+    lastName: 'ADAMS',
+    workProfile: 'OPERATIONAL',
+    venueId: 'v1',
+    email: 'alice@example.com',
+  }
+  const BOB = {
+    ...STAFF,
+    id: 's2',
+    firstName: 'BOB',
+    lastName: 'BROWN',
+    workProfile: 'OPERATIONAL',
+    venueId: 'v1',
+    email: 'bob@example.com',
+  }
+  const BULK_OPTIONS = [
+    { id: 'd1', name: 'BAR', venueId: 'v1' },
+    { id: 'd2', name: 'KITCHEN', venueId: 'v1' },
+  ]
+  const BULK_POSITIONS = [
+    { id: 'p1', name: 'BARISTA', venueId: 'v1', departmentId: 'd1', departmentIds: ['d1'], hourlyRate: 25 },
+  ]
+  const BULK_ROLES = [{ id: 'r1', venueId: 'v1', name: 'MANAGER' }]
+  const BULK_PROFILES = [{ id: 'wp1', venueId: 'v1', name: 'KITCHEN' }]
+
+  function mockFetchBulk(bulkResponse: () => { ok: boolean; status?: number; body: unknown }) {
+    const calls: { url: string; method: string; body: Record<string, unknown> | null }[] = []
+    let staffRows: unknown[] = [ALICE, BOB]
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : null
+      calls.push({ url, method: init?.method ?? 'GET', body })
+      if (url === '/api/admin/staff/bulk') {
+        const { ok, status, body: responseBody } = bulkResponse()
+        return { ok, status: status ?? (ok ? 200 : 422), json: async () => responseBody } as Response
+      }
+      if (url.startsWith('/api/admin/staff')) return jsonResponse(staffRows)
+      if (url.startsWith('/api/admin/venues')) {
+        return jsonResponse([{ id: 'v1', name: 'MAIN' }, { id: 'v2', name: 'OTHER' }])
+      }
+      if (url.startsWith('/api/admin/departments')) return jsonResponse(BULK_OPTIONS)
+      if (url.startsWith('/api/admin/positions')) return jsonResponse(BULK_POSITIONS)
+      if (url.startsWith('/api/admin/access-roles')) return jsonResponse(BULK_ROLES)
+      if (url.startsWith('/api/admin/worker-profiles')) return jsonResponse(BULK_PROFILES)
+      return jsonResponse([])
+    })
+    return { calls, setStaffRows: (rows: unknown[]) => { staffRows = rows } }
+  }
+
+  function selectByLabel(label: string): HTMLSelectElement {
+    const labelEl = screen.getByText(label, { selector: 'label' })
+    return labelEl.parentElement!.querySelector('select') as HTMLSelectElement
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('opens the modal from the bulk bar, posts the change and reloads/clears on full success', async () => {
+    const { calls } = mockFetchBulk(() => ({
+      ok: true,
+      body: {
+        ok: true,
+        applied: 1,
+        failed: 0,
+        results: [{ id: 's1', name: 'ALICE ADAMS', ok: true }],
+      },
+    }))
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('ALICE ADAMS')
+
+    fireEvent.click(screen.getByLabelText('SELECT ALICE ADAMS'))
+    expect(screen.getByText('1 SELECTED')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'BULK EDIT' }))
+    expect(screen.getByText('BULK EDIT STAFF')).toBeTruthy()
+
+    fireEvent.change(selectByLabel('Status'), { target: { value: 'INACTIVE' } })
+    fireEvent.click(screen.getByRole('button', { name: 'REVIEW CHANGES' }))
+    fireEvent.click(screen.getByRole('button', { name: 'APPLY' }))
+
+    await waitFor(() => {
+      const post = calls.find((call) => call.url === '/api/admin/staff/bulk')
+      expect(post).toBeTruthy()
+      expect(post!.method).toBe('POST')
+      expect(post!.body).toEqual({ venueId: 'v1', staffIds: ['s1'], isActive: false })
+    })
+    await waitFor(() => {
+      expect(screen.queryByText('BULK EDIT STAFF')).toBeNull()
+      expect(screen.queryByText(/SELECTED$/)).toBeNull()
+    })
+    expect(calls.filter((call) => call.url === '/api/admin/staff?venueId=v1').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('keeps the modal open and only the failed people selected on partial failure', async () => {
+    const { calls } = mockFetchBulk(() => ({
+      ok: true,
+      body: {
+        ok: false,
+        applied: 1,
+        failed: 1,
+        results: [
+          { id: 's1', name: 'ALICE ADAMS', ok: true },
+          { id: 's2', name: 'BOB BROWN', ok: false, error: 'CANNOT GRANT PERMISSIONS YOU DO NOT HOLD' },
+        ],
+      },
+    }))
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('ALICE ADAMS')
+
+    fireEvent.click(screen.getByLabelText('SELECT ALL STAFF'))
+    expect(screen.getByText('2 SELECTED')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'BULK EDIT' }))
+    fireEvent.change(selectByLabel('Status'), { target: { value: 'INACTIVE' } })
+    fireEvent.click(screen.getByRole('button', { name: 'REVIEW CHANGES' }))
+    fireEvent.click(screen.getByRole('button', { name: 'APPLY' }))
+
+    await screen.findByText('1 UPDATED · 1 FAILED')
+    expect(screen.getByText('CANNOT GRANT PERMISSIONS YOU DO NOT HOLD')).toBeTruthy()
+    expect(screen.getByText('BULK EDIT STAFF')).toBeTruthy()
+    expect((screen.getByLabelText('SELECT ALICE ADAMS') as HTMLInputElement).checked).toBe(false)
+    expect((screen.getByLabelText('SELECT BOB BROWN') as HTMLInputElement).checked).toBe(true)
+    expect(screen.getByText('1 SELECTED')).toBeTruthy()
+    expect(calls.filter((call) => call.url === '/api/admin/staff/bulk')).toHaveLength(1)
+  })
+})

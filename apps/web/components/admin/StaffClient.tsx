@@ -8,6 +8,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
 import { StaffGuidesModal } from '@/components/admin/StaffGuidesModal'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
+import { StaffBulkEditModal } from '@/components/admin/StaffBulkEditModal'
 import { StaffSummaryModal } from '@/components/admin/StaffSummaryModal'
 import { StaffLicencesModal } from '@/components/admin/StaffLicencesModal'
 import { AccessRolesPanel } from '@/components/admin/AccessRolesPanel'
@@ -60,7 +61,7 @@ interface StaffMember {
   positions: {
     positionId: string
     hourlyRate: number | null
-    position: { id: string; name: string; hourlyRate: number | null }
+    position: { id: string; name: string; hourlyRate: number | null; colour?: string | null }
   }[]
   pinSet?: boolean
   staffVenues?: { venueId: string; venue?: { id: string; name: string } }[]
@@ -215,6 +216,9 @@ export function StaffClient({
   canEditContacts?: boolean
 }) {
   const canEditContacts = canViewContacts && canEditContactsProp
+  const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+  const canManageRow = (s: StaffMember) =>
+    Boolean(activeVenueId) && !s.shared && s.venueId === activeVenueId
   const [search, setSearch] = useState('')
   const [staff, setStaff] = useState<StaffMember[]>([])
   const [venues, setVenues] = useState<Venue[]>([])
@@ -259,6 +263,8 @@ export function StaffClient({
   const [draggingId, setDraggingId] = useState<string | null>(null)
   const [overId, setOverId] = useState<string | null>(null)
   const [groupByPosition, setGroupByPosition] = useState(true)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [bulkOpen, setBulkOpen] = useState(false)
   const [draggingGroup, setDraggingGroup] = useState<string | null>(null)
   const [overGroup, setOverGroup] = useState<string | null>(null)
   const rowRefs = useRef(new Map<string, HTMLTableRowElement>())
@@ -298,6 +304,56 @@ export function StaffClient({
   const canReorderGroups =
     Boolean(getActiveVenueId(role, sessionVenueId, defaultVenueId)) && positions.length > 0
   const renderedStaff = groupByPosition ? visibleGroups.flatMap((g) => g.items) : visibleStaff
+  const selectableVisibleIds = visibleStaff.filter(canManageRow).map((s) => s.id)
+  const selectableVisibleKey = selectableVisibleIds.join(',')
+  const allVisibleSelected =
+    selectableVisibleIds.length > 0 && selectableVisibleIds.every((id) => selectedIds.has(id))
+  const someVisibleSelected = selectableVisibleIds.some((id) => selectedIds.has(id))
+  const selectedStaff = staff.filter((s) => selectedIds.has(s.id))
+
+  // Prune selection to visible, editable rows when search/filter/load changes.
+  useEffect(() => {
+    const allowed = new Set(selectableVisibleKey ? selectableVisibleKey.split(',') : [])
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev
+      let changed = false
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (allowed.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [selectableVisibleKey])
+
+  function toggleSelected(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function setSelectionFor(ids: string[], select: boolean) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      for (const id of ids) {
+        if (select) next.add(id)
+        else next.delete(id)
+      }
+      return next
+    })
+  }
+
+  function toggleSelectAllVisible() {
+    setSelectionFor(selectableVisibleIds, !allVisibleSelected)
+  }
+
+  function toggleGroupSelection(ids: string[]) {
+    const allSelected = ids.length > 0 && ids.every((id) => selectedIds.has(id))
+    setSelectionFor(ids, !allSelected)
+  }
 
   async function load() {
     const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
@@ -841,8 +897,8 @@ export function StaffClient({
   }
 
   function renderStaffRow(s: StaffMember) {
-    const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
-    const canManageRow = Boolean(activeVenueId) && !s.shared && s.venueId === activeVenueId
+    const manageable = canManageRow(s)
+    const isSelected = selectedIds.has(s.id)
     const contactLines = canViewContacts
       ? [
           s.phone,
@@ -862,10 +918,31 @@ export function StaffClient({
           if (el) rowRefs.current.set(s.id, el)
           else rowRefs.current.delete(s.id)
         }}
-        className={`hover:bg-black/20 transition-colors ${
-          draggingId === s.id ? 'opacity-40' : ''
-        } ${overId === s.id && draggingId && draggingId !== s.id ? 'bg-white/10' : ''}`}
+        className={`hover:bg-grey-dark transition-colors ${
+          isSelected ? 'bg-info/15' : 'odd:bg-grey-dark/40'
+        } ${draggingId === s.id ? 'opacity-40' : ''} ${
+          overId === s.id && draggingId && draggingId !== s.id
+            ? 'bg-info/15 ring-1 ring-inset ring-info'
+            : ''
+        }`}
       >
+        <td className="px-4 py-2.5 align-top">
+          <input
+            type="checkbox"
+            aria-label={`SELECT ${s.firstName} ${s.lastName}`}
+            checked={isSelected}
+            disabled={!manageable}
+            title={
+              !manageable
+                ? s.shared
+                  ? `SHARED FROM ${s.venue.name} - EDIT AT THE HOME VENUE`
+                  : 'SELECT A VENUE IN THE LEFT PANEL'
+                : undefined
+            }
+            onChange={() => toggleSelected(s.id)}
+            className="accent-info"
+          />
+        </td>
         <td className="px-4 py-2.5 font-mono text-xs font-semibold text-white uppercase">
           <div className="flex flex-wrap items-center gap-1.5">
             <span
@@ -923,13 +1000,19 @@ export function StaffClient({
             </div>
           )}
         </td>
-        <td className="px-4 py-2.5">
-          <div className="flex flex-wrap items-center gap-1">
+        <td className="px-4 py-3">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(s.positions ?? []).length === 0 ? (
               <span className="font-mono text-xs text-grey-light">—</span>
             ) : (
               (s.positions ?? []).map((p) => (
-                <span key={p.positionId} className="font-mono text-xs uppercase text-grey-light border border-grey-mid px-1.5 py-0.5">
+                <span
+                  key={p.positionId}
+                  className={`font-mono text-sm font-semibold uppercase text-white bg-grey-dark border border-grey-mid px-2 py-1 ${
+                    p.position.colour ? 'border-l-2' : ''
+                  }`}
+                  style={p.position.colour ? { borderLeftColor: p.position.colour } : undefined}
+                >
                   {p.position.name}
                 </span>
               ))
@@ -977,12 +1060,12 @@ export function StaffClient({
                 LICENCES
               </button>
             )}
-            {canManageRow && (
+            {manageable && (
               <button onClick={() => toggleActive(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
                 {s.isActive ? 'DEACTIVATE' : 'ACTIVATE'}
               </button>
             )}
-            {canManageRow && (
+            {manageable && (
               <>
                 <button onClick={() => openEdit(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
                   EDIT
@@ -992,7 +1075,7 @@ export function StaffClient({
                 </button>
               </>
             )}
-            {!canManageRow && (
+            {!manageable && (
               <span
                 title={
                   s.shared
@@ -1078,13 +1161,46 @@ export function StaffClient({
 
       {reorderError && <p className="font-mono text-xs text-danger">{reorderError}</p>}
 
+      {selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border border-info bg-grey-dark px-3 py-2">
+          <span className="font-mono text-xs font-semibold uppercase tracking-wider text-white">
+            {selectedIds.size} SELECTED
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
+              CLEAR SELECTION
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => setBulkOpen(true)}
+              disabled={!activeVenueId || selectedStaff.length === 0}
+            >
+              BULK EDIT
+            </Button>
+          </div>
+        </div>
+      )}
+
       {loading ? (
         <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full border border-grey-mid">
             <thead>
-              <tr className="border-b border-grey-mid">
+              <tr className="bg-grey-dark border-b-2 border-grey-mid">
+                <th className="px-4 py-2 w-10">
+                  <input
+                    type="checkbox"
+                    aria-label="SELECT ALL STAFF"
+                    checked={allVisibleSelected}
+                    disabled={selectableVisibleIds.length === 0}
+                    ref={(el) => {
+                      if (el) el.indeterminate = someVisibleSelected && !allVisibleSelected
+                    }}
+                    onChange={toggleSelectAllVisible}
+                    className="accent-info"
+                  />
+                </th>
                 {['NAME', 'ACCESS ROLE / WORKER PROFILE', 'CONTACT', 'POSITIONS', 'VENUE', 'DEPARTMENT', 'STATUS', 'ACTIONS'].map((h) => (
                   <th key={h} className="px-4 py-2 font-mono text-xs uppercase text-grey-light text-left">
                     {h}
@@ -1092,11 +1208,11 @@ export function StaffClient({
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-grey-mid">
+            <tbody className="divide-y-2 divide-grey-mid">
               {groupByPosition ? (
                 visibleGroups.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-4 font-mono text-xs text-grey-light">
+                    <td colSpan={9} className="px-4 py-4 font-mono text-xs text-grey-light">
                       NO STAFF FOUND.
                     </td>
                   </tr>
@@ -1108,6 +1224,10 @@ export function StaffClient({
                       ? venues.find((v) => v.id === positions.find((p) => p.id === g.positionId)?.venueId)?.name
                       : null
                     const label = venueName ? `${g.label} · ${venueName}` : g.label
+                    const groupSelectableIds = g.items.filter(canManageRow).map((s) => s.id)
+                    const groupAllSelected =
+                      groupSelectableIds.length > 0 &&
+                      groupSelectableIds.every((id) => selectedIds.has(id))
                     return (
                       <Fragment key={g.key}>
                         <tr
@@ -1115,29 +1235,45 @@ export function StaffClient({
                             if (el) groupHeaderRefs.current.set(g.key, el)
                             else groupHeaderRefs.current.delete(g.key)
                           }}
-                          className={`bg-grey-dark/60 ${draggingGroup === g.key ? 'opacity-40' : ''} ${
+                          className={`bg-grey-dark border-y-2 border-grey-mid ${
+                            draggingGroup === g.key ? 'opacity-40' : ''
+                          } ${
                             overGroup === g.key && draggingGroup && draggingGroup !== g.key
-                              ? 'ring-1 ring-inset ring-white'
+                              ? 'ring-1 ring-inset ring-info'
                               : ''
                           }`}
                         >
-                          <td colSpan={8} className="px-4 py-2">
-                            <div
-                              aria-label={canDrag ? `DRAG TO REORDER GROUP ${label}` : undefined}
-                              onPointerDown={canDrag ? (e) => onGroupPointerDown(e, g.key) : undefined}
-                              onPointerMove={canDrag ? onGroupPointerMove : undefined}
-                              onPointerUp={canDrag ? onGroupPointerUp : undefined}
-                              onPointerCancel={canDrag ? onGroupPointerCancel : undefined}
-                              className={`inline-flex items-center gap-2 ${
-                                canDrag
-                                  ? `cursor-grab select-none touch-none ${draggingGroup === g.key ? 'cursor-grabbing' : ''}`
-                                  : ''
-                              }`}
-                            >
-                              {canDrag && <span className="font-mono text-xs text-grey-light">⠿</span>}
-                              {g.colour && <span className="w-2 h-2 shrink-0" style={{ backgroundColor: g.colour }} />}
-                              <span className="font-mono text-2xs uppercase tracking-wider text-white">{label}</span>
-                              <span className="font-mono text-2xs uppercase text-grey-light">{g.items.length}</span>
+                          <td colSpan={9} className="px-4 py-2.5">
+                            <div className="flex items-center gap-3">
+                              <input
+                                type="checkbox"
+                                aria-label={`SELECT GROUP ${label}`}
+                                checked={groupAllSelected}
+                                disabled={groupSelectableIds.length === 0}
+                                onChange={() => toggleGroupSelection(groupSelectableIds)}
+                                className="accent-info"
+                              />
+                              <div
+                                aria-label={canDrag ? `DRAG TO REORDER GROUP ${label}` : undefined}
+                                onPointerDown={canDrag ? (e) => onGroupPointerDown(e, g.key) : undefined}
+                                onPointerMove={canDrag ? onGroupPointerMove : undefined}
+                                onPointerUp={canDrag ? onGroupPointerUp : undefined}
+                                onPointerCancel={canDrag ? onGroupPointerCancel : undefined}
+                                className={`inline-flex items-center gap-2 ${
+                                  canDrag
+                                    ? `cursor-grab select-none touch-none ${draggingGroup === g.key ? 'cursor-grabbing' : ''}`
+                                    : ''
+                                }`}
+                              >
+                                {canDrag && <span className="font-mono text-xs text-grey-light">⠿</span>}
+                                <span
+                                  aria-hidden="true"
+                                  className="inline-block w-1 h-5 shrink-0"
+                                  style={{ backgroundColor: g.colour ?? 'var(--color-grey-mid)' }}
+                                />
+                                <span className="font-mono text-sm font-bold uppercase tracking-wider text-white">{label}</span>
+                                <span className="font-mono text-xs uppercase text-white border border-grey-mid px-1.5 py-0.5">{g.items.length}</span>
+                              </div>
                             </div>
                           </td>
                         </tr>
@@ -1148,7 +1284,7 @@ export function StaffClient({
                 )
               ) : visibleStaff.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-4 font-mono text-xs text-grey-light">
+                  <td colSpan={9} className="px-4 py-4 font-mono text-xs text-grey-light">
                     NO STAFF FOUND.
                   </td>
                 </tr>
@@ -1806,6 +1942,29 @@ export function StaffClient({
           )
         })()}
       </Modal>
+
+      {bulkOpen && selectedStaff.length > 0 && (
+        <StaffBulkEditModal
+          selected={selectedStaff}
+          isAdmin={isAdmin}
+          venueId={activeVenueId}
+          venues={venues}
+          departments={departments.filter((d) => d.venueId === activeVenueId)}
+          positions={positions.filter((p) => p.venueId === activeVenueId)}
+          accessRoles={accessRoles}
+          workerProfiles={workerProfiles}
+          onClose={() => setBulkOpen(false)}
+          onDone={({ allOk, failedIds }) => {
+            if (allOk) {
+              setBulkOpen(false)
+              setSelectedIds(new Set())
+            } else {
+              setSelectedIds(new Set(failedIds))
+            }
+            void load()
+          }}
+        />
+      )}
 
       <InUseBlockersModal
         open={!!blockersFor}
