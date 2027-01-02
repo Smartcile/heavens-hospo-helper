@@ -186,6 +186,27 @@ describe('POST /api/admin/inventory/merge/apply', () => {
     expect(blockedMock.recordMergeEvent.create).not.toHaveBeenCalled()
   })
 
+  it('409s STALE_PREVIEW when the duplicate soft-delete count is short', async () => {
+    const items = [
+      inventoryMergeItem('m1', { totalQty: 2 }),
+      inventoryMergeItem('d1', { totalQty: 3 }),
+      inventoryMergeItem('d2', { totalQty: 1 }),
+    ]
+    const mock = setMock(items)
+    mock.inventoryItem.updateMany.mockResolvedValueOnce({ count: 1 })
+    const res = await POST(
+      request({
+        masterId: 'm1',
+        duplicateIds: ['d1', 'd2'],
+        fingerprint: fingerprintOf(items),
+        venueId: 'v1',
+      }),
+    )
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({ code: 'STALE_PREVIEW' })
+    expect(mock.recordMergeEvent.create).not.toHaveBeenCalled()
+  })
+
   it('422s invalid choices', async () => {
     const items = [
       inventoryMergeItem('m1', { totalQty: 2 }),
@@ -247,7 +268,7 @@ describe('POST /api/admin/inventory/merge/apply', () => {
       data: { name: 'DUP', totalQty: 5 },
     })
     expect(mock.inventoryItem.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ['d1'] } },
+      where: { id: { in: ['d1'] }, deletedAt: null },
       data: { deletedAt: expect.any(Date) },
     })
     expect(mock.inventoryItem.delete).not.toHaveBeenCalled()
@@ -256,7 +277,7 @@ describe('POST /api/admin/inventory/merge/apply', () => {
         venueId: 'v1',
         entityType: 'INVENTORY_ITEM',
         masterId: 'm1',
-        masterLabel: 'MASTER',
+        masterLabel: 'DUP',
         duplicateIds: ['d1'],
         actorId: 'a1',
         actorName: 'ADMIN ONE',

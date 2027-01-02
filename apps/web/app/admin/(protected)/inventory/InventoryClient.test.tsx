@@ -527,7 +527,14 @@ describe('InventoryClient — merge duplicates (#705)', () => {
     hardBlocks: [],
     fingerprint: 'fp',
   }
-  let previewBody: any = null
+  type PreviewBody = {
+    masterId?: string
+    duplicateIds?: string[]
+    venueId?: string
+    choices?: Record<string, { sourceId: string }>
+    fingerprint?: string
+  }
+  let previewBody: PreviewBody | null = null
 
   beforeEach(() => {
     previewBody = null
@@ -538,7 +545,7 @@ describe('InventoryClient — merge duplicates (#705)', () => {
       const json = (data: unknown, status = 200) =>
         Promise.resolve({ ok: status < 400, status, json: async () => data } as Response)
       if (url.endsWith('/api/admin/inventory/merge/preview') && method === 'POST') {
-        previewBody = JSON.parse(String(init?.body))
+        previewBody = JSON.parse(String(init?.body)) as PreviewBody
         return json(PREVIEW)
       }
       if (url.includes('/api/admin/inventory/categories')) return json([MERGE_CATEGORY])
@@ -603,5 +610,51 @@ describe('InventoryClient — merge duplicates (#705)', () => {
     expect((screen.getByLabelText('CHOOSE MASTER FLOUR - 00') as HTMLInputElement).checked).toBe(true)
     expect(screen.getByLabelText('ADD DUPLICATE')).toBeTruthy()
     expect(screen.getByRole('option', { name: 'SUGAR' })).toBeTruthy()
+  })
+})
+
+describe('InventoryClient — restore blocked for merged duplicates (#705)', () => {
+  const DELETED_ITEM = {
+    id: 'i-merged',
+    name: 'MERGED DUPLICATE',
+    venueId: 'v1',
+    categoryId: 'c-food',
+    unit: 'EA',
+    defaultParLevel: 0,
+    totalQty: 0,
+    placedCount: 0,
+    deletedAt: '2027-01-02T00:00:00.000Z',
+    category: { id: 'c-food', name: 'FOOD', tab: 'FOOD' },
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(global, 'fetch').mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const json = (data: unknown, status = 200) =>
+        Promise.resolve({ ok: status < 400, status, json: async () => data } as Response)
+      if (url.endsWith('/api/admin/inventory/i-merged/restore') && method === 'POST') {
+        return json({ error: 'THIS ITEM WAS MERGED INTO ANOTHER ITEM', code: 'ITEM_MERGED' }, 409)
+      }
+      if (url.includes('/api/admin/inventory?deleted=true')) return json([DELETED_ITEM])
+      if (url.includes('/api/admin/stock/hierarchy')) return json({ sections: [] })
+      if (url.includes('/api/admin/inventory')) return json([])
+      return json([])
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('surfaces the 409 ITEM_MERGED restore error inline instead of silently reloading', async () => {
+    render(<InventoryClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'SHOW DELETED' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'SHOW DELETED' }))
+    expect(await screen.findByText('MERGED DUPLICATE')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'RESTORE' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe('RESTORE BLOCKED — ITEM WAS MERGED INTO ANOTHER ITEM')
   })
 })

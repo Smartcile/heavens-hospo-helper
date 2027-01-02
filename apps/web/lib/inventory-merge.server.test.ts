@@ -115,7 +115,7 @@ describe('applyInventoryItemMerge', () => {
       data: { name: 'DUP ONE', totalQty: 6 },
     })
     expect(mock.inventoryItem.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ['d1', 'd2'] } },
+      where: { id: { in: ['d1', 'd2'] }, deletedAt: null },
       data: { deletedAt: now },
     })
     expect(mock.inventoryItem.delete).not.toHaveBeenCalled()
@@ -140,7 +140,7 @@ describe('applyInventoryItemMerge', () => {
       venueId: 'v1',
       entityType: 'INVENTORY_ITEM',
       masterId: 'm1',
-      masterLabel: 'MASTER ITEM',
+      masterLabel: 'DUP ONE',
       duplicateIds: ['d1', 'd2'],
       actorId: 'a1',
       actorName: 'ADMIN ONE',
@@ -183,6 +183,37 @@ describe('applyInventoryItemMerge', () => {
     expect(mock.inventoryItem.updateMany).not.toHaveBeenCalled()
     expect(mock.recordMergeEvent.create).not.toHaveBeenCalled()
     expect(mock.delegates.recipeLineItem.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('rolls back as STALE_PREVIEW when the duplicate soft-delete count is short (concurrent apply)', async () => {
+    const items = [
+      inventoryMergeItem('m1', { totalQty: 1 }),
+      inventoryMergeItem('d1', { totalQty: 2 }),
+      inventoryMergeItem('d2', { totalQty: 3 }),
+    ]
+    const mock = createInventoryMergeMockPrisma({ items })
+    mock.inventoryItem.updateMany.mockResolvedValueOnce({ count: 1 })
+    const fingerprint = inventoryMergeFingerprint(items as unknown as { id: string; updatedAt: Date }[])
+    const now = new Date('2027-01-03T00:00:00.000Z')
+
+    await expect(
+      applyInventoryItemMerge(
+        {
+          masterId: 'm1',
+          duplicateIds: ['d1', 'd2'],
+          fingerprint,
+          venueId: 'v1',
+          now,
+        },
+        mock.prisma as unknown as ApplyClient,
+      ),
+    ).rejects.toBeInstanceOf(InventoryMergeStaleError)
+
+    expect(mock.inventoryItem.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['d1', 'd2'] }, deletedAt: null },
+      data: { deletedAt: now },
+    })
+    expect(mock.recordMergeEvent.create).not.toHaveBeenCalled()
   })
 
   it('rejects a hard block (stock ledger rows) without writing anything', async () => {

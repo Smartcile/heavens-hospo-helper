@@ -552,10 +552,16 @@ export async function applyInventoryItemMerge(
       }
 
       const now = input.now ?? new Date()
-      await tx.inventoryItem.updateMany({
-        where: { id: { in: input.duplicateIds } },
+      // A concurrent merge/hide can remove a duplicate between the re-read and
+      // this soft delete. Only live rows count; a short count rolls the whole
+      // transaction back as a stale preview instead of hiding a half-merge.
+      const softDeleted = await tx.inventoryItem.updateMany({
+        where: { id: { in: input.duplicateIds }, deletedAt: null },
         data: { deletedAt: now },
       })
+      if (softDeleted.count !== input.duplicateIds.length) {
+        throw new InventoryMergeStaleError('THE ITEMS CHANGED SINCE THE PREVIEW — RELOAD AND TRY AGAIN')
+      }
 
       const masterBefore = serializeMergeRecord(master)
       const masterAfter = serializeMergeRecord({ ...master, ...plan.masterPatch })
@@ -569,7 +575,7 @@ export async function applyInventoryItemMerge(
           venueId: master.venueId,
           entityType: 'INVENTORY_ITEM',
           masterId: master.id,
-          masterLabel: typeof master.name === 'string' ? master.name : '',
+          masterLabel: typeof masterAfter.name === 'string' ? masterAfter.name : '',
           duplicateIds: input.duplicateIds,
           actorId: input.actor?.id ?? null,
           actorName: input.actor?.name ?? null,

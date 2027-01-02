@@ -75,6 +75,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
   const [showDeleted, setShowDeleted] = useState(false)
   const [deletedItems, setDeletedItems] = useState<Item[]>([])
   const [deleteBlocked, setDeleteBlocked] = useState<{ name: string; blockers: InventoryBlocker[] } | null>(null)
+  const [restoreError, setRestoreError] = useState('')
   // Duplicate merge (#705) — local selection state and modal launch.
   const [mergeSelectedIds, setMergeSelectedIds] = useState<Set<string>>(new Set())
   const [mergeLaunch, setMergeLaunch] = useState<{
@@ -301,7 +302,19 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
   }
 
   async function restoreItem(id: string) {
-    await fetch(`/api/admin/inventory/${id}/restore`, { method: 'POST' })
+    setRestoreError('')
+    const r = await fetch(`/api/admin/inventory/${id}/restore`, { method: 'POST' })
+    if (!r.ok) {
+      const d = await r.json().catch(() => null)
+      const message =
+        d?.code === 'ITEM_MERGED'
+          ? 'RESTORE BLOCKED — ITEM WAS MERGED INTO ANOTHER ITEM'
+          : typeof d?.error === 'string'
+            ? d.error
+            : 'RESTORE FAILED.'
+      setRestoreError(message)
+      return
+    }
     load(); loadDeleted()
   }
 
@@ -782,6 +795,9 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
         {showDeleted && (
           <Panel variant="outline" padding="none" className="border-dashed">
             <div className="px-3 py-2 border-b border-grey-mid font-mono text-xs font-bold text-white uppercase bg-grey-dark/50">DELETED ITEMS</div>
+            {restoreError && (
+              <p role="alert" className="px-3 py-2 border-b border-grey-mid font-mono text-xs text-danger">{restoreError}</p>
+            )}
             {deletedItems.length === 0 ? (
               <p className="px-3 py-3 font-mono text-xs text-grey-light">No deleted items.</p>
             ) : (
