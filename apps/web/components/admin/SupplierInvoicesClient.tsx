@@ -3,13 +3,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
+import { Modal } from '@/components/ui/Modal'
 import { Select } from '@/components/ui/Select'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { InvoiceImportModal } from '@/components/admin/InvoiceImportModal'
+import { SupplierInvoiceEditModal } from '@/components/admin/SupplierInvoiceEditModal'
 import { PriceMovementsPanel } from '@/components/admin/PriceMovementsPanel'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
 import { computePackConversion } from '@/lib/pack-size'
+import { isInvoiceLocked } from '@/lib/invoice-status'
 import type { InvoiceProductItem } from '@/lib/invoice-product-search'
 
 interface InvoiceRow {
@@ -33,16 +36,30 @@ interface InvoiceLine {
   inventoryItemId?: string | null
   purchaseOrderLineId: string | null
   deliveryItemId: string | null
+  uomId?: string | null
+}
+
+interface DeliveryItemRow {
+  id: string
+  itemName: string
+  qty: number | null
+  unit: string | null
+  purchaseOrderLineId: string | null
 }
 
 interface InvoiceDetail extends InvoiceRow {
   subtotal: number
   gst: number
   currency: string
+  dueDate?: string | null
+  notes?: string | null
   fileUrl: string | null
+  purchaseOrderId?: string | null
   purchaseOrder: { id: string; number: string; status: string } | null
-  deliveries: { id: string; deliveredAt: string }[]
+  deliveries: { id: string; deliveredAt: string; items?: DeliveryItemRow[] }[]
   lines: InvoiceLine[]
+  canEdit?: boolean
+  canDelete?: boolean
 }
 
 interface SupplierOption {
@@ -101,6 +118,10 @@ export function SupplierInvoicesClient({
   const [suppliers, setSuppliers] = useState<SupplierOption[]>([])
   const [items, setItems] = useState<ItemOption[]>([])
   const [importOpen, setImportOpen] = useState(false)
+  const [editOpen, setEditOpen] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+  const [deleting, setDeleting] = useState(false)
 
   const loadInvoices = useCallback(async () => {
     if (!venueId) {
@@ -200,6 +221,39 @@ export function SupplierInvoicesClient({
     if (selectedId) void loadDetail(selectedId)
     else setDetail(null)
   }, [selectedId, loadDetail])
+
+  useEffect(() => {
+    setEditOpen(false)
+    setDeleteOpen(false)
+    setDeleteError('')
+  }, [selectedId])
+
+  async function deleteInvoice() {
+    if (!detail || !venueId) return
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      const params = new URLSearchParams({ venueId })
+      if (detail.status === 'APPROVED') params.set('confirmApproved', 'true')
+      const res = await fetch(
+        `/api/admin/supplier-invoices/${detail.id}?${params.toString()}`,
+        { method: 'DELETE' },
+      )
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setDeleteError(String((body as { error?: string }).error ?? 'COULD NOT DELETE THE INVOICE'))
+        return
+      }
+      setDeleteOpen(false)
+      setSelectedId(null)
+      setDetail(null)
+      void loadInvoices()
+    } catch {
+      setDeleteError('COULD NOT REACH THE SERVER')
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   const visible = useMemo(() => {
     const needle = search.trim().toUpperCase()
@@ -311,13 +365,69 @@ export function SupplierInvoicesClient({
               <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
             )}
             {selectedId && detail && !detailLoading && (
-              <InvoiceDetailView detail={detail} items={items} />
+              <InvoiceDetailView
+                detail={detail}
+                items={items}
+                onEdit={() => setEditOpen(true)}
+                onDelete={() => {
+                  setDeleteError('')
+                  setDeleteOpen(true)
+                }}
+              />
             )}
           </div>
         </div>
       </div>
 
       <PriceMovementsPanel venueId={venueId} />
+
+      {detail && (
+        <SupplierInvoiceEditModal
+          isOpen={editOpen}
+          onClose={() => setEditOpen(false)}
+          detail={detail}
+          items={items}
+          venueId={venueId}
+          onSaved={() => {
+            void loadDetail(detail.id)
+            void loadInvoices()
+          }}
+        />
+      )}
+
+      {detail && (
+        <Modal
+          isOpen={deleteOpen}
+          onClose={() => setDeleteOpen(false)}
+          title="DELETE INVOICE"
+          size="sm"
+        >
+          <div className="space-y-3">
+            <p className="font-mono text-xs uppercase text-white">
+              DELETE {detail.number} — {detail.supplier?.name} · ${detail.total.toFixed(2)}?
+            </p>
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              THIS IS A SOFT DELETE. THE INVOICE NUMBER STAYS RESERVED AND CANNOT BE REUSED.
+              {detail.status === 'APPROVED'
+                ? ' THIS INVOICE IS APPROVED — DELETING IT ALSO REMOVES THE APPROVAL.'
+                : ''}
+            </p>
+            {deleteError && (
+              <p className="font-mono text-xs text-danger border border-danger p-2" role="alert">
+                {deleteError}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button variant="danger" onClick={() => void deleteInvoice()} loading={deleting}>
+                DELETE INVOICE
+              </Button>
+              <Button variant="ghost" onClick={() => setDeleteOpen(false)}>
+                CANCEL
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       <InvoiceImportModal
         isOpen={importOpen}
@@ -346,12 +456,18 @@ export function SupplierInvoicesClient({
 function InvoiceDetailView({
   detail,
   items,
+  onEdit,
+  onDelete,
 }: {
   detail: InvoiceDetail
   items: ItemOption[]
+  onEdit: () => void
+  onDelete: () => void
 }) {
   const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
   const itemById = new Map(items.map((item) => [item.id, item]))
+  const locked = isInvoiceLocked(detail.status)
+  const showActions = Boolean(detail.canEdit || detail.canDelete)
   return (
     <div className="space-y-3">
       <div>
@@ -365,6 +481,26 @@ function InvoiceDetailView({
           {detail.status}
         </p>
       </div>
+
+      {showActions && (
+        <div className="flex flex-wrap items-center gap-2">
+          {detail.canEdit && (
+            <Button size="sm" variant="ghost" disabled={locked} onClick={onEdit}>
+              EDIT
+            </Button>
+          )}
+          {detail.canDelete && detail.status !== 'PAID' && (
+            <Button size="sm" variant="danger" onClick={onDelete}>
+              DELETE
+            </Button>
+          )}
+          {locked && (
+            <span className="font-mono text-2xs uppercase text-warning">
+              LOCKED: {detail.status} — NO EDITS
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-3 gap-2 border-y border-grey-mid py-2">
         <Stat label="SUBTOTAL" value={`$${detail.subtotal.toFixed(2)}`} />
