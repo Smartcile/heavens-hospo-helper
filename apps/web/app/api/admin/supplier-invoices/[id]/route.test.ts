@@ -35,9 +35,11 @@ interface InvoiceFixture {
   subtotal: number
   gst: number
   total: number
+  pricesIncludeTax?: boolean
   currency: string
   notes: string | null
   purchaseOrderId: string | null
+  purchaseOrder?: Record<string, unknown> | null
   lines: Record<string, unknown>[]
   deliveries?: Record<string, unknown>[]
 }
@@ -62,6 +64,7 @@ function makeInvoice(overrides: Partial<InvoiceFixture> = {}): InvoiceFixture {
     subtotal: 20,
     gst: 3,
     total: 23,
+    pricesIncludeTax: false,
     currency: 'NZD',
     notes: null,
     purchaseOrderId: null,
@@ -217,6 +220,98 @@ describe('GET /api/admin/supplier-invoices/[id]', () => {
       where: { venueId: string }
     }
     expect(call.where.venueId).toBe('v1')
+  })
+
+  it('returns the tax flag, line UoM/item/PO relations, orderedAt, deliveries and derived receivedDate', async () => {
+    invoiceRecord = makeInvoice({
+      pricesIncludeTax: true,
+      purchaseOrder: {
+        id: 'po1',
+        number: 'PO-1',
+        status: 'SENT',
+        orderedAt: new Date('2026-10-30T00:00:00.000Z'),
+        deliveries: [
+          { id: 'pd1', deliveredAt: new Date('2026-11-03T00:00:00.000Z') },
+          { id: 'pd2', deliveredAt: new Date('2026-11-04T00:00:00.000Z') },
+        ],
+      },
+      lines: [
+        {
+          id: 'l1',
+          inventoryItemId: 'i1',
+          supplierSku: 'SKU1',
+          description: 'BEER 24X330ML',
+          qty: 2,
+          uomId: 'u1',
+          unitPrice: 10,
+          lineTotal: 20,
+          matchStatus: 'MATCHED',
+          purchaseOrderLineId: 'pl1',
+          deliveryItemId: null,
+          uom: {
+            id: 'u1',
+            name: 'LITRE',
+            baseUnit: 'mL',
+            conversionRatio: 1000,
+            kind: 'VOLUME',
+          },
+          inventoryItem: {
+            id: 'i1',
+            name: 'BEER',
+            unit: 'EACH',
+            countingUnit: null,
+            orderingUnit: null,
+            densityGramsPerMl: null,
+            weightPerUnitGrams: null,
+          },
+          purchaseOrderLine: {
+            id: 'pl1',
+            qty: 5,
+            receivedQty: 4,
+            unitPrice: 10,
+            description: 'BEER 24X330ML',
+            uomId: 'u1',
+          },
+        },
+      ],
+    })
+
+    const res = await GET(getReq(), params())
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.pricesIncludeTax).toBe(true)
+    expect(body.lines[0].uom).toMatchObject({ id: 'u1', name: 'LITRE' })
+    expect(body.lines[0].inventoryItem).toMatchObject({ id: 'i1', unit: 'EACH' })
+    expect(body.lines[0].purchaseOrderLine).toMatchObject({
+      id: 'pl1',
+      qty: 5,
+      receivedQty: 4,
+    })
+    expect(body.purchaseOrder.orderedAt).toBe('2026-10-30T00:00:00.000Z')
+    expect(body.purchaseOrder.deliveries).toHaveLength(2)
+    expect(body.receivedDate).toBe('2026-11-04T00:00:00.000Z')
+
+    const call = prisma.supplierInvoice.findFirst.mock.calls[0][0] as {
+      include: {
+        lines: { include: Record<string, { select?: Record<string, unknown> }> }
+        purchaseOrder: { select: Record<string, unknown> }
+      }
+    }
+    expect(call.include.lines.include.uom.select).toBeDefined()
+    expect(call.include.lines.include.inventoryItem.select).toMatchObject({
+      unit: true,
+      densityGramsPerMl: true,
+      weightPerUnitGrams: true,
+    })
+    expect(call.include.lines.include.purchaseOrderLine.select).toMatchObject({
+      qty: true,
+      receivedQty: true,
+    })
+    expect(call.include.purchaseOrder.select.orderedAt).toBe(true)
+    expect(call.include.purchaseOrder.select.deliveries).toMatchObject({
+      select: { id: true, deliveredAt: true },
+    })
   })
 })
 
@@ -800,6 +895,168 @@ describe('PUT /api/admin/supplier-invoices/[id]', () => {
     const derived = await PUT(putReq({ venueId: 'v1', status: 'VARIANCE' }), params())
     expect(derived.status).toBe(200)
     expect(prisma.supplierInvoice.update).not.toHaveBeenCalled()
+  })
+
+  it('recomputes stored totals from existing lines on a flag-only PUT', async () => {
+    const res = await PUT(putReq({ venueId: 'v1', pricesIncludeTax: true }), params())
+    expect(res.status).toBe(200)
+    expect(prisma.supplierInvoiceLine.updateMany).not.toHaveBeenCalled()
+    expect(prisma.supplierInvoiceLine.update).not.toHaveBeenCalled()
+    expect(prisma.supplierInvoice.update).toHaveBeenCalledWith({
+      where: { id: 'inv1' },
+      data: expect.objectContaining({
+        pricesIncludeTax: true,
+        subtotal: 17.39,
+        gst: 2.61,
+        total: 20,
+      }),
+    })
+  })
+
+  it('rejects a non-boolean pricesIncludeTax with 400', async () => {
+    const res = await PUT(putReq({ venueId: 'v1', pricesIncludeTax: 'yes' }), params())
+    expect(res.status).toBe(400)
+    expect(prisma.supplierInvoice.update).not.toHaveBeenCalled()
+  })
+
+  it('stores inclusive totals when the flag and lines are sent together', async () => {
+    const res = await PUT(
+      putReq({
+        venueId: 'v1',
+        pricesIncludeTax: true,
+        lines: [
+          {
+            id: 'l1',
+            inventoryItemId: 'i1',
+            description: 'APPLES',
+            qty: 2,
+            unitPrice: 10,
+          },
+        ],
+      }),
+      params(),
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.supplierInvoiceLine.update).toHaveBeenCalledWith({
+      where: { id: 'l1' },
+      data: expect.objectContaining({ unitPrice: 10, lineTotal: 20 }),
+    })
+    expect(prisma.supplierInvoice.update).toHaveBeenCalledWith({
+      where: { id: 'inv1' },
+      data: expect.objectContaining({
+        pricesIncludeTax: true,
+        subtotal: 17.39,
+        gst: 2.61,
+        total: 20,
+      }),
+    })
+  })
+
+  it('keeps the default exclusive behaviour when the flag is absent', async () => {
+    const res = await PUT(
+      putReq({
+        venueId: 'v1',
+        lines: [{ id: 'l1', description: 'MYSTERY', qty: 1, unitPrice: 10 }],
+      }),
+      params(),
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.supplierInvoice.update).toHaveBeenCalledWith({
+      where: { id: 'inv1' },
+      data: expect.objectContaining({ subtotal: 10, gst: 1.5, total: 11.5 }),
+    })
+    const updateData = prisma.supplierInvoice.update.mock.calls[0][0].data as Record<string, unknown>
+    expect(updateData.pricesIncludeTax).toBeUndefined()
+  })
+
+  it('saves a full line set with uomId and flag without soft-deleting any live line', async () => {
+    invoiceRecord = makeInvoice({
+      lines: [
+        {
+          id: 'l1',
+          inventoryItemId: 'i1',
+          supplierSku: 'SKU1',
+          description: 'APPLES',
+          qty: 2,
+          uomId: null,
+          unitPrice: 10,
+          lineTotal: 20,
+          matchStatus: 'MATCHED',
+          purchaseOrderLineId: null,
+          deliveryItemId: null,
+        },
+        {
+          id: 'l2',
+          inventoryItemId: 'i1',
+          supplierSku: null,
+          description: 'FLOUR',
+          qty: 1,
+          uomId: null,
+          unitPrice: 5,
+          lineTotal: 5,
+          matchStatus: 'MATCHED',
+          purchaseOrderLineId: null,
+          deliveryItemId: null,
+        },
+      ],
+      subtotal: 25,
+      gst: 3.75,
+      total: 28.75,
+    })
+    const res = await PUT(
+      putReq({
+        venueId: 'v1',
+        pricesIncludeTax: true,
+        lines: [
+          {
+            id: 'l1',
+            inventoryItemId: 'i1',
+            supplierSku: 'SKU1',
+            description: 'APPLES',
+            qty: 2,
+            unitPrice: 10,
+            matchStatus: 'MATCHED',
+            purchaseOrderLineId: null,
+            deliveryItemId: null,
+            uomId: 'u1',
+          },
+          {
+            id: 'l2',
+            inventoryItemId: 'i1',
+            supplierSku: null,
+            description: 'FLOUR',
+            qty: 1,
+            unitPrice: 5,
+            matchStatus: 'MATCHED',
+            purchaseOrderLineId: null,
+            deliveryItemId: null,
+            uomId: null,
+          },
+        ],
+      }),
+      params(),
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.supplierInvoiceLine.updateMany).not.toHaveBeenCalled()
+    expect(prisma.supplierInvoiceLine.update).toHaveBeenCalledTimes(2)
+    expect(prisma.supplierInvoiceLine.update).toHaveBeenCalledWith({
+      where: { id: 'l1' },
+      data: expect.objectContaining({
+        uomId: 'u1',
+        supplierSku: 'SKU1',
+        purchaseOrderLineId: null,
+        deliveryItemId: null,
+      }),
+    })
+    expect(prisma.supplierInvoice.update).toHaveBeenCalledWith({
+      where: { id: 'inv1' },
+      data: expect.objectContaining({
+        pricesIncludeTax: true,
+        subtotal: 21.74,
+        gst: 3.26,
+        total: 25,
+      }),
+    })
   })
 
   it('locks a single-venue manager to their own venue on PUT', async () => {

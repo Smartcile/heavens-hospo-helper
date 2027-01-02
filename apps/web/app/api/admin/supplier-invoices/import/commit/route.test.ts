@@ -71,6 +71,24 @@ describe('POST /api/admin/supplier-invoices/import/commit', () => {
     expect(create.data.status).toBe('PENDING_MATCH')
   })
 
+  it('passes pricesIncludeTax through and stores inclusive totals', async () => {
+    const res = await POST(
+      postReq({
+        supplierId: 's1',
+        header,
+        pricesIncludeTax: true,
+        lines: [{ inventoryItemId: 'i1', description: 'APPLES', qty: 1, unitPrice: 115 }],
+      }),
+    )
+
+    expect(res.status).toBe(201)
+    const create = prisma.supplierInvoice.create.mock.calls[0][0]
+    expect(create.data.pricesIncludeTax).toBe(true)
+    expect(create.data.subtotal).toBe(100)
+    expect(create.data.gst).toBe(15)
+    expect(create.data.total).toBe(115)
+  })
+
   it('returns 409 for a duplicate invoice number without writing', async () => {
     prisma.supplierInvoice.findFirst.mockResolvedValue({ id: 'existing' })
 

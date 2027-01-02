@@ -123,6 +123,7 @@ describe('POST /api/admin/automation/change-sets/from-import', () => {
     expect(changes[0].afterJson).toMatchObject({
       supplierId: 'sup1',
       number: 'INV-42',
+      pricesIncludeTax: false,
       total: 28.75,
       lines: [
         expect.objectContaining({ inventoryItemId: 'i1', matchStatus: 'MATCHED', qty: 2 }),
@@ -143,6 +144,24 @@ describe('POST /api/admin/automation/change-sets/from-import', () => {
     expect(prisma.supplierInvoice.create).not.toHaveBeenCalled()
     expect(prisma.supplierItemCode.upsert).not.toHaveBeenCalled()
     expect(prisma.supplierItemAlias.upsert).not.toHaveBeenCalled()
+  })
+
+  it('stores pricesIncludeTax and inclusive totals in the approved after-state', async () => {
+    const res = await POST(req({ ...PREVIEW, pricesIncludeTax: true }))
+    expect(res.status).toBe(201)
+
+    const data = tx.automationChangeSet.create.mock.calls[0][0].data
+    expect(data.summary).toMatchObject({
+      subtotal: 21.74,
+      gst: 3.26,
+      total: 25,
+    })
+    expect(data.changes.create[0].afterJson).toMatchObject({
+      pricesIncludeTax: true,
+      subtotal: 21.74,
+      gst: 3.26,
+      total: 25,
+    })
   })
 
   it('locks a manager to their own venue and scopes the supplier lookup', async () => {

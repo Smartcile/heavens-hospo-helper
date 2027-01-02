@@ -246,6 +246,42 @@ describe('computePackConversion', () => {
     ).toBeNull()
   })
 
+  it('converts to an explicit target UoM override and reports that UoM name', () => {
+    const litre = {
+      id: 'builtin-litre',
+      name: 'LITRE',
+      baseUnit: 'mL',
+      conversionRatio: 1000,
+      kind: 'VOLUME',
+    }
+    const conversion = computePackConversion({
+      qty: 2,
+      description: 'BEER HEINEKEN 24X330ML',
+      unit: 'CTN',
+      item: { unit: 'EACH' },
+      targetUom: litre,
+    })
+    expect(conversion?.itemQty).toEqual({ qty: 15.84, unit: 'LITRE' })
+
+    // Without item.unit the explicit target still converts.
+    const noItemUnit = computePackConversion({
+      qty: 2,
+      description: 'BEER HEINEKEN 24X330ML',
+      unit: 'CTN',
+      targetUom: litre,
+    })
+    expect(noItemUnit?.itemQty).toEqual({ qty: 15.84, unit: 'LITRE' })
+
+    // Default item.unit path is unchanged when no targetUom is supplied.
+    const defaultPath = computePackConversion({
+      qty: 2,
+      description: 'BEER HEINEKEN 24X330ML',
+      unit: 'CTN',
+      item: { unit: 'EACH' },
+    })
+    expect(defaultPath?.itemQty).toEqual({ qty: 48, unit: 'EACH' })
+  })
+
   it('uses density and weight-per-unit to bridge dimensions', () => {
     const massToCount = computePackConversion({
       qty: 1,

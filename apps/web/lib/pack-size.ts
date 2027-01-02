@@ -51,6 +51,8 @@ export type PackConversionInput = {
   unit?: string | null
   item?: PackItemInput | null
   uoms?: UomLike[] | null
+  /** Explicit local UoM target; when set it overrides the item's unit. */
+  targetUom?: UomLike | null
 }
 
 export type PackItemQty = {
@@ -310,7 +312,16 @@ export function computePackConversion(input: PackConversionInput): PackConversio
   const massG = pack.dimension === 'MASS' ? round2(totalBase) : null
 
   let itemQty: PackItemQty | null = null
-  if (input.item && String(input.item.unit ?? '').trim()) {
+  if (input.targetUom) {
+    const target = input.targetUom
+    const converted = convertToItemUnit(pack, totalBase, units, target, input.item ?? {})
+    if (converted !== null && Number.isFinite(converted)) {
+      itemQty = {
+        qty: round2(converted),
+        unit: String(target.name).trim(),
+      }
+    }
+  } else if (input.item && String(input.item.unit ?? '').trim()) {
     const target = resolveItemUom(input.item, input.uoms)
     if (target) {
       const converted = convertToItemUnit(pack, totalBase, units, target, input.item)

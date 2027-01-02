@@ -69,6 +69,7 @@ export async function POST(req: NextRequest) {
     dueDate?: string | null
     currency?: string | null
     notes?: string | null
+    pricesIncludeTax?: boolean
     lines?: RawLine[]
   } | null
 
@@ -116,7 +117,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Every line needs a description' }, { status: 400 })
   }
 
-  const totals = invoiceTotals(lines)
+  const pricesIncludeTax = body?.pricesIncludeTax === true
+  const totals = invoiceTotals(lines, { pricesIncludeTax })
 
   const invoice = await prisma.supplierInvoice.create({
     data: {
@@ -128,6 +130,7 @@ export async function POST(req: NextRequest) {
       status: 'DRAFT',
       currency: body?.currency || 'NZD',
       notes: body?.notes ?? null,
+      pricesIncludeTax,
       subtotal: round2(totals.subtotal),
       gst: round2(totals.gst),
       total: round2(totals.total),

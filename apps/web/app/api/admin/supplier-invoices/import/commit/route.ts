@@ -16,6 +16,7 @@ interface CommitBody {
   fileUrl?: string | null
   header?: InvoiceCommitHeader | null
   lines?: InvoiceCommitLine[]
+  pricesIncludeTax?: boolean
   confirmAliases?: boolean
   confirmItemCodes?: boolean
 }
@@ -41,6 +42,7 @@ export async function POST(req: NextRequest) {
     fileUrl: body?.fileUrl ?? null,
     header: body?.header ?? null,
     lines: Array.isArray(body?.lines) ? body.lines : [],
+    pricesIncludeTax: body?.pricesIncludeTax,
     confirmAliases: body?.confirmAliases,
     confirmItemCodes: body?.confirmItemCodes,
   })

@@ -70,9 +70,10 @@ describe('commitSupplierInvoice', () => {
     })
 
     const create = tx.supplierInvoice.create.mock.calls[0][0] as {
-      data: { status: string; total: number; lines: { create: Record<string, unknown>[] } }
+      data: { status: string; total: number; pricesIncludeTax: boolean; lines: { create: Record<string, unknown>[] } }
     }
     expect(create.data.status).toBe('PENDING_MATCH')
+    expect(create.data.pricesIncludeTax).toBe(false)
     expect(create.data.lines.create[1]).toMatchObject({
       inventoryItemId: null,
       matchStatus: 'UNMATCHED',
@@ -80,6 +81,35 @@ describe('commitSupplierInvoice', () => {
     expect(prisma.$transaction).toHaveBeenCalledTimes(1)
     expect(prisma.inventoryItem.create).not.toHaveBeenCalled()
     expect(tx.inventoryItem.create).not.toHaveBeenCalled()
+  })
+
+  it('persists pricesIncludeTax and stores inclusive totals when true', async () => {
+    const result = await commitSupplierInvoice({
+      venueId: 'v1',
+      supplierId: 's1',
+      header: HEADER,
+      pricesIncludeTax: true,
+      lines: [
+        { inventoryItemId: 'i1', description: 'APPLES', qty: 2, unitPrice: 10 },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    const create = tx.supplierInvoice.create.mock.calls[0][0] as {
+      data: {
+        pricesIncludeTax: boolean
+        subtotal: number
+        gst: number
+        total: number
+        lines: { create: Record<string, unknown>[] }
+      }
+    }
+    expect(create.data.pricesIncludeTax).toBe(true)
+    expect(create.data.subtotal).toBe(17.39)
+    expect(create.data.gst).toBe(2.61)
+    expect(create.data.total).toBe(20)
+    // Stored line amounts stay as printed on the invoice (gross when inclusive).
+    expect(create.data.lines.create[0]).toMatchObject({ unitPrice: 10, lineTotal: 20 })
   })
 
   it('returns 409 for a duplicate number before any write', async () => {

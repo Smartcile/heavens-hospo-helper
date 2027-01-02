@@ -4,7 +4,13 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import type { Prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
-import { invoiceTotals, lineTotals, resolvePurchasingVenue, round2 } from '@/lib/purchasing-api'
+import {
+  deriveReceivedDate,
+  invoiceTotals,
+  lineTotals,
+  resolvePurchasingVenue,
+  round2,
+} from '@/lib/purchasing-api'
 import {
   INVOICE_STATUSES,
   allowedStatusTransitions,
@@ -26,13 +32,53 @@ interface Params {
 const MAX_NOTES_LENGTH = 2000
 const MAX_CURRENCY_LENGTH = 16
 
+const UOM_SELECT = { id: true, name: true, baseUnit: true, conversionRatio: true, kind: true } as const
+
 async function loadInvoice(id: string, venueId: string) {
   return prisma.supplierInvoice.findFirst({
     where: { id, venueId, deletedAt: null },
     include: {
       supplier: { select: { id: true, name: true } },
-      lines: { where: { deletedAt: null }, orderBy: { createdAt: 'asc' } },
-      purchaseOrder: { select: { id: true, number: true, status: true } },
+      lines: {
+        where: { deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+        include: {
+          uom: { select: UOM_SELECT },
+          inventoryItem: {
+            select: {
+              id: true,
+              name: true,
+              unit: true,
+              densityGramsPerMl: true,
+              weightPerUnitGrams: true,
+              countingUnit: { select: UOM_SELECT },
+              orderingUnit: { select: UOM_SELECT },
+            },
+          },
+          purchaseOrderLine: {
+            select: {
+              id: true,
+              qty: true,
+              receivedQty: true,
+              unitPrice: true,
+              description: true,
+              uomId: true,
+            },
+          },
+        },
+      },
+      purchaseOrder: {
+        select: {
+          id: true,
+          number: true,
+          status: true,
+          orderedAt: true,
+          deliveries: {
+            where: { deletedAt: null },
+            select: { id: true, deliveredAt: true },
+          },
+        },
+      },
       deliveries: {
         where: { deletedAt: null },
         select: {
@@ -83,7 +129,13 @@ export async function GET(req: NextRequest, { params }: Params) {
     staffHasPermission(session.user.id, venueId, 'ops.purchasing.edit'),
     staffHasPermission(session.user.id, venueId, 'ops.purchasing.delete'),
   ])
-  return NextResponse.json({ ...invoice, canEdit, canDelete })
+  // Delivery.invoiceId is never written today: the received date comes from
+  // the linked purchase order's deliveries (invoice deliveries kept as a fallback).
+  const receivedDate = deriveReceivedDate([
+    ...(invoice.purchaseOrder?.deliveries ?? []),
+    ...invoice.deliveries,
+  ])
+  return NextResponse.json({ ...invoice, canEdit, canDelete, receivedDate })
 }
 
 interface PutBody {
@@ -95,6 +147,7 @@ interface PutBody {
   currency?: unknown
   purchaseOrderId?: unknown
   notes?: unknown
+  pricesIncludeTax?: unknown
   lines?: unknown
   confirmApprovedEdit?: unknown
 }
@@ -155,6 +208,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     'currency',
     'notes',
     'purchaseOrderId',
+    'pricesIncludeTax',
     'lines',
   ] as const
   const hasEditPayload = editKeys.some((key) => body?.[key] !== undefined)
@@ -225,6 +279,18 @@ export async function PUT(req: NextRequest, { params }: Params) {
       body.notes === null || body.notes === undefined
         ? null
         : String(body.notes).slice(0, MAX_NOTES_LENGTH)
+  }
+
+  const currentPricesIncludeTax = Boolean(invoice.pricesIncludeTax)
+  let nextPricesIncludeTax = currentPricesIncludeTax
+  let taxModeChanged = false
+  if (body?.pricesIncludeTax !== undefined) {
+    if (typeof body.pricesIncludeTax !== 'boolean') {
+      return NextResponse.json({ error: 'pricesIncludeTax must be true or false' }, { status: 400 })
+    }
+    nextPricesIncludeTax = body.pricesIncludeTax
+    taxModeChanged = nextPricesIncludeTax !== currentPricesIncludeTax
+    header.pricesIncludeTax = nextPricesIncludeTax
   }
 
   let effectivePurchaseOrderId: string | null = invoice.purchaseOrderId ?? null
@@ -462,7 +528,19 @@ export async function PUT(req: NextRequest, { params }: Params) {
       linesChanged = true
     }
 
-    const totals = invoiceTotals(preparedLines)
+    const totals = invoiceTotals(preparedLines, { pricesIncludeTax: nextPricesIncludeTax })
+    header.subtotal = round2(totals.subtotal)
+    header.gst = round2(totals.gst)
+    header.total = round2(totals.total)
+  }
+
+  // A flag-only change still has to recompute the stored totals from the
+  // existing live lines so an inclusive invoice can never keep ex-GST totals.
+  if (!reconcileExistingLines && taxModeChanged) {
+    const totals = invoiceTotals(
+      invoice.lines.map((line) => ({ qty: line.qty, unitPrice: line.unitPrice })),
+      { pricesIncludeTax: nextPricesIncludeTax },
+    )
     header.subtotal = round2(totals.subtotal)
     header.gst = round2(totals.gst)
     header.total = round2(totals.total)
@@ -476,7 +554,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
     (header.currency !== undefined && header.currency !== invoice.currency) ||
     (header.notes !== undefined && (header.notes ?? null) !== (invoice.notes ?? null)) ||
     (header.purchaseOrderId !== undefined &&
-      (header.purchaseOrderId ?? null) !== (invoice.purchaseOrderId ?? null))
+      (header.purchaseOrderId ?? null) !== (invoice.purchaseOrderId ?? null)) ||
+    (header.pricesIncludeTax !== undefined &&
+      Boolean(header.pricesIncludeTax) !== currentPricesIncludeTax)
 
   let nextStatus = currentStatus
   if (requestedStatus) {

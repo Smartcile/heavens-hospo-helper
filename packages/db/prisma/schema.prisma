@@ -7043,6 +7043,7 @@ model SupplierInvoice {
   subtotal        Float                 @default(0)
   gst             Float                 @default(0)
   total           Float                 @default(0)
+  pricesIncludeTax Boolean              @default(false)
   currency        String                @default("NZD")
   fileUrl         String?
   purchaseOrderId String?

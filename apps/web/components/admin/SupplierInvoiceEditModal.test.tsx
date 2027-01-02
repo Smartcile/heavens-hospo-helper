@@ -395,6 +395,16 @@ describe('SupplierInvoiceEditModal', () => {
     expect(puts).toHaveLength(0)
   })
 
+  it('recalculates with tax-inclusive prices when the invoice flag is on', () => {
+    renderModal({ detail: { ...DETAIL, pricesIncludeTax: true, subtotal: 21.74, gst: 3.26, total: 25 } })
+
+    expect(screen.getByText('$21.74')).toBeInTheDocument()
+    expect(screen.getByText('$3.26')).toBeInTheDocument()
+    expect(screen.getAllByText('$25.00').length).toBeGreaterThanOrEqual(1)
+    // No false TOTAL change row: stored and live totals agree.
+    expect(screen.queryByText(/TOTAL: \$28\.75/)).toBeNull()
+  })
+
   it('prefills receipt lines from the invoice deliveries and submits a receipt link', async () => {
     renderModal()
 

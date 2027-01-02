@@ -9,9 +9,11 @@ import { getActiveVenueId } from '@/lib/active-venue'
 import { InvoiceImportModal } from '@/components/admin/InvoiceImportModal'
 import { SupplierInvoiceEditModal } from '@/components/admin/SupplierInvoiceEditModal'
 import { PriceMovementsPanel } from '@/components/admin/PriceMovementsPanel'
-import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
-import { inlinePdfUrl } from '@/lib/pdf-actions'
-import { computePackConversion } from '@/lib/pack-size'
+import {
+  ReceivedInvoiceTable,
+  type ReceivedInvoiceDetail,
+  type ReceivedInvoiceUom,
+} from '@/components/admin/ReceivedInvoiceTable'
 import { isInvoiceLocked } from '@/lib/invoice-status'
 import type { InvoiceProductItem } from '@/lib/invoice-product-search'
 
@@ -25,41 +27,8 @@ interface InvoiceRow {
   lineCount: number
 }
 
-interface InvoiceLine {
-  id: string
-  description: string
-  supplierSku: string | null
-  qty: number
-  unitPrice: number
-  lineTotal: number
-  matchStatus: string
-  inventoryItemId?: string | null
-  purchaseOrderLineId: string | null
-  deliveryItemId: string | null
-  uomId?: string | null
-}
-
-interface DeliveryItemRow {
-  id: string
-  itemName: string
-  qty: number | null
-  unit: string | null
-  purchaseOrderLineId: string | null
-}
-
-interface InvoiceDetail extends InvoiceRow {
-  subtotal: number
-  gst: number
-  currency: string
-  dueDate?: string | null
-  notes?: string | null
-  fileUrl: string | null
-  purchaseOrderId?: string | null
-  purchaseOrder: { id: string; number: string; status: string } | null
-  deliveries: { id: string; deliveredAt: string; items?: DeliveryItemRow[] }[]
-  lines: InvoiceLine[]
-  canEdit?: boolean
-  canDelete?: boolean
+type InvoiceDetail = ReceivedInvoiceDetail & {
+  lineCount?: number
 }
 
 interface SupplierOption {
@@ -117,6 +86,8 @@ export function SupplierInvoicesClient({
   const [detailLoading, setDetailLoading] = useState(false)
   const [suppliers, setSuppliers] = useState<SupplierOption[]>([])
   const [items, setItems] = useState<ItemOption[]>([])
+  const [uoms, setUoms] = useState<ReceivedInvoiceUom[]>([])
+  const [uomsLoaded, setUomsLoaded] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -152,9 +123,10 @@ export function SupplierInvoicesClient({
   const loadOptions = useCallback(async () => {
     if (!venueId) return
     const params = new URLSearchParams({ venueId })
-    const [supplierRes, inventoryRes] = await Promise.all([
+    const [supplierRes, inventoryRes, uomRes] = await Promise.all([
       fetch(`/api/admin/suppliers?${params.toString()}`),
       fetch(`/api/admin/inventory?${params.toString()}`),
+      fetch(`/api/admin/uoms?${params.toString()}`),
     ])
     if (supplierRes.ok) {
       const body = await supplierRes.json().catch(() => [])
@@ -172,6 +144,8 @@ export function SupplierInvoicesClient({
               storageType?: string | null
               densityGramsPerMl?: number | null
               weightPerUnitGrams?: number | null
+              countingUnit?: InvoiceProductItem['countingUnit']
+              orderingUnit?: InvoiceProductItem['orderingUnit']
               category?: { id?: string; name?: string | null; tab?: string | null } | null
               barcodes?: InvoiceProductItem['barcodes']
             }) => ({
@@ -181,12 +155,40 @@ export function SupplierInvoicesClient({
               storageType: item.storageType ?? null,
               densityGramsPerMl: item.densityGramsPerMl ?? null,
               weightPerUnitGrams: item.weightPerUnitGrams ?? null,
+              countingUnit: item.countingUnit ?? null,
+              orderingUnit: item.orderingUnit ?? null,
               category: item.category ?? null,
               barcodes: item.barcodes ?? null,
             }),
           ),
         )
       }
+    }
+    if (uomRes.ok) {
+      const body = await uomRes.json().catch(() => [])
+      if (Array.isArray(body)) {
+        setUoms(
+          body.map(
+            (uom: {
+              id: string
+              name: string
+              baseUnit?: string | null
+              conversionRatio?: number | null
+              kind?: string | null
+            }) => ({
+              id: uom.id,
+              name: uom.name,
+              baseUnit: uom.baseUnit ?? '',
+              conversionRatio: Number(uom.conversionRatio) || 1,
+              kind: uom.kind ?? null,
+            }),
+          ),
+        )
+        setUomsLoaded(true)
+      }
+    } else {
+      // Purchasing-only users lack ops.inventory.view: keep read-only unit labels.
+      setUomsLoaded(false)
     }
   }, [venueId])
 
@@ -305,7 +307,7 @@ export function SupplierInvoicesClient({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-7">
+        <div className="lg:col-span-5">
           <div className="border border-grey-mid overflow-x-auto">
             <table className="w-full border-collapse font-mono text-xs">
               <thead>
@@ -354,7 +356,7 @@ export function SupplierInvoicesClient({
           </div>
         </div>
 
-        <div className="lg:col-span-5">
+        <div className="lg:col-span-7">
           <div className="border border-grey-mid p-3 space-y-3">
             {!selectedId && (
               <p className="font-mono text-xs text-grey-light uppercase">
@@ -368,10 +370,17 @@ export function SupplierInvoicesClient({
               <InvoiceDetailView
                 detail={detail}
                 items={items}
+                uoms={uoms}
+                uomsLoaded={uomsLoaded}
+                venueId={venueId}
                 onEdit={() => setEditOpen(true)}
                 onDelete={() => {
                   setDeleteError('')
                   setDeleteOpen(true)
+                }}
+                onUpdated={() => {
+                  void loadDetail(detail.id)
+                  void loadInvoices()
                 }}
               />
             )}
@@ -456,16 +465,22 @@ export function SupplierInvoicesClient({
 function InvoiceDetailView({
   detail,
   items,
+  uoms,
+  uomsLoaded,
+  venueId,
   onEdit,
   onDelete,
+  onUpdated,
 }: {
   detail: InvoiceDetail
   items: ItemOption[]
+  uoms: ReceivedInvoiceUom[]
+  uomsLoaded: boolean
+  venueId: string
   onEdit: () => void
   onDelete: () => void
+  onUpdated: () => void
 }) {
-  const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
-  const itemById = new Map(items.map((item) => [item.id, item]))
   const locked = isInvoiceLocked(detail.status)
   const showActions = Boolean(detail.canEdit || detail.canDelete)
   return (
@@ -502,105 +517,14 @@ function InvoiceDetailView({
         </div>
       )}
 
-      <div className="grid grid-cols-3 gap-2 border-y border-grey-mid py-2">
-        <Stat label="SUBTOTAL" value={`$${detail.subtotal.toFixed(2)}`} />
-        <Stat label="GST" value={`$${detail.gst.toFixed(2)}`} />
-        <Stat label="TOTAL" value={`$${detail.total.toFixed(2)}`} />
-      </div>
-
-      <div className="font-mono text-2xs uppercase text-grey-light space-y-1">
-        <div>
-          PURCHASE ORDER:{' '}
-          <span className="text-white">{detail.purchaseOrder?.number ?? 'NOT LINKED'}</span>
-        </div>
-        <div>
-          RECEIPTS:{' '}
-          <span className="text-white">
-            {detail.deliveries.length > 0
-              ? detail.deliveries.map((d) => d.deliveredAt.slice(0, 10)).join(', ')
-              : 'NONE'}
-          </span>
-        </div>
-        <div>
-          FILE:{' '}
-          {detail.fileUrl ? (
-            <button
-              type="button"
-              onClick={() => {
-                const downloadUrl = detail.fileUrl as string
-                setPdfTarget({
-                  url: inlinePdfUrl(downloadUrl),
-                  downloadUrl,
-                  filename: `${detail.number}.pdf`,
-                  title: `INVOICE ${detail.number}`,
-                })
-              }}
-              className="text-white underline"
-            >
-              OPEN PDF
-            </button>
-          ) : (
-            <span className="text-white">NONE</span>
-          )}
-        </div>
-      </div>
-
-      <div className="space-y-1">
-        {detail.lines.map((line) => {
-          const item = line.inventoryItemId ? itemById.get(line.inventoryItemId) : undefined
-          const conversion = computePackConversion({
-            qty: line.qty,
-            description: line.description,
-            item: item ?? null,
-          })
-          return (
-            <div key={line.id} className="border-b border-grey-mid last:border-b-0 py-1.5">
-              <div className="flex items-start justify-between gap-2">
-                <span className="font-mono text-xs text-white">{line.description}</span>
-                <span
-                  className={`font-mono text-2xs uppercase whitespace-nowrap ${
-                    line.matchStatus === 'MATCHED'
-                      ? 'text-success'
-                      : line.matchStatus === 'VARIANCE'
-                        ? 'text-danger'
-                        : 'text-warning'
-                  }`}
-                >
-                  {line.matchStatus}
-                </span>
-              </div>
-              <div className="font-mono text-2xs uppercase text-grey-light">
-                {line.qty} × ${line.unitPrice.toFixed(2)} = ${line.lineTotal.toFixed(2)}
-                {line.supplierSku ? ` · ${line.supplierSku}` : ''}
-                {line.purchaseOrderLineId ? ' · PO LINE' : ''}
-                {line.deliveryItemId ? ' · RECEIPT LINE' : ''}
-              </div>
-              {conversion && !conversion.assumed && (
-                <div className="font-mono text-2xs uppercase text-grey-light">
-                  {conversion.label}
-                  {conversion.itemQty
-                    ? ` → ${conversion.itemQty.qty} ${conversion.itemQty.unit}`
-                    : ''}
-                </div>
-              )}
-            </div>
-          )
-        })}
-        {detail.lines.length === 0 && (
-          <p className="font-mono text-xs text-grey-light uppercase">NO LINES.</p>
-        )}
-      </div>
-
-      {pdfTarget && <PdfViewerModal target={pdfTarget} onClose={() => setPdfTarget(null)} />}
-    </div>
-  )
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">{label}</div>
-      <div className="font-mono text-sm text-white">{value}</div>
+      <ReceivedInvoiceTable
+        detail={detail}
+        items={items}
+        uoms={uoms}
+        uomsLoaded={uomsLoaded}
+        venueId={venueId}
+        onUpdated={onUpdated}
+      />
     </div>
   )
 }
