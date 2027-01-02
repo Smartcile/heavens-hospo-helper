@@ -18,6 +18,25 @@ export async function POST(_req: NextRequest, { params }: { params: { id: string
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
+  // Merge is irreversible in-app (#705): a duplicate merged into a master can
+  // never be restored — restoring it would resurrect the duplicate alongside
+  // the master with its references already re-pointed.
+  const mergeEvent = await prisma.recordMergeEvent.findFirst({
+    where: {
+      venueId: item.venueId,
+      entityType: 'INVENTORY_ITEM',
+      duplicateIds: { has: params.id },
+      deletedAt: null,
+    },
+    select: { id: true },
+  })
+  if (mergeEvent) {
+    return NextResponse.json(
+      { error: 'THIS ITEM WAS MERGED INTO ANOTHER ITEM', code: 'ITEM_MERGED' },
+      { status: 409 },
+    )
+  }
+
   await prisma.inventoryItem.update({
     where: { id: params.id },
     data: { deletedAt: null },

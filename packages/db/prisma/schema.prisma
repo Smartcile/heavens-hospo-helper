@@ -724,6 +724,7 @@ model Venue {
   orderViews          OrderView[]
   customers           Customer[]
   customerMergeEvents CustomerMergeEvent[]
+  recordMergeEvents   RecordMergeEvent[]
   customerLinks       CustomerVenue[]
   wooOrders           WooOrder[]
   giftCards           GiftCard[]
@@ -5972,6 +5973,42 @@ model Customer {
   @@unique([venueId, emailKey])
   @@index([venueId])
   @@index([venueId, phoneKey])
+}
+
+// Generic record-merge audit (wave 1: InventoryItem, #705). Append-only: no FK
+// to the master or the merged-away duplicates (weighted for future entity types
+// that do not share a table, and rows are soft-deleted, mirroring
+// StaffPurgeEvent). Venue relation only. One row per merge run, even when 3+
+// duplicates are merged into one master.
+enum MergeEntityType {
+  INVENTORY_ITEM
+  RECIPE
+  UNIT_OF_MEASURE
+  MEMBER
+}
+
+model RecordMergeEvent {
+  id           String          @id @default(uuid())
+  venueId      String
+  entityType   MergeEntityType
+  masterId     String
+  masterLabel  String
+  duplicateIds String[]
+  actorId      String?
+  actorName    String?
+  masterBefore Json
+  masterAfter  Json
+  duplicates   Json
+  moved        Json
+  conflicts    Json?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  deletedAt    DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([venueId, entityType, createdAt])
+  @@index([masterId])
 }
 
 // Append-only audit of a manager-triggered customer merge (#119). Merge has no

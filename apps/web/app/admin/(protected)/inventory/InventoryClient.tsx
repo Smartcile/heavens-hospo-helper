@@ -21,6 +21,7 @@ import { validateBarcode, validateBarcodeLabel } from '@/lib/inventory-barcodes'
 import { StockPostingPreviewDrawer } from '@/components/admin/StockPostingPreviewDrawer'
 import { SupplierSettingsLink } from '@/components/admin/SupplierSettingsLink'
 import { KegCollectionsPanel } from '@/components/admin/KegCollectionsPanel'
+import { InventoryMergeModal, type InventoryMergeCandidate } from '@/components/admin/InventoryMergeModal'
 import type { FurnitureView } from '@hospo-ops/types'
 
 interface Category { id: string; name: string; isBuiltIn: boolean; venueId: string | null; tab: string | null; showDeepFields: boolean; showEquipmentFields: boolean }
@@ -74,6 +75,14 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
   const [showDeleted, setShowDeleted] = useState(false)
   const [deletedItems, setDeletedItems] = useState<Item[]>([])
   const [deleteBlocked, setDeleteBlocked] = useState<{ name: string; blockers: InventoryBlocker[] } | null>(null)
+  // Duplicate merge (#705) — local selection state and modal launch.
+  const [mergeSelectedIds, setMergeSelectedIds] = useState<Set<string>>(new Set())
+  const [mergeLaunch, setMergeLaunch] = useState<{
+    items: InventoryMergeCandidate[]
+    initialMasterId?: string | null
+    availableItems?: InventoryMergeCandidate[]
+    venueId?: string | null
+  } | null>(null)
   const [maintLogs, setMaintLogs] = useState<{ id: string; note: string; createdAt: string; staffName: string | null }[]>([])
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [showCatDropdown, setShowCatDropdown] = useState(false)
@@ -468,6 +477,42 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
     load()
   }
 
+  function mergeCandidate(item: Item): InventoryMergeCandidate {
+    return { id: item.id, name: item.name, venueId: item.venueId }
+  }
+
+  function toggleMergeSelection(id: string) {
+    setMergeSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function openMergeSelected() {
+    const selected = items.filter((item) => mergeSelectedIds.has(item.id)).map(mergeCandidate)
+    if (selected.length < 2) return
+    const singleVenue = new Set(selected.map((item) => item.venueId)).size === 1
+    setMergeLaunch({
+      items: selected,
+      initialMasterId: selected[0]?.id ?? null,
+      venueId: singleVenue ? (selected[0]?.venueId ?? venueId) : venueId,
+    })
+  }
+
+  function openMergeForItem(item: Item) {
+    const sameVenue = items
+      .filter((other) => other.id !== item.id && other.venueId === item.venueId)
+      .map(mergeCandidate)
+    setMergeLaunch({
+      items: [mergeCandidate(item)],
+      initialMasterId: item.id,
+      availableItems: sameVenue,
+      venueId: item.venueId,
+    })
+  }
+
   async function deleteItem(id: string, name: string) {
     const r = await fetch(`/api/admin/inventory/${id}`, { method: 'DELETE' })
     if (r.status === 409) {
@@ -545,6 +590,17 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
           </Panel>
           {activeTab !== 'KEGS' && (
             <Button size="sm" onClick={() => { setEditingCat(null); setNewCatName(''); setNewCatTab('FOOD'); setShowCatModal(true) }} variant="ghost">+ CATEGORY</Button>
+          )}
+          {activeTab !== 'KEGS' && (
+            <Button
+              size="sm"
+              onClick={openMergeSelected}
+              disabled={mergeSelectedIds.size < 2}
+              variant="ghost"
+              title={mergeSelectedIds.size < 2 ? 'SELECT 2 OR MORE ITEMS TO MERGE' : undefined}
+            >
+              MERGE ({mergeSelectedIds.size})
+            </Button>
           )}
           {canPreviewStock && (
             <Button size="sm" onClick={() => setShowStockPreview(true)} variant="ghost"
@@ -639,6 +695,13 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
                             </div>
                           )}
                           <div className={`flex items-center gap-3 py-2 px-3 ${isEditing ? 'bg-grey-mid/20' : ''}`}>
+                            <input
+                              type="checkbox"
+                              aria-label={`SELECT ${item.name}`}
+                              checked={mergeSelectedIds.has(item.id)}
+                              onChange={() => toggleMergeSelection(item.id)}
+                              className="accent-white flex-shrink-0"
+                            />
                             {isFurnitureItem && item.defaultColour && (
                               <div className="w-4 h-4 flex-shrink-0 border border-grey-light" style={{ backgroundColor: item.defaultColour }} />
                             )}
@@ -1274,6 +1337,20 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
             {formError && <p className="font-mono text-xs text-danger">{formError}</p>}
             <div className="flex gap-2 pt-2">
               <Button onClick={handleSave} disabled={!formName || !formCat}>{isCreating ? 'CREATE' : 'SAVE'}</Button>
+              {!isCreating && selectedItem && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    const item = selectedItem
+                    setSelectedItem(null)
+                    resetForm()
+                    openMergeForItem(item)
+                  }}
+                >
+                  MERGE WITH…
+                </Button>
+              )}
               <Button variant="ghost" onClick={() => { setSelectedItem(null); setIsCreating(false); resetForm() }}>CANCEL</Button>
           </div>
         </div>
@@ -1349,6 +1426,21 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
         venueId={venueId}
         canView={canPreviewStock}
       />
+
+      {mergeLaunch && (
+        <InventoryMergeModal
+          isOpen
+          onClose={() => setMergeLaunch(null)}
+          items={mergeLaunch.items}
+          initialMasterId={mergeLaunch.initialMasterId}
+          availableItems={mergeLaunch.availableItems}
+          venueId={mergeLaunch.venueId}
+          onMerged={() => {
+            setMergeSelectedIds(new Set())
+            load()
+          }}
+        />
+      )}
 
       {/* Delete protection: the item is still referenced somewhere. */}
       <Modal isOpen={!!deleteBlocked} onClose={() => setDeleteBlocked(null)} title="ITEM IS STILL IN USE" size="md">
