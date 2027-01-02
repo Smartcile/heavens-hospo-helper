@@ -74,6 +74,7 @@ describe('lookupOpenFoodFacts (#704)', () => {
       'User-Agent': 'HospoOps/1.0 (+https://hospo.example)',
       Accept: 'application/json',
     })
+    expect(init.cache).toBe('no-store')
     expect(init.signal).toBeInstanceOf(AbortSignal)
     expect(OPEN_FOOD_FACTS_TIMEOUT_MS).toBe(6_000)
   })

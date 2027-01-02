@@ -4,8 +4,9 @@
 // only caller.
 //
 // Open Food Facts requires a descriptive User-Agent and needs no API key. One
-// request per lookup, 6 s timeout, no retries. A short in-memory cache keeps a
-// repeated scan from hammering the API; only found/no_match are cached, never
+// request per lookup, 6 s timeout, no retries, `cache: 'no-store'` so the
+// explicit in-memory TTL below is the only cache. A short in-memory cache keeps
+// a repeated scan from hammering the API; only found/no_match are cached, never
 // `unavailable` (so a transient 429/5xx can be retried).
 
 import {
@@ -97,6 +98,7 @@ export async function lookupOpenFoodFacts(
         'User-Agent': buildUserAgent(),
         Accept: 'application/json',
       },
+      cache: 'no-store',
       signal: AbortSignal.timeout(OPEN_FOOD_FACTS_TIMEOUT_MS),
     })
     if (res.status === 404) {

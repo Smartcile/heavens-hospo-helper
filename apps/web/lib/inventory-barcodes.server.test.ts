@@ -10,39 +10,78 @@ interface BarcodeRow {
   deletedAt: Date | null
 }
 
+interface ItemRow {
+  deletedAt: Date | null
+}
+
 const { state, prisma } = vi.hoisted(() => {
   const state = {
     rows: [] as BarcodeRow[],
+    items: {} as Record<string, ItemRow>,
     seq: 0,
   }
 
-  function matches(row: BarcodeRow, where: Record<string, unknown> | undefined): boolean {
+  function view(row: BarcodeRow) {
+    return { ...row, inventoryItem: state.items[row.inventoryItemId] ?? null }
+  }
+
+  function matches(record: Record<string, unknown>, where?: Record<string, unknown>): boolean {
     if (!where) return true
     for (const [key, value] of Object.entries(where)) {
       if (key === 'NOT') {
-        if (matches(row, value as Record<string, unknown>)) return false
+        if (matches(record, value as Record<string, unknown>)) return false
         continue
       }
       if (key === 'OR') {
         const branches = value as Record<string, unknown>[]
-        if (!branches.some((branch) => matches(row, branch))) return false
+        if (!branches.some((branch) => matches(record, branch))) return false
         continue
       }
-      const actual = (row as unknown as Record<string, unknown>)[key]
-      if (value && typeof value === 'object' && Array.isArray((value as { in?: unknown[] }).in)) {
-        if (!(value as { in: unknown[] }).in.includes(actual)) return false
-      } else if (actual !== value) {
+      const actual = record[key]
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const condition = value as { in?: unknown[] } & Record<string, unknown>
+        if (Array.isArray(condition.in)) {
+          if (!condition.in.includes(actual)) return false
+          continue
+        }
+        if (actual && typeof actual === 'object' && !Array.isArray(actual)) {
+          if (!matches(actual as Record<string, unknown>, condition)) return false
+          continue
+        }
         return false
       }
+      if (actual !== value) return false
     }
     return true
   }
 
-  function pick(row: BarcodeRow, select?: Record<string, boolean>) {
+  function pick(row: BarcodeRow, select?: Record<string, unknown>) {
     if (!select) return { ...row }
     const out: Record<string, unknown> = {}
-    for (const key of Object.keys(select)) {
-      if (select[key]) out[key] = (row as unknown as Record<string, unknown>)[key]
+    for (const [key, value] of Object.entries(select)) {
+      if (!value) continue
+      if (
+        key === 'inventoryItem' &&
+        typeof value === 'object' &&
+        value !== null &&
+        'select' in value
+      ) {
+        const nestedSelect = (value as { select?: Record<string, unknown> }).select
+        const item = state.items[row.inventoryItemId] ?? null
+        if (item && nestedSelect) {
+          const nested: Record<string, unknown> = {}
+          for (const [nestedKey, nestedFlag] of Object.entries(nestedSelect)) {
+            if (nestedFlag) {
+              nested[nestedKey] = (item as unknown as Record<string, unknown>)[nestedKey]
+            }
+          }
+          out[key] = nested
+        } else {
+          out[key] = null
+        }
+        continue
+      }
+      out[key] = (row as unknown as Record<string, unknown>)[key]
     }
     return out
   }
@@ -51,10 +90,18 @@ const { state, prisma } = vi.hoisted(() => {
     state,
     prisma: {
       inventoryItemBarcode: {
-        findFirst: vi.fn(async ({ where }: { where?: Record<string, unknown> }) => {
-          const row = state.rows.find((candidate) => matches(candidate, where))
-          return row ? { ...row } : null
-        }),
+        findFirst: vi.fn(
+          async ({
+            where,
+            select,
+          }: {
+            where?: Record<string, unknown>
+            select?: Record<string, unknown>
+          }) => {
+            const row = state.rows.find((candidate) => matches(view(candidate), where))
+            return row ? pick(row, select) : null
+          },
+        ),
         findMany: vi.fn(
           async ({
             where,
@@ -62,10 +109,10 @@ const { state, prisma } = vi.hoisted(() => {
             orderBy,
           }: {
             where?: Record<string, unknown>
-            select?: Record<string, boolean>
+            select?: Record<string, unknown>
             orderBy?: { createdAt?: string }
           }) => {
-            const list = state.rows.filter((row) => matches(row, where))
+            const list = state.rows.filter((row) => matches(view(row), where))
             if (orderBy?.createdAt === 'asc') {
               list.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
             }
@@ -78,7 +125,7 @@ const { state, prisma } = vi.hoisted(() => {
             select,
           }: {
             data: { venueId: string; inventoryItemId: string; code: string; label: string | null }
-            select?: Record<string, boolean>
+            select?: Record<string, unknown>
           }) => {
             const row: BarcodeRow = {
               id: `b${++state.seq}`,
@@ -101,7 +148,7 @@ const { state, prisma } = vi.hoisted(() => {
           }: {
             where: { id: string }
             data: Partial<BarcodeRow>
-            select?: Record<string, boolean>
+            select?: Record<string, unknown>
           }) => {
             const row = state.rows.find((candidate) => candidate.id === where.id)
             if (!row) throw new Error('NOT FOUND')
@@ -119,7 +166,7 @@ const { state, prisma } = vi.hoisted(() => {
           }) => {
             let count = 0
             for (const row of state.rows) {
-              if (matches(row, where)) {
+              if (matches(view(row), where)) {
                 Object.assign(row, data)
                 count++
               }
@@ -142,7 +189,13 @@ import {
   syncItemBarcodes,
 } from './inventory-barcodes.server'
 
+function seedItem(id: string, deletedAt: Date | null = null) {
+  state.items[id] = { deletedAt }
+  return state.items[id]
+}
+
 function seed(partial: Partial<BarcodeRow> & { code: string; inventoryItemId: string; venueId?: string }) {
+  if (!(partial.inventoryItemId in state.items)) seedItem(partial.inventoryItemId)
   const row: BarcodeRow = {
     id: `b${++state.seq}`,
     venueId: partial.venueId ?? 'v1',
@@ -159,6 +212,7 @@ function seed(partial: Partial<BarcodeRow> & { code: string; inventoryItemId: st
 beforeEach(() => {
   vi.clearAllMocks()
   state.rows = []
+  state.items = {}
   state.seq = 0
 })
 
@@ -195,7 +249,7 @@ describe('inventory barcode server helper (#703)', () => {
     expect(state.rows).toHaveLength(1)
   })
 
-  it('refuses a code live on another item in the same venue', async () => {
+  it('refuses a code live on another live item in the same venue', async () => {
     seed({ code: '00123', inventoryItemId: 'i2' })
     const result = await addBarcodeToItem({
       venueId: 'v1',
@@ -206,6 +260,31 @@ describe('inventory barcode server helper (#703)', () => {
     expect(result).toEqual({ ok: false, conflict: { code: '00123', itemId: 'i2' } })
     expect(state.rows).toHaveLength(1)
     expect(state.rows[0].inventoryItemId).toBe('i2')
+  })
+
+  it('reassigns a live code whose current item is soft-deleted (not a conflict)', async () => {
+    seedItem('i2', new Date('2026-01-01'))
+    const old = seed({ code: '00123', inventoryItemId: 'i2', label: 'OLD' })
+    expect(await findBarcodeConflicts('v1', ['00123'])).toEqual([])
+
+    const result = await addBarcodeToItem({
+      venueId: 'v1',
+      itemId: 'i1',
+      code: '00123',
+      label: 'EACH',
+    })
+    expect(result).toEqual({
+      ok: true,
+      created: true,
+      barcode: expect.objectContaining({ id: old.id, code: '00123', label: 'EACH' }),
+    })
+    expect(state.rows).toHaveLength(1)
+    expect(state.rows[0]).toMatchObject({
+      id: old.id,
+      inventoryItemId: 'i1',
+      deletedAt: null,
+      label: 'EACH',
+    })
   })
 
   it('allows the same code in a different venue (unique per venue only)', async () => {
@@ -323,16 +402,46 @@ describe('inventory barcode server helper (#703)', () => {
     expect(byCode.get('222')?.deletedAt).toBeNull()
   })
 
-  it('reports conflicts only for live codes in the venue outside the target item', async () => {
+  it('reports conflicts only for live codes on live items in the venue outside the target item', async () => {
     seed({ code: '111', inventoryItemId: 'i1' })
     seed({ code: '222', inventoryItemId: 'i2' })
     seed({ code: '333', inventoryItemId: 'i2', deletedAt: new Date() })
     seed({ code: '444', inventoryItemId: 'i2', venueId: 'v2' })
+    seedItem('i3', new Date('2026-01-01'))
+    seed({ code: '555', inventoryItemId: 'i3' })
 
-    expect(await findBarcodeConflicts('v1', ['111', '222', '333', '444'], 'i1')).toEqual([
-      { code: '222', itemId: 'i2' },
-    ])
+    expect(
+      await findBarcodeConflicts('v1', ['111', '222', '333', '444', '555'], 'i1'),
+    ).toEqual([{ code: '222', itemId: 'i2' }])
     expect(await findBarcodeConflicts('v1', [])).toEqual([])
+
+    const lastCall = prisma.inventoryItemBarcode.findMany.mock.calls.at(-1)
+    expect(lastCall?.[0]?.where).toEqual(
+      expect.objectContaining({
+        venueId: 'v1',
+        deletedAt: null,
+        inventoryItem: { deletedAt: null },
+      }),
+    )
+  })
+
+  it('reassigns a live code from a soft-deleted item during sync', async () => {
+    seedItem('i2', new Date('2026-01-01'))
+    const old = seed({ code: '111', inventoryItemId: 'i2', label: 'OLD' })
+    const saved = await syncItemBarcodes({
+      venueId: 'v1',
+      itemId: 'i1',
+      barcodes: [{ code: '111', label: null }],
+    })
+    expect(saved).toHaveLength(1)
+    expect(saved[0].id).toBe(old.id)
+    expect(state.rows).toHaveLength(1)
+    expect(state.rows[0]).toMatchObject({
+      id: old.id,
+      inventoryItemId: 'i1',
+      deletedAt: null,
+      label: null,
+    })
   })
 
   it('soft-deletes a barcode only when it belongs to the venue and item', async () => {

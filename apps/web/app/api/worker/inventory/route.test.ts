@@ -201,8 +201,12 @@ describe('POST /api/worker/inventory (#704)', () => {
       { name: 'FLOUR', categoryId: 'c1', totalQty: -1 },
       { name: 'FLOUR', categoryId: 'c1', totalQty: 1.5 },
       { name: 'FLOUR', categoryId: 'c1', totalQty: 'abc' },
+      { name: 'FLOUR', categoryId: 'c1', totalQty: 2_147_483_648 },
+      { name: 'FLOUR', categoryId: 'c1', totalQty: '2147483648' },
       { name: 'FLOUR', categoryId: 'c1', defaultParLevel: -2 },
       { name: 'FLOUR', categoryId: 'c1', defaultParLevel: '1.2' },
+      { name: 'FLOUR', categoryId: 'c1', defaultParLevel: 2_147_483_648 },
+      { name: 'FLOUR', categoryId: 'c1', defaultParLevel: '2147483648' },
       { name: 'FLOUR', categoryId: 'c1', allergyInfo: 12 },
       { name: 'FLOUR', categoryId: 'c1', allergyInfo: 'X'.repeat(201) },
       { name: 'FLOUR', categoryId: 'c1', imageUrls: 'https://example.com/a.jpg' },
@@ -318,6 +322,37 @@ describe('POST /api/worker/inventory (#704)', () => {
     expect(syncItemBarcodes).not.toHaveBeenCalled()
     const body = await res.json()
     expect(body.item.barcodes).toEqual([])
+  })
+
+  it('accepts the signed 32-bit int maximum and rejects values that would overflow Prisma Int', async () => {
+    const ok = await POST(
+      postReq({
+        name: 'flour',
+        categoryId: 'c1',
+        totalQty: 2_147_483_647,
+        defaultParLevel: '2147483647',
+      }),
+    )
+    expect(ok.status).toBe(201)
+    expect(prisma.inventoryItem.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        totalQty: 2_147_483_647,
+        defaultParLevel: 2_147_483_647,
+      }),
+    })
+    prisma.inventoryItem.create.mockClear()
+
+    for (const body of [
+      { name: 'FLOUR', categoryId: 'c1', totalQty: 2_147_483_648 },
+      { name: 'FLOUR', categoryId: 'c1', defaultParLevel: 2_147_483_648 },
+    ]) {
+      const bad = await POST(postReq(body))
+      expect(bad.status).toBe(400)
+      expect(await bad.json()).toEqual({
+        error: expect.stringMatching(/MUST BE 2147483647 OR LESS/),
+      })
+    }
+    expect(prisma.inventoryItem.create).not.toHaveBeenCalled()
   })
 
   it('returns 409 BARCODE_IN_USE with the conflicting item name before creating anything', async () => {

@@ -26,6 +26,8 @@ const ALLERGY_INFO_MAX_LENGTH = 200
 const IMAGE_URL_MAX_LENGTH = 2048
 const MAX_IMAGES = 10
 const MAX_BARCODES = 10
+/** Prisma `Int` is a signed 32-bit integer. */
+const STOCK_INT_MAX = 2_147_483_647
 const STORAGE_TYPE_ERROR = 'STORAGE TYPE MUST BE AMBIENT, CHILLED OR FROZEN'
 const INVALID_CATEGORY_ERROR =
   'CATEGORY MUST BE A LIVE CATEGORY IN THIS VENUE OR A BUILT-IN CATEGORY'
@@ -75,6 +77,9 @@ function parseNonNegativeInt(value: unknown, label: string): ParseResult<number>
         : Number.NaN
   if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0) {
     return { ok: false, error: `${label} MUST BE A NON-NEGATIVE WHOLE NUMBER` }
+  }
+  if (n > STOCK_INT_MAX) {
+    return { ok: false, error: `${label} MUST BE ${STOCK_INT_MAX} OR LESS` }
   }
   return { ok: true, value: n }
 }

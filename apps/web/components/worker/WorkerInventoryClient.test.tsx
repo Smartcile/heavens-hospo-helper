@@ -2,7 +2,84 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { WorkerInventoryClient } from './WorkerInventoryClient'
 
-const DETAIL_USAGE = {
+interface TestBarcode {
+  id: string
+  code: string
+  label: string | null
+}
+
+interface TestCategory {
+  id: string
+  name: string
+  tab: string | null
+  isBuiltIn: boolean
+}
+
+interface TestOnHand {
+  qty: number
+  unit: string
+}
+
+interface TestListItem {
+  id: string
+  name: string
+  unit: string
+  storageType: string
+  onHand: TestOnHand
+  category: { id: string; name: string } | null
+  barcodes: TestBarcode[]
+}
+
+interface TestDetailItem {
+  id: string
+  name: string
+  unit: string
+  storageType: string
+  onHand: TestOnHand
+  category: string | null
+  categoryId: string | null
+  storageLocations: {
+    id: string
+    sectionName: string | null
+    departmentName: string | null
+    qty: number | null
+    notes: string | null
+  }[]
+  barcodes: TestBarcode[]
+}
+
+interface TestUsage {
+  recipes: { id: string; name: string }[]
+  products: { id: string; name: string; howToServe: string | null }[]
+  serves: {
+    id: string
+    menuItemId: string
+    menuItemName: string
+    label: string | null
+    method: string
+    howToServe: string | null
+    recipeId: string
+    recipeName: string
+  }[]
+  menus: { id: string; name: string }[]
+  summary: { recipeCount: number; productCount: number; serveCount: number; menuCount: number }
+}
+
+interface TestDetail {
+  item: TestDetailItem
+  usage: TestUsage
+}
+
+interface CreateBody {
+  name?: unknown
+  categoryId?: unknown
+  unit?: unknown
+  storageType?: unknown
+  totalQty?: unknown
+  barcodes?: unknown
+}
+
+const DETAIL_USAGE: TestUsage = {
   recipes: [{ id: 'r1', name: 'BREAD' }],
   products: [{ id: 'm1', name: 'SOURDOUGH', howToServe: 'SLICE THICK' }],
   serves: [
@@ -21,7 +98,7 @@ const DETAIL_USAGE = {
   summary: { recipeCount: 1, productCount: 1, serveCount: 1, menuCount: 1 },
 }
 
-const EMPTY_USAGE = {
+const EMPTY_USAGE: TestUsage = {
   recipes: [],
   products: [],
   serves: [],
@@ -30,13 +107,53 @@ const EMPTY_USAGE = {
 }
 
 function makeState(canEdit = true) {
+  const details: Record<string, TestDetail> = {
+    i1: {
+      item: {
+        id: 'i1',
+        name: 'FLOUR',
+        unit: 'KG',
+        storageType: 'AMBIENT',
+        onHand: { qty: 7.5, unit: 'KG' },
+        category: 'FOOD',
+        categoryId: 'c1',
+        storageLocations: [
+          {
+            id: 'loc1',
+            sectionName: 'DRY STORE',
+            departmentName: 'KITCHEN',
+            qty: 5,
+            notes: 'TOP SHELF',
+          },
+        ],
+        barcodes: [{ id: 'b1', code: '00123', label: 'EACH' }],
+      },
+      usage: DETAIL_USAGE,
+    },
+    i2: {
+      item: {
+        id: 'i2',
+        name: 'SUGAR',
+        unit: 'KG',
+        storageType: 'AMBIENT',
+        onHand: { qty: 0, unit: 'KG' },
+        category: 'FOOD',
+        categoryId: 'c1',
+        storageLocations: [],
+        barcodes: [],
+      },
+      usage: EMPTY_USAGE,
+    },
+  }
   return {
     canEdit,
-    posted: [] as { itemId: string; body: { code: string; label: string | null } }[],
-    createPosts: [] as Record<string, unknown>[],
+    posted: [] as { itemId: string; body: Record<string, unknown> }[],
+    createPosts: [] as CreateBody[],
     offCalls: [] as string[],
     offResponses: {} as Record<string, { status: number; body: unknown }>,
-    categories: [{ id: 'c1', name: 'FOOD', tab: 'FOOD', isBuiltIn: true }],
+    categories: [
+      { id: 'c1', name: 'FOOD', tab: 'FOOD', isBuiltIn: true },
+    ] as TestCategory[],
     items: [
       {
         id: 'i1',
@@ -56,45 +173,8 @@ function makeState(canEdit = true) {
         category: { id: 'c1', name: 'FOOD' },
         barcodes: [],
       },
-    ],
-    details: {
-      i1: {
-        item: {
-          id: 'i1',
-          name: 'FLOUR',
-          unit: 'KG',
-          storageType: 'AMBIENT',
-          onHand: { qty: 7.5, unit: 'KG' },
-          category: 'FOOD',
-          categoryId: 'c1',
-          storageLocations: [
-            {
-              id: 'loc1',
-              sectionName: 'DRY STORE',
-              departmentName: 'KITCHEN',
-              qty: 5,
-              notes: 'TOP SHELF',
-            },
-          ],
-          barcodes: [{ id: 'b1', code: '00123', label: 'EACH' }],
-        },
-        usage: DETAIL_USAGE,
-      },
-      i2: {
-        item: {
-          id: 'i2',
-          name: 'SUGAR',
-          unit: 'KG',
-          storageType: 'AMBIENT',
-          onHand: { qty: 0, unit: 'KG' },
-          category: 'FOOD',
-          categoryId: 'c1',
-          storageLocations: [],
-          barcodes: [],
-        },
-        usage: EMPTY_USAGE,
-      },
-    } as Record<string, { item: any; usage: any }>,
+    ] as TestListItem[],
+    details,
   }
 }
 
@@ -111,23 +191,32 @@ function installFetch(state: FakeState) {
       return json({ items: state.items, canEdit: state.canEdit })
     }
     if (url === '/api/worker/inventory' && method === 'POST') {
-      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, any>
+      const body = JSON.parse(String(init?.body ?? '{}')) as CreateBody
       state.createPosts.push(body)
+      const categoryId = typeof body.categoryId === 'string' ? body.categoryId : ''
       const categoryOption =
-        state.categories.find((c) => c.id === body.categoryId) ?? state.categories[0]
-      const barcodes = Array.isArray(body.barcodes)
-        ? body.barcodes.map((b: any, index: number) => ({
-            id: `nb${index}`,
-            code: String(b.code),
-            label: b.label ?? null,
-          }))
-        : []
-      const created = {
+        state.categories.find((c) => c.id === categoryId) ?? state.categories[0]
+      const rawBarcodes = Array.isArray(body.barcodes) ? body.barcodes : []
+      const barcodes: TestBarcode[] = rawBarcodes.map((entry, index) => {
+        const record =
+          entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {}
+        return {
+          id: `nb${index}`,
+          code: typeof record.code === 'string' ? record.code : '',
+          label: typeof record.label === 'string' ? record.label : null,
+        }
+      })
+      const name = typeof body.name === 'string' ? body.name : ''
+      const unit = typeof body.unit === 'string' ? body.unit : 'EA'
+      const storageType = typeof body.storageType === 'string' ? body.storageType : 'AMBIENT'
+      const rawQty = Number(body.totalQty ?? 0)
+      const totalQty = Number.isFinite(rawQty) ? rawQty : 0
+      const created: TestListItem = {
         id: 'i-new',
-        name: String(body.name),
-        unit: String(body.unit),
-        storageType: String(body.storageType),
-        onHand: { qty: Number(body.totalQty ?? 0), unit: String(body.unit) },
+        name,
+        unit,
+        storageType,
+        onHand: { qty: totalQty, unit },
         category: { id: categoryOption.id, name: categoryOption.name },
         barcodes,
       }
@@ -135,12 +224,12 @@ function installFetch(state: FakeState) {
       state.details['i-new'] = {
         item: {
           id: 'i-new',
-          name: String(body.name),
-          unit: String(body.unit),
-          storageType: String(body.storageType),
+          name,
+          unit,
+          storageType,
           onHand: created.onHand,
           category: categoryOption.name,
-          categoryId: body.categoryId,
+          categoryId,
           storageLocations: [],
           barcodes,
         },
@@ -169,16 +258,18 @@ function installFetch(state: FakeState) {
     const postMatch = url.match(/^\/api\/worker\/inventory\/([^/]+)\/barcodes$/)
     if (postMatch && method === 'POST') {
       const itemId = postMatch[1]
-      const body = JSON.parse(String(init?.body ?? '{}'))
-      state.posted.push({ itemId, body })
+      const bodyRecord = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      state.posted.push({ itemId, body: bodyRecord })
       const detail = state.details[itemId]
       if (!detail) return json({ error: 'NOT FOUND' }, 404)
-      const existing = detail.item.barcodes.find((b: any) => b.code === body.code)
+      const code = typeof bodyRecord.code === 'string' ? bodyRecord.code : ''
+      const label = typeof bodyRecord.label === 'string' ? bodyRecord.label : null
+      const existing = detail.item.barcodes.find((b) => b.code === code)
       if (existing) return json({ barcode: existing }, 200)
-      const barcode = {
+      const barcode: TestBarcode = {
         id: `b${state.posted.length + 10}`,
-        code: body.code,
-        label: body.label ?? null,
+        code,
+        label,
       }
       detail.item.barcodes.push(barcode)
       const listItem = state.items.find((item) => item.id === itemId)
@@ -189,7 +280,7 @@ function installFetch(state: FakeState) {
     if (deleteMatch && method === 'DELETE') {
       const [, itemId, barcodeId] = deleteMatch
       const detail = state.details[itemId]
-      detail.item.barcodes = detail.item.barcodes.filter((b: any) => b.id !== barcodeId)
+      detail.item.barcodes = detail.item.barcodes.filter((b) => b.id !== barcodeId)
       const listItem = state.items.find((item) => item.id === itemId)
       if (listItem) listItem.barcodes = listItem.barcodes.filter((b) => b.id !== barcodeId)
       return json({ ok: true })
