@@ -11,6 +11,12 @@ import {
   searchOpenFoodFactsByName,
 } from '@/lib/open-food-facts.server'
 
+const NO_STORE_HEADER = { 'Cache-Control': 'no-store' } as const
+
+function jsonNoStore(data: unknown, status = 200) {
+  return NextResponse.json(data, { status, headers: NO_STORE_HEADER })
+}
+
 /**
  * GET /api/admin/supplier-invoices/open-food-facts?venueId=&code=|q=&brand= (#717)
  * Server-side Open Food Facts helper for the invoice CREATE PRODUCT form.
@@ -22,20 +28,24 @@ import {
  *   - `q=` (+ optional `brand=`): best-effort name search returning candidate
  *     products so the user picks one (the top hit is never auto-applied).
  *
- * Every status (`found` / `no_match` / `unavailable`) returns 200 except
- * missing/inaccessible venue (400/403) and invalid inputs (400).
+ * Every status (`found` / `no_match` / `unavailable`) returns 200 with
+ * `Cache-Control: no-store` except missing/inaccessible venue (400/403) and
+ * invalid inputs (400).
  */
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
-  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!session) return jsonNoStore({ error: 'Unauthorized' }, 401)
   const denied = await guardAccess(session, req, 'ops.purchasing.view')
-  if (denied) return denied
+  if (denied) {
+    denied.headers.set('Cache-Control', 'no-store')
+    return denied
+  }
 
   const url = new URL(req.url)
   const venueId = resolvePurchasingVenue(session.user, url.searchParams.get('venueId'))
-  if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  if (!venueId) return jsonNoStore({ error: 'venueId is required' }, 400)
   if (!(await staffHasPermission(session.user.id, venueId, 'ops.purchasing.view'))) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    return jsonNoStore({ error: 'Forbidden' }, 403)
   }
 
   const rawCode = (url.searchParams.get('code') ?? '').trim()
@@ -43,20 +53,20 @@ export async function GET(req: NextRequest) {
   const brand = (url.searchParams.get('brand') ?? '').trim()
 
   if (rawCode && rawQuery) {
-    return NextResponse.json({ error: 'PROVIDE EITHER code OR q' }, { status: 400 })
+    return jsonNoStore({ error: 'PROVIDE EITHER code OR q' }, 400)
   }
   if (!rawCode && !rawQuery) {
-    return NextResponse.json({ error: 'code or q is required' }, { status: 400 })
+    return jsonNoStore({ error: 'code or q is required' }, 400)
   }
 
   if (rawCode) {
     const validated = validateBarcode(rawCode)
     if (!validated.ok) {
-      return NextResponse.json({ error: validated.error }, { status: 400 })
+      return jsonNoStore({ error: validated.error }, 400)
     }
     const result = await lookupOpenFoodFacts(validated.code)
     if (result.status === 'found') {
-      return NextResponse.json({
+      return jsonNoStore({
         code: validated.code,
         status: 'found',
         draft: result.draft,
@@ -64,7 +74,7 @@ export async function GET(req: NextRequest) {
         source: 'open-food-facts',
       })
     }
-    return NextResponse.json({
+    return jsonNoStore({
       code: validated.code,
       status: result.status,
       draft: null,
@@ -74,11 +84,11 @@ export async function GET(req: NextRequest) {
 
   const query = buildAllergenSearchQuery([rawQuery, brand].filter(Boolean).join(' '))
   if (!query) {
-    return NextResponse.json({ error: 'NO SEARCH WORDS IN THE DESCRIPTION' }, { status: 400 })
+    return jsonNoStore({ error: 'NO SEARCH WORDS IN THE DESCRIPTION' }, 400)
   }
   const result = await searchOpenFoodFactsByName(query)
   if (result.status === 'found') {
-    return NextResponse.json({
+    return jsonNoStore({
       query,
       status: 'found',
       candidates: result.candidates.map((candidate) => ({
@@ -88,5 +98,5 @@ export async function GET(req: NextRequest) {
       source: 'open-food-facts',
     })
   }
-  return NextResponse.json({ query, status: result.status, candidates: [] })
+  return jsonNoStore({ query, status: result.status, candidates: [] })
 }

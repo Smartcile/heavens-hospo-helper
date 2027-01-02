@@ -152,8 +152,6 @@ export function SupplierInvoicesClient({
               densityGramsPerMl?: number | null
               weightPerUnitGrams?: number | null
               category?: { id?: string; name?: string | null; tab?: string | null } | null
-              countingUnit?: InvoiceProductItem['countingUnit']
-              orderingUnit?: InvoiceProductItem['orderingUnit']
               barcodes?: InvoiceProductItem['barcodes']
             }) => ({
               id: item.id,
@@ -163,8 +161,6 @@ export function SupplierInvoicesClient({
               densityGramsPerMl: item.densityGramsPerMl ?? null,
               weightPerUnitGrams: item.weightPerUnitGrams ?? null,
               category: item.category ?? null,
-              countingUnit: item.countingUnit ?? null,
-              orderingUnit: item.orderingUnit ?? null,
               barcodes: item.barcodes ?? null,
             }),
           ),

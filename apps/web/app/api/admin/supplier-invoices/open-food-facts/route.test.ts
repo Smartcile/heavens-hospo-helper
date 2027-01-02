@@ -70,7 +70,9 @@ describe('GET /api/admin/supplier-invoices/open-food-facts (#717)', () => {
     expect((await GET(req({ venueId: 'v1', code: '3017620422003' }))).status).toBe(401)
 
     guardAccess.mockResolvedValueOnce(NextResponse.json({ error: 'Forbidden' }, { status: 403 }))
-    expect((await GET(req({ venueId: 'v1', code: '3017620422003' }))).status).toBe(403)
+    const deniedRes = await GET(req({ venueId: 'v1', code: '3017620422003' }))
+    expect(deniedRes.status).toBe(403)
+    expect(deniedRes.headers.get('Cache-Control')).toBe('no-store')
     expect(guardAccess).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
@@ -112,9 +114,10 @@ describe('GET /api/admin/supplier-invoices/open-food-facts (#717)', () => {
     expect(searchOpenFoodFactsByName).not.toHaveBeenCalled()
   })
 
-  it('returns a barcode match with canonical + free-text allergenInfo', async () => {
+  it('returns a barcode match with canonical + free-text allergenInfo and no-store', async () => {
     const res = await GET(req({ venueId: 'v1', code: ' 036000291452 ' }))
     expect(res.status).toBe(200)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
     expect(await res.json()).toEqual({
       code: '0036000291452',
       status: 'found',
@@ -161,6 +164,7 @@ describe('GET /api/admin/supplier-invoices/open-food-facts (#717)', () => {
       }),
     )
     expect(res.status).toBe(200)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
     expect(await res.json()).toEqual({
       query: 'PROSECCO PARADISE BLACK LABEL PARADISE',
       status: 'found',
