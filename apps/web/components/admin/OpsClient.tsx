@@ -125,9 +125,7 @@ export function OpsClient({
         {area === 'inventory' && sub === 'invoices' && (
           <SupplierInvoicesClient {...venueProps} canSaveAsChangeSet={canCreateAutomation} />
         )}
-        {area === 'inventory' && sub === 'suppliers' && (
-          venueId ? <SuppliersClient /> : <VenueScopeNotice />
-        )}
+        {area === 'inventory' && sub === 'suppliers' && venueId && <SuppliersClient />}
         {area === 'inventory' && sub === 'automation' && (
           <AutomationClient
             {...venueProps}

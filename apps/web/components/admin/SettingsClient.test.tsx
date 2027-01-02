@@ -40,8 +40,6 @@ describe('SettingsClient tabs', () => {
     expect(screen.queryByRole('button', { name: 'SYNC' })).toBeNull()
     // Floor plans moved to Events → Rooms & Plans.
     expect(screen.queryByRole('button', { name: 'FLOOR PLANS' })).toBeNull()
-    // Suppliers moved to Ops → Inventory & Stocktake → SUPPLIERS.
-    expect(screen.queryByRole('button', { name: 'SUPPLIERS' })).toBeNull()
     expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
   })
 

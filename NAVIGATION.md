@@ -86,7 +86,7 @@ that area's fine tabs** (section 2). Old standalone pages redirect here.
 | **Bookings** | `/admin/ops?tab=bookings` | DIARY · TABLE · DELETED (see section 2) |
 | **Orders** | `/admin/ops?tab=orders` | ALL · SERVICE · KITCHEN · FOH · PRODUCTION · DOCKETS (see section 2) |
 | **Customers** | `/admin/ops?tab=customers` | CUSTOMERS (real Customer records: one row per person with bookings/orders/events/memberships counts, last activity, membership names, search by name/phone/email; UNLINKED BOOKINGS panel with LINK / CREATE; drawer with unified timeline, edit, **CELEBRATION CARD** (on-demand celebration card modal: editable occasion/recipient/date/message, optional existing ISSUED/SENT voucher or explicit ISSUE NEW + ATTACH, print-profile geometry, live preview, then in-app `PdfDocumentView`), MERGE INTO…, UNLINK, HIDE/RESTORE and SHOW HIDDEN) · CUSTOMER DATABASES (imported member groups, HubSpot CSV import, SwiftPOS export, gift-card members, parking-type link) · PARKING MEMBERS (real 4-hour membership list) |
-| **Inventory & Stocktake** | `/admin/ops?tab=inventory` | PRODUCTS · INVENTORY · RECIPES · MENU ITEMS · PANTRY BIBLE · STOCKTAKE · PURCHASING · INVOICES · AUTOMATION (see section 2) |
+| **Inventory & Stocktake** | `/admin/ops?tab=inventory` | PRODUCTS · INVENTORY · RECIPES · MENU ITEMS · PANTRY BIBLE · STOCKTAKE · PURCHASING · INVOICES · SUPPLIERS · AUTOMATION (see section 2) |
 
 ### EVENTS group
 
