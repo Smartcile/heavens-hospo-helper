@@ -28,6 +28,7 @@ import { buildStaffGroups, insertSubset, sortByPinnedAvailability, topPositionId
 import { colourForShift, positionWeekTotals, rosterWeekSummary, staffWeekTotals, type RosterShift, type StaffPositionTotal, type StaffRate } from '@/lib/roster-math'
 import { describeHourTargets, hourStatusTone, hourTargetStatus } from '@/lib/roster-hours'
 import { generateRosterPdf } from '@/lib/roster-pdf'
+import { describeClosedDay, type ClosedDayRecord } from '@/lib/closed-days'
 import {
   availabilityMeta,
   availabilityState,
@@ -88,6 +89,8 @@ interface RosterData {
   staffTotals?: Record<string, { hours: number; cost: number | null; shiftCount: number }>
   /** Server-computed per-position aggregates (real rates). */
   positionTotals?: StaffPositionTotal[]
+  /** Roster-affected venue closures in the visible week (#706). */
+  closedDays?: ClosedDayRecord[]
 }
 
 interface Venue { id: string; name: string }
@@ -642,6 +645,15 @@ export function RosterClient({
       const who = person ? `${person.firstName} ${person.lastName}` : 'THIS STAFF MEMBER'
       if (!confirm(`${who} IS MARKED UNAVAILABLE AT THIS TIME. ASSIGN THIS SHIFT ANYWAY?`)) return
     }
+    // Soft warning: the venue is closed for roster purposes on this day.
+    // Roster-deselected (operational) closures never reach `closedDays`.
+    const closedDay = data?.closedDays?.find(
+      (closure) => closure.date === form.date && closure.areas.roster,
+    )
+    if (closedDay) {
+      const label = closedDay.label ? ` (${closedDay.label})` : ''
+      if (!confirm(`VENUE CLOSED — ROSTER AFFECTED${label}. ASSIGN THIS SHIFT ANYWAY?`)) return
+    }
     // Soft warning: the person is not yet trained for this role's requirements.
     if (form.positionId) {
       try {
@@ -740,6 +752,15 @@ export function RosterClient({
     return positionWeekTotals(data.shifts, ratesFor(data.staff))
   }, [data])
 
+  const closedByDate = useMemo(() => {
+    const map = new Map<string, ClosedDayRecord>()
+    // Roster-deselected operational closures show nothing extra on the roster.
+    for (const closure of data?.closedDays ?? []) {
+      if (closure.areas.roster) map.set(closure.date, closure)
+    }
+    return map
+  }, [data])
+
   const coverage = useMemo(() => {
     if (!data) return []
     return weekDays.map((day) => {
@@ -793,6 +814,7 @@ export function RosterClient({
         {weekDays.map((d, di) => {
           const dayShifts = data!.shifts.filter((sh) => sh.staffId === s.id && sh.date === d)
           const blocked = (data!.blockedDays[s.id] ?? []).includes(d)
+          const closedDay = closedByDate.get(d)
           const avail = data!.availability[s.id]?.[d]
           const state = availabilityState(avail)
           const meta = availabilityMeta(state, s.employmentType)
@@ -808,7 +830,8 @@ export function RosterClient({
           const inFill = fill ? inFillRect({ row: ri, col: di }, fillRect(fill.from, fill.to)) : false
           return (
             <div key={d} data-fill-row={ri} data-fill-col={di}
-              className={`border-b border-r ${GRID_LINE} ${compact ? 'min-h-[44px] p-0.5' : 'min-h-[72px] p-1'} relative ${blocked ? 'bg-danger/5' : meta.tint} ${blocked ? '' : 'hover:bg-black/20'} ${dropTarget ? 'ring-2 ring-inset ring-accent' : ''} ${inFill ? 'ring-1 ring-inset ring-accent/70 bg-accent/10' : ''}`}
+              title={closedDay ? describeClosedDay(closedDay) : undefined}
+              className={`border-b border-r ${GRID_LINE} ${compact ? 'min-h-[44px] p-0.5' : 'min-h-[72px] p-1'} relative ${closedDay ? 'bg-danger/10' : blocked ? 'bg-danger/5' : meta.tint} ${blocked ? '' : 'hover:bg-black/20'} ${dropTarget ? 'ring-2 ring-inset ring-accent' : ''} ${inFill ? 'ring-1 ring-inset ring-accent/70 bg-accent/10' : ''}`}
               onClick={() => { if (suppressShiftClickRef.current) { suppressShiftClickRef.current = false; return } if (!blocked) openModal(s.id, d) }}>
               {showBadge && (
                 <div className="absolute top-0.5 right-0.5 z-0 pointer-events-none flex flex-col items-end gap-0.5">
@@ -1013,8 +1036,10 @@ export function RosterClient({
             />
             {/* Header row */}
             <div className={`sticky top-0 left-0 z-30 bg-black border-b-2 border-r ${GRID_LINE} font-mono text-2xs uppercase text-white ${compact ? 'px-2 py-1' : 'px-3 py-2'}`}>TEAM</div>
-            {weekDays.map((d, di) => (
-              <div key={d} className={`sticky top-0 z-20 bg-black border-b-2 border-r ${GRID_LINE} ${compact ? 'px-2 py-1' : 'px-3 py-2'} ${d === todayKey ? 'border-l-2 border-l-accent' : ''} ${pinnedDay === d ? 'ring-1 ring-inset ring-accent' : ''}`}>
+            {weekDays.map((d, di) => {
+              const closedDay = closedByDate.get(d)
+              return (
+              <div key={d} className={`sticky top-0 z-20 bg-black border-b-2 border-r ${GRID_LINE} ${compact ? 'px-2 py-1' : 'px-3 py-2'} ${d === todayKey ? 'border-l-2 border-l-accent' : ''} ${pinnedDay === d ? 'ring-1 ring-inset ring-accent' : ''} ${closedDay ? 'ring-1 ring-inset ring-danger/60' : ''}`}>
                 <button
                   type="button"
                   onClick={() => setPinnedDay((prev) => (prev === d ? null : d))}
@@ -1024,6 +1049,15 @@ export function RosterClient({
                   <div className="font-mono text-2xs uppercase text-white">{WEEKDAY[di]} {parseDay(d).getUTCDate()}</div>
                   {d === todayKey && <div className="font-mono text-2xs uppercase text-accent">TODAY</div>}
                   {pinnedDay === d && <div className="font-mono text-2xs uppercase text-accent">PINNED</div>}
+                  {closedDay && (
+                    <div
+                      data-testid="roster-closed-day"
+                      title={describeClosedDay(closedDay)}
+                      className="font-mono text-2xs uppercase text-danger truncate"
+                    >
+                      CLOSED{closedDay.label ? ` · ${closedDay.label}` : ''}
+                    </div>
+                  )}
                 </button>
                 {tab === 'events' && (eventCells[d] ?? []).length > 0 && (
                   <div className="mt-1 space-y-0.5">
@@ -1083,7 +1117,8 @@ export function RosterClient({
                   </div>
                 )}
               </div>
-            ))}
+              )
+            })}
 
             {groupByPosition
               ? displayGroups.map((g) => (

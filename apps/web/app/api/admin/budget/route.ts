@@ -7,6 +7,7 @@ import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { summariseBudgetEvents } from '@/lib/budget-events'
 import { isVenueLocked, sessionCanAccessVenue } from '@/lib/venue-scope'
+import { loadClosedDateKeys, loadVenueClosedDays } from '@/lib/closed-days.server'
 
 function flattenAllocations(period: {
   categories: { id: string; name: string; allocations: { budgetDayId: string; amount: number; note: string | null; day: { date: Date } }[] }[]
@@ -59,7 +60,9 @@ export async function GET(req: NextRequest) {
   }
 
   if (!venueScope) {
-    return listMonths ? NextResponse.json({ months: [] }) : NextResponse.json({ period: null })
+    return listMonths
+      ? NextResponse.json({ months: [] })
+      : NextResponse.json({ period: null, closedDays: [] })
   }
 
   if (listMonths) {
@@ -74,10 +77,11 @@ export async function GET(req: NextRequest) {
   // totals so budget planning can see how busy each day is. No writes.
   const monthStart = new Date(Date.UTC(year, month - 1, 1))
   const nextMonthStart = new Date(Date.UTC(year, month, 1))
+  const monthEnd = new Date(nextMonthStart.getTime() - 86_400_000)
   const startKey = formatDateKey(monthStart)
-  const endKey = formatDateKey(new Date(nextMonthStart.getTime() - 86_400_000))
+  const endKey = formatDateKey(monthEnd)
   const areaScope = await areaScopeWhereForVenue(venueScope)
-  const [period, eventRows, areaRows] = await Promise.all([
+  const [period, eventRows, areaRows, closedDays] = await Promise.all([
     prisma.budgetPeriod.findFirst({
       where: { venueId: venueScope, year, month, deletedAt: null },
       include: {
@@ -118,6 +122,7 @@ export async function GET(req: NextRequest) {
       where: { deletedAt: null, ...areaScope },
       select: { id: true, name: true, colour: true, floorPlan: { select: { slug: true } } },
     }),
+    loadVenueClosedDays(venueScope, monthStart, monthEnd),
   ])
   const events = summariseBudgetEvents(
     eventRows,
@@ -144,6 +149,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       period: null,
       events,
+      closedDays,
       defaults: prev ? {
         categories: prev.categories.map((c) => ({
           id: c.id, name: c.name, departmentId: c.departmentId, percentage: c.percentage,
@@ -152,7 +158,7 @@ export async function GET(req: NextRequest) {
     })
   }
 
-  return NextResponse.json({ period: flattenAllocations(period), events })
+  return NextResponse.json({ period: flattenAllocations(period), events, closedDays })
 }
 
 export async function POST(req: NextRequest) {
@@ -191,8 +197,19 @@ export async function POST(req: NextRequest) {
   })
 
   const { days } = monthDays(year, month)
+  // Seed new budget days from live budget-affecting closures (#706).
+  const closedBudgetKeys = await loadClosedDateKeys(
+    venueScope,
+    days[0],
+    days[days.length - 1],
+    'budget',
+  )
   await prisma.budgetDay.createMany({
-    data: days.map((d) => ({ budgetPeriodId: period.id, date: d, isWorkingDay: true })),
+    data: days.map((d) => ({
+      budgetPeriodId: period.id,
+      date: d,
+      isWorkingDay: !closedBudgetKeys.has(formatDateKey(d)),
+    })),
     skipDuplicates: true,
   })
 

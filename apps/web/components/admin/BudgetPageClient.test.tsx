@@ -120,6 +120,19 @@ function installFetch() {
     fetchCalls.push([input, init])
     const url = String(input)
     if (url.startsWith('/api/admin/budget?')) return ok({ period: activePeriod, events: null })
+    if (url.startsWith('/api/admin/closed-days/preview')) {
+      return ok({
+        closure: null,
+        impact: {
+          date: '2026-12-01',
+          tasksDue: 2,
+          shifts: 1,
+          publishedShifts: 1,
+          openShifts: 0,
+          budgetDay: { exists: true, revenue: 0, pinnedAmount: null, year: 2026, month: 12 },
+        },
+      })
+    }
     if (url.startsWith('/api/admin/departments')) {
       departmentsStarted += 1
       return ok(DEPARTMENTS, () => { departmentsSettled += 1 })
@@ -221,12 +234,23 @@ describe('BudgetPageClient', () => {
     expect(screen.getByText('-$21')).toBeTruthy()
   })
 
-  it('toggling CLOSED regenerates and SAVE sends isWorkingDay false, pinnedAmount null and zero revenue', async () => {
+  it('toggling CLOSED opens the modal, regenerates and SAVE sends isWorkingDay false, pinnedAmount null, zero revenue and closures', async () => {
     render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
     await screen.findByLabelText('CLOSED DAY 1')
 
     fireEvent.click(screen.getByLabelText('CLOSED DAY 1'))
-    expect(screen.getByLabelText('CLOSED DAY 1').getAttribute('aria-pressed')).toBe('true')
+    // The modal opens first; the day is not staged until confirmed.
+    expect(await screen.findByText('CLOSE DAY — 2026-12-01')).toBeTruthy()
+    expect(screen.getByLabelText('CLOSED DAY 1').getAttribute('aria-pressed')).toBe('false')
+    const budgetBox = screen.getByLabelText('AFFECT BUDGET') as HTMLInputElement
+    expect(budgetBox.checked).toBe(true)
+    expect(budgetBox.disabled).toBe(true)
+    await screen.findByText('2 TASKS DUE ON THIS DAY WILL NOT BE REQUIRED.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'CLOSE DAY' }))
+    await waitFor(() =>
+      expect(screen.getByLabelText('CLOSED DAY 1').getAttribute('aria-pressed')).toBe('true'),
+    )
     // The pin input disappears and the day shows zero revenue.
     expect(screen.queryByLabelText('PIN DAY 1')).toBeNull()
 
@@ -239,6 +263,13 @@ describe('BudgetPageClient', () => {
       expect(body.days.find((d: { id: string }) => d.id === 'd1')).toEqual({
         id: 'd1', isWorkingDay: false, label: null, pinnedAmount: null,
       })
+      expect(body.closures).toEqual([
+        {
+          date: '2026-12-01',
+          label: null,
+          areas: { tasks: true, calendar: true, roster: true, budget: true },
+        },
+      ])
       const revenueForClosed = body.allocations.find(
         (a: { budgetDayId: string; budgetCategoryId: string }) =>
           a.budgetDayId === 'd1' && a.budgetCategoryId === 'rev',
@@ -250,6 +281,72 @@ describe('BudgetPageClient', () => {
     // terminal message keeps no load() in flight when the test ends. The reload
     // remounts the setup panel and fires its departments fetch again; wait for
     // that response to be consumed too (a real completion, not a call count).
+    await waitFor(() => expect(screen.getByText('SAVED')).toBeTruthy())
+    await waitForDepartmentsSettled()
+  })
+
+  it('deselecting an area in the modal stages the opt-out in the closures payload', async () => {
+    render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
+    await screen.findByLabelText('CLOSED DAY 1')
+
+    fireEvent.click(screen.getByLabelText('CLOSED DAY 1'))
+    await screen.findByText('CLOSE DAY — 2026-12-01')
+    fireEvent.click(screen.getByLabelText('AFFECT ROSTER'))
+    fireEvent.change(screen.getByLabelText('CLOSED DAY LABEL'), { target: { value: 'OPERATIONAL' } })
+    expect((screen.getByLabelText('AFFECT ROSTER') as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'CLOSE DAY' }))
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('CLOSED DAY 1').getAttribute('aria-pressed')).toBe('true'),
+    )
+    expect(screen.getByLabelText('CLOSED DAY 1').getAttribute('title')).toContain('NOT AFFECTING: ROSTER')
+    expect(screen.getByText('NOT AFFECTING: ROSTER')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('SAVE'))
+    await waitFor(() => {
+      const put = lastPut()
+      expect(put).toBeTruthy()
+      const body = JSON.parse(String(put![1]!.body))
+      expect(body.closures).toEqual([
+        {
+          date: '2026-12-01',
+          label: 'OPERATIONAL',
+          areas: { tasks: true, calendar: true, roster: false, budget: true },
+        },
+      ])
+      expect(body.days.find((d: { id: string }) => d.id === 'd1')).toMatchObject({
+        isWorkingDay: false, label: 'OPERATIONAL',
+      })
+    })
+    await waitFor(() => expect(screen.getByText('SAVED')).toBeTruthy())
+    await waitForDepartmentsSettled()
+  })
+
+  it('reopening a closed day shows the reversal preview and saves it open without a closure payload', async () => {
+    render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
+    await screen.findByLabelText('CLOSED DAY 3')
+
+    fireEvent.click(screen.getByLabelText('CLOSED DAY 3'))
+    expect(await screen.findByText('REOPEN DAY — 2026-12-03')).toBeTruthy()
+    expect(screen.getByText(/SHIFTS AND TASK COMPLETIONS ARE KEPT/)).toBeTruthy()
+    expect((screen.getByLabelText('AFFECT BUDGET') as HTMLInputElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'REOPEN DAY' }))
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('CLOSED DAY 3').getAttribute('aria-pressed')).toBe('false'),
+    )
+    fireEvent.click(screen.getByText('SAVE'))
+    await waitFor(() => {
+      const put = lastPut()
+      expect(put).toBeTruthy()
+      const body = JSON.parse(String(put![1]!.body))
+      expect(body.days.find((d: { id: string }) => d.id === 'd3')).toMatchObject({
+        isWorkingDay: true,
+        pinnedAmount: null,
+        label: 'PUBLIC HOLIDAY',
+      })
+      expect(body.closures).toBeUndefined()
+    })
     await waitFor(() => expect(screen.getByText('SAVED')).toBeTruthy())
     await waitForDepartmentsSettled()
   })

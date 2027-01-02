@@ -3,7 +3,9 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getTodayDate, completionPercent } from '@/lib/utils'
-import { isTaskDueOnDate, formatDateKey } from '@/lib/scheduling'
+import { formatDateKey } from '@/lib/scheduling'
+import { isTaskExpectedOnDate, type ClosedDayRecord } from '@/lib/closed-days'
+import { loadVenueClosedDaysForVenues } from '@/lib/closed-days.server'
 import type { DashboardStats } from '@hospo-ops/types'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 
@@ -42,6 +44,17 @@ export async function GET(req: NextRequest) {
     new Map([...venueToday.values()].map((d) => [d.getTime(), d])).values()
   )
 
+  // Live closures for each venue's "today" — a multi-venue map, never one
+  // venue's closure applied to another.
+  const todayTimes = distinctDates.map((d) => d.getTime())
+  const closuresByVenue: Map<string, ClosedDayRecord[]> = venues.length > 0
+    ? await loadVenueClosedDaysForVenues(
+        venues.map((v) => v.id),
+        new Date(Math.min(...todayTimes)),
+        new Date(Math.max(...todayTimes)),
+      )
+    : new Map()
+
   const completions =
     allTaskIds.length > 0
       ? await prisma.taskCompletion.findMany({
@@ -61,11 +74,13 @@ export async function GET(req: NextRequest) {
   const venueStats = venues.map((venue) => {
     const today = venueToday.get(venue.id)!
     const todayKey = formatDateKey(today)
+    const closedDay = (closuresByVenue.get(venue.id) ?? []).find((c) => c.date === todayKey) ?? null
+    const closedTaskKeys = closedDay?.areas.tasks ? new Set([todayKey]) : undefined
     let vTotal = 0
     let vCompleted = 0
 
     const departmentStats = venue.departments.map((dept) => {
-      const todayTasks = dept.tasks.filter((t) => isTaskDueOnDate(t, today))
+      const todayTasks = dept.tasks.filter((t) => isTaskExpectedOnDate(t, today, closedTaskKeys))
       const dCompleted = todayTasks.filter((t) => doneSet.has(`${t.id}|${todayKey}`)).length
       vTotal += todayTasks.length
       vCompleted += dCompleted
@@ -89,6 +104,8 @@ export async function GET(req: NextRequest) {
       totalTasks: vTotal,
       completedTasks: vCompleted,
       completionPercent: completionPercent(vCompleted, vTotal),
+      closedDay,
+      closedToday: closedDay !== null,
       departmentStats,
     }
   })

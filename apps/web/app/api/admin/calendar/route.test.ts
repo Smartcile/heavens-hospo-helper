@@ -23,6 +23,7 @@ const { prisma, getServerSession, guardAccess, canAccessAtVenue, meetingAccess }
     publicHoliday: { findMany: vi.fn() },
     venue: { findUnique: vi.fn(), findMany: vi.fn() },
     areaVenue: { findMany: vi.fn() },
+    venueClosedDay: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -108,6 +109,7 @@ beforeEach(() => {
   prisma.venue.findUnique.mockResolvedValue({ lastExternalSyncAt: null })
   prisma.venue.findMany.mockResolvedValue([])
   prisma.areaVenue.findMany.mockResolvedValue([])
+  prisma.venueClosedDay.findMany.mockResolvedValue([])
   meetingAccess.mockResolvedValue({
     can: () => true,
     canView: false,
@@ -695,5 +697,66 @@ describe('GET /api/admin/calendar — duty manager changes (#438)', () => {
     expect(prisma.calendarEvent.create).not.toHaveBeenCalled()
     expect(prisma.calendarEvent.update).not.toHaveBeenCalled()
     expect(prisma.calendarEvent.updateMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/admin/calendar — venue closed days (#706)', () => {
+  function closureRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'c1',
+      venueId: 'v1',
+      date: new Date('2026-11-12T00:00:00.000Z'),
+      label: 'STOCKTAKE',
+      affectsTasks: true,
+      affectsCalendar: true,
+      affectsRoster: true,
+      affectsBudget: true,
+      ...overrides,
+    }
+  }
+
+  it('attaches closedDay per day and makes dutiesRequired false on a task-closed day', async () => {
+    prisma.task.findMany.mockResolvedValue([
+      {
+        scheduleType: 'DAILY',
+        scheduleDays: [],
+        customCron: null,
+        intervalMonths: 1,
+        monthlyOption: null,
+        monthlyDay: null,
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+      },
+    ])
+    prisma.venueClosedDay.findMany.mockResolvedValue([
+      closureRow(),
+      closureRow({
+        id: 'c2',
+        date: new Date('2026-11-13T00:00:00.000Z'),
+        affectsCalendar: false,
+      }),
+    ])
+    const body = await (await GET(req())).json()
+    expect(body.days['2026-11-12'].closedDay).toEqual({
+      id: 'c1',
+      venueId: 'v1',
+      date: '2026-11-12',
+      label: 'STOCKTAKE',
+      areas: { tasks: true, calendar: true, roster: true, budget: true },
+    })
+    expect(body.days['2026-11-12'].dutiesRequired).toBe(false)
+    // Calendar deselected → not shown as closed, but tasks are still not required.
+    expect(body.days['2026-11-13'].closedDay).toBeNull()
+    expect(body.days['2026-11-13'].dutiesRequired).toBe(false)
+    expect(body.days['2026-11-14'].closedDay).toBeNull()
+    expect(body.days['2026-11-14'].dutiesRequired).toBe(true)
+  })
+
+  it('omits closures when no single venue resolves (ALL VENUES)', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'], systemAccess: true },
+    })
+    const body = await (await GET(req())).json()
+    expect(prisma.venueClosedDay.findMany).not.toHaveBeenCalled()
+    expect(body.days['2026-11-12'].closedDay).toBeNull()
   })
 })

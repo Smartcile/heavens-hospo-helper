@@ -3,11 +3,13 @@ import { NextRequest } from 'next/server'
 
 const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
-    budgetPeriod: { findFirst: vi.fn() },
+    budgetPeriod: { findFirst: vi.fn(), upsert: vi.fn() },
+    budgetDay: { createMany: vi.fn() },
     calendarEvent: { findMany: vi.fn() },
     area: { findMany: vi.fn() },
     areaVenue: { findMany: vi.fn() },
     venue: { findMany: vi.fn() },
+    venueClosedDay: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -21,10 +23,13 @@ vi.mock('@/lib/permissions', () => ({
   staffHasPermission: vi.fn(async () => true),
   guardGlobalAccess: vi.fn(async (s: { user?: { role?: string } } | null, _key?: string) => { if (!s) return { status: 401, json: async () => ({ error: 'Unauthorized' }) }; const role = s.user?.role; const allowed = role === 'ADMIN' || (role === 'MANAGER' && !String(_key ?? '').startsWith('settings.') && _key !== 'team.staff.purge' && _key !== 'bookings.bookings.override'); return allowed ? null : { status: 403, json: async () => ({ error: 'Forbidden' }) }; }), guardAccess }))
 
-import { GET } from './route'
+import { GET, POST } from './route'
 
 const req = (url = 'http://localhost/api/admin/budget?year=2026&month=12') =>
   ({ url } as unknown as NextRequest)
+
+const postReq = (body: unknown) =>
+  ({ url: 'http://localhost/api/admin/budget', json: async () => body } as unknown as NextRequest)
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -35,6 +40,8 @@ beforeEach(() => {
   prisma.area.findMany.mockResolvedValue([])
   prisma.areaVenue.findMany.mockResolvedValue([])
   prisma.venue.findMany.mockResolvedValue([])
+  prisma.venueClosedDay.findMany.mockResolvedValue([])
+  prisma.budgetDay.createMany.mockResolvedValue({ count: 0 })
 })
 
 describe('GET /api/admin/budget — events summary (#295)', () => {
@@ -104,5 +111,61 @@ describe('GET /api/admin/budget — events summary (#295)', () => {
   it('returns 401 without a session', async () => {
     getServerSession.mockResolvedValue(null)
     expect((await GET(req())).status).toBe(401)
+  })
+})
+
+describe('GET /api/admin/budget — shared closed days (#706)', () => {
+  it('returns the month closures alongside the period and events', async () => {
+    prisma.budgetPeriod.findFirst.mockResolvedValue({
+      id: 'p1', venueId: 'v1', year: 2026, month: 12, totalBudget: 50000,
+      dailyWeights: null, categories: [], days: [],
+    })
+    prisma.venueClosedDay.findMany.mockResolvedValue([
+      {
+        id: 'c1', venueId: 'v1', date: new Date('2026-12-25T00:00:00.000Z'), label: 'CHRISTMAS',
+        affectsTasks: true, affectsCalendar: true, affectsRoster: false, affectsBudget: true,
+      },
+    ])
+    const body = await (await GET(req())).json()
+    expect(body.closedDays).toEqual([
+      {
+        id: 'c1', venueId: 'v1', date: '2026-12-25', label: 'CHRISTMAS',
+        areas: { tasks: true, calendar: true, roster: false, budget: true },
+      },
+    ])
+    const where = prisma.venueClosedDay.findMany.mock.calls[0][0].where
+    expect(where).toMatchObject({
+      venueId: 'v1',
+      deletedAt: null,
+      date: {
+        gte: new Date('2026-12-01T00:00:00.000Z'),
+        lte: new Date('2026-12-31T00:00:00.000Z'),
+      },
+    })
+  })
+
+  it('includes an empty closedDays list on a month with no period', async () => {
+    const body = await (await GET(req())).json()
+    expect(body.closedDays).toEqual([])
+  })
+})
+
+describe('POST /api/admin/budget — seed days from closures (#706)', () => {
+  it('creates closed budget days as isWorkingDay false', async () => {
+    getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
+    prisma.budgetPeriod.upsert.mockResolvedValue({ id: 'p1', venueId: 'v1', year: 2026, month: 12 })
+    prisma.venueClosedDay.findMany.mockResolvedValue([
+      { date: new Date('2026-12-25T00:00:00.000Z') },
+    ])
+    prisma.budgetPeriod.findFirst.mockResolvedValue({
+      id: 'p1', venueId: 'v1', year: 2026, month: 12, totalBudget: 1000,
+      dailyWeights: null, categories: [], days: [],
+    })
+
+    const res = await POST(postReq({ venueId: 'v1', year: 2026, month: 12, totalBudget: 1000 }))
+    expect(res.status).toBe(201)
+    const rows = prisma.budgetDay.createMany.mock.calls[0][0].data as { date: Date; isWorkingDay: boolean }[]
+    expect(rows.find((r) => r.date.toISOString().slice(0, 10) === '2026-12-25')?.isWorkingDay).toBe(false)
+    expect(rows.find((r) => r.date.toISOString().slice(0, 10) === '2026-12-24')?.isWorkingDay).toBe(true)
   })
 })

@@ -10,6 +10,7 @@ import {
   type CalendarVisibilityValue,
 } from '@/lib/calendar-notifications'
 import { staffAccessTier } from '@/lib/access-tier.server'
+import { loadVenueClosedDays } from '@/lib/closed-days.server'
 
 // A worker's own upcoming (published) shifts. Time off now lives on the unified
 // availability calendar (`/w/availability`).
@@ -84,6 +85,11 @@ export async function GET() {
     orderBy: { startsAt: 'asc' },
     take: 60,
   })
+
+  // Calendar-affected venue closures for the same forward window as shifts.
+  const closedDays = (
+    await loadVenueClosedDays(session.venueId, today, new Date(today.getTime() + 60 * 86400000))
+  ).filter((closure) => closure.areas.calendar)
 
   const now = new Date()
   const wallNow = wallClockNow(now, venue?.timezone)
@@ -170,6 +176,7 @@ export async function GET() {
     openShiftCount,
     notifications,
     meetings,
+    closedDays,
     shifts: shifts.map((s) => ({
       id: s.id,
       date: s.date,

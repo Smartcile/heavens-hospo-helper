@@ -723,3 +723,85 @@ describe('RosterClient', () => {
     expect((screen.getByRole('button', { name: 'PUBLISH' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })
+
+describe('RosterClient — venue closed days (#706)', () => {
+  const closedData = {
+    ...data,
+    closedDays: [
+      {
+        id: 'c1',
+        venueId: 'v1',
+        date: monday,
+        label: 'PUBLIC HOLIDAY',
+        areas: { tasks: true, calendar: true, roster: true, budget: true },
+      },
+      {
+        id: 'c2',
+        venueId: 'v1',
+        date: shiftDay(monday, 1),
+        label: 'OPERATIONAL DAY',
+        areas: { tasks: true, calendar: true, roster: false, budget: true },
+      },
+    ],
+  }
+
+  it('shows the closed badge for roster-affected days only and nothing extra for operational days', async () => {
+    mockFetch([[], [], closedData])
+    render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText(/LIAM HEAVEN/)
+    const badges = screen.getAllByTestId('roster-closed-day')
+    expect(badges).toHaveLength(1)
+    expect(badges[0].textContent).toBe('CLOSED · PUBLIC HOLIDAY')
+    expect(badges[0].getAttribute('title')).toBe('CLOSED — PUBLIC HOLIDAY')
+    expect(screen.queryByText(/OPERATIONAL DAY/)).toBeNull()
+  })
+
+  it('soft-confirms (never blocks) saving a shift on a roster-closed day', async () => {
+    const spy = mockFetch([[], [], closedData])
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText(/LIAM HEAVEN/)
+
+    fireEvent.click(screen.getByText(/07:00 — 16:00/))
+    await screen.findByText(/EDIT SHIFT/)
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+
+    expect(confirm).toHaveBeenCalledWith(
+      'VENUE CLOSED — ROSTER AFFECTED (PUBLIC HOLIDAY). ASSIGN THIS SHIFT ANYWAY?',
+    )
+    expect(spy.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')).toBe(false)
+
+    confirm.mockReturnValue(true)
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => {
+      const put = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
+      expect(put).toBeDefined()
+      expect(JSON.parse((put![1] as RequestInit).body as string)).toMatchObject({ date: monday })
+    })
+  })
+
+  it('never confirms a shift on a roster-deselected operational day', async () => {
+    const spy = mockFetch([[], [], {
+      ...data,
+      closedDays: [{
+        id: 'c2',
+        venueId: 'v1',
+        date: monday,
+        label: 'OPERATIONAL DAY',
+        areas: { tasks: true, calendar: true, roster: false, budget: true },
+      }],
+    }])
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText(/LIAM HEAVEN/)
+
+    fireEvent.click(screen.getByText(/07:00 — 16:00/))
+    await screen.findByText(/EDIT SHIFT/)
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+
+    expect(confirm).not.toHaveBeenCalled()
+    await waitFor(() => {
+      expect(spy.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')).toBe(true)
+    })
+  })
+})

@@ -152,6 +152,7 @@ export function WorkerTasksClient({
 
   const [tasks, setTasks] = useState<TaskState[]>([])
   const [checklists, setChecklists] = useState<ChecklistSummary[]>([])
+  const [closedDay, setClosedDay] = useState<{ date?: string; label: string | null } | null>(null)
   const [deferred, setDeferred] = useState<{ taskId: string; title: string; pushedTo: string }[]>([])
   const [showDeferred, setShowDeferred] = useState(false)
   const [undoingPushId, setUndoingPushId] = useState<string | null>(null)
@@ -315,6 +316,7 @@ export function WorkerTasksClient({
     const data = await r.json()
     setTasks(data.tasks)
     setChecklists(data.checklists ?? [])
+    setClosedDay(data.closedDay ?? null)
     setDeferred(Array.isArray(data.deferred) ? data.deferred : [])
     setFirstName(data.firstName)
     setStaffId(data.staffId ?? '')
@@ -1427,6 +1429,17 @@ export function WorkerTasksClient({
           </div>
         )}
 
+        {closedDay && !isEditMode && (
+          <div data-testid="closed-day-banner" className="mt-3 border border-danger bg-danger/10 px-3 py-2">
+            <p className="font-mono text-xs uppercase tracking-wider text-danger">
+              CLOSED — TASKS NOT REQUIRED TODAY
+            </p>
+            {closedDay.label && (
+              <p className="font-mono text-2xs uppercase text-grey-light mt-0.5">{closedDay.label}</p>
+            )}
+          </div>
+        )}
+
         {/* Deferred work (#143) — tappable count with UNDO, so a mis-tapped
             FINISH TOMORROW can be brought back to today. */}
         {deferred.length > 0 && showDeferred && (
@@ -1550,6 +1563,13 @@ export function WorkerTasksClient({
 
       {/* Pending — time-gated lists as boxes, then any other tasks by dept → section */}
       <div className="px-4 py-4 space-y-4">
+        {closedDay && !isEditMode && tasks.length === 0 && (
+          <Panel padding="md">
+            <p className="font-mono text-xs uppercase text-grey-light">
+              NO TASKS REQUIRED TODAY — THE VENUE IS CLOSED.
+            </p>
+          </Panel>
+        )}
         {allDone && !isEditMode && (
           <Panel padding="md" className={allActuallyDone ? 'border-success/50' : 'border-warning/50'}>
             <div className="flex items-center gap-3">

@@ -81,6 +81,16 @@ export interface VenueStat {
   totalTasks: number
   completedTasks: number
   completionPercent: number
+  /** Live venue closure for this venue's today (#706), when one exists. */
+  closedDay?: {
+    id: string
+    venueId: string
+    date: string
+    label: string | null
+    areas: { tasks: boolean; calendar: boolean; roster: boolean; budget: boolean }
+  } | null
+  /** True when the venue has a live closure for today (any area). */
+  closedToday?: boolean
   departmentStats: DepartmentStat[]
 }
 

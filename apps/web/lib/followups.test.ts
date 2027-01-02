@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   checklistTask: { findMany: vi.fn() },
   taskPush: { findMany: vi.fn() },
   guideAssignment: { upsert: vi.fn() },
+  venueClosedDay: { findMany: vi.fn() },
 }))
 
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks }))
@@ -68,6 +69,7 @@ describe('followups', () => {
     mocks.taskProgress.findMany.mockResolvedValue([])
     mocks.checklistTask.findMany.mockResolvedValue([])
     mocks.taskPush.findMany.mockResolvedValue([])
+    mocks.venueClosedDay.findMany.mockResolvedValue([])
     mocks.guideAssignment.upsert.mockResolvedValue({})
     mocks.followUp.upsert.mockResolvedValue({
       createdAt: new Date(1000),
@@ -226,6 +228,23 @@ describe('followups', () => {
       const dates = missedDueDates()
       expect(dates).not.toContain('2026-11-06')
       expect(dates).not.toContain('2026-11-04')
+    })
+
+    // #706 — a task-closed venue day is not a missed task.
+    it('raises no MISSED follow-up on a task-closed day', async () => {
+      mocks.venueClosedDay.findMany.mockResolvedValue([
+        { date: day('2026-11-05') },
+      ])
+
+      const created = await generateVenueFollowUps('v1')
+
+      expect(created).toBe(6)
+      expect(missedDueDates()).not.toContain('2026-11-05')
+      expect(mocks.venueClosedDay.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ venueId: 'v1', affectsTasks: true, deletedAt: null }),
+        }),
+      )
     })
   })
 })

@@ -7,6 +7,7 @@ const {
 } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
+    venueClosedDay: { findFirst: vi.fn() },
     task: { findMany: vi.fn() },
     taskCompletion: { findMany: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
     taskProgress: { deleteMany: vi.fn() },
@@ -85,6 +86,7 @@ describe('bulkNotRequiredGroup', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-11-10T09:00:00.000Z'))
     prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
+    prisma.venueClosedDay.findFirst.mockResolvedValue(null)
     applicableChecklistsForStaff.mockResolvedValue({
       checklists: [checklist()],
       departmentIds: ['d1'],
@@ -292,6 +294,24 @@ describe('bulkNotRequiredGroup', () => {
 
     expect(result).toMatchObject({ ok: false, status: 409 })
   })
+
+  it('skips every task on a task-closed venue day (#706)', async () => {
+    prisma.venueClosedDay.findFirst.mockResolvedValue({
+      id: 'c1',
+      venueId: 'v1',
+      date: TODAY,
+      label: 'STOCKTAKE',
+      affectsTasks: true,
+      affectsCalendar: true,
+      affectsRoster: true,
+      affectsBudget: true,
+    })
+
+    const result = await bulkNotRequiredGroup(baseInput)
+
+    expect(result).toMatchObject({ ok: true, completed: [], groupActionId: null })
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
 })
 
 describe('reopenNotRequiredGroup (#125)', () => {
@@ -308,6 +328,7 @@ describe('reopenNotRequiredGroup (#125)', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-11-10T09:00:00.000Z'))
     prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
+    prisma.venueClosedDay.findFirst.mockResolvedValue(null)
     applicableChecklistsForStaff.mockResolvedValue({
       checklists: [checklist()],
       departmentIds: ['d1'],

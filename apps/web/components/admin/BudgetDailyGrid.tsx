@@ -4,6 +4,11 @@ import { useState } from 'react'
 import { formatBudgetMoney } from '@/lib/budget-math'
 import type { BudgetMathResultWithBreakdowns, DailyBudgetWithBreakdowns } from '@/lib/budget-math'
 import { describeBudgetEventCounts, type BudgetEventsSummary } from '@/lib/budget-events'
+import {
+  describeClosedDay,
+  describeDeselectedAreas,
+  type ClosedDayRecord,
+} from '@/lib/closed-days'
 
 const DOW = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
 
@@ -38,9 +43,12 @@ interface Props {
   days: BudgetDayState[]
   totalBudget: number
   events: BudgetEventsSummary | null
+  /** Venue closures for the month (#706) — opt-out notes + CLOSED button title. */
+  closedDays?: ClosedDayRecord[]
   onToggleClosed: (dayId: string) => void
   onLabelChange: (dayId: string, label: string) => void
   onPinChange: (dayId: string, value: string) => void
+  onEditClosure?: (dayId: string) => void
 }
 
 function getISOWeek(d: Date): number {
@@ -65,9 +73,11 @@ export function BudgetDailyGrid({
   days,
   totalBudget,
   events,
+  closedDays,
   onToggleClosed,
   onLabelChange,
   onPinChange,
+  onEditClosure,
 }: Props) {
   const [expandedDays, setExpandedDays] = useState<Set<string>>(new Set())
   // A per-day draft string lets a decimal pin be typed keystroke by keystroke
@@ -216,8 +226,11 @@ export function BudgetDailyGrid({
                 const generatedRevenue = hasAnyAllocations ? getAllocAmount(day.dayId, revenueCategoryId) : day.revenue
                 const revenue = closed ? 0 : generatedRevenue
                 const breakdownText = buildBreakdownText(revenue)
-                const eventDay = events?.byDay[dateObj.toISOString().slice(0, 10)]
+                const dateKey = dateObj.toISOString().slice(0, 10)
+                const eventDay = events?.byDay[dateKey]
                 const expanded = expandedDays.has(day.dayId)
+                const closure = closedDays?.find((record) => record.date === dateKey) ?? null
+                const optOutNote = closed && closure ? describeDeselectedAreas(closure.areas) : ''
 
                 return (
                   <div key={day.dayId} className={`${closed ? 'bg-grey-dark/20' : ''} ${weekend ? 'bg-black/20' : ''}`}>
@@ -229,6 +242,7 @@ export function BudgetDailyGrid({
                           type="button"
                           aria-label={`CLOSED DAY ${dayNum}`}
                           aria-pressed={closed}
+                          title={closure ? describeClosedDay(closure) : undefined}
                           onClick={() => onToggleClosed(day.dayId)}
                           className={`font-mono text-xs px-2 py-1 border transition-colors ${
                             closed
@@ -270,6 +284,21 @@ export function BudgetDailyGrid({
                       {!closed && breakdownText && (
                         <div className="pl-14">
                           <span className="font-mono text-xs text-grey-light break-all">{breakdownText}</span>
+                        </div>
+                      )}
+                      {optOutNote && (
+                        <div className="pl-14 flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-2xs uppercase text-grey-light">{optOutNote}</span>
+                          {onEditClosure && (
+                            <button
+                              type="button"
+                              aria-label={`EDIT CLOSED DAY ${dayNum}`}
+                              onClick={() => onEditClosure(day.dayId)}
+                              className="font-mono text-2xs uppercase text-accent hover:text-white transition-colors"
+                            >
+                              EDIT AREAS
+                            </button>
+                          )}
                         </div>
                       )}
                       {eventDay && eventDay.total > 0 && (

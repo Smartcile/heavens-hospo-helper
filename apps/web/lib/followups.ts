@@ -11,8 +11,10 @@
 import { prisma } from '@hospo-ops/db'
 import { operationalStaffWhere } from '@/lib/staff-profile'
 import { getTodayDate } from '@/lib/utils'
-import { isTaskDueOnDate, formatDateKey } from '@/lib/scheduling'
+import { formatDateKey } from '@/lib/scheduling'
 import { isProgressLive } from '@/lib/task-progress'
+import { isTaskExpectedOnDate } from '@/lib/closed-days'
+import { loadClosedDateKeys } from '@/lib/closed-days.server'
 
 const MISSED_WINDOW_DAYS = 7
 
@@ -131,6 +133,12 @@ export async function generateVenueFollowUps(venueId: string): Promise<number> {
   if (eligibleTasks.length === 0) return 0
 
   const taskIds = eligibleTasks.map((t) => t.id)
+  const closedTaskKeys = await loadClosedDateKeys(
+    venueId,
+    new Date(today.getTime() - MISSED_WINDOW_DAYS * 86400000),
+    today,
+    'tasks',
+  )
   const [completions, inProgress, multiDayLinks, pushes] = await Promise.all([
     prisma.taskCompletion.findMany({
       where: {
@@ -176,7 +184,7 @@ export async function generateVenueFollowUps(venueId: string): Promise<number> {
     for (const date of dates) {
       const key = formatDateKey(date)
       if (key < createdDay) continue // don't flag dates before the task existed
-      if (!isTaskDueOnDate(task, date)) continue
+      if (!isTaskExpectedOnDate(task, date, closedTaskKeys)) continue
       if (done.has(`${task.id}|${staffId}|${key}`)) continue
       // Deliberately pushed to tomorrow → not missed.
       if (pushed.has(`${task.id}|${key}`)) continue

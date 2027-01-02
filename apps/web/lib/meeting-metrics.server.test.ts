@@ -10,6 +10,7 @@ const { db, rosterReader, trainingReader, salesReader } = vi.hoisted(() => ({
     task: { findMany: vi.fn() },
     taskCompletion: { findMany: vi.fn() },
     taskPush: { findMany: vi.fn() },
+    venueClosedDay: { findMany: vi.fn() },
   },
   rosterReader: vi.fn(),
   trainingReader: vi.fn(),
@@ -86,6 +87,7 @@ beforeEach(() => {
   db.task.findMany.mockResolvedValue([])
   db.taskCompletion.findMany.mockResolvedValue([])
   db.taskPush.findMany.mockResolvedValue([])
+  db.venueClosedDay.findMany.mockResolvedValue([])
   trainingReader.mockResolvedValue({
     summary: { green: 5, yellow: 2, red: 1 },
     staff: [
@@ -299,6 +301,40 @@ describe('captureTasksGroup', () => {
     expect(values.get('notRequired')).toBe(1)
     expect(values.get('missed')).toBe(5)
     expect(values.get('completionPercent')).toBeCloseTo(16.67, 2)
+  })
+
+  it('excludes a task-closed day from the TASKS missed metric (#706)', async () => {
+    db.task.findMany.mockResolvedValue([
+      {
+        id: 't1',
+        title: 'DAILY JOB',
+        venueId: 'venue-1',
+        createdAt: new Date('2026-11-01T00:00:00Z'),
+        scheduleType: 'DAILY',
+        scheduleDays: [],
+        customCron: null,
+        intervalMonths: 1,
+        monthlyOption: null,
+        monthlyDay: null,
+        isOneOff: false,
+        dueDate: null,
+        rolloverEnabled: false,
+      },
+    ])
+    db.taskCompletion.findMany.mockResolvedValue([
+      { taskId: 't1', scheduledDate: new Date('2026-12-05T00:00:00Z'), outcome: 'DONE' },
+      { taskId: 't1', scheduledDate: new Date('2026-12-06T00:00:00Z'), outcome: 'NOT_REQUIRED' },
+    ])
+    db.venueClosedDay.findMany.mockResolvedValue([
+      { date: new Date('2026-12-03T00:00:00Z') },
+      { date: new Date('2026-12-04T00:00:00Z') },
+    ])
+    const group = await captureTasksGroup('venue-1', FROM, TO, NOW.toISOString(), 'UTC', NOW)
+    const values = new Map(group.values.map((v) => [v.key, v.value]))
+    // 3 and 4 Dec are closed; 2, 7, 8 missed → 3 missed.
+    expect(values.get('missed')).toBe(3)
+    expect(values.get('done')).toBe(1)
+    expect(values.get('completionPercent')).toBe(25)
   })
 })
 

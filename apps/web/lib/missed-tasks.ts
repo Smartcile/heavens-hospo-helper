@@ -4,12 +4,14 @@
 //
 // Rules (unchanged from the route):
 //  - inspect the N days BEFORE today, per venue timezone
-//  - a task must have been due that day (isTaskDueOnDate)
+//  - a task must have been due that day (isTaskExpectedOnDate — task-closed
+//    venue days are skipped)
 //  - a DONE or NOT_REQUIRED completion settles the day
 //  - a FINISH TOMORROW push is a deliberate deferral, never a miss
 //  - a task is never flagged before its own creation date
 
-import { formatDateKey, isTaskDueOnDate, type SchedulableTask } from '@/lib/scheduling'
+import { formatDateKey, type SchedulableTask } from '@/lib/scheduling'
+import { isTaskExpectedOnDate } from '@/lib/closed-days'
 
 export interface MissedTaskRow extends SchedulableTask {
   id: string
@@ -54,8 +56,10 @@ export function computeMissedTasks(input: {
   days: number
   /** Venue-local "today" per venue id (UTC-anchored). */
   todayByVenue: ReadonlyMap<string, Date>
+  /** Per-venue task-closed date keys (YYYY-MM-DD) to skip. */
+  closedDateKeysByVenue?: ReadonlyMap<string, ReadonlySet<string>>
 }): MissedTaskResult {
-  const { tasks, completions, pushes, days, todayByVenue } = input
+  const { tasks, completions, pushes, days, todayByVenue, closedDateKeysByVenue } = input
 
   const pushedSet = new Set(pushes.map((p) => `${p.taskId}|${formatDateKey(new Date(p.fromDate))}`))
   const doneSet = new Set(
@@ -76,7 +80,7 @@ export function computeMissedTasks(input: {
       const key = formatDateKey(d)
 
       if (key < createdKey) continue
-      if (!isTaskDueOnDate(t, d)) continue
+      if (!isTaskExpectedOnDate(t, d, closedDateKeysByVenue?.get(t.venueId))) continue
       if (doneSet.has(`${t.id}|${key}`)) continue
       if (pushedSet.has(`${t.id}|${key}`)) continue
 

@@ -132,6 +132,13 @@ npm run db:migrate-booking-customers || echo "⚠ Booking customer backfill fail
 
 
 echo ""
+echo "▸ Backfilling shared venue closed days from budget closed days (#706, post-sync)..."
+# Every live BudgetDay with isWorkingDay=false becomes a VenueClosedDay with all
+# four areas affected + its label. Existing rows (including soft-deleted ones)
+# are never overwritten, so a reopened day is not resurrected on reboot. Idempotent.
+npm run db:migrate-closed-days || echo "⚠ Closed-day backfill failed (see error above) — continuing to start the app."
+
+echo ""
 echo "Unifying access roles and worker profiles (#631, post-sync)..."
 # Maps legacy Staff.role / restricted / manual StaffPermission / profiles onto
 # Access Roles + Worker Profiles before the seed. Never re-adds removed OWNER

@@ -4,6 +4,13 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
+import { formatDateKey } from '@/lib/scheduling'
+import {
+  DEFAULT_CLOSED_AREAS,
+  parseClosurePayload,
+  type ClosedDayAreas,
+} from '@/lib/closed-days'
+import { saveVenueClosure } from '@/lib/closed-days.server'
 
 interface Params {
   params: { id: string }
@@ -73,13 +80,39 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   const body = await req.json()
-  const { totalBudget, dailyWeights, categories, days, allocations } = body as {
+  const { totalBudget, dailyWeights, categories, days, allocations, closures } = body as {
     totalBudget?: number
     dailyWeights?: Record<string, number>
     categories?: IncomingCategory[]
     days?: IncomingDay[]
     allocations?: IncomingAllocation[]
+    closures?: unknown
   }
+
+  // Explicit closures from the shared ClosedDayModal (#706). These are the only
+  // path for per-area flags/labels from the budget; legacy `days[].isWorkingDay`
+  // transitions still create/reopen closures with the default (all-areas) flags.
+  const explicitClosures = new Map<string, { date: string; label: string | null; areas: ClosedDayAreas }>()
+  if (closures !== undefined) {
+    if (!Array.isArray(closures)) {
+      return NextResponse.json({ error: 'INVALID CLOSURES' }, { status: 400 })
+    }
+    for (const entry of closures) {
+      const parsed = parseClosurePayload(entry)
+      if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+      explicitClosures.set(parsed.value.date, parsed.value)
+    }
+  }
+
+  // Stored day state is needed to detect isWorkingDay transitions — a plain
+  // SAVE resends every day and must never overwrite per-area flags or reopen a
+  // day that was closed/reopened elsewhere.
+  const storedDays = days?.length
+    ? await prisma.budgetDay.findMany({
+        where: { budgetPeriodId: params.id },
+        select: { id: true, date: true, isWorkingDay: true, label: true },
+      })
+    : []
 
   const sanitized = categories?.map((c) => ({
     ...c,
@@ -114,6 +147,66 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
     return normalized
   })
+
+  // Build closure plans: transitions from the stored BudgetDay state, plus any
+  // explicit closures payload (close/edit areas). A reopening transition always
+  // wins over an explicit closure for the same date.
+  const storedById = new Map(storedDays.map((s) => [s.id, s]))
+  const closurePlans = new Map<string, {
+    date: string
+    closed: boolean
+    areas: ClosedDayAreas
+    label: string | null
+  }>()
+  for (const d of normalizedDays ?? []) {
+    const stored = storedById.get(d.id)
+    if (!stored || d.isWorkingDay === stored.isWorkingDay) continue
+    const dateKey = formatDateKey(stored.date)
+    const explicit = explicitClosures.get(dateKey)
+    if (!d.isWorkingDay) {
+      closurePlans.set(dateKey, {
+        date: dateKey,
+        closed: true,
+        areas: explicit?.areas ?? { ...DEFAULT_CLOSED_AREAS },
+        label: explicit ? explicit.label : (d.label !== undefined ? d.label : stored.label),
+      })
+    } else {
+      closurePlans.set(dateKey, {
+        date: dateKey,
+        closed: false,
+        areas: explicit?.areas ?? { ...DEFAULT_CLOSED_AREAS },
+        label: explicit?.label ?? null,
+      })
+    }
+  }
+  for (const [dateKey, explicit] of explicitClosures) {
+    if (closurePlans.has(dateKey)) continue
+    closurePlans.set(dateKey, {
+      date: dateKey,
+      closed: true,
+      areas: explicit.areas,
+      label: explicit.label,
+    })
+  }
+  for (const plan of closurePlans.values()) {
+    await saveVenueClosure({
+      venueId: period.venueId,
+      date: plan.date,
+      label: plan.label,
+      areas: plan.areas,
+      closed: plan.closed,
+      actorId: session.user.id,
+    })
+  }
+  const forcedClosedDayIds = new Set(
+    storedDays
+      .filter((stored) => {
+        const key = formatDateKey(stored.date)
+        const plan = closurePlans.get(key)
+        return !!plan && plan.closed && plan.areas.budget
+      })
+      .map((stored) => stored.id),
+  )
 
   await prisma.$transaction(async (tx) => {
     await tx.budgetPeriod.update({
@@ -159,19 +252,22 @@ export async function PUT(req: NextRequest, { params }: Params) {
       }
     }
 
-    const closedDayIds: string[] = []
+    const closedDayIds = new Set<string>(forcedClosedDayIds)
     if (normalizedDays) {
       for (const d of normalizedDays) {
+        const isWorking = forcedClosedDayIds.has(d.id) ? false : d.isWorkingDay
         // Scoped to this period: an id from another period updates nothing.
         const updated = await tx.budgetDay.updateMany({
           where: { id: d.id, budgetPeriodId: params.id },
           data: {
-            isWorkingDay: d.isWorkingDay,
+            isWorkingDay: isWorking,
             ...(d.label !== undefined ? { label: d.label } : {}),
-            ...(d.pinnedAmount !== undefined ? { pinnedAmount: d.pinnedAmount } : {}),
+            ...(isWorking
+              ? (d.pinnedAmount !== undefined ? { pinnedAmount: d.pinnedAmount } : {})
+              : { pinnedAmount: null }),
           },
         })
-        if (updated.count > 0 && !d.isWorkingDay) closedDayIds.push(d.id)
+        if (updated.count > 0 && !isWorking) closedDayIds.add(d.id)
       }
     }
 
@@ -193,14 +289,14 @@ export async function PUT(req: NextRequest, { params }: Params) {
     // A closed day must never keep money, even if a stale client (or a direct
     // call) sent a REVENUE allocation for it. Zero after the allocation pass so
     // it cannot be re-added in the same request.
-    if (closedDayIds.length > 0) {
+    if (closedDayIds.size > 0) {
       const revenue = await tx.budgetCategory.findFirst({
         where: { budgetPeriodId: params.id, name: 'REVENUE', deletedAt: null },
         select: { id: true },
       })
       if (revenue) {
         await tx.budgetDayAllocation.updateMany({
-          where: { budgetDayId: { in: closedDayIds }, budgetCategoryId: revenue.id },
+          where: { budgetDayId: { in: [...closedDayIds] }, budgetCategoryId: revenue.id },
           data: { amount: 0 },
         })
       }

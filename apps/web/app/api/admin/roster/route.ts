@@ -12,6 +12,7 @@ import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { operationalStaffWhere } from '@/lib/staff-profile'
 import { canViewHiddenPay } from '@/lib/pay-visibility.server'
 import { isPayHiddenFromViewer, stripRosterStaffPayFields } from '@/lib/pay-visibility'
+import { loadVenueClosedDays } from '@/lib/closed-days.server'
 
 // The week grid payload for the Roster Editor: staff (with rates, positions,
 // departments), their shifts (with position colours), approved time-off that
@@ -39,7 +40,7 @@ export async function GET(req: NextRequest) {
   const end = new Date(`${endKey}T23:59:59Z`)
   const canSeeHiddenPay = await canViewHiddenPay(session, venueId)
 
-  const [staff, availability, metrics] = await Promise.all([
+  const [staff, availability, metrics, closures] = await Promise.all([
     prisma.staff.findMany({
       where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: {
@@ -72,7 +73,10 @@ export async function GET(req: NextRequest) {
       where: { venueId, deletedAt: null, date: { gte: start, lte: end } },
     }),
     loadRosterWeekMetrics(venueId, start, end),
+    loadVenueClosedDays(venueId, start, end),
   ])
+  // Roster-deselected operational closures show nothing extra on the roster.
+  const closedDays = closures.filter((closure) => closure.areas.roster)
 
   // Approved time-off (the unified availability calendar) blocks day cells.
   const blockedDays: Record<string, string[]> = {} // staffId -> date keys
@@ -162,5 +166,6 @@ export async function GET(req: NextRequest) {
     summary: metrics.summary,
     staffTotals,
     positionTotals: metrics.positionTotals,
+    closedDays,
   })
 }

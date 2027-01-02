@@ -12,6 +12,7 @@ import { operationalStaffWhere } from '@/lib/staff-profile'
 import { wallClockNow } from '@/lib/staff-events'
 import { formatDateKey } from '@/lib/scheduling'
 import { computeMissedTasks } from '@/lib/missed-tasks'
+import { loadClosedDateKeys } from '@/lib/closed-days.server'
 import { loadRosterWeekMetrics } from '@/lib/roster-metrics.server'
 import { trainingStatusForVenue } from '@/lib/training-status.server'
 import { runSwiftPosSalesReport } from '@/lib/swiftpos-sales.server'
@@ -224,6 +225,8 @@ export async function captureTasksGroup(
     ])
   }
   const taskIds = tasks.map((t) => t.id)
+  const closedFrom = new Date(today.getTime() - daysBack * 86_400_000)
+  const closedTaskKeys = await loadClosedDateKeys(venueId, closedFrom, today, 'tasks')
   const [completions, pushes] = await Promise.all([
     prisma.taskCompletion.findMany({
       where: {
@@ -246,6 +249,7 @@ export async function captureTasksGroup(
         pushes,
         days: daysBack,
         todayByVenue: new Map([[venueId, today]]),
+        closedDateKeysByVenue: new Map([[venueId, closedTaskKeys]]),
       })
     : { totalMissed: 0, items: [] }
   const missed = repaired.items.filter((hit) => {

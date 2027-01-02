@@ -14,6 +14,8 @@ import {
 } from '@/components/admin/CalendarNotificationFormModal'
 import { IvvyBeoPanel } from '@/components/admin/IvvyBeoPanel'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
+import { ClosedDayModal, type ClosedDayModalMode } from '@/components/admin/ClosedDayModal'
+import { describeClosedDay, describeDeselectedAreas, type ClosedDayAreas, type ClosedDayRecord } from '@/lib/closed-days'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
 import { formatBreaks } from '@/lib/breaks'
 import { calendarNotificationKind, describeNotificationRecurrence } from '@/lib/calendar-notifications'
@@ -112,7 +114,7 @@ interface ManagerChangeItem {
 }
 
 interface FloorPlanLite { slug: string; name: string }
-interface DayData { shifts: ShiftItem[]; timeOff: TimeOffItem[]; events: EventItem[]; staffEvents: StaffEventItem[]; notifications: CalendarNotificationEntry[]; meetings?: MeetingItem[]; licenceExpiries?: LicenceExpiryItem[]; managerChanges?: ManagerChangeItem[]; dutiesRequired: boolean }
+interface DayData { shifts: ShiftItem[]; timeOff: TimeOffItem[]; events: EventItem[]; staffEvents: StaffEventItem[]; notifications: CalendarNotificationEntry[]; meetings?: MeetingItem[]; licenceExpiries?: LicenceExpiryItem[]; managerChanges?: ManagerChangeItem[]; closedDay?: ClosedDayRecord | null; dutiesRequired: boolean }
 
 interface SupplierDeliveryOverlay {
   canEdit: boolean
@@ -179,6 +181,7 @@ export function CalendarClient({
   canViewMeetings = false,
   canViewLicences = false,
   canViewSupplierDeliveries = false,
+  canEditClosures = false,
 }: {
   role: string
   sessionVenueId: string
@@ -187,6 +190,7 @@ export function CalendarClient({
   canViewMeetings?: boolean
   canViewLicences?: boolean
   canViewSupplierDeliveries?: boolean
+  canEditClosures?: boolean
 }) {
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
@@ -207,6 +211,9 @@ export function CalendarClient({
 
   // Day modal
   const [openDay, setOpenDay] = useState<string | null>(null)
+  const [closureModal, setClosureModal] = useState<{ mode: ClosedDayModalMode; date: string } | null>(null)
+  const [closureBusy, setClosureBusy] = useState(false)
+  const [closureError, setClosureError] = useState('')
   const [newStaffId, setNewStaffId] = useState('')
   const [newStart, setNewStart] = useState('09:00')
   const [newEnd, setNewEnd] = useState('17:00')
@@ -572,8 +579,54 @@ export function CalendarClient({
     .filter((s) => !venueId || s.venueId === venueId)
     .map((s) => ({ value: s.id, label: `${s.firstName} ${s.lastName}` }))
   const openDayData = openDay ? days[openDay] : null
+  const openDayClosure = openDayData?.closedDay ?? null
   // Events need a concrete venue — hidden while an admin views ALL VENUES.
   const canCreateEvent = !!venueId
+
+  function openClosureModal(mode: ClosedDayModalMode) {
+    if (!openDay) return
+    setClosureError('')
+    setClosureModal({ mode, date: openDay })
+  }
+
+  async function handleClosureConfirm(values: { label: string | null; areas: ClosedDayAreas }) {
+    if (!closureModal || !venueId) return
+    setClosureBusy(true)
+    setClosureError('')
+    try {
+      if (closureModal.mode === 'REOPEN') {
+        const id = days[closureModal.date]?.closedDay?.id
+        if (!id) {
+          setClosureError('THIS CLOSED DAY COULD NOT BE FOUND')
+          return
+        }
+        const r = await fetch(`/api/admin/closed-days/${id}`, { method: 'DELETE' })
+        if (!r.ok) {
+          setClosureError('REOPEN FAILED')
+          return
+        }
+      } else {
+        const r = await fetch('/api/admin/closed-days', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            venueId,
+            date: closureModal.date,
+            label: values.label,
+            areas: values.areas,
+          }),
+        })
+        if (!r.ok) {
+          setClosureError('SAVE FAILED')
+          return
+        }
+      }
+      setClosureModal(null)
+      await load()
+    } finally {
+      setClosureBusy(false)
+    }
+  }
 
   // Venue whose external embeds we show (manager's own, or the admin's selection).
   const embedVenue = venues.find((v) => v.id === (venueId || (role === 'MANAGER' ? venueId : ''))) ?? (venues.length === 1 ? venues[0] : undefined)
@@ -918,6 +971,7 @@ export function CalendarClient({
               if (day === null) return <div key={i} className="min-h-24 border-b border-r border-grey-mid bg-black/20" />
               const k = keyOf(year, month, day)
               const data = days[k]
+              const dayClosure = data?.closedDay ?? null
               const dayEventGroups = groupedEventsByDay[k] ?? []
               return (
                 <div
@@ -932,7 +986,7 @@ export function CalendarClient({
                       setOpenDay(k); setWeatherDay(k); setError(''); setNewStaffId('')
                     }
                   }}
-                  className="min-h-24 border-b border-r border-grey-mid p-1.5 text-left align-top hover:bg-grey-dark transition-colors flex flex-col gap-0.5 cursor-pointer"
+                  className={`min-h-24 border-b border-r border-grey-mid p-1.5 text-left align-top hover:bg-grey-dark transition-colors flex flex-col gap-0.5 cursor-pointer ${dayClosure ? 'bg-danger/10' : ''}`}
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-xs text-white">{day}</span>
@@ -941,6 +995,15 @@ export function CalendarClient({
                       {data?.dutiesRequired && <span className="w-1.5 h-1.5 bg-accent" title="Duties due" />}
                     </span>
                   </div>
+                  {dayClosure && (
+                    <div
+                      data-testid="calendar-closed-day"
+                      title={describeClosedDay(dayClosure)}
+                      className="font-mono text-2xs uppercase text-danger truncate leading-tight"
+                    >
+                      CLOSED{dayClosure.label ? ` · ${dayClosure.label}` : ''}
+                    </div>
+                  )}
                   {data?.shifts.slice(0, 3).map((s) => (
                     <div key={s.id} className="font-mono text-xs text-success truncate leading-tight">
                       {s.startTime} {s.staffName.split(' ')[0]}
@@ -1067,6 +1130,7 @@ export function CalendarClient({
         <span><span className="text-danger">▮</span> OFF (APPROVED)</span>
         <span><span className="text-warning">▮</span> OFF (PENDING)</span>
         <span><span className="text-accent">▮</span> DUTIES DUE</span>
+        <span><span className="text-danger">▮</span> CLOSED</span>
         <span><span className="text-accent">◆</span> IMPORTED EVENT</span>
         <span><span className="text-warning">▲</span> STAFF EVENT</span>
         {canViewMeetings && <span><span className="text-accent">◊</span> MEETING</span>}
@@ -1091,6 +1155,47 @@ export function CalendarClient({
       <Modal isOpen={!!openDay} onClose={() => setOpenDay(null)} title={openDay ? new Date(openDay).toLocaleDateString('en-NZ', { weekday: 'long', day: '2-digit', month: 'long' }) : ''} size="md">
         {openDay && (
           <div className="space-y-4">
+            <div>
+              <div className="font-mono text-xs uppercase tracking-wider text-grey-light mb-2">CLOSED DAY</div>
+              {openDayClosure ? (
+                <div className="border border-danger/60 bg-danger/10 p-2 space-y-1">
+                  <div className="font-mono text-xs uppercase text-danger">
+                    {openDayClosure.label ? `CLOSED — ${openDayClosure.label}` : 'CLOSED'}
+                  </div>
+                  <div className="font-mono text-2xs uppercase text-grey-light">
+                    {describeDeselectedAreas(openDayClosure.areas) || 'AFFECTS ALL AREAS'}
+                  </div>
+                  {canEditClosures && (
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => openClosureModal('EDIT')}
+                        className="font-mono text-2xs uppercase text-grey-light hover:text-white transition-colors"
+                      >
+                        EDIT
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openClosureModal('REOPEN')}
+                        className="font-mono text-2xs uppercase text-danger hover:text-white transition-colors"
+                      >
+                        REOPEN
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : canEditClosures && venueId ? (
+                <button
+                  type="button"
+                  onClick={() => openClosureModal('CLOSE')}
+                  className="font-mono text-xs uppercase border border-danger text-danger px-2 py-1 hover:bg-danger hover:text-black transition-colors"
+                >
+                  MARK DAY CLOSED
+                </button>
+              ) : (
+                <p className="font-mono text-xs text-grey-light">OPEN.</p>
+              )}
+            </div>
             <div>
               <div className="font-mono text-xs uppercase tracking-wider text-grey-light mb-2">SHIFTS</div>
               {!openDayData || openDayData.shifts.length === 0 ? (
@@ -1449,6 +1554,22 @@ export function CalendarClient({
           venueId={venueId}
           bookingId={beoBookingId}
           onClose={() => setBeoBookingId(null)}
+        />
+      )}
+
+      {closureModal && venueId && (
+        <ClosedDayModal
+          key={`${closureModal.mode}-${closureModal.date}`}
+          isOpen
+          mode={closureModal.mode}
+          venueId={venueId}
+          date={closureModal.date}
+          initialLabel={days[closureModal.date]?.closedDay?.label ?? null}
+          initialAreas={days[closureModal.date]?.closedDay?.areas ?? null}
+          busy={closureBusy}
+          error={closureError}
+          onClose={() => { setClosureModal(null); setClosureError('') }}
+          onConfirm={handleClosureConfirm}
         />
       )}
 

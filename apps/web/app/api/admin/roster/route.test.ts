@@ -7,6 +7,7 @@ const { prisma, getServerSession, guardAccess, canViewHiddenPay } = vi.hoisted((
     shift: { findMany: vi.fn() },
     staffAvailability: { findMany: vi.fn() },
     budgetDay: { findMany: vi.fn() },
+    venueClosedDay: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -68,6 +69,7 @@ beforeEach(() => {
       position: { name: 'BARISTA', colour: '#fff' },
     },
   ])
+  prisma.venueClosedDay.findMany.mockResolvedValue([])
   prisma.staffAvailability.findMany.mockResolvedValue([
     {
       id: 'a1',
@@ -218,5 +220,44 @@ describe('hidden pay on the roster week (#453)', () => {
     expect(body.staff[0]).toMatchObject({ payHidden: true, payVisible: true, hourlyRate: 25 })
     expect(body.staff[0].positions[0].rate).toBe(28)
     expect(body.staffTotals.s1).toMatchObject({ hours: 7.5, cost: 210, shiftCount: 1 })
+  })
+})
+
+describe('GET /api/admin/roster — venue closed days (#706)', () => {
+  it('returns only roster-affected closures; an operational day shows nothing extra', async () => {
+    prisma.venueClosedDay.findMany.mockResolvedValue([
+      {
+        id: 'c1',
+        venueId: 'v1',
+        date: new Date('2026-11-03T00:00:00.000Z'),
+        label: 'PUBLIC HOLIDAY',
+        affectsTasks: true,
+        affectsCalendar: true,
+        affectsRoster: true,
+        affectsBudget: true,
+      },
+      {
+        id: 'c2',
+        venueId: 'v1',
+        date: new Date('2026-11-04T00:00:00.000Z'),
+        label: 'CLEANING DAY',
+        affectsTasks: true,
+        affectsCalendar: true,
+        affectsRoster: false,
+        affectsBudget: true,
+      },
+    ])
+    const res = await GET(req('?start=2026-11-02&end=2026-11-08'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.closedDays).toEqual([
+      {
+        id: 'c1',
+        venueId: 'v1',
+        date: '2026-11-03',
+        label: 'PUBLIC HOLIDAY',
+        areas: { tasks: true, calendar: true, roster: true, budget: true },
+      },
+    ])
   })
 })
