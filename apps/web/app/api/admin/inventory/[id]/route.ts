@@ -8,6 +8,17 @@ import { findInventoryBlockers } from '@/lib/inventory-usage.server'
 import { INVENTORY_IN_USE_ERROR } from '@/lib/inventory-usage'
 import { parseOptionalKegSizeLitres } from '@/lib/keg-tally'
 import { sessionCanAccessVenue } from '@/lib/venue-scope'
+import {
+  BARCODE_IN_USE_CODE,
+  BARCODE_IN_USE_ERROR,
+  parseBarcodeInput,
+  type InventoryBarcode,
+} from '@/lib/inventory-barcodes'
+import {
+  BarcodeConflictError,
+  findBarcodeConflicts,
+  syncItemBarcodes,
+} from '@/lib/inventory-barcodes.server'
 
 function parseKegBrand(value: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
   if (value === null || value === undefined) return { ok: true, value: null }
@@ -30,6 +41,11 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       storageLocations: {
         where: { deletedAt: null },
         include: { section: { select: { name: true, department: { select: { name: true } } } } },
+      },
+      barcodes: {
+        where: { deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true, code: true, label: true },
       },
     },
   })
@@ -62,7 +78,28 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const { name, categoryId, unit, defaultParLevel, totalQty, furnitureType, elementWidth, elementDepth, elementShape, defaultColour, defaultChairCount, countingUnitId, orderingUnitId, countingUnitQty, orderingUnitQty, parLevelUnitId, yieldPercentage, costPrice, expiryDate, fallbackCategoryId, allergyInfo, imageUrls, storageLocations, storageSectionId, storageNotes, serialNumber, purchaseDate, warrantyExpiry, serviceIntervalDays, lastServicedAt, nextServiceAt, maintenanceNotes, supplierId, shelfLifeDays, canFreeze, freezerShelfLifeDays, densityGramsPerMl, weightPerUnitGrams, menuItemIds, serviceSupplierIds, kegSizeLitres, kegBrand, collectionPartnerId } = await req.json()
+  const { name, categoryId, unit, defaultParLevel, totalQty, furnitureType, elementWidth, elementDepth, elementShape, defaultColour, defaultChairCount, countingUnitId, orderingUnitId, countingUnitQty, orderingUnitQty, parLevelUnitId, yieldPercentage, costPrice, expiryDate, fallbackCategoryId, allergyInfo, imageUrls, storageLocations, storageSectionId, storageNotes, serialNumber, purchaseDate, warrantyExpiry, serviceIntervalDays, lastServicedAt, nextServiceAt, maintenanceNotes, supplierId, shelfLifeDays, canFreeze, freezerShelfLifeDays, densityGramsPerMl, weightPerUnitGrams, menuItemIds, serviceSupplierIds, kegSizeLitres, kegBrand, collectionPartnerId, barcodes } = await req.json()
+
+  let parsedBarcodes: ReturnType<typeof parseBarcodeInput> | null = null
+  if (barcodes !== undefined) {
+    parsedBarcodes = parseBarcodeInput(barcodes)
+    if (!parsedBarcodes.ok) {
+      return NextResponse.json({ error: parsedBarcodes.error }, { status: 400 })
+    }
+    if (parsedBarcodes.items.length > 0) {
+      const conflicts = await findBarcodeConflicts(
+        item.venueId,
+        parsedBarcodes.items.map((entry) => entry.code),
+        item.id,
+      )
+      if (conflicts.length > 0) {
+        return NextResponse.json(
+          { error: BARCODE_IN_USE_ERROR, code: BARCODE_IN_USE_CODE, conflicts },
+          { status: 409 },
+        )
+      }
+    }
+  }
 
   const data: Record<string, unknown> = {}
   if (name !== undefined) data.name = name.toUpperCase().trim()
@@ -181,6 +218,29 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     include: { category: true },
   })
 
+  let savedBarcodes: InventoryBarcode[] | null = null
+  if (parsedBarcodes && parsedBarcodes.ok) {
+    try {
+      savedBarcodes = await syncItemBarcodes({
+        venueId: item.venueId,
+        itemId: item.id,
+        barcodes: parsedBarcodes.items,
+      })
+    } catch (e) {
+      if (e instanceof BarcodeConflictError) {
+        return NextResponse.json(
+          {
+            error: BARCODE_IN_USE_ERROR,
+            code: BARCODE_IN_USE_CODE,
+            conflicts: [{ code: e.barcodeCode, itemId: e.itemId }],
+          },
+          { status: 409 },
+        )
+      }
+      throw e
+    }
+  }
+
   // Log maintenance if notes were provided
   if (maintenanceNotes !== undefined && maintenanceNotes && maintenanceNotes.trim()) {
     await prisma.maintenanceLog.create({
@@ -192,7 +252,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     })
   }
 
-  return NextResponse.json(updated)
+  return NextResponse.json(savedBarcodes ? { ...updated, barcodes: savedBarcodes } : updated)
 }
 
 export async function DELETE(req: NextRequest, { params }: { params: { id: string } }) {

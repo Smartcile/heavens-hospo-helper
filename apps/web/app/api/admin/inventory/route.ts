@@ -7,6 +7,17 @@ import { cleanStorageLocations } from '@/lib/inventory-locations'
 import { parseOptionalKegSizeLitres } from '@/lib/keg-tally'
 import { getAccessibleVenueIds, requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import {
+  BARCODE_IN_USE_CODE,
+  BARCODE_IN_USE_ERROR,
+  parseBarcodeInput,
+  type InventoryBarcode,
+} from '@/lib/inventory-barcodes'
+import {
+  BarcodeConflictError,
+  findBarcodeConflicts,
+  syncItemBarcodes,
+} from '@/lib/inventory-barcodes.server'
 
 function parseKegBrand(value: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
   if (value === null || value === undefined) return { ok: true, value: null }
@@ -60,6 +71,11 @@ export async function GET(req: NextRequest) {
         include: { section: { select: { id: true, name: true } } },
         orderBy: { createdAt: 'asc' },
       },
+      barcodes: {
+        where: { deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true, code: true, label: true },
+      },
       menuLinks: { include: { menuItem: { select: { id: true, name: true } } } },
       serviceSuppliers: { include: { supplier: { select: { id: true, name: true } } } },
       _count: { select: { elements: true } },
@@ -76,7 +92,7 @@ export async function POST(req: NextRequest) {
   const denied = await guardAccess(session, req, 'ops.inventory.create')
   if (denied) return denied
 
-  const { name, categoryId, unit, defaultParLevel, totalQty, furnitureType, elementWidth, elementDepth, elementShape, defaultColour, defaultChairCount, countingUnitId, orderingUnitId, yieldPercentage, costPrice, expiryDate, fallbackCategoryId, allergyInfo, imageUrls, storageLocations, storageSectionId, storageNotes, serialNumber, purchaseDate, warrantyExpiry, serviceIntervalDays, lastServicedAt, nextServiceAt, maintenanceNotes, supplierId, shelfLifeDays, canFreeze, freezerShelfLifeDays, densityGramsPerMl, weightPerUnitGrams, menuItemIds, serviceSupplierIds, kegSizeLitres, kegBrand, collectionPartnerId, venueId: bodyVenueId } = await req.json()
+  const { name, categoryId, unit, defaultParLevel, totalQty, furnitureType, elementWidth, elementDepth, elementShape, defaultColour, defaultChairCount, countingUnitId, orderingUnitId, yieldPercentage, costPrice, expiryDate, fallbackCategoryId, allergyInfo, imageUrls, storageLocations, storageSectionId, storageNotes, serialNumber, purchaseDate, warrantyExpiry, serviceIntervalDays, lastServicedAt, nextServiceAt, maintenanceNotes, supplierId, shelfLifeDays, canFreeze, freezerShelfLifeDays, densityGramsPerMl, weightPerUnitGrams, menuItemIds, serviceSupplierIds, kegSizeLitres, kegBrand, collectionPartnerId, barcodes, venueId: bodyVenueId } = await req.json()
   const cleanLocations = cleanStorageLocations(storageLocations)
   if (!name || !categoryId) {
     return NextResponse.json({ error: 'name and categoryId are required' }, { status: 400 })
@@ -125,6 +141,23 @@ export async function POST(req: NextRequest) {
       return d
     }
     return null
+  }
+
+  const parsedBarcodes = parseBarcodeInput(barcodes)
+  if (!parsedBarcodes.ok) {
+    return NextResponse.json({ error: parsedBarcodes.error }, { status: 400 })
+  }
+  if (parsedBarcodes.items.length > 0) {
+    const conflicts = await findBarcodeConflicts(
+      venueId,
+      parsedBarcodes.items.map((entry) => entry.code),
+    )
+    if (conflicts.length > 0) {
+      return NextResponse.json(
+        { error: BARCODE_IN_USE_ERROR, code: BARCODE_IN_USE_CODE, conflicts },
+        { status: 409 },
+      )
+    }
   }
 
   const item = await prisma.inventoryItem.create({
@@ -177,5 +210,32 @@ export async function POST(req: NextRequest) {
       collectionPartnerId: collectionPartnerIdValue,
     },
   })
-  return NextResponse.json(item, { status: 201 })
+
+  let savedBarcodes: InventoryBarcode[] = []
+  if (parsedBarcodes.items.length > 0) {
+    try {
+      savedBarcodes = await syncItemBarcodes({
+        venueId,
+        itemId: item.id,
+        barcodes: parsedBarcodes.items,
+      })
+    } catch (e) {
+      if (e instanceof BarcodeConflictError) {
+        // A code was taken between the pre-check and the write — roll the
+        // freshly created item back (nothing can reference it yet).
+        await prisma.inventoryItem.delete({ where: { id: item.id } }).catch(() => {})
+        return NextResponse.json(
+          {
+            error: BARCODE_IN_USE_ERROR,
+            code: BARCODE_IN_USE_CODE,
+            conflicts: [{ code: e.barcodeCode, itemId: e.itemId }],
+          },
+          { status: 409 },
+        )
+      }
+      throw e
+    }
+  }
+
+  return NextResponse.json({ ...item, barcodes: savedBarcodes }, { status: 201 })
 }
