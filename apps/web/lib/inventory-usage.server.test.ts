@@ -43,13 +43,15 @@ const { prisma } = vi.hoisted(() => {
     'collectionPickupLine',
   ]
   return {
-    prisma: Object.fromEntries(names.map((name) => [name, { count: vi.fn() }])),
+    prisma: Object.fromEntries(
+      names.map((name) => [name, { count: vi.fn(), findMany: vi.fn() }]),
+    ),
   }
 })
 
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 
-import { findInventoryBlockers } from './inventory-usage.server'
+import { findInventoryBlockers, getInventoryUsageDetail } from './inventory-usage.server'
 
 function zeroAll() {
   for (const name of models) {
@@ -165,6 +167,148 @@ describe('findInventoryBlockers', () => {
     })
     expect(prisma.menuItemOptionChoice.count).toHaveBeenCalledWith({
       where: { inventoryItemId: 'i1' },
+    })
+  })
+})
+
+describe('getInventoryUsageDetail (#703)', () => {
+  type ManyMock = { findMany: ReturnType<typeof vi.fn> }
+  const many = prisma as unknown as Record<string, ManyMock>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    for (const model of ['recipeLineItem', 'menuItemInventoryItem', 'menuItemServe', 'menuMenuItem']) {
+      many[model].findMany.mockResolvedValue([])
+    }
+  })
+
+  it('groups recipes, menu products, serves and menus and counts the summary', async () => {
+    many.recipeLineItem.findMany.mockResolvedValue([
+      { recipe: { id: 'r2', name: 'SAUCE' } },
+      { recipe: { id: 'r1', name: 'BASIL PESTO' } },
+      { recipe: { id: 'r1', name: 'BASIL PESTO' } },
+    ])
+    many.menuItemInventoryItem.findMany.mockResolvedValue([
+      { menuItem: { id: 'm1', name: 'CAPRESE SALAD', howToServe: 'CHILLED' } },
+      { menuItem: { id: 'm1', name: 'CAPRESE SALAD', howToServe: 'CHILLED' } },
+    ])
+    many.menuItemServe.findMany.mockResolvedValue([
+      {
+        id: 's1',
+        label: 'GLASS',
+        method: 'POURED',
+        menuItem: { id: 'm2', name: 'HOUSE RED', howToServe: 'ROOM TEMP' },
+        recipe: null,
+      },
+      {
+        id: 's2',
+        label: '400ML',
+        method: 'MADE',
+        menuItem: { id: 'm3', name: 'BASIL SMASH', howToServe: null },
+        recipe: { id: 'r1', name: 'BASIL PESTO' },
+      },
+      {
+        id: 's2',
+        label: '400ML',
+        method: 'MADE',
+        menuItem: { id: 'm3', name: 'BASIL SMASH', howToServe: null },
+        recipe: { id: 'r1', name: 'BASIL PESTO' },
+      },
+    ])
+    many.menuMenuItem.findMany.mockResolvedValue([
+      { menu: { id: 'menu2', name: 'DINNER' } },
+      { menu: { id: 'menu1', name: 'ALL DAY' } },
+      { menu: { id: 'menu1', name: 'ALL DAY' } },
+    ])
+
+    const detail = await getInventoryUsageDetail('i1')
+
+    expect(detail.recipes).toEqual([
+      { id: 'r1', name: 'BASIL PESTO' },
+      { id: 'r2', name: 'SAUCE' },
+    ])
+    expect(detail.products).toEqual([
+      { id: 'm1', name: 'CAPRESE SALAD', howToServe: 'CHILLED' },
+    ])
+    expect(detail.serves).toEqual([
+      {
+        id: 's2',
+        menuItemId: 'm3',
+        menuItemName: 'BASIL SMASH',
+        label: '400ML',
+        method: 'MADE',
+        howToServe: null,
+        recipeId: 'r1',
+        recipeName: 'BASIL PESTO',
+      },
+      {
+        id: 's1',
+        menuItemId: 'm2',
+        menuItemName: 'HOUSE RED',
+        label: 'GLASS',
+        method: 'POURED',
+        howToServe: 'ROOM TEMP',
+        recipeId: null,
+        recipeName: null,
+      },
+    ])
+    expect(detail.menus).toEqual([
+      { id: 'menu1', name: 'ALL DAY' },
+      { id: 'menu2', name: 'DINNER' },
+    ])
+    expect(detail.summary).toEqual({
+      recipeCount: 2,
+      productCount: 1,
+      serveCount: 2,
+      menuCount: 2,
+    })
+  })
+
+  it('ignores soft-deleted rows and parents in every query', async () => {
+    await getInventoryUsageDetail('i1')
+
+    expect(prisma.recipeLineItem.findMany).toHaveBeenCalledWith({
+      where: { inventoryItemId: 'i1', recipe: { deletedAt: null } },
+      select: expect.anything(),
+    })
+    expect(prisma.menuItemInventoryItem.findMany).toHaveBeenCalledWith({
+      where: {
+        inventoryItemId: 'i1',
+        deletedAt: null,
+        menuItem: { deletedAt: null },
+      },
+      select: expect.anything(),
+    })
+    expect(prisma.menuItemServe.findMany).toHaveBeenCalledWith({
+      where: {
+        deletedAt: null,
+        menuItem: { deletedAt: null },
+        OR: [
+          { inventoryItemId: 'i1' },
+          {
+            recipe: {
+              deletedAt: null,
+              lineItems: { some: { inventoryItemId: 'i1' } },
+            },
+          },
+        ],
+      },
+      select: expect.anything(),
+    })
+    expect(prisma.menuMenuItem.findMany).toHaveBeenCalledWith({
+      where: { inventoryItemId: 'i1', menu: { deletedAt: null } },
+      select: expect.anything(),
+    })
+  })
+
+  it('returns empty groups and zero counts when unused', async () => {
+    const detail = await getInventoryUsageDetail('i1')
+    expect(detail).toEqual({
+      recipes: [],
+      products: [],
+      serves: [],
+      menus: [],
+      summary: { recipeCount: 0, productCount: 0, serveCount: 0, menuCount: 0 },
     })
   })
 })

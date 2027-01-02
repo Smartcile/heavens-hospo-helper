@@ -15,6 +15,11 @@ import {
   sortInventoryBlockers,
   type InventoryBlocker,
   type InventoryBlockerKind,
+  type InventoryUsageDetail,
+  type InventoryUsageMenu,
+  type InventoryUsageProduct,
+  type InventoryUsageRecipe,
+  type InventoryUsageServe,
 } from './inventory-usage'
 
 export interface FindInventoryBlockersOptions {
@@ -161,4 +166,116 @@ export async function findInventoryBlockers(
         href: INVENTORY_BLOCKER_HREF[row.kind],
       })),
   )
+}
+
+/**
+ * Where-used detail for a live inventory item (#703): recipes that use it,
+ * menu products linked to it, serves that draw it directly or through a recipe
+ * (with serve label/method and the product's how-to-serve), and menus that
+ * list it. Soft-deleted rows and parents are ignored everywhere — this is the
+ * readable breakdown behind the worker product detail, not delete protection
+ * (findInventoryBlockers stays the delete gate).
+ */
+export async function getInventoryUsageDetail(itemId: string): Promise<InventoryUsageDetail> {
+  const [recipeLines, productLinks, serveRows, menuLines] = await Promise.all([
+    prisma.recipeLineItem.findMany({
+      where: { inventoryItemId: itemId, recipe: { deletedAt: null } },
+      select: { recipe: { select: { id: true, name: true } } },
+    }),
+    prisma.menuItemInventoryItem.findMany({
+      where: {
+        inventoryItemId: itemId,
+        deletedAt: null,
+        menuItem: { deletedAt: null },
+      },
+      select: { menuItem: { select: { id: true, name: true, howToServe: true } } },
+    }),
+    prisma.menuItemServe.findMany({
+      where: {
+        deletedAt: null,
+        menuItem: { deletedAt: null },
+        OR: [
+          { inventoryItemId: itemId },
+          {
+            recipe: {
+              deletedAt: null,
+              lineItems: { some: { inventoryItemId: itemId } },
+            },
+          },
+        ],
+      },
+      select: {
+        id: true,
+        label: true,
+        method: true,
+        menuItem: { select: { id: true, name: true, howToServe: true } },
+        recipe: { select: { id: true, name: true } },
+      },
+    }),
+    prisma.menuMenuItem.findMany({
+      where: { inventoryItemId: itemId, menu: { deletedAt: null } },
+      select: { menu: { select: { id: true, name: true } } },
+    }),
+  ])
+
+  const recipeMap = new Map<string, InventoryUsageRecipe>()
+  for (const row of recipeLines) {
+    if (row.recipe && !recipeMap.has(row.recipe.id)) {
+      recipeMap.set(row.recipe.id, { id: row.recipe.id, name: row.recipe.name })
+    }
+  }
+
+  const productMap = new Map<string, InventoryUsageProduct>()
+  for (const row of productLinks) {
+    const product = row.menuItem
+    if (product && !productMap.has(product.id)) {
+      productMap.set(product.id, {
+        id: product.id,
+        name: product.name,
+        howToServe: product.howToServe ?? null,
+      })
+    }
+  }
+
+  const serveMap = new Map<string, InventoryUsageServe>()
+  for (const row of serveRows) {
+    if (!row.menuItem || serveMap.has(row.id)) continue
+    serveMap.set(row.id, {
+      id: row.id,
+      menuItemId: row.menuItem.id,
+      menuItemName: row.menuItem.name,
+      label: row.label ?? null,
+      method: row.method,
+      howToServe: row.menuItem.howToServe ?? null,
+      recipeId: row.recipe?.id ?? null,
+      recipeName: row.recipe?.name ?? null,
+    })
+  }
+
+  const menuMap = new Map<string, InventoryUsageMenu>()
+  for (const row of menuLines) {
+    if (row.menu && !menuMap.has(row.menu.id)) {
+      menuMap.set(row.menu.id, { id: row.menu.id, name: row.menu.name })
+    }
+  }
+
+  const recipes = [...recipeMap.values()].sort((a, b) => a.name.localeCompare(b.name))
+  const products = [...productMap.values()].sort((a, b) => a.name.localeCompare(b.name))
+  const serves = [...serveMap.values()].sort((a, b) =>
+    a.menuItemName.localeCompare(b.menuItemName),
+  )
+  const menus = [...menuMap.values()].sort((a, b) => a.name.localeCompare(b.name))
+
+  return {
+    recipes,
+    products,
+    serves,
+    menus,
+    summary: {
+      recipeCount: recipes.length,
+      productCount: products.length,
+      serveCount: serves.length,
+      menuCount: menus.length,
+    },
+  }
 }

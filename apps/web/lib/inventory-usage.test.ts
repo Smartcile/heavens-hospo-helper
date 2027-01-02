@@ -3,11 +3,13 @@ import {
   describeInventoryBlocker,
   sortInventoryBlockers,
   summariseInventoryBlockers,
+  summariseInventoryUsage,
   unstockBlockers,
   INVENTORY_BLOCKER_HREF,
   INVENTORY_IN_USE_ERROR,
   type InventoryBlocker,
   type InventoryBlockerKind,
+  type InventoryUsageDetail,
 } from './inventory-usage'
 
 describe('inventory-usage', () => {
@@ -44,6 +46,29 @@ describe('inventory-usage', () => {
       'RECIPE',
       'PRICE_MOVEMENT',
     ])
+  })
+
+  it('summarises the where-used detail for the worker product screen (#703)', () => {
+    const base: InventoryUsageDetail = {
+      recipes: [],
+      products: [],
+      serves: [],
+      menus: [],
+      summary: { recipeCount: 0, productCount: 0, serveCount: 0, menuCount: 0 },
+    }
+    expect(summariseInventoryUsage(base)).toBe(
+      'Not used in any recipes, menu products or menus yet.',
+    )
+    expect(
+      summariseInventoryUsage({
+        summary: { recipeCount: 1, productCount: 0, serveCount: 0, menuCount: 0 },
+      }),
+    ).toBe('Used in 1 recipe.')
+    expect(
+      summariseInventoryUsage({
+        summary: { recipeCount: 2, productCount: 1, serveCount: 1, menuCount: 3 },
+      }),
+    ).toBe('Used in 2 recipes, 1 menu product, 1 serve, 3 menus.')
   })
 
   it('summarises the total number of links', () => {

@@ -90,6 +90,8 @@ const NEW_WORKER_KEYS = new Set([
   'worker.deliveries.contacts',
   'worker.team.contacts',
   'worker.team.call',
+  'worker.inventory.view',
+  'worker.inventory.edit',
 ])
 
 const OLD_WORKER_KEYS = WORKER_PERMISSION_KEYS.filter((key) => !NEW_WORKER_KEYS.has(key))
