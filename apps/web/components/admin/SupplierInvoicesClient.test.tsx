@@ -92,6 +92,17 @@ function mockFetch() {
     if (href.startsWith('/api/admin/inventory')) {
       return json([{ id: 'i1', name: 'APPLES', unit: 'KG' }])
     }
+    if (href.startsWith('/api/admin/uoms')) {
+      return json([
+        {
+          id: 'u-litre',
+          name: 'LITRE',
+          baseUnit: 'mL',
+          conversionRatio: 1000,
+          kind: 'VOLUME',
+        },
+      ])
+    }
     if (href.startsWith('/api/admin/price-movements')) {
       return json({ movements: [], count: 0 })
     }
@@ -187,6 +198,57 @@ describe('SupplierInvoicesClient invoice actions', () => {
 
     await screen.findByText('APPROVED INVOICES NEED CONFIRMATION TO DELETE')
     expect(deletes[0]).toContain('confirmApproved=true')
+  })
+
+  it('renders the received-invoice table with header fields, UoM options and the tax toggle', async () => {
+    detailPayload = {
+      ...DETAIL,
+      canEdit: true,
+      pricesIncludeTax: false,
+      receivedDate: '2026-11-04T00:00:00.000Z',
+      purchaseOrderId: 'po1',
+      purchaseOrder: {
+        id: 'po1',
+        number: 'PO-1',
+        status: 'SENT',
+        orderedAt: '2026-10-30T00:00:00.000Z',
+        deliveries: [],
+      },
+      lines: [
+        {
+          ...DETAIL.lines[0],
+          uomId: 'u-litre',
+          uom: {
+            id: 'u-litre',
+            name: 'LITRE',
+            baseUnit: 'mL',
+            conversionRatio: 1000,
+            kind: 'VOLUME',
+          },
+          purchaseOrderLine: {
+            id: 'pl1',
+            qty: 5,
+            receivedQty: 4,
+            unitPrice: 10,
+            description: 'APPLES',
+            uomId: 'u-litre',
+          },
+        },
+        DETAIL.lines[1],
+      ],
+    }
+    render(<SupplierInvoicesClient role="MANAGER" sessionVenueId="v1" />)
+    await openInvoice()
+
+    expect(screen.getByText('PO-1 · 2026-10-30')).toBeInTheDocument()
+    expect(screen.getByText('2026-11-04')).toBeInTheDocument()
+    expect(screen.getByText('QTY ORDERED')).toBeInTheDocument()
+    expect(screen.getByText('QTY VARIANCE')).toBeInTheDocument()
+    expect(screen.getByLabelText('ITEM COSTS INCLUDE TAX')).toBeInTheDocument()
+    const unitSelect = screen.getByLabelText('LINE 1 LOCAL UNIT') as HTMLSelectElement
+    await waitFor(() =>
+      expect(Array.from(unitSelect.options).map((option) => option.value)).toEqual(['', 'u-litre']),
+    )
   })
 
   it('reloads detail and list after a successful edit', async () => {

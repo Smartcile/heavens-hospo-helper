@@ -39,7 +39,7 @@ export const KNOWN_SURFACES: readonly string[] = [
   'components/admin/RosterClient.tsx',
   'components/admin/FtpFourHourPanel.tsx',
   'components/admin/FileBrowser.tsx',
-  'components/admin/SupplierInvoicesClient.tsx',
+  'components/admin/ReceivedInvoiceTable.tsx',
   'components/admin/BreachNoticesPanel.tsx',
   'components/worker/WorkerBreachNoticeClient.tsx',
   'components/admin/IvvyBeoPanel.tsx',

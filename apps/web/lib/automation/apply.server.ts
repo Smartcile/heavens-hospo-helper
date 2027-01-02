@@ -73,6 +73,7 @@ interface InvoiceAfterState {
   dueDate: string | null
   currency: string | null
   notes: string | null
+  pricesIncludeTax: boolean
   lines: InvoiceCommitLine[]
 }
 
@@ -103,6 +104,8 @@ function parseInvoiceAfter(afterJson: unknown): InvoiceAfterState | null {
     dueDate: asText(after.dueDate),
     currency: asText(after.currency),
     notes: asText(after.notes),
+    // Older change sets never proposed the flag: default to exclusive (false).
+    pricesIncludeTax: after.pricesIncludeTax === true,
     lines,
   }
 }
@@ -332,6 +335,7 @@ async function applyInvoiceChange(input: {
             notes: after.notes,
           },
           lines: after.lines,
+          pricesIncludeTax: after.pricesIncludeTax,
         },
         { tx },
       ),

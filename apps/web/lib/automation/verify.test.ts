@@ -167,6 +167,24 @@ describe('verifyInvoiceState', () => {
     expect(result.mismatches).toEqual(['LINES.count'])
   })
 
+  it('compares pricesIncludeTax only when the approved state carries it', () => {
+    const withFlag = { ...AFTER, pricesIncludeTax: true }
+    expect(verifyInvoiceState(withFlag, invoice({ pricesIncludeTax: true }))).toEqual({
+      ok: true,
+      mismatches: [],
+    })
+
+    const mismatch = verifyInvoiceState(withFlag, invoice({ pricesIncludeTax: false }))
+    expect(mismatch.ok).toBe(false)
+    expect(mismatch.mismatches).toContain('PRICES_INCLUDE_TAX')
+
+    // Older change sets never proposed the flag: the stored value is ignored.
+    expect(verifyInvoiceState(AFTER, invoice({ pricesIncludeTax: true }))).toEqual({
+      ok: true,
+      mismatches: [],
+    })
+  })
+
   it('only checks fields present in the approved state', () => {
     const minimal = { supplierId: 'sup1', number: 'INV-42', lines: [] }
     const result = verifyInvoiceState(minimal, {

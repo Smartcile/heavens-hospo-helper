@@ -64,6 +64,10 @@ function sameId(expected: unknown, actual: unknown): boolean {
   return (left ?? null) === (right ?? null)
 }
 
+function sameBoolean(expected: unknown, actual: unknown): boolean {
+  return Boolean(expected) === Boolean(actual)
+}
+
 /**
  * Compares an approved invoice `afterJson` with the re-read invoice row.
  *
@@ -104,6 +108,9 @@ export function verifyInvoiceState(afterJson: unknown, invoice: unknown): Verifi
   compare('NOTES', 'notes', sameText)
   compare('INVOICE_DATE', 'invoiceDate', sameDate)
   compare('DUE_DATE', 'dueDate', sameDate)
+  // Older approved change sets do not carry the tax-mode flag; only compare it
+  // when the after-state actually proposed it.
+  compare('PRICES_INCLUDE_TAX', 'pricesIncludeTax', sameBoolean)
   compare('SUBTOTAL', 'subtotal', sameNumber)
   compare('GST', 'gst', sameNumber)
   compare('TOTAL', 'total', sameNumber)

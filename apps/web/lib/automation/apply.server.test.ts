@@ -221,6 +221,64 @@ describe('applyApprovedChangeSet', () => {
     )
   })
 
+  it('threads pricesIncludeTax from the approved after-state into the commit and verification', async () => {
+    const inclusiveAfter = {
+      ...AFTER,
+      pricesIncludeTax: true,
+      subtotal: 17.39,
+      gst: 2.61,
+      total: 20,
+    }
+    const inclusiveVerified = {
+      ...VERIFIED,
+      pricesIncludeTax: true,
+      subtotal: 17.39,
+      gst: 2.61,
+      total: 20,
+    }
+    prisma.automationChangeSet.findFirst.mockResolvedValue(
+      changeSet({ changes: [{ ...CHANGE, afterJson: inclusiveAfter }] }),
+    )
+    prisma.supplierInvoice.findFirst
+      .mockResolvedValueOnce(null) // pre-check
+      .mockResolvedValueOnce(inclusiveVerified) // re-read for verification
+
+    const outcome = await applyApprovedChangeSet({ venueId: 'v1', changeSetId: 'cs1', actorId: 'u1' })
+
+    expect(outcome).toMatchObject({ ok: true, code: 'APPLIED', status: 'APPLIED' })
+    expect(outcome.results[0]).toMatchObject({ status: 'APPLIED', verified: true })
+    expect(tx.supplierInvoice.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          pricesIncludeTax: true,
+          subtotal: 17.39,
+          gst: 2.61,
+          total: 20,
+        }),
+      }),
+    )
+  })
+
+  it('defaults an older change set without pricesIncludeTax to exclusive totals', async () => {
+    prisma.supplierInvoice.findFirst
+      .mockResolvedValueOnce(null) // pre-check
+      .mockResolvedValueOnce(VERIFIED) // re-read for verification
+
+    const outcome = await applyApprovedChangeSet({ venueId: 'v1', changeSetId: 'cs1', actorId: 'u1' })
+
+    expect(outcome).toMatchObject({ ok: true, code: 'APPLIED', status: 'APPLIED' })
+    expect(tx.supplierInvoice.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          pricesIncludeTax: false,
+          subtotal: 20,
+          gst: 3,
+          total: 23,
+        }),
+      }),
+    )
+  })
+
   it('verifies a multi-line invoice when the re-read lines come back in another order', async () => {
     prisma.automationChangeSet.findFirst.mockResolvedValue(
       changeSet({ changes: [{ ...CHANGE, afterJson: MULTI_AFTER }] }),

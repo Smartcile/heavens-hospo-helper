@@ -38,6 +38,7 @@ export interface SupplierInvoiceCommitInput {
   fileUrl?: string | null
   header?: InvoiceCommitHeader | null
   lines?: InvoiceCommitLine[]
+  pricesIncludeTax?: boolean
   confirmAliases?: boolean
   confirmItemCodes?: boolean
 }
@@ -177,7 +178,8 @@ export async function commitSupplierInvoice(
     }
   })
 
-  const totals = invoiceTotals(lineData)
+  const pricesIncludeTax = input.pricesIncludeTax === true
+  const totals = invoiceTotals(lineData, { pricesIncludeTax })
   const status = deriveInvoiceStatus(lineData)
 
   const confirmAliases = input.confirmAliases !== false
@@ -204,6 +206,7 @@ export async function commitSupplierInvoice(
         fileUrl: input.fileUrl ?? null,
         purchaseOrderId,
         notes: input.header?.notes ?? null,
+        pricesIncludeTax,
         subtotal: round2(totals.subtotal),
         gst: round2(totals.gst),
         total: round2(totals.total),

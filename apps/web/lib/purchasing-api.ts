@@ -41,16 +41,83 @@ export function lineTotals(line: { qty: number; unitPrice: number }): number {
   return round2((Number(line.qty) || 0) * (Number(line.unitPrice) || 0))
 }
 
-export function invoiceTotals(lines: { qty: number; unitPrice: number }[]): {
+export type InvoiceTaxOptions = {
+  pricesIncludeTax?: boolean
+}
+
+/**
+ * Net / GST / gross for one invoice line. When the invoice records
+ * tax-inclusive prices (`pricesIncludeTax`), the printed unit price is gross:
+ * total = qty × price, net = total / 1.15 and tax = total − net (so net + tax
+ * always equals total). Otherwise the unit price is ex-GST and GST is added.
+ */
+export function invoiceLineTax(
+  line: { qty: number; unitPrice: number },
+  options: InvoiceTaxOptions = {},
+): { net: number; tax: number; total: number } {
+  const amount = lineTotals(line)
+  if (options.pricesIncludeTax) {
+    const total = amount
+    const net = round2(total / (1 + GST_RATE))
+    return { net, tax: round2(total - net), total }
+  }
+  const net = amount
+  const tax = round2(net * GST_RATE)
+  return { net, tax, total: round2(net + tax) }
+}
+
+export function invoiceTotals(
+  lines: { qty: number; unitPrice: number }[],
+  options: InvoiceTaxOptions = {},
+): {
   subtotal: number
   gst: number
   total: number
 } {
+  if (options.pricesIncludeTax) {
+    const total = round2(
+      lines.reduce((sum, line) => sum + (Number(line.qty) || 0) * (Number(line.unitPrice) || 0), 0),
+    )
+    const subtotal = round2(total / (1 + GST_RATE))
+    const tax = round2(total - subtotal)
+    return { subtotal, gst: tax, total }
+  }
   const subtotal = round2(
     lines.reduce((sum, line) => sum + (Number(line.qty) || 0) * (Number(line.unitPrice) || 0), 0),
   )
   const gst = round2(subtotal * GST_RATE)
   return { subtotal, gst, total: round2(subtotal + gst) }
+}
+
+/**
+ * Ordered vs received quantities for the received-invoice view. PO-linked
+ * lines show the PO line's ordered qty and its `receivedQty` when anything was
+ * received; otherwise (or for non-PO lines) the invoice line qty is used.
+ */
+export function deriveInvoiceLineQuantities(line: {
+  qty: number
+  purchaseOrderLine?: { qty: number; receivedQty?: number | null } | null
+}): { qtyOrdered: number; qtyReceived: number } {
+  const poLine = line.purchaseOrderLine ?? null
+  const qtyOrdered = poLine ? Number(poLine.qty) : Number(line.qty)
+  const received = poLine ? Number(poLine.receivedQty) : 0
+  const qtyReceived = poLine && Number.isFinite(received) && received > 0 ? received : Number(line.qty)
+  return { qtyOrdered, qtyReceived }
+}
+
+/** Latest delivery date (ISO string) across the given deliveries, else null. */
+export function deriveReceivedDate(
+  deliveries: { deliveredAt?: Date | string | null }[] | null | undefined,
+): string | null {
+  let latest: Date | null = null
+  for (const delivery of deliveries ?? []) {
+    const raw = delivery?.deliveredAt
+    if (!raw) continue
+    const date = raw instanceof Date ? raw : new Date(String(raw))
+    if (Number.isNaN(date.getTime())) continue
+    if (!latest || date.getTime() > latest.getTime()) latest = date
+  }
+  return latest ? latest.toISOString() : null
 }
 
 export function safePdfFilename(originalName: string | undefined | null): string {

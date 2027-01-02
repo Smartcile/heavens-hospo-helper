@@ -27,6 +27,7 @@ interface ImportPreviewBody {
   fileUrl?: string | null
   title?: string | null
   note?: string | null
+  pricesIncludeTax?: boolean
   header?: {
     invoiceNumber?: string
     number?: string
@@ -161,7 +162,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Every line needs a description' }, { status: 400 })
   }
 
-  const totals = invoiceTotals(lineData)
+  const pricesIncludeTax = body.pricesIncludeTax === true
+  const totals = invoiceTotals(lineData, { pricesIncludeTax })
   const parsedInvoiceDate = parseOptionalDate(body.header?.invoiceDate)
   if (!parsedInvoiceDate.ok) {
     return NextResponse.json({ error: 'INVALID INVOICE DATE' }, { status: 400 })
@@ -193,6 +195,7 @@ export async function POST(req: NextRequest) {
     fileUrl: body.fileUrl ?? null,
     purchaseOrderId,
     notes: body.header?.notes ?? null,
+    pricesIncludeTax,
     subtotal: round2(totals.subtotal),
     gst: round2(totals.gst),
     total: round2(totals.total),

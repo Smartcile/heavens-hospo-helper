@@ -43,6 +43,7 @@ export interface EditableInvoiceDetail {
   subtotal: number
   gst: number
   total: number
+  pricesIncludeTax?: boolean
   purchaseOrderId?: string | null
   supplier: { id: string; name: string }
   purchaseOrder: { id: string; number: string; status: string } | null
@@ -265,6 +266,7 @@ export function SupplierInvoiceEditModal({
       qty: Number(row.qty) || 0,
       unitPrice: Number(row.unitPrice) || 0,
     })),
+    { pricesIncludeTax: Boolean(detail.pricesIncludeTax) },
   )
 
   const initialPurchaseOrderId = detail.purchaseOrderId ?? detail.purchaseOrder?.id ?? null
