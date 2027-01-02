@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Textarea } from '@/components/ui/Textarea'
 import { SupplierSettingsLink } from '@/components/admin/SupplierSettingsLink'
+import { computePackConversion, type PackConversion } from '@/lib/pack-size'
 
 interface SupplierOption {
   id: string
@@ -16,6 +17,9 @@ interface SupplierOption {
 interface ItemOption {
   id: string
   name: string
+  unit?: string | null
+  densityGramsPerMl?: number | null
+  weightPerUnitGrams?: number | null
 }
 
 interface TemplateOption {
@@ -29,8 +33,10 @@ interface ParsedLine {
   description: string
   supplierSku: string | null
   qty: number
+  unit: string | null
   unitPrice: number
   lineTotal: number
+  conversion?: PackConversion | null
   match: { inventoryItemId?: string | null }
   poLine: { id: string } | null
 }
@@ -56,6 +62,7 @@ interface EditableLine {
   description: string
   supplierSku: string | null
   qty: number
+  unit: string | null
   unitPrice: number
   inventoryItemId: string
   purchaseOrderLineId: string | null
@@ -216,7 +223,8 @@ export function InvoiceImportModal({
       })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) {
-        setExtractError(String(body.error ?? 'COULD NOT READ THE INVOICE'))
+        const detail = typeof body.detail === 'string' && body.detail ? ` — ${body.detail}` : ''
+        setExtractError(`${String(body.error ?? 'COULD NOT READ THE INVOICE')}${detail}`)
         return
       }
       applyPreview(body as PreviewPayload)
@@ -241,6 +249,7 @@ export function InvoiceImportModal({
         description: line.description,
         supplierSku: line.supplierSku ?? null,
         qty: line.qty,
+        unit: line.unit ?? null,
         unitPrice: line.unitPrice,
         inventoryItemId: line.match?.inventoryItemId ?? '',
         purchaseOrderLineId: line.poLine?.id ?? null,
@@ -348,6 +357,16 @@ export function InvoiceImportModal({
   }
 
   const dirty = Boolean(supplierId || text || fileBase64 || preview)
+  const itemById = new Map(inventoryItems.map((item) => [item.id, item]))
+  const conversionFor = (line: EditableLine): PackConversion | null => {
+    const item = line.inventoryItemId ? itemById.get(line.inventoryItemId) : undefined
+    return computePackConversion({
+      qty: Number(line.qty) || 0,
+      description: line.description,
+      unit: line.unit,
+      item: item ?? null,
+    })
+  }
 
   return (
     <Modal isOpen={isOpen} onClose={handleClose} title="IMPORT SUPPLIER INVOICE" size="xl" dirty={dirty}>
@@ -505,7 +524,7 @@ export function InvoiceImportModal({
               <table className="w-full border-collapse font-mono text-xs">
                 <thead>
                   <tr className="bg-grey-dark/40">
-                    {['DESCRIPTION', 'SKU', 'QTY', 'UNIT PRICE', 'LINE TOTAL', 'MATCH TO ITEM'].map((h) => (
+                    {['DESCRIPTION', 'SKU', 'QTY', 'PACK / VOLUME', 'UNIT PRICE', 'LINE TOTAL', 'MATCH TO ITEM'].map((h) => (
                       <th
                         key={h}
                         className="text-left uppercase tracking-wider text-grey-light px-3 py-1.5 border-b border-grey-mid whitespace-nowrap"
@@ -516,29 +535,46 @@ export function InvoiceImportModal({
                   </tr>
                 </thead>
                 <tbody>
-                  {lines.map((line, index) => (
-                    <tr key={line.key} className="border-b border-grey-mid last:border-b-0 text-white">
-                      <td className="px-3 py-2 min-w-[12rem]">{line.description}</td>
-                      <td className="px-3 py-2 text-grey-light">{line.supplierSku ?? '—'}</td>
-                      <td className="px-3 py-2 tabular-nums">{line.qty}</td>
-                      <td className="px-3 py-2 tabular-nums">${line.unitPrice.toFixed(2)}</td>
-                      <td className="px-3 py-2 tabular-nums">
-                        ${(Number(line.qty) * Number(line.unitPrice)).toFixed(2)}
-                      </td>
-                      <td className="px-3 py-2 min-w-[14rem]">
-                        <Select
-                          aria-label={`ITEM FOR LINE ${index + 1}`}
-                          value={line.inventoryItemId}
-                          onChange={(e) => patchLine(line.key, { inventoryItemId: e.target.value })}
-                          options={inventoryItems.map((item) => ({ value: item.id, label: item.name }))}
-                          placeholder="UNMATCHED / NEW"
-                        />
-                      </td>
-                    </tr>
-                  ))}
+                  {lines.map((line, index) => {
+                    const conversion = conversionFor(line)
+                    return (
+                      <tr key={line.key} className="border-b border-grey-mid last:border-b-0 text-white">
+                        <td className="px-3 py-2 min-w-[12rem]">{line.description}</td>
+                        <td className="px-3 py-2 text-grey-light">{line.supplierSku ?? '—'}</td>
+                        <td className="px-3 py-2 tabular-nums">{line.qty}</td>
+                        <td className="px-3 py-2 min-w-[13rem] text-grey-light">
+                          {conversion ? (
+                            <>
+                              <div className="text-white">{conversion.label}</div>
+                              {conversion.itemQty && (
+                                <div className="text-2xs uppercase">
+                                  → {conversion.itemQty.qty} {conversion.itemQty.unit}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="px-3 py-2 tabular-nums">${line.unitPrice.toFixed(2)}</td>
+                        <td className="px-3 py-2 tabular-nums">
+                          ${(Number(line.qty) * Number(line.unitPrice)).toFixed(2)}
+                        </td>
+                        <td className="px-3 py-2 min-w-[14rem]">
+                          <Select
+                            aria-label={`ITEM FOR LINE ${index + 1}`}
+                            value={line.inventoryItemId}
+                            onChange={(e) => patchLine(line.key, { inventoryItemId: e.target.value })}
+                            options={inventoryItems.map((item) => ({ value: item.id, label: item.name }))}
+                            placeholder="UNMATCHED / NEW"
+                          />
+                        </td>
+                      </tr>
+                    )
+                  })}
                   {lines.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="px-3 py-2 font-mono text-xs text-grey-light uppercase">
+                      <td colSpan={7} className="px-3 py-2 font-mono text-xs text-grey-light uppercase">
                         NO LINES PARSED.
                       </td>
                     </tr>

@@ -8,7 +8,9 @@ const nextConfig = {
     // Enables instrumentation.ts — starts the internal cron scheduler on boot.
     instrumentationHook: true,
     // Playwright is a server-only native dependency; keep it out of the bundle.
-    serverComponentsExternalPackages: ['playwright-core'],
+    // pdfjs-dist resolves its worker relative to its own module, so it must
+    // stay in node_modules for the App Router server chunks too.
+    serverComponentsExternalPackages: ['playwright-core', 'pdfjs-dist'],
     // Compile only the deep modules a route actually imports instead of the
     // whole barrel — cuts dev compile time for the heavy ones (floor planner
     // uses pixi.js, the pathways board uses @xyflow/react, PDF routes use jspdf).

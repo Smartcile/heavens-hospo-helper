@@ -51,6 +51,8 @@ let imports: Record<string, unknown>[] = []
 let commits: Record<string, unknown>[] = []
 let changeSets: Record<string, unknown>[] = []
 let duplicate = false
+let previewPayload: unknown = PREVIEW
+let importError: { status: number; body: unknown } | null = null
 
 function mockFetch() {
   return vi.fn((url: string, init?: RequestInit) => {
@@ -69,7 +71,8 @@ function mockFetch() {
     }
     if (href.startsWith('/api/admin/supplier-invoices/import')) {
       imports.push(JSON.parse(String(init?.body)))
-      return json(PREVIEW)
+      if (importError) return json(importError.body, importError.status)
+      return json(previewPayload)
     }
     return json(null)
   }) as unknown as typeof fetch
@@ -91,6 +94,8 @@ describe('InvoiceImportModal', () => {
     commits = []
     changeSets = []
     duplicate = false
+    previewPayload = PREVIEW
+    importError = null
     globalThis.fetch = mockFetch()
   })
 
@@ -204,5 +209,87 @@ describe('InvoiceImportModal', () => {
     )
     await goToPreview()
     expect(screen.queryByText('SAVE AS CHANGE SET')).toBeNull()
+  })
+
+  it('shows the PACK / VOLUME conversion and recomputes it when MATCH TO ITEM changes', async () => {
+    previewPayload = {
+      ...PREVIEW,
+      lines: [
+        {
+          description: 'BEER HEINEKEN 24X330ML',
+          supplierSku: '29208',
+          qty: 4,
+          unit: 'CTN',
+          unitPrice: 45.06,
+          lineTotal: 180.24,
+          match: {},
+          poLine: null,
+        },
+      ],
+      issues: [],
+    }
+    render(
+      <InvoiceImportModal
+        isOpen
+        onClose={() => {}}
+        suppliers={SUPPLIERS}
+        inventoryItems={[
+          { id: 'iL', name: 'BEER LITRE', unit: 'LITRE' },
+          { id: 'iE', name: 'BEER EACH', unit: 'EACH' },
+        ]}
+        role="MANAGER"
+        venueId="v1"
+        onDone={() => {}}
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText('SUPPLIER'), { target: { value: 's1' } })
+    fireEvent.click(screen.getByText('PASTE TEXT'))
+    fireEvent.change(screen.getByLabelText('INVOICE TEXT'), {
+      target: { value: 'BIDFOOD INVOICE' },
+    })
+    fireEvent.click(screen.getByText('EXTRACT & PREVIEW'))
+    await screen.findByText('BEER HEINEKEN 24X330ML')
+
+    expect(screen.getByText('PACK / VOLUME')).toBeDefined()
+    expect(screen.getByText('4 CTN × 24X330ML = 96 BOT · 31.68 L')).toBeDefined()
+    expect(screen.queryByText('→ 31.68 LITRE')).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('ITEM FOR LINE 1'), { target: { value: 'iL' } })
+    await screen.findByText('→ 31.68 LITRE')
+
+    fireEvent.change(screen.getByLabelText('ITEM FOR LINE 1'), { target: { value: 'iE' } })
+    await screen.findByText('→ 96 EACH')
+    expect(screen.queryByText('→ 31.68 LITRE')).toBeNull()
+  })
+
+  it('shows the server error detail when the PDF cannot be read', async () => {
+    importError = {
+      status: 422,
+      body: {
+        error: 'COULD NOT READ THE PDF',
+        detail: 'PDF TEXT EXTRACTION FAILED: missing worker',
+      },
+    }
+    render(
+      <InvoiceImportModal
+        isOpen
+        onClose={() => {}}
+        suppliers={SUPPLIERS}
+        inventoryItems={ITEMS}
+        role="MANAGER"
+        venueId="v1"
+        onDone={() => {}}
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText('SUPPLIER'), { target: { value: 's1' } })
+    fireEvent.click(screen.getByText('PASTE TEXT'))
+    fireEvent.change(screen.getByLabelText('INVOICE TEXT'), { target: { value: 'INVOICE' } })
+    fireEvent.click(screen.getByText('EXTRACT & PREVIEW'))
+
+    await screen.findByText(
+      'COULD NOT READ THE PDF — PDF TEXT EXTRACTION FAILED: missing worker',
+    )
   })
 })

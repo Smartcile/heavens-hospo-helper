@@ -44,6 +44,7 @@ function json(data: unknown, status = 200) {
 let orders: unknown[] = []
 let saves: Record<string, unknown>[] = []
 let receipts: Record<string, unknown>[] = []
+let detailPayload: unknown = DETAIL
 
 function mockFetch() {
   return vi.fn((url: string, init?: RequestInit) => {
@@ -53,7 +54,7 @@ function mockFetch() {
       return json({ purchaseOrder: { ...DETAIL, status: 'PARTIALLY_RECEIVED' }, delivery: { id: 'd1' }, priceMovements: [] })
     }
     if (href.startsWith('/api/admin/purchase-orders/po1')) {
-      return json(DETAIL)
+      return json(detailPayload)
     }
     if (href.startsWith('/api/admin/purchase-orders')) {
       if (init?.method === 'POST') {
@@ -83,6 +84,7 @@ describe('PurchaseOrdersClient', () => {
     saves = []
     receipts = []
     supplierRows = SUPPLIERS
+    detailPayload = DETAIL
     globalThis.fetch = mockFetch()
   })
 
@@ -205,5 +207,44 @@ describe('PurchaseOrdersClient', () => {
 
     const link = screen.getByText('MANAGE SUPPLIERS →')
     expect(link.getAttribute('href')).toBe('/admin/settings?tab=suppliers')
+  })
+
+  it('shows the pack conversion in the receive modal and recomputes as qty changes', async () => {
+    orders = [ORDER]
+    detailPayload = {
+      ...DETAIL,
+      lines: [
+        {
+          id: 'l1',
+          description: 'BEER HEINEKEN 24X330ML',
+          qty: 5,
+          unitPrice: 45.06,
+          lineTotal: 225.3,
+          receivedQty: 0,
+          inventoryItemId: 'i1',
+          uom: { id: 'uom-ctn', name: 'CTN' },
+          inventoryItem: {
+            id: 'i1',
+            name: 'BEER HEINEKEN',
+            unit: 'LITRE',
+            densityGramsPerMl: null,
+            weightPerUnitGrams: null,
+            countingUnit: null,
+            orderingUnit: null,
+          },
+        },
+      ],
+    }
+    render(<PurchaseOrdersClient role="MANAGER" sessionVenueId="v1" />)
+
+    fireEvent.click(await screen.findByText('PO-1'))
+    fireEvent.click(await screen.findByText('RECEIVE'))
+
+    await screen.findByText(/5 CTN × 24X330ML = 120 BOT · 39\.6 L/)
+    expect(screen.getByText(/→ 39\.6 LITRE/)).toBeDefined()
+
+    fireEvent.change(screen.getByLabelText('RECEIVE QTY 1'), { target: { value: '4' } })
+    await screen.findByText(/4 CTN × 24X330ML = 96 BOT · 31\.68 L/)
+    expect(screen.getByText(/→ 31\.68 LITRE/)).toBeDefined()
   })
 })

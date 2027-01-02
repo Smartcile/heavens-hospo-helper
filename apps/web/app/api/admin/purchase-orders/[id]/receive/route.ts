@@ -16,11 +16,14 @@ import {
   type StorageTypeId,
   type Verdict,
 } from '@/lib/food-safety'
+import { computePackConversion } from '@/lib/pack-size'
 import { resolvePurchasingVenue, toFiniteNumber } from '@/lib/purchasing-api'
 
 interface Params {
   params: { id: string }
 }
+
+const UOM_SELECT = { id: true, name: true, baseUnit: true, conversionRatio: true, kind: true } as const
 
 interface ReceiptLine {
   lineId?: string
@@ -57,7 +60,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     where: { id: params.id, venueId, deletedAt: null },
     include: {
       supplier: { select: { id: true, name: true } },
-      lines: { where: { deletedAt: null } },
+      lines: { where: { deletedAt: null }, include: { uom: { select: UOM_SELECT } } },
     },
   })
   if (!order) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -86,7 +89,17 @@ export async function POST(req: NextRequest, { params }: Params) {
   const [items, existingCodes] = await Promise.all([
     prisma.inventoryItem.findMany({
       where: { id: { in: inventoryIds } },
-      select: { id: true, name: true, unit: true, storageType: true, costPrice: true },
+      select: {
+        id: true,
+        name: true,
+        unit: true,
+        storageType: true,
+        costPrice: true,
+        densityGramsPerMl: true,
+        weightPerUnitGrams: true,
+        countingUnit: { select: UOM_SELECT },
+        orderingUnit: { select: UOM_SELECT },
+      },
     }),
     prisma.supplierItemCode.findMany({
       where: { supplierId: order.supplierId, inventoryItemId: { in: inventoryIds } },
@@ -164,13 +177,20 @@ export async function POST(req: NextRequest, { params }: Params) {
       const temp = line.temp != null && Number.isFinite(line.temp) ? Number(line.temp) : null
 
       if (poLine.inventoryItemId && item) {
+        const conversion = computePackConversion({
+          qty: incoming,
+          description: poLine.description,
+          unit: poLine.uom?.name ?? null,
+          item,
+        })
+        const converted = conversion?.itemQty ?? null
         deliveryItems.push({
           deliveryId: delivery.id,
           inventoryItemId: poLine.inventoryItemId,
           itemName: item.name,
           storageType,
-          qty: incoming,
-          unit: item.unit ?? null,
+          qty: converted ? converted.qty : incoming,
+          unit: converted ? converted.unit : item.unit ?? null,
           temp,
           verdict: deliveryLineVerdict(temp, storageType),
           note: line.note ?? null,

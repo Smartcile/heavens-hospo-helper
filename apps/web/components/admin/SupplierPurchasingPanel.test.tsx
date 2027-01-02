@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { SupplierPurchasingPanel } from '@/components/admin/SupplierPurchasingPanel'
 
 let posts: { url: string; body: Record<string, unknown> }[] = []
+let learnError: { status: number; body: unknown } | null = null
 
 function mockFetch() {
   return vi.fn((url: string, init?: RequestInit) => {
@@ -11,6 +12,13 @@ function mockFetch() {
       Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(data) })
     if (init?.method === 'POST') {
       posts.push({ url: u, body: JSON.parse(String(init.body)) })
+      if (u.startsWith('/api/admin/supplier-templates/learn-prompt') && learnError) {
+        return Promise.resolve({
+          ok: false,
+          status: learnError.status,
+          json: () => Promise.resolve(learnError?.body),
+        })
+      }
       return json({ ok: true })
     }
     if (u.startsWith('/api/admin/supplier-item-codes')) return json([])
@@ -29,6 +37,7 @@ function mockFetch() {
 describe('SupplierPurchasingPanel', () => {
   beforeEach(() => {
     posts = []
+    learnError = null
     globalThis.fetch = mockFetch()
   })
   afterEach(() => vi.restoreAllMocks())
@@ -63,5 +72,23 @@ describe('SupplierPurchasingPanel', () => {
     await waitFor(() => expect(posts).toHaveLength(2))
     expect(posts[1].url).toBe('/api/admin/supplier-aliases')
     expect(posts[1].body).toMatchObject({ inventoryItemId: 'i1', text: 'PLAIN FLOUR' })
+  })
+
+  it('shows the server error detail when the learn prompt fails', async () => {
+    learnError = {
+      status: 422,
+      body: { error: 'COULD NOT READ THE PDF', detail: 'PDF TEXT EXTRACTION FAILED: missing worker' },
+    }
+    render(<SupplierPurchasingPanel supplierId="sup1" venueId="v1" />)
+
+    fireEvent.click(await screen.findByText('LEARN TEMPLATE'))
+    fireEvent.change(screen.getByLabelText('SAMPLE INVOICE TEXT'), {
+      target: { value: 'TAX INVOICE: 1' },
+    })
+    fireEvent.click(screen.getByText('BUILD PROMPT'))
+
+    await screen.findByText(
+      'COULD NOT READ THE PDF — PDF TEXT EXTRACTION FAILED: missing worker',
+    )
   })
 })

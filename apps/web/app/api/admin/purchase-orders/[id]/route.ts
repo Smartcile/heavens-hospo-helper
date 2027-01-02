@@ -19,6 +19,8 @@ interface RawLine {
   unitPrice?: unknown
 }
 
+const UOM_SELECT = { id: true, name: true, baseUnit: true, conversionRatio: true, kind: true } as const
+
 async function loadOrder(id: string, venueId: string) {
   return prisma.purchaseOrder.findFirst({
     where: { id, venueId, deletedAt: null },
@@ -26,7 +28,21 @@ async function loadOrder(id: string, venueId: string) {
       supplier: { select: { id: true, name: true } },
       lines: {
         where: { deletedAt: null },
-        include: { _count: { select: { invoiceLines: true } } },
+        include: {
+          _count: { select: { invoiceLines: true } },
+          uom: { select: UOM_SELECT },
+          inventoryItem: {
+            select: {
+              id: true,
+              name: true,
+              unit: true,
+              densityGramsPerMl: true,
+              weightPerUnitGrams: true,
+              countingUnit: { select: UOM_SELECT },
+              orderingUnit: { select: UOM_SELECT },
+            },
+          },
+        },
         orderBy: { createdAt: 'asc' },
       },
       deliveries: { where: { deletedAt: null }, select: { id: true, deliveredAt: true } },

@@ -253,7 +253,8 @@ export function SupplierPurchasingPanel({
       })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) {
-        setTemplateError(String(body.error ?? 'COULD NOT BUILD THE PROMPT'))
+        const detail = typeof body.detail === 'string' && body.detail ? ` — ${body.detail}` : ''
+        setTemplateError(`${String(body.error ?? 'COULD NOT BUILD THE PROMPT')}${detail}`)
         return
       }
       setPrompt(String(body.prompt ?? ''))

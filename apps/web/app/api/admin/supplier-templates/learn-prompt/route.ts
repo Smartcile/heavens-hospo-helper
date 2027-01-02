@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { extractPdfText } from '@/lib/pdf-text.server'
+import { decodePdfBase64, pdfExtractionDetail } from '@/lib/pdf-upload'
 import { buildInvoiceLearnPrompt } from '@/lib/invoice-import'
 import { resolvePurchasingVenue } from '@/lib/purchasing-api'
 
@@ -35,11 +36,28 @@ export async function POST(req: NextRequest) {
 
   let text = typeof body.sampleText === 'string' ? body.sampleText : ''
   if (!text && body.fileBase64) {
-    const base64 = body.fileBase64.replace(/^data:[^;]*;base64,/, '')
-    const buffer = Buffer.from(base64, 'base64')
-    if (buffer.length === 0) return NextResponse.json({ error: 'Empty file' }, { status: 400 })
-    const extracted = await extractPdfText(buffer)
-    text = extracted.text
+    const decoded = decodePdfBase64(body.fileBase64)
+    if (!decoded.ok) {
+      return NextResponse.json(
+        decoded.detail ? { error: decoded.error, detail: decoded.detail } : { error: decoded.error },
+        { status: decoded.status },
+      )
+    }
+    try {
+      const extracted = await extractPdfText(decoded.buffer)
+      text = extracted.text
+    } catch (error) {
+      return NextResponse.json(
+        { error: 'COULD NOT READ THE PDF', detail: pdfExtractionDetail(error) },
+        { status: 422 },
+      )
+    }
+    if (!text.trim()) {
+      return NextResponse.json(
+        { error: 'COULD NOT READ THE PDF', detail: 'NO TEXT WAS FOUND IN THE PDF' },
+        { status: 422 },
+      )
+    }
   }
 
   return NextResponse.json({ prompt: buildInvoiceLearnPrompt(supplier.name, text) })

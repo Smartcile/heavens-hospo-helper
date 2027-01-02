@@ -9,6 +9,7 @@ import { InvoiceImportModal } from '@/components/admin/InvoiceImportModal'
 import { PriceMovementsPanel } from '@/components/admin/PriceMovementsPanel'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
+import { computePackConversion } from '@/lib/pack-size'
 
 interface InvoiceRow {
   id: string
@@ -28,6 +29,7 @@ interface InvoiceLine {
   unitPrice: number
   lineTotal: number
   matchStatus: string
+  inventoryItemId?: string | null
   purchaseOrderLineId: string | null
   deliveryItemId: string | null
 }
@@ -50,6 +52,9 @@ interface SupplierOption {
 interface ItemOption {
   id: string
   name: string
+  unit?: string | null
+  densityGramsPerMl?: number | null
+  weightPerUnitGrams?: number | null
 }
 
 const STATUS_FILTERS = [
@@ -142,7 +147,23 @@ export function SupplierInvoicesClient({
     if (inventoryRes.ok) {
       const body = await inventoryRes.json().catch(() => [])
       if (Array.isArray(body)) {
-        setItems(body.map((item: { id: string; name: string }) => ({ id: item.id, name: item.name })))
+        setItems(
+          body.map(
+            (item: {
+              id: string
+              name: string
+              unit?: string | null
+              densityGramsPerMl?: number | null
+              weightPerUnitGrams?: number | null
+            }) => ({
+              id: item.id,
+              name: item.name,
+              unit: item.unit ?? null,
+              densityGramsPerMl: item.densityGramsPerMl ?? null,
+              weightPerUnitGrams: item.weightPerUnitGrams ?? null,
+            }),
+          ),
+        )
       }
     }
   }, [venueId])
@@ -288,7 +309,9 @@ export function SupplierInvoicesClient({
             {selectedId && detailLoading && (
               <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
             )}
-            {selectedId && detail && !detailLoading && <InvoiceDetailView detail={detail} />}
+            {selectedId && detail && !detailLoading && (
+              <InvoiceDetailView detail={detail} items={items} />
+            )}
           </div>
         </div>
       </div>
@@ -312,8 +335,15 @@ export function SupplierInvoicesClient({
   )
 }
 
-function InvoiceDetailView({ detail }: { detail: InvoiceDetail }) {
+function InvoiceDetailView({
+  detail,
+  items,
+}: {
+  detail: InvoiceDetail
+  items: ItemOption[]
+}) {
   const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
+  const itemById = new Map(items.map((item) => [item.id, item]))
   return (
     <div className="space-y-3">
       <div>
@@ -372,30 +402,46 @@ function InvoiceDetailView({ detail }: { detail: InvoiceDetail }) {
       </div>
 
       <div className="space-y-1">
-        {detail.lines.map((line) => (
-          <div key={line.id} className="border-b border-grey-mid last:border-b-0 py-1.5">
-            <div className="flex items-start justify-between gap-2">
-              <span className="font-mono text-xs text-white">{line.description}</span>
-              <span
-                className={`font-mono text-2xs uppercase whitespace-nowrap ${
-                  line.matchStatus === 'MATCHED'
-                    ? 'text-success'
-                    : line.matchStatus === 'VARIANCE'
-                      ? 'text-danger'
-                      : 'text-warning'
-                }`}
-              >
-                {line.matchStatus}
-              </span>
+        {detail.lines.map((line) => {
+          const item = line.inventoryItemId ? itemById.get(line.inventoryItemId) : undefined
+          const conversion = computePackConversion({
+            qty: line.qty,
+            description: line.description,
+            item: item ?? null,
+          })
+          return (
+            <div key={line.id} className="border-b border-grey-mid last:border-b-0 py-1.5">
+              <div className="flex items-start justify-between gap-2">
+                <span className="font-mono text-xs text-white">{line.description}</span>
+                <span
+                  className={`font-mono text-2xs uppercase whitespace-nowrap ${
+                    line.matchStatus === 'MATCHED'
+                      ? 'text-success'
+                      : line.matchStatus === 'VARIANCE'
+                        ? 'text-danger'
+                        : 'text-warning'
+                  }`}
+                >
+                  {line.matchStatus}
+                </span>
+              </div>
+              <div className="font-mono text-2xs uppercase text-grey-light">
+                {line.qty} × ${line.unitPrice.toFixed(2)} = ${line.lineTotal.toFixed(2)}
+                {line.supplierSku ? ` · ${line.supplierSku}` : ''}
+                {line.purchaseOrderLineId ? ' · PO LINE' : ''}
+                {line.deliveryItemId ? ' · RECEIPT LINE' : ''}
+              </div>
+              {conversion && !conversion.assumed && (
+                <div className="font-mono text-2xs uppercase text-grey-light">
+                  {conversion.label}
+                  {conversion.itemQty
+                    ? ` → ${conversion.itemQty.qty} ${conversion.itemQty.unit}`
+                    : ''}
+                </div>
+              )}
             </div>
-            <div className="font-mono text-2xs uppercase text-grey-light">
-              {line.qty} × ${line.unitPrice.toFixed(2)} = ${line.lineTotal.toFixed(2)}
-              {line.supplierSku ? ` · ${line.supplierSku}` : ''}
-              {line.purchaseOrderLineId ? ' · PO LINE' : ''}
-              {line.deliveryItemId ? ' · RECEIPT LINE' : ''}
-            </div>
-          </div>
-        ))}
+          )
+        })}
         {detail.lines.length === 0 && (
           <p className="font-mono text-xs text-grey-light uppercase">NO LINES.</p>
         )}

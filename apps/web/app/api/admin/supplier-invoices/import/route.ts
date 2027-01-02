@@ -6,6 +6,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess, staffHasPermission } from '@/lib/permissions'
 import { extractPdfText } from '@/lib/pdf-text.server'
+import { decodePdfBase64, pdfExtractionDetail } from '@/lib/pdf-upload'
 import { storageDir } from '@/lib/storage'
 import { normaliseTemplateConfig } from '@/lib/supplier-template'
 import { parseInvoiceText } from '@/lib/invoice-import'
@@ -16,7 +17,10 @@ import {
   type MatchContext,
 } from '@/lib/invoice-match'
 import { findSimilar } from '@/lib/import/similarity'
+import { computePackConversion } from '@/lib/pack-size'
 import { resolvePurchasingVenue, safePdfFilename } from '@/lib/purchasing-api'
+
+const UOM_SELECT = { id: true, name: true, baseUnit: true, conversionRatio: true, kind: true } as const
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -48,20 +52,33 @@ export async function POST(req: NextRequest) {
 
   let text = typeof body.text === 'string' ? body.text : ''
   let fileUrl: string | null = null
+  let uploadedPdf: Buffer | null = null
 
   if (!text && body.fileBase64) {
-    const base64 = body.fileBase64.replace(/^data:[^;]*;base64,/, '')
-    const buffer = Buffer.from(base64, 'base64')
-    if (buffer.length === 0) return NextResponse.json({ error: 'Empty file' }, { status: 400 })
-    if (buffer.length > 25 * 1024 * 1024) {
-      return NextResponse.json({ error: 'FILE IS TOO LARGE (MAX 25MB)' }, { status: 413 })
+    const decoded = decodePdfBase64(body.fileBase64)
+    if (!decoded.ok) {
+      return NextResponse.json(
+        decoded.detail ? { error: decoded.error, detail: decoded.detail } : { error: decoded.error },
+        { status: decoded.status },
+      )
     }
-    const root = storageDir()
-    await mkdir(root, { recursive: true })
-    const filename = safePdfFilename(body.fileName)
-    await writeFile(join(root, filename), buffer)
-    fileUrl = `/api/upload/${filename}`
-    const extracted = await extractPdfText(buffer)
+    let extracted: { text: string; pages: number }
+    try {
+      extracted = await extractPdfText(decoded.buffer)
+    } catch (error) {
+      return NextResponse.json(
+        { error: 'COULD NOT READ THE PDF', detail: pdfExtractionDetail(error) },
+        { status: 422 },
+      )
+    }
+    if (!extracted.text.trim()) {
+      return NextResponse.json(
+        { error: 'COULD NOT READ THE PDF', detail: 'NO TEXT WAS FOUND IN THE PDF' },
+        { status: 422 },
+      )
+    }
+    // Extract before any write so a failed extraction never leaves an orphan PDF.
+    uploadedPdf = decoded.buffer
     text = extracted.text
   }
 
@@ -80,6 +97,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'NO ACTIVE TEMPLATE', supplierId: supplier.id }, { status: 409 })
   }
 
+  // Write the uploaded PDF only once the request can actually be processed
+  // (extraction + template lookup already succeeded).
+  if (uploadedPdf) {
+    const root = storageDir()
+    await mkdir(root, { recursive: true })
+    const filename = safePdfFilename(body.fileName)
+    await writeFile(join(root, filename), uploadedPdf)
+    fileUrl = `/api/upload/${filename}`
+  }
+
   const parsed = parseInvoiceText(text, normaliseTemplateConfig(template.config))
 
   const [codes, aliases, items] = await Promise.all([
@@ -93,10 +120,19 @@ export async function POST(req: NextRequest) {
     }),
     prisma.inventoryItem.findMany({
       where: { venueId, deletedAt: null },
-      select: { id: true, name: true },
+      select: {
+        id: true,
+        name: true,
+        unit: true,
+        densityGramsPerMl: true,
+        weightPerUnitGrams: true,
+        countingUnit: { select: UOM_SELECT },
+        orderingUnit: { select: UOM_SELECT },
+      },
     }),
   ])
 
+  const itemById = new Map(items.map((item) => [item.id, item]))
   const bySku = new Map<string, string>()
   for (const code of codes) {
     const key = normaliseInvoiceText(code.supplierSku)
@@ -149,12 +185,22 @@ export async function POST(req: NextRequest) {
         )
       : null
 
+    const matchedItem = match.inventoryItemId ? itemById.get(match.inventoryItemId) : undefined
+    const conversion = computePackConversion({
+      qty: line.qty,
+      description: line.description,
+      unit: line.unit ?? null,
+      item: matchedItem ?? null,
+    })
+
     return {
       description: line.description,
       supplierSku: line.supplierSku ?? null,
       qty: line.qty,
+      unit: line.unit ?? null,
       unitPrice: line.unitPrice,
       lineTotal: line.lineTotal,
+      conversion,
       match,
       poLine: poLine
         ? {

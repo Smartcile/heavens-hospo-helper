@@ -23,6 +23,7 @@ export type InvoiceTemplateConfig = {
     unitPrice: number
     lineTotal: number
   }
+  linePattern?: string
   dateFormat?: InvoiceDateFormat
   ignorePatterns?: string[]
 }
@@ -42,6 +43,7 @@ export type ParsedInvoiceLine = {
   qty: number
   unitPrice: number
   lineTotal: number
+  unit?: string
 }
 
 export type ParsedInvoice = {
@@ -52,6 +54,35 @@ export type ParsedInvoice = {
 
 const DATE_FORMATS: InvoiceDateFormat[] = ['DMY', 'MDY', 'ISO']
 
+export const LINE_PATTERN_MAX_LENGTH = 500
+export const LINE_PATTERN_REQUIRED_GROUPS = [
+  'description',
+  'qty',
+  'unitPrice',
+  'lineTotal',
+] as const
+
+function namedGroupsOf(pattern: string): Set<string> {
+  const groups = new Set<string>()
+  for (const match of pattern.matchAll(/\(\?<([A-Za-z][A-Za-z0-9]*)>/g)) {
+    groups.add(match[1])
+  }
+  return groups
+}
+
+function compileLinePattern(pattern: unknown): RegExp | null {
+  if (typeof pattern !== 'string') return null
+  const source = pattern.trim()
+  if (!source || source.length > LINE_PATTERN_MAX_LENGTH) return null
+  const groups = namedGroupsOf(source)
+  if (LINE_PATTERN_REQUIRED_GROUPS.some((name) => !groups.has(name))) return null
+  try {
+    return new RegExp(source)
+  } catch {
+    return null
+  }
+}
+
 export function validateTemplateConfig(config: InvoiceTemplateConfig): string[] {
   const errors: string[] = []
 
@@ -59,9 +90,11 @@ export function validateTemplateConfig(config: InvoiceTemplateConfig): string[] 
     return ['config must be an object']
   }
 
+  const hasLinePattern = typeof config.linePattern === 'string' && config.linePattern.trim() !== ''
+
   const columns = config.columns
   if (!columns || typeof columns !== 'object') {
-    errors.push('columns is required')
+    if (!hasLinePattern) errors.push('columns is required')
   } else {
     const required: Array<keyof InvoiceTemplateConfig['columns']> = [
       'description',
@@ -78,6 +111,28 @@ export function validateTemplateConfig(config: InvoiceTemplateConfig): string[] 
     if (columns.sku !== undefined) {
       if (!Number.isInteger(columns.sku) || columns.sku < 0) {
         errors.push('columns.sku must be a non-negative integer')
+      }
+    }
+  }
+
+  if (config.linePattern !== undefined) {
+    if (typeof config.linePattern !== 'string' || !config.linePattern.trim()) {
+      errors.push('linePattern must be a non-empty string')
+    } else if (config.linePattern.length > LINE_PATTERN_MAX_LENGTH) {
+      errors.push(`linePattern must be ${LINE_PATTERN_MAX_LENGTH} characters or fewer`)
+    } else if (!compileLinePattern(config.linePattern)) {
+      let compiles = true
+      try {
+        new RegExp(config.linePattern)
+      } catch {
+        compiles = false
+      }
+      if (!compiles) {
+        errors.push('linePattern must be a valid regular expression')
+      } else {
+        const groups = namedGroupsOf(config.linePattern)
+        const missing = LINE_PATTERN_REQUIRED_GROUPS.filter((name) => !groups.has(name))
+        errors.push(`linePattern must define named groups: ${missing.join(', ')}`)
       }
     }
   }
@@ -199,11 +254,50 @@ function getLines(text: string): string[] {
   return text.split(/\r?\n/)
 }
 
-function findHeaderRest(lines: string[], anchors: string[] | undefined): string | null {
-  if (!anchors || anchors.length === 0) return null
-  const lowered = anchors.map((anchor) => anchor.toLowerCase()).filter(Boolean)
-  if (!lowered.length) return null
+function normaliseAnchors(anchors: string[] | undefined): string[] {
+  if (!anchors || anchors.length === 0) return []
+  return anchors.map((anchor) => anchor.trim().toLowerCase()).filter(Boolean)
+}
 
+function hasWordBoundaryAfter(trimmedLower: string, anchor: string): boolean {
+  const next = trimmedLower.charAt(anchor.length)
+  return next === '' || !/[a-z0-9]/.test(next)
+}
+
+/**
+ * Header anchors match the start of a trimmed line (word boundary after the
+ * anchor) first, in line order. This keeps `GST` off `GST no. ...` and `TOTAL`
+ * off `SUB TOTAL`. Legacy mid-line substring hits are only used when no
+ * line-start candidate exists.
+ */
+function lineStartRests(lines: string[], lowered: string[]): string[] {
+  const out: string[] = []
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const trimmedLower = trimmed.toLowerCase()
+    for (const anchor of lowered) {
+      if (trimmedLower.startsWith(anchor) && hasWordBoundaryAfter(trimmedLower, anchor)) {
+        out.push(trimmed.slice(anchor.length))
+      }
+    }
+  }
+  return out
+}
+
+function substringRests(lines: string[], lowered: string[]): string[] {
+  const out: string[] = []
+  for (const line of lines) {
+    const lower = line.toLowerCase()
+    for (const anchor of lowered) {
+      const index = lower.indexOf(anchor)
+      if (index >= 0) out.push(line.slice(index + anchor.length))
+    }
+  }
+  return out
+}
+
+function firstSubstringRest(lines: string[], lowered: string[]): string | null {
   for (const line of lines) {
     const lower = line.toLowerCase()
     for (const anchor of lowered) {
@@ -212,6 +306,32 @@ function findHeaderRest(lines: string[], anchors: string[] | undefined): string 
     }
   }
   return null
+}
+
+function findHeaderValue<T>(
+  lines: string[],
+  anchors: string[] | undefined,
+  parse: (rest: string) => T | undefined,
+  strict: (rest: string) => boolean,
+): T | undefined {
+  const lowered = normaliseAnchors(anchors)
+  if (!lowered.length) return undefined
+
+  const candidates = [...lineStartRests(lines, lowered), ...substringRests(lines, lowered)]
+  for (const rest of candidates) {
+    if (!strict(rest)) continue
+    const value = parse(rest)
+    if (value !== undefined) return value
+  }
+
+  // Legacy fallback: the old first-substring hit, parsed with the old rules.
+  const fallback = firstSubstringRest(lines, lowered)
+  return fallback === null ? undefined : parse(fallback)
+}
+
+function moneyStrict(rest: string): boolean {
+  const cleaned = rest.replace(/^[\s:#=]+/, '')
+  return /^[\d$\-+]/.test(cleaned)
 }
 
 function firstMoney(rest: string | null): number | undefined {
@@ -235,9 +355,12 @@ function firstToken(rest: string | null): string | undefined {
   if (rest === null) return undefined
   const trimmed = rest.replace(/^[\s:#\-]+/, '')
   if (!trimmed) return undefined
-  const token = trimmed.split(/\t+| {2,}/)[0] ?? ''
-  const value = token.trim()
-  return value ? value : undefined
+  const cell = (trimmed.split(/\t+| {2,}/)[0] ?? '').trim()
+  let token = cell.replace(/(?:\s*\*[^*\s]+\*)+\s*$/, '').trim()
+  if (!token) {
+    token = (trimmed.split(/\s+/)[0] ?? '').replace(/\*[^*\s]*\*/g, '').trim()
+  }
+  return token || undefined
 }
 
 function splitColumns(line: string): string[] {
@@ -245,6 +368,17 @@ function splitColumns(line: string): string[] {
     .trim()
     .split(/\t+| {2,}/)
     .map((part) => part.trim())
+}
+
+function findRegionAnchorIndex(lines: string[], anchor: string): number {
+  const lowered = anchor.trim().toLowerCase()
+  if (!lowered) return -1
+  const startMatch = lines.findIndex((line) => {
+    const trimmedLower = line.trim().toLowerCase()
+    return trimmedLower.startsWith(lowered) && hasWordBoundaryAfter(trimmedLower, lowered)
+  })
+  if (startMatch >= 0) return startMatch
+  return lines.findIndex((line) => line.toLowerCase().includes(lowered))
 }
 
 export function parseInvoiceText(text: string, config: InvoiceTemplateConfig): ParsedInvoice {
@@ -260,37 +394,87 @@ export function parseInvoiceText(text: string, config: InvoiceTemplateConfig): P
   const dateFormat: InvoiceDateFormat = config.dateFormat ?? 'DMY'
 
   const header: ParsedInvoiceHeader = {}
-  const invoiceNumber = firstToken(findHeaderRest(lines, config.header?.invoiceNumber))
+  const invoiceNumber = findHeaderValue(
+    lines,
+    config.header?.invoiceNumber,
+    firstToken,
+    (rest) => firstToken(rest) !== undefined,
+  )
   if (invoiceNumber) header.invoiceNumber = invoiceNumber
-  const invoiceDate = firstDate(findHeaderRest(lines, config.header?.invoiceDate), dateFormat)
+  const invoiceDate = findHeaderValue(
+    lines,
+    config.header?.invoiceDate,
+    (rest) => firstDate(rest, dateFormat),
+    (rest) => firstDate(rest, dateFormat) !== undefined,
+  )
   if (invoiceDate) header.invoiceDate = invoiceDate
-  const dueDate = firstDate(findHeaderRest(lines, config.header?.dueDate), dateFormat)
+  const dueDate = findHeaderValue(
+    lines,
+    config.header?.dueDate,
+    (rest) => firstDate(rest, dateFormat),
+    (rest) => firstDate(rest, dateFormat) !== undefined,
+  )
   if (dueDate) header.dueDate = dueDate
-  const subtotal = firstMoney(findHeaderRest(lines, config.header?.subtotal))
+  const subtotal = findHeaderValue(lines, config.header?.subtotal, firstMoney, moneyStrict)
   if (subtotal !== undefined) header.subtotal = subtotal
-  const gst = firstMoney(findHeaderRest(lines, config.header?.gst))
+  const gst = findHeaderValue(lines, config.header?.gst, firstMoney, moneyStrict)
   if (gst !== undefined) header.gst = gst
-  const total = firstMoney(findHeaderRest(lines, config.header?.total))
+  const total = findHeaderValue(lines, config.header?.total, firstMoney, moneyStrict)
   if (total !== undefined) header.total = total
 
   let region = lines
   if (config.lineRegion?.start) {
-    const anchor = config.lineRegion.start.toLowerCase()
-    const index = region.findIndex((line) => line.toLowerCase().includes(anchor))
+    const index = findRegionAnchorIndex(region, config.lineRegion.start)
     if (index >= 0) region = region.slice(index + 1)
   }
   if (config.lineRegion?.end) {
-    const anchor = config.lineRegion.end.toLowerCase()
-    const index = region.findIndex((line) => line.toLowerCase().includes(anchor))
+    const index = findRegionAnchorIndex(region, config.lineRegion.end)
     if (index >= 0) region = region.slice(0, index)
   }
 
-  const columns = config.columns
+  const columns = config.columns ?? { description: 0, qty: 1, unitPrice: 2, lineTotal: 3 }
   const parsedLines: ParsedInvoiceLine[] = []
+
+  let lineRegex: RegExp | null = null
+  if (config.linePattern !== undefined) {
+    lineRegex = compileLinePattern(config.linePattern)
+    if (!lineRegex) issues.push('linePattern is invalid — falling back to columns')
+  }
 
   region.forEach((line, index) => {
     if (!line.trim()) return
     if (skipLine(line)) return
+
+    if (lineRegex) {
+      const match = lineRegex.exec(line.trim())
+      if (!match) {
+        if (/^\s*\d/.test(line)) issues.push(`line ${index + 1}: did not match linePattern`)
+        return
+      }
+      const groups = match.groups ?? {}
+      const sku = (groups.sku ?? '').trim()
+      const description = (groups.description ?? '')
+        .trim()
+        .replace(/\s+\.$/, '')
+        .trim()
+      if (!description) {
+        issues.push(`line ${index + 1}: missing description`)
+        return
+      }
+      const qty = parseQty(groups.qty)
+      const unitPrice = parseMoney(groups.unitPrice)
+      const lineTotal = parseMoney(groups.lineTotal)
+      if (qty === null || unitPrice === null || lineTotal === null) {
+        issues.push(`line ${index + 1}: could not parse numbers`)
+        return
+      }
+      const parsed: ParsedInvoiceLine = { description, qty, unitPrice, lineTotal }
+      if (sku) parsed.supplierSku = sku
+      const unit = (groups.unit ?? '').trim().toUpperCase()
+      if (unit) parsed.unit = unit
+      parsedLines.push(parsed)
+      return
+    }
 
     const cells = splitColumns(line)
     const maxIndex = Math.max(
@@ -359,7 +543,10 @@ export function buildInvoiceLearnPrompt(supplierName: string, sampleText: string
     '',
     'Notes:',
     '- `columns` indexes are zero-based positions when a line is split on 2+ spaces or tabs.',
-    '- `lineRegion.start` / `end` are case-insensitive substrings; rows between them are parsed.',
+    '- `lineRegion.start` / `end` are case-insensitive anchors; rows between them are parsed.',
+    '- `linePattern` (optional) is a regex string for invoices whose columns are separated by single spaces. It needs named groups `description`, `qty`, `unitPrice` and `lineTotal`; `sku` and `unit` are optional. Anchor it with `^` and ignore any trailing repeated block with `(?:\\s+.*)?$`. When set, `columns` is ignored. Example:',
+    '  `^(?<sku>\\d+)\\s+(?<description>.+?)\\s+(?<qty>\\d+(?:\\.\\d+)?)\\.?\\s+(?<unit>[A-Z]{2,4})\\s+\\.?\\s*(?<unitPrice>\\d+\\.\\d{2})\\s+(?<lineTotal>\\d+\\.\\d{2})(?:\\s+.*)?$`',
+    '- Header anchors match the start of a line first (case-insensitive, word boundary), so `GST` does not match `GST no. ...` and `TOTAL` does not match `SUB TOTAL`.',
     '- `dateFormat` is one of `DMY`, `MDY`, `ISO`.',
     '- `ignorePatterns` are rows to skip (headers, footers, page numbers).',
     '- Use the smallest set of anchors that uniquely identify each value.',

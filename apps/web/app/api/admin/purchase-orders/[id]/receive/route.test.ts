@@ -112,6 +112,71 @@ describe('POST /api/admin/purchase-orders/[id]/receive', () => {
     )
   })
 
+  it('stores the pack-converted item-unit quantity on the DeliveryItem and keeps PO receivedQty in ordered units', async () => {
+    const uomCtn = { id: 'uom-ctn', name: 'CTN', baseUnit: 'ea', conversionRatio: 1, kind: 'COUNT' }
+    prisma.purchaseOrder.findFirst.mockResolvedValue(
+      orderFixture({
+        lines: [
+          {
+            id: 'l1',
+            purchaseOrderId: 'po1',
+            inventoryItemId: 'i1',
+            description: 'BEER HEINEKEN 24X330ML',
+            qty: 10,
+            unitPrice: 45.06,
+            receivedQty: 0,
+            uomId: 'uom-ctn',
+            uom: uomCtn,
+          },
+        ],
+      }),
+    )
+    prisma.inventoryItem.findMany.mockResolvedValue([
+      {
+        id: 'i1',
+        name: 'BEER HEINEKEN',
+        unit: 'LITRE',
+        storageType: 'AMBIENT',
+        costPrice: 45.06,
+        densityGramsPerMl: null,
+        weightPerUnitGrams: null,
+        countingUnit: null,
+        orderingUnit: null,
+      },
+    ])
+
+    const res = await POST(postReq({ lines: [{ lineId: 'l1', qty: 4 }] }), { params: { id: 'po1' } })
+    expect(res.status).toBe(200)
+
+    expect(prisma.purchaseOrderLine.update).toHaveBeenCalledWith({
+      where: { id: 'l1' },
+      data: { receivedQty: 4 },
+    })
+    expect(prisma.deliveryItem.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          purchaseOrderLineId: 'l1',
+          inventoryItemId: 'i1',
+          qty: 31.68,
+          unit: 'LITRE',
+        }),
+      ],
+    })
+  })
+
+  it('falls back to the raw received quantity when the description has no pack token', async () => {
+    await POST(postReq({ lines: [{ lineId: 'l1', qty: 4 }] }), { params: { id: 'po1' } })
+    expect(prisma.deliveryItem.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          purchaseOrderLineId: 'l1',
+          qty: 4,
+          unit: 'KG',
+        }),
+      ],
+    })
+  })
+
   it('a changed price creates a SupplierPriceMovement and updates the item cost', async () => {
     prisma.supplierItemCode.findMany.mockResolvedValue([
       { id: 'c1', supplierId: 's1', inventoryItemId: 'i1', supplierSku: 'SKU1', purchasePrice: 5 },
